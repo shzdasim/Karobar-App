@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Dapper;
 using Karobar.Api.Controllers;
+using Karobar.Data;
 using Karobar.Services.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -35,32 +36,18 @@ public class Phase9StressAndRegressionTests : IDisposable
         else
         {
             _hasRepresentativeDb = false;
+            var factory = new DbConnectionFactory(explicitSqlitePath: _tempDbPath);
+            Task.Run(() => new DatabaseBootstrapper(factory).EnsureSchemaReadyAsync()).GetAwaiter().GetResult();
+
             using var conn = new SqliteConnection($"Data Source={_tempDbPath}");
             conn.Open();
             conn.Execute(@"
-                CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, status TEXT DEFAULT 'active');
-                CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT DEFAULT 'sanctum');
-                CREATE TABLE model_has_roles (role_id INTEGER, model_type TEXT, model_id INTEGER);
-                CREATE TABLE brands (id INTEGER PRIMARY KEY, name TEXT);
-                CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);
-                CREATE TABLE products (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, barcode TEXT, product_code TEXT,
-                    brand_id INTEGER, category_id INTEGER, pack_size INTEGER DEFAULT 1,
-                    quantity INTEGER DEFAULT 0, unit_purchase_price REAL DEFAULT 10, pack_purchase_price REAL DEFAULT 10,
-                    unit_sale_price REAL DEFAULT 20, pack_sale_price REAL DEFAULT 20,
-                    whole_sale_unit_price REAL DEFAULT 18, whole_sale_pack_price REAL DEFAULT 18
-                );
-                CREATE TABLE batches (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER, batch_number TEXT,
-                    expiry_date TEXT, quantity INTEGER DEFAULT 0,
-                    unit_sale_price REAL, pack_sale_price REAL, whole_sale_unit_price REAL, whole_sale_pack_price REAL,
-                    unit_purchase_price REAL
-                );
-                INSERT INTO users (id, name, email) VALUES (1, 'Admin', 'admin@test.local');
-                INSERT INTO roles (id, name) VALUES (1, 'Admin');
-                INSERT INTO model_has_roles (role_id, model_type, model_id) VALUES (1, 'App\\Models\\User', 1);
-                INSERT INTO brands (id, name) VALUES (1, 'BrandA');
-                INSERT INTO categories (id, name) VALUES (1, 'CatA');
+                INSERT OR IGNORE INTO users (id, name, email, password, status) VALUES (1, 'Admin', 'admin@test.local', 'x', 'active');
+                INSERT OR IGNORE INTO roles (id, name, guard_name) VALUES (1, 'Admin', 'sanctum');
+                INSERT OR IGNORE INTO model_has_roles (role_id, model_type, model_id)
+                VALUES ((SELECT id FROM roles WHERE name='Admin' LIMIT 1), 'App\\Models\\User', 1);
+                INSERT OR IGNORE INTO brands (id, name) VALUES (1, 'BrandA');
+                INSERT OR IGNORE INTO categories (id, name) VALUES (1, 'CatA');
                 INSERT INTO products (id, name, barcode, product_code, brand_id, category_id, quantity)
                 VALUES (1, 'StressMed', '8964000999001', 'PRD-9001', 1, 1, 100);
                 INSERT INTO batches (product_id, batch_number, expiry_date, quantity)
