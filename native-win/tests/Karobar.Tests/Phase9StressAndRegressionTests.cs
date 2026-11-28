@@ -38,8 +38,8 @@ public class Phase9StressAndRegressionTests : IDisposable
             using var conn = new SqliteConnection($"Data Source={_tempDbPath}");
             conn.Open();
             conn.Execute(@"
-                CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT);
-                CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT);
+                CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, status TEXT DEFAULT 'active');
+                CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT DEFAULT 'sanctum');
                 CREATE TABLE model_has_roles (role_id INTEGER, model_type TEXT, model_id INTEGER);
                 CREATE TABLE brands (id INTEGER PRIMARY KEY, name TEXT);
                 CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT);

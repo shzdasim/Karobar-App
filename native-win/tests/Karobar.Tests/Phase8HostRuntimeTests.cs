@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using Karobar.Host;
+using Microsoft.Data.Sqlite;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -69,9 +70,15 @@ public class Phase8HostRuntimeTests
     [Fact]
     public async Task KestrelHostServer_Starts_Responds_On_Health_Endpoint_And_Disposes_Cleanly()
     {
-        var tempDb = Path.Combine(Path.GetTempPath(), $"karobar_phase8_{Guid.NewGuid():N}.sqlite");
-        var prevDbEnv = Environment.GetEnvironmentVariable("KAROBAR_SQLITE_PATH");
-        Environment.SetEnvironmentVariable("KAROBAR_SQLITE_PATH", tempDb);
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"karobar_phase8_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(tempRoot, "database"));
+        var tempDb = Path.Combine(tempRoot, "database", "database.sqlite");
+        var prevAppRoot = Environment.GetEnvironmentVariable("KAROBAR_APP_ROOT");
+        var prevRootPath = Environment.GetEnvironmentVariable("KAROBAR_ROOT_PATH");
+        var prevDbPath = Environment.GetEnvironmentVariable("KAROBAR_DB_PATH");
+        Environment.SetEnvironmentVariable("KAROBAR_APP_ROOT", tempRoot);
+        Environment.SetEnvironmentVariable("KAROBAR_ROOT_PATH", tempRoot);
+        Environment.SetEnvironmentVariable("KAROBAR_DB_PATH", tempDb);
         try
         {
             var netCfg = new NetworkConfigManager();
@@ -99,8 +106,11 @@ public class Phase8HostRuntimeTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("KAROBAR_SQLITE_PATH", prevDbEnv);
-            try { if (File.Exists(tempDb)) File.Delete(tempDb); } catch { }
+            Environment.SetEnvironmentVariable("KAROBAR_APP_ROOT", prevAppRoot);
+            Environment.SetEnvironmentVariable("KAROBAR_ROOT_PATH", prevRootPath);
+            Environment.SetEnvironmentVariable("KAROBAR_DB_PATH", prevDbPath);
+            try { SqliteConnection.ClearAllPools(); } catch { }
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
         }
     }
 }

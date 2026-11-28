@@ -58,10 +58,10 @@ public class Phase7PosPerformanceTests : IDisposable
         using var conn = new SqliteConnection($"Data Source={dbPath}");
         conn.Open();
         conn.Execute(@"
-            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT);
-            CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, status TEXT DEFAULT 'active');
+            CREATE TABLE roles (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT DEFAULT 'sanctum');
             CREATE TABLE model_has_roles (role_id INTEGER, model_type TEXT, model_id INTEGER);
-            CREATE TABLE permissions (id INTEGER PRIMARY KEY, name TEXT);
+            CREATE TABLE permissions (id INTEGER PRIMARY KEY, name TEXT, guard_name TEXT DEFAULT 'sanctum');
             CREATE TABLE role_has_permissions (permission_id INTEGER, role_id INTEGER);
             CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, phone TEXT, credit_limit REAL DEFAULT 0, current_balance REAL DEFAULT 0);
             CREATE TABLE brands (id INTEGER PRIMARY KEY, name TEXT);
