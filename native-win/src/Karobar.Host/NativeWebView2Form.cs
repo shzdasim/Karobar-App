@@ -26,6 +26,8 @@ public sealed class NativeWebView2Form : Form
     private readonly NativeTabStripControl _tabStrip;
     private readonly Panel _tabContentPanel;
     private readonly Dictionary<string, WebView2> _tabWebViews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _tabInitTasks = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _initializedTabIds = new(StringComparer.Ordinal);
     private string _baseOrigin;
     private NotifyIcon? _trayIcon;
     private ContextMenuStrip? _trayMenu;
@@ -879,6 +881,8 @@ public sealed class NativeWebView2Form : Form
     {
         foreach (var id in tabIds)
         {
+            _initializedTabIds.Remove(id);
+            _tabInitTasks.Remove(id);
             if (_tabWebViews.Remove(id, out var wv))
             {
                 try
@@ -928,7 +932,22 @@ public sealed class NativeWebView2Form : Form
     private Task<CoreWebView2Environment> GetOrCreateSharedEnvironmentAsync()
         => _windowManager.GetOrCreateSharedWebView2EnvironmentAsync();
 
-    private async Task EnsureTabWebViewInitializedAsync(WorkspaceTabRecord tab, string? explicitUrl = null)
+    private Task EnsureTabWebViewInitializedAsync(WorkspaceTabRecord tab, string? explicitUrl = null)
+    {
+        if (IsDisposed || _initializedTabIds.Contains(tab.TabId))
+        {
+            return Task.CompletedTask;
+        }
+        if (_tabInitTasks.TryGetValue(tab.TabId, out var inFlightInit))
+        {
+            return inFlightInit;
+        }
+        var initTask = EnsureTabWebViewInitializedCoreAsync(tab, explicitUrl);
+        _tabInitTasks[tab.TabId] = initTask;
+        return initTask;
+    }
+
+    private async Task EnsureTabWebViewInitializedCoreAsync(WorkspaceTabRecord tab, string? explicitUrl = null)
     {
         if (IsDisposed) return;
 
@@ -957,9 +976,12 @@ public sealed class NativeWebView2Form : Form
             }
 
             var env = await GetOrCreateSharedEnvironmentAsync();
+            StartupDiagnostics.Current.MarkStage("webview2_env_created");
             if (IsDisposed || wv.IsDisposed) return;
             await wv.EnsureCoreWebView2Async(env);
+            StartupDiagnostics.Current.MarkStage("webview2_core_ready");
             if (IsDisposed || wv.IsDisposed || wv.CoreWebView2 == null) return;
+            _initializedTabIds.Add(tab.TabId);
 
             var core = wv.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = true;
@@ -1163,6 +1185,10 @@ public sealed class NativeWebView2Form : Form
 
             core.NavigationCompleted += (_, navArgs) =>
             {
+                if (navArgs.IsSuccess)
+                {
+                    StartupDiagnostics.Current.MarkFirstNavigationOnce();
+                }
                 _windowManager.CloseSplashWindow();
 
                 // In Multi-PC Terminal Mode, if the Store Server becomes unreachable mid-session,

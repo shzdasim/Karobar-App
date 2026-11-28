@@ -224,21 +224,25 @@ public class ReportsController : ApiControllerBase
             invoiceType = "all";
         }
 
+        var toDateNextStr = DateTime.ParseExact(toDateStr, "yyyy-MM-dd", CultureInfo.InvariantCulture)
+            .AddDays(1)
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
         var invTypeFilter = invoiceType != "all" ? "AND si.invoice_type = @invoiceType" : "";
 
         var salesRows = await Db.QueryListAsync($@"
-            SELECT DATE(si.date) AS sale_date,
+            SELECT SUBSTR(si.date, 1, 10) AS sale_date,
                    SUM(COALESCE(si.gross_amount, 0)) AS gross_sale,
                    SUM(COALESCE(si.item_discount, 0)) AS item_discount,
                    SUM(COALESCE(si.discount_amount, 0)) AS discount_amount,
                    SUM(COALESCE(si.tax_amount, 0)) AS tax_amount,
                    SUM(COALESCE(si.total, 0)) AS total_sales
             FROM sale_invoices si
-            WHERE DATE(si.date) BETWEEN @fromDateStr AND @toDateStr
+            WHERE si.date >= @fromDateStr AND si.date < @toDateNextStr
               AND (si.status IS NULL OR si.status != 'reversed')
               {invTypeFilter}
-            GROUP BY DATE(si.date)",
-            new { fromDateStr, toDateStr, invoiceType });
+            GROUP BY SUBSTR(si.date, 1, 10)",
+            new { fromDateStr, toDateNextStr, invoiceType });
 
         var returnTypeFilter = invoiceType == "all"
             ? ""
@@ -247,14 +251,14 @@ public class ReportsController : ApiControllerBase
                 : "AND rsi.invoice_type = @invoiceType");
 
         var returnRows = await Db.QueryListAsync($@"
-            SELECT DATE(sr.date) AS sale_date,
+            SELECT SUBSTR(sr.date, 1, 10) AS sale_date,
                    SUM(COALESCE(sr.total, 0)) AS sale_return
             FROM sale_returns sr
             LEFT JOIN sale_invoices rsi ON rsi.id = sr.sale_invoice_id
-            WHERE DATE(sr.date) BETWEEN @fromDateStr AND @toDateStr
+            WHERE sr.date >= @fromDateStr AND sr.date < @toDateNextStr
               {returnTypeFilter}
-            GROUP BY DATE(sr.date)",
-            new { fromDateStr, toDateStr, invoiceType });
+            GROUP BY SUBSTR(sr.date, 1, 10)",
+            new { fromDateStr, toDateNextStr, invoiceType });
 
         var hasBonus = await Db.HasColumnAsync("sale_invoice_items", "bonus");
         var hasCostSnap = await Db.HasColumnAsync("sale_invoice_items", "cost_price_snapshot");
@@ -265,17 +269,17 @@ public class ReportsController : ApiControllerBase
         var estExpr = hasCostSnap ? "SUM(CASE WHEN sii.cost_price_snapshot IS NULL THEN 1 ELSE 0 END)" : "COUNT(*)";
 
         var cogsSalesRows = await Db.QueryListAsync($@"
-            SELECT DATE(si.date) AS sale_date,
+            SELECT SUBSTR(si.date, 1, 10) AS sale_date,
                    SUM({unitsExpr} * ({costExpr})) AS cogs_sales,
                    {estExpr} AS estimated_items
             FROM sale_invoice_items sii
             INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
             INNER JOIN products p ON p.id = sii.product_id
-            WHERE DATE(si.date) BETWEEN @fromDateStr AND @toDateStr
+            WHERE si.date >= @fromDateStr AND si.date < @toDateNextStr
               AND (si.status IS NULL OR si.status != 'reversed')
               {invTypeFilter}
-            GROUP BY DATE(si.date)",
-            new { fromDateStr, toDateStr, invoiceType });
+            GROUP BY SUBSTR(si.date, 1, 10)",
+            new { fromDateStr, toDateNextStr, invoiceType });
 
         var hasRetCostSnap = await Db.HasColumnAsync("sale_return_items", "cost_price_snapshot");
         var retCostExpr = hasRetCostSnap
@@ -284,17 +288,17 @@ public class ReportsController : ApiControllerBase
         var retEstExpr = hasRetCostSnap ? "SUM(CASE WHEN sri.cost_price_snapshot IS NULL THEN 1 ELSE 0 END)" : "COUNT(*)";
 
         var cogsReturnRows = await Db.QueryListAsync($@"
-            SELECT DATE(sr.date) AS sale_date,
+            SELECT SUBSTR(sr.date, 1, 10) AS sale_date,
                    SUM(COALESCE(sri.unit_return_quantity, 0) * ({retCostExpr})) AS cogs_returns,
                    {retEstExpr} AS estimated_items
             FROM sale_return_items sri
             INNER JOIN sale_returns sr ON sr.id = sri.sale_return_id
             LEFT JOIN sale_invoices rsi ON rsi.id = sr.sale_invoice_id
             INNER JOIN products p ON p.id = sri.product_id
-            WHERE DATE(sr.date) BETWEEN @fromDateStr AND @toDateStr
+            WHERE sr.date >= @fromDateStr AND sr.date < @toDateNextStr
               {returnTypeFilter}
-            GROUP BY DATE(sr.date)",
-            new { fromDateStr, toDateStr, invoiceType });
+            GROUP BY SUBSTR(sr.date, 1, 10)",
+            new { fromDateStr, toDateNextStr, invoiceType });
 
         var salesMap = salesRows.ToDictionary(r => GetStr(r, "sale_date"), r => r);
         var returnsMap = returnRows.ToDictionary(r => GetStr(r, "sale_date"), r => r);
@@ -458,13 +462,13 @@ public class ReportsController : ApiControllerBase
         }
         if (!string.IsNullOrWhiteSpace(from) && DateTime.TryParse(from, out var fDt))
         {
-            sql += " AND DATE(si.date) >= @from";
+            sql += " AND si.date >= @from";
             dyn.Add("from", fDt.ToString("yyyy-MM-dd"));
         }
         if (!string.IsNullOrWhiteSpace(to) && DateTime.TryParse(to, out var tDt))
         {
-            sql += " AND DATE(si.date) <= @to";
-            dyn.Add("to", tDt.ToString("yyyy-MM-dd"));
+            sql += " AND si.date < @toNext";
+            dyn.Add("toNext", tDt.AddDays(1).ToString("yyyy-MM-dd"));
         }
 
         sql += " ORDER BY si.date DESC, si.id DESC";
@@ -3038,6 +3042,9 @@ public class ReportsController : ApiControllerBase
     {
         var (dateErr, from, to) = ValidateStrictDateRange();
         if (dateErr != null) return (dateErr, null);
+        var toNext = DateTime.ParseExact(to, "yyyy-MM-dd", CultureInfo.InvariantCulture)
+            .AddDays(1)
+            .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         var salesData = await Db.QuerySingleOrDefaultAsync(@"
             SELECT COUNT(si.id) AS total_invoices,
@@ -3046,16 +3053,16 @@ public class ReportsController : ApiControllerBase
                    SUM(COALESCE(si.tax_amount, 0)) AS total_taxes,
                    SUM(COALESCE(si.total, 0)) AS net_invoiced_sales
             FROM sale_invoices si
-            WHERE DATE(si.date) BETWEEN @from AND @to
+            WHERE si.date >= @from AND si.date < @toNext
               AND (si.status IS NULL OR si.status != 'reversed')",
-            new { from, to });
+            new { from, toNext });
 
         var returnsData = await Db.QuerySingleOrDefaultAsync(@"
             SELECT COUNT(sr.id) AS total_returns,
                    SUM(COALESCE(sr.total, 0)) AS total_returns_amount
             FROM sale_returns sr
-            WHERE DATE(sr.date) BETWEEN @from AND @to",
-            new { from, to });
+            WHERE sr.date >= @from AND sr.date < @toNext",
+            new { from, toNext });
 
         var grossSales = Math.Round(ToDouble(salesData, "gross_sales"), 2);
         var totalSales = Math.Round(ToDouble(salesData, "net_invoiced_sales"), 2);
@@ -3074,9 +3081,9 @@ public class ReportsController : ApiControllerBase
             FROM sale_invoice_items sii
             INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
             INNER JOIN products p ON p.id = sii.product_id
-            WHERE DATE(si.date) BETWEEN @from AND @to
+            WHERE si.date >= @from AND si.date < @toNext
               AND (si.status IS NULL OR si.status != 'reversed')",
-            new { from, to });
+            new { from, toNext });
 
         var hasRetCostSnap = await Db.HasColumnAsync("sale_return_items", "cost_price_snapshot");
         var retCostExpr = hasRetCostSnap
@@ -3088,8 +3095,8 @@ public class ReportsController : ApiControllerBase
             FROM sale_return_items sri
             INNER JOIN sale_returns sr ON sr.id = sri.sale_return_id
             INNER JOIN products p ON p.id = sri.product_id
-            WHERE DATE(sr.date) BETWEEN @from AND @to",
-            new { from, to });
+            WHERE sr.date >= @from AND sr.date < @toNext",
+            new { from, toNext });
 
         var cogs = Math.Round(Math.Max(0.0, cogsSales - cogsReturns), 2);
         var grossProfit = Math.Round(netSales - cogs, 2);

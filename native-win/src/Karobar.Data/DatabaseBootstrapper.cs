@@ -453,7 +453,15 @@ public sealed class DatabaseBootstrapper
             ("products", ["name"],
                 "CREATE INDEX IF NOT EXISTS \"IX_products_name_nocase\" ON \"products\" (\"name\" COLLATE NOCASE);"),
             ("batches", ["expiry_date", "quantity"],
-                "CREATE INDEX IF NOT EXISTS \"IX_batches_expiry_qty\" ON \"batches\" (\"expiry_date\", \"quantity\") WHERE \"quantity\" > 0;")
+                "CREATE INDEX IF NOT EXISTS \"IX_batches_expiry_qty\" ON \"batches\" (\"expiry_date\", \"quantity\") WHERE \"quantity\" > 0;"),
+            ("sale_invoices", ["invoice_type", "status", "total", "total_receive"],
+                "CREATE INDEX IF NOT EXISTS \"IX_sale_invoices_invoice_type_status\" ON \"sale_invoices\" (\"invoice_type\", \"status\", \"total\", \"total_receive\");"),
+            ("sale_invoices", ["sale_type", "id"],
+                "CREATE INDEX IF NOT EXISTS \"IX_sale_invoices_sale_type_id\" ON \"sale_invoices\" (\"sale_type\", \"id\" DESC);"),
+            ("sale_returns", ["date"],
+                "CREATE INDEX IF NOT EXISTS \"IX_sale_returns_date\" ON \"sale_returns\" (\"date\");"),
+            ("purchase_returns", ["date"],
+                "CREATE INDEX IF NOT EXISTS \"IX_purchase_returns_date\" ON \"purchase_returns\" (\"date\");")
         };
 
         foreach (var (table, reqCols, sql) in specs)

@@ -67,8 +67,10 @@ public abstract class ApiControllerBase : ControllerBase
 
     protected async Task<bool> CanAsync(params string[] permissions)
     {
+        if (permissions == null || permissions.Length == 0) return true;
         var uid = CurrentUserId;
         if (uid == null) return false;
+
         IReadOnlyList<string>? cachedRoles = null;
         if (HttpContext?.Items != null &&
             HttpContext.Items.TryGetValue(Middleware.SanctumAuthenticationHandler.UserRolesItemKey, out var rolesObj) &&
@@ -76,7 +78,33 @@ public abstract class ApiControllerBase : ControllerBase
         {
             cachedRoles = r;
         }
-        return await Db.UserCanWithKnownRolesAsync(uid.Value, cachedRoles, permissions);
+
+        var userRoles = cachedRoles ?? await Db.GetUserRoleNamesAsync(uid.Value);
+        if (HttpContext?.Items != null && cachedRoles == null)
+        {
+            HttpContext.Items[Middleware.SanctumAuthenticationHandler.UserRolesItemKey] = (IReadOnlyList<string>)userRoles;
+        }
+
+        if (userRoles.Any(KarobarDb.IsAdminRoleName))
+        {
+            return true;
+        }
+
+        if (HttpContext?.Items != null &&
+            HttpContext.Items.TryGetValue(Middleware.SanctumAuthenticationHandler.UserPermissionsItemKey, out var permsObj) &&
+            permsObj is HashSet<string> cachedPerms)
+        {
+            return permissions.Any(req => cachedPerms.Contains(req));
+        }
+
+        var userPerms = await Db.GetUserAllPermissionNamesAsync(uid.Value, userRoles, sort: false);
+        var permSet = new HashSet<string>(userPerms, StringComparer.OrdinalIgnoreCase);
+        if (HttpContext?.Items != null)
+        {
+            HttpContext.Items[Middleware.SanctumAuthenticationHandler.UserPermissionsItemKey] = permSet;
+        }
+
+        return permissions.Any(req => permSet.Contains(req));
     }
 
     protected IActionResult Unprocessable(string message, Dictionary<string, string[]>? errors = null)

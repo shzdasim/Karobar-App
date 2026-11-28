@@ -61,6 +61,14 @@ export default function BarcodePos() {
   const canCreatePosSale = !permsLoading && has("barcode-pos.create");
   const canCreateStandardSale = !permsLoading && has("sale-invoice.create");
   const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+  const [hasOpenedGuideBot, setHasOpenedGuideBot] = useState(
+    () => !window.karobarDesktop?.isNative && Boolean(guideBotOpen)
+  );
+  useEffect(() => {
+    if (guideBotOpen && !window.karobarDesktop?.isNative) {
+      setHasOpenedGuideBot(true);
+    }
+  }, [guideBotOpen]);
 
   // Scanner & Audio state
   const [isScannerActive, setIsScannerActive] = useState(true);
@@ -158,6 +166,7 @@ export default function BarcodePos() {
   const [discountAmount, setDiscountAmount] = useState(0);
   const [remarks, setRemarks] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   // Split-Tender & Customer Credit Redemption state
   const [splitCashAmount, setSplitCashAmount] = useState("");
@@ -1063,7 +1072,9 @@ export default function BarcodePos() {
       return;
     }
 
+    if (isSubmittingRef.current) return;
     try {
+      isSubmittingRef.current = true;
       setIsSubmitting(true);
       const payload = {
         sale_type: "retail",
@@ -1209,6 +1220,7 @@ export default function BarcodePos() {
       const msg = err?.response?.data?.message || "Failed to complete sale";
       toast.error(msg);
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2894,10 +2906,12 @@ export default function BarcodePos() {
           />
         )}
 
-        <FeatureGuideBot
-          isOpen={window.karobarDesktop?.isNative ? false : guideBotOpen}
-          onClose={() => setGuideBotOpen(false)}
-        />
+        {hasOpenedGuideBot && !window.karobarDesktop?.isNative && (
+          <FeatureGuideBot
+            isOpen={guideBotOpen}
+            onClose={() => setGuideBotOpen(false)}
+          />
+        )}
       </Suspense>
 
       <OperatorPinModal

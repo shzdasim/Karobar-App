@@ -66,6 +66,7 @@ import SpotlightTourOverlay, {
   buildInteractiveSpotlightSteps,
   findBestTourTargetElement,
 } from "./SpotlightTourOverlay.jsx";
+import { observeActiveModalContext } from "@/utils/guideBotModalObserver.js";
 
 const LANG_STORAGE_KEY = "karobar_guide_bot_lang";
 
@@ -961,31 +962,25 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
     });
   }, [displayedGuide]);
 
-  // Sense when CashDrawerModal or AccountsModal is open in the DOM
+  // Sense when CashDrawerModal or AccountsModal is open in the DOM via debounced MutationObserver
   useEffect(() => {
     if (!isOpen || typeof document === "undefined") {
       setActiveModalContext(null);
       return;
     }
-    const checkModals = () => {
-      const bodyText = document.body?.innerText || "";
-      if (
-        document.querySelector("[data-modal='cash-drawer']") ||
-        (bodyText.includes("Cash Register") && bodyText.includes("Detailed Report"))
-      ) {
-        setActiveModalContext(MODAL_CONTEXT_GUIDES.cash_drawer);
-      } else if (
-        document.querySelector("[data-modal='accounts']") ||
-        (bodyText.includes("Financial Accounts") && bodyText.includes("Transfer Funds"))
-      ) {
-        setActiveModalContext(MODAL_CONTEXT_GUIDES.accounts);
-      } else {
-        setActiveModalContext(null);
-      }
-    };
-    checkModals();
-    const timer = window.setInterval(checkModals, 1200);
-    return () => window.clearInterval(timer);
+    return observeActiveModalContext({
+      doc: document,
+      debounceMs: 120,
+      onChange: (modalKey) => {
+        if (modalKey === "cash_drawer") {
+          setActiveModalContext(MODAL_CONTEXT_GUIDES.cash_drawer);
+        } else if (modalKey === "accounts") {
+          setActiveModalContext(MODAL_CONTEXT_GUIDES.accounts);
+        } else {
+          setActiveModalContext(null);
+        }
+      },
+    });
   }, [isOpen, location.pathname]);
 
   useEffect(() => {

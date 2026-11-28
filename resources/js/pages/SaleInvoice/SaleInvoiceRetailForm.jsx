@@ -22,6 +22,7 @@ import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl } from "@/utils/printHelper.js";
+import { fetchBatchStockSnapshot, attachPosStockSync } from "@/utils/posStockSync.js";
 
 const SubstituteProductsModal = lazy(() => import("../../components/SubstituteProductsModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
@@ -885,9 +886,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     }
   };
 
+  const isSubmittingRef = useRef(false);
   const isRefreshingStockRef = useRef(false);
-  const refreshActiveInvoiceStock = useCallback(async () => {
-    if (isRefreshingStockRef.current) return;
+  const refreshActiveInvoiceStock = useCallback(async ({ signal, isCurrent } = {}) => {
+    if (isRefreshingStockRef.current) return true;
     isRefreshingStockRef.current = true;
     try {
       const currentItems = formRef.current?.items || [];
@@ -895,55 +897,26 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         new Set(currentItems.map((it) => Number(it.product_id)).filter((id) => Number.isFinite(id) && id > 0))
       );
 
-      if (productIds.length === 0) return;
+      if (productIds.length === 0) return true;
 
-      let batchStockData = null;
+      let snapshot = null;
       try {
-        const { data } = await axios.post(
-          "/api/products/batch-stock",
-          { product_ids: productIds },
-          { cache: false }
-        );
-        batchStockData = data;
-      } catch {
-        // Do not overwrite known stock with zero if refresh fails
-        return;
+        snapshot = await fetchBatchStockSnapshot({
+          productIds,
+          normalizeBatch,
+          signal,
+        });
+      } catch (err) {
+        if (err?.name === "CanceledError" || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+          return true;
+        }
+        // Do not overwrite known stock with zero if refresh fails; signal poller for bounded backoff
+        return false;
       }
 
-      if (!batchStockData || typeof batchStockData !== "object") return;
+      if (!snapshot || (isCurrent && !isCurrent())) return true;
 
-      const freshBatchMap = {};
-      const freshProdMap = {};
-      const returnedProducts = batchStockData.products || {};
-      const returnedBatches = batchStockData.batches || {};
-
-      const cacheUpdates = {};
-      const batchCacheUpdates = {};
-
-      for (const pid of productIds) {
-        const pKey = String(pid);
-        const prod = returnedProducts[pKey];
-        if (prod?.id) {
-          freshProdMap[pKey] = prod;
-          cacheUpdates[pid] = {
-            pack_purchase_price: prod?.pack_purchase_price || 0,
-            unit_sale_price: prod?.unit_sale_price || 0,
-            margin:
-              prod?.margin ||
-              prod?.margin_percentage ||
-              prod?.default_margin ||
-              "",
-          };
-        }
-
-        if (Array.isArray(returnedBatches[pKey])) {
-          const normalizedList = returnedBatches[pKey]
-            .map(normalizeBatch)
-            .filter((x) => (x.batch_number || x.is_unbatched) && x.available_units > 0);
-          freshBatchMap[pKey] = normalizedList;
-          batchCacheUpdates[pKey] = normalizedList;
-        }
-      }
+      const { freshBatchMap, freshProdMap, cacheUpdates, batchCacheUpdates } = snapshot;
 
       if (Object.keys(cacheUpdates).length > 0) {
         setProductDataCache((prev) => ({ ...prev, ...cacheUpdates }));
@@ -1014,46 +987,20 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           items: updatedItems,
         };
       });
+      return true;
     } finally {
       isRefreshingStockRef.current = false;
     }
   }, [saleId]);
 
-  // Real-time stock sync listeners (defer background-window refreshes until visible)
+  // Real-time stock sync listeners & bounded visibility-aware poller
   useEffect(() => {
-    let pendingRefresh = false;
-    const handleInventoryChange = () => {
-      if (typeof document !== "undefined" && document.hidden) {
-        pendingRefresh = true;
-        return;
-      }
-      pendingRefresh = false;
-      refreshActiveInvoiceStock();
-    };
-
-    window.addEventListener("karobar:inventory-changed", handleInventoryChange);
-    window.addEventListener("karobar:products-updated", handleInventoryChange);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible" && pendingRefresh) {
-        pendingRefresh = false;
-        refreshActiveInvoiceStock();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible" && formRef.current?.items?.some((it) => it.product_id)) {
-        refreshActiveInvoiceStock();
-      }
-    }, 15000);
-
-    return () => {
-      window.removeEventListener("karobar:inventory-changed", handleInventoryChange);
-      window.removeEventListener("karobar:products-updated", handleInventoryChange);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      clearInterval(interval);
-    };
+    return attachPosStockSync({
+      refreshTask: refreshActiveInvoiceStock,
+      hasActiveItems: () => Boolean(formRef.current?.items?.some((it) => it.product_id)),
+      intervalMs: 15000,
+      maxBackoffMs: 60000,
+    });
   }, [refreshActiveInvoiceStock]);
 
   const loadRegularCustomerItems = async (regularCustomerId) => {
@@ -2407,7 +2354,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         );
         return;
       }
-
+      if (isSubmittingRef.current) return;
+      isSubmittingRef.current = true;
       try {
         if (saleId) {
           if (updateDrawer !== null) {
@@ -2483,6 +2431,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           return;
         }
         invoiceErrors.showError(err);
+      } finally {
+        isSubmittingRef.current = false;
       }
     };
 

@@ -450,6 +450,7 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200 cursor-default"
       role="dialog"
+      data-modal="accounts"
       aria-modal="true"
     >
       <div

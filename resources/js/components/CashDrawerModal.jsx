@@ -520,6 +520,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
       onClick={handleBackdropClick}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200 cursor-default"
       role="dialog"
+      data-modal="cash-drawer"
       aria-modal="true"
     >
       <div

@@ -2171,24 +2171,30 @@ public class PurchaseInvoiceController : ApiControllerBase
         var empIds = rows.Select(r => ToLong(r.GetValueOrDefault("employee_id"))).Where(id => id > 0).Distinct().ToArray();
 
         var suppliers = new Dictionary<long, Dictionary<string, object?>>();
-        if (supIds.Length > 0 && await Db.HasTableAsync("suppliers"))
-        {
-            var sRows = await Db.QueryListAsync("SELECT * FROM suppliers WHERE id IN @ids", new { ids = supIds });
-            foreach (var sr in sRows) suppliers[ToLong(sr["id"])] = sr;
-        }
-
         var users = new Dictionary<long, Dictionary<string, object?>>();
-        if (userIds.Length > 0 && await Db.HasTableAsync("users"))
-        {
-            var uRows = await Db.QueryListAsync("SELECT id, name FROM users WHERE id IN @ids", new { ids = userIds });
-            foreach (var ur in uRows) users[ToLong(ur["id"])] = ur;
-        }
-
         var employees = new Dictionary<long, Dictionary<string, object?>>();
-        if (empIds.Length > 0 && await Db.HasTableAsync("employees"))
+
+        if (supIds.Length > 0 || userIds.Length > 0 || empIds.Length > 0)
         {
-            var eRows = await Db.QueryListAsync("SELECT id, name, employee_code FROM employees WHERE id IN @ids", new { ids = empIds });
-            foreach (var er in eRows) employees[ToLong(er["id"])] = er;
+            await using var conn = await Db.OpenConnectionAsync();
+
+            if (supIds.Length > 0 && await Db.HasTableAsync("suppliers"))
+            {
+                var sRows = await Db.QueryListAsync("SELECT * FROM suppliers WHERE id IN @ids", new { ids = supIds }, existingConn: conn);
+                foreach (var sr in sRows) suppliers[ToLong(sr["id"])] = sr;
+            }
+
+            if (userIds.Length > 0 && await Db.HasTableAsync("users"))
+            {
+                var uRows = await Db.QueryListAsync("SELECT id, name FROM users WHERE id IN @ids", new { ids = userIds }, existingConn: conn);
+                foreach (var ur in uRows) users[ToLong(ur["id"])] = ur;
+            }
+
+            if (empIds.Length > 0 && await Db.HasTableAsync("employees"))
+            {
+                var eRows = await Db.QueryListAsync("SELECT id, name, employee_code FROM employees WHERE id IN @ids", new { ids = empIds }, existingConn: conn);
+                foreach (var er in eRows) employees[ToLong(er["id"])] = er;
+            }
         }
 
         foreach (var r in rows)

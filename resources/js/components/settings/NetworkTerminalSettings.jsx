@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { createManagedPoller } from "../../utils/pollingLifecycle.js";
 import {
   ServerStackIcon,
   ComputerDesktopIcon,
@@ -76,33 +77,46 @@ export default function NetworkTerminalSettings() {
   const [importReport, setImportReport] = useState(null);
   const fileInputRef = useRef(null);
 
-  const fetchTerminalsAndServer = useCallback(async (silent = false) => {
+  const fetchTerminalsAndServer = useCallback(async (silent = false, { signal, isCurrent } = {}) => {
     if (!silent) setRefreshing(true);
     try {
       const { data } = await axios.get("/api/terminals", {
         headers: { "X-Skip-Cache": "1" },
+        signal,
       });
+      if (isCurrent && !isCurrent()) return true;
       setServerInfo(data?.server || null);
       setTerminals(Array.isArray(data?.terminals) ? data.terminals : []);
       setCurrentTerminal(data?.current_terminal || null);
+      return true;
     } catch (err) {
+      if (err?.name === "CanceledError" || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+        return false;
+      }
       if (!silent) {
         toast.error(err?.response?.data?.message || "Could not load server & terminals status.");
       }
+      return false;
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!isCurrent || isCurrent()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
-  const fetchDiagnostics = useCallback(async (silent = false) => {
+  const fetchDiagnostics = useCallback(async (silent = false, { signal } = {}) => {
     if (!silent) setDiagLoading(true);
     try {
       const { data } = await axios.get("/api/server/diagnostics", {
         headers: { "X-Skip-Cache": "1" },
+        signal,
       });
       setDiagnostics(data);
     } catch (err) {
+      if (err?.name === "CanceledError" || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+        return;
+      }
       if (!silent) {
         toast.error(err?.response?.data?.message || "Failed to run server diagnostics.");
       }
@@ -112,11 +126,19 @@ export default function NetworkTerminalSettings() {
   }, []);
 
   useEffect(() => {
-    fetchTerminalsAndServer(false);
-    fetchDiagnostics(true);
+    const diagController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    fetchDiagnostics(true, { signal: diagController?.signal });
 
-    const interval = window.setInterval(() => fetchTerminalsAndServer(true), 5000);
-    const onTerminalsChanged = () => fetchTerminalsAndServer(true);
+    const poller = createManagedPoller({
+      baseIntervalMs: 5000,
+      maxBackoffMs: 30000,
+      pauseWhenHidden: true,
+      task: ({ signal, isInitial, isCurrent }) =>
+        fetchTerminalsAndServer(!isInitial, { signal, isCurrent }),
+    });
+    poller.start({ immediate: true });
+
+    const onTerminalsChanged = () => poller.triggerNow();
     window.addEventListener("karobar:terminals-changed", onTerminalsChanged);
 
     if (isElectronDesktop && window.karobarDesktop?.getNetworkConfig) {
@@ -137,7 +159,8 @@ export default function NetworkTerminalSettings() {
     }
 
     return () => {
-      window.clearInterval(interval);
+      poller.stop();
+      diagController?.abort();
       window.removeEventListener("karobar:terminals-changed", onTerminalsChanged);
     };
   }, [fetchTerminalsAndServer, fetchDiagnostics, isElectronDesktop]);

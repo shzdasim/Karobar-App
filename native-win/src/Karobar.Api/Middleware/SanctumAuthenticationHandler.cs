@@ -15,6 +15,7 @@ public class SanctumAuthenticationHandler : AuthenticationHandler<Authentication
 {
     public const string SchemeName = "Sanctum";
     public const string UserRolesItemKey = "KarobarUserRoles";
+    public const string UserPermissionsItemKey = "KarobarUserPermissions";
     private readonly KarobarDb _db;
 
     public SanctumAuthenticationHandler(
@@ -49,6 +50,8 @@ public class SanctumAuthenticationHandler : AuthenticationHandler<Authentication
             pat.created_at AS __pat_created_at, pat.updated_at AS __pat_updated_at,
             u.*";
 
+        await using var authConn = await _db.OpenConnectionAsync();
+
         Dictionary<string, object?>? joinedRow = null;
         if (token.Contains('|'))
         {
@@ -57,7 +60,8 @@ public class SanctumAuthenticationHandler : AuthenticationHandler<Authentication
             {
                 var row = await _db.QuerySingleOrDefaultAsync(
                     $"SELECT {joinCols} FROM personal_access_tokens pat LEFT JOIN users u ON u.id = pat.tokenable_id WHERE pat.id = @id",
-                    new { id = tokenId });
+                    new { id = tokenId },
+                    existingConn: authConn);
 
                 if (row != null)
                 {
@@ -77,7 +81,8 @@ public class SanctumAuthenticationHandler : AuthenticationHandler<Authentication
             var hash = ComputeSha256Hex(token);
             joinedRow = await _db.QuerySingleOrDefaultAsync(
                 $"SELECT {joinCols} FROM personal_access_tokens pat LEFT JOIN users u ON u.id = pat.tokenable_id WHERE pat.token = @hash",
-                new { hash });
+                new { hash },
+                existingConn: authConn);
         }
 
         if (joinedRow == null)
@@ -129,7 +134,7 @@ public class SanctumAuthenticationHandler : AuthenticationHandler<Authentication
             new(ClaimTypes.Email, user.GetValueOrDefault("email")?.ToString() ?? "")
         };
 
-        var roleNames = await _db.GetUserRoleNamesAsync(userId);
+        var roleNames = await _db.GetUserRoleNamesAsync(userId, existingConn: authConn);
         Context.Items[UserRolesItemKey] = (IReadOnlyList<string>)roleNames;
         foreach (var r in roleNames)
         {

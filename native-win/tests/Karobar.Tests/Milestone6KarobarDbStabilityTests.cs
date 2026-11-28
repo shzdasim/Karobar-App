@@ -182,17 +182,17 @@ public class Milestone6KarobarDbStabilityTests
     {
         await using var env = await IsolatedEnv.CreateAsync();
 
-        // Verify Pooling=false on both CreateConnection() and OpenConnectionAsync()
+        // Verify Pooling=true on both CreateConnection() and OpenConnectionAsync() (Phase 1)
         using (var syncConn = env.Db.CreateConnection())
         {
             var builder = new SqliteConnectionStringBuilder(syncConn.ConnectionString);
-            builder.Pooling.Should().BeFalse();
+            builder.Pooling.Should().BeTrue();
         }
 
         await using (var asyncConn = await env.Db.OpenConnectionAsync())
         {
             var builder = new SqliteConnectionStringBuilder(asyncConn.ConnectionString);
-            builder.Pooling.Should().BeFalse();
+            builder.Pooling.Should().BeTrue();
 
             // Null guard throws synchronously
             Action nullCall = () => { _ = KarobarDb.BeginImmediateTransactionAsync(null!); };

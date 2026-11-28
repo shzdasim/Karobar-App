@@ -146,7 +146,18 @@ const ProductSearchInput = forwardRef(
 
     const didRefreshRef = useRef(false);
     const debounceRef = useRef(null);
+    const searchAbortRef = useRef(null);
+    const searchSeqRef = useRef(0);
     const [internalProducts, setInternalProducts] = useState(null);
+
+    useEffect(() => {
+      return () => {
+        if (searchAbortRef.current) {
+          searchAbortRef.current.abort();
+          searchAbortRef.current = null;
+        }
+      };
+    }, []);
 
     const effectiveRefreshProducts = useMemo(() => {
       if (typeof onRefreshProducts === "function") {
@@ -162,10 +173,19 @@ const ProductSearchInput = forwardRef(
           return cached.data;
         }
 
+        const seq = ++searchSeqRef.current;
+        if (searchAbortRef.current) {
+          searchAbortRef.current.abort();
+        }
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        searchAbortRef.current = controller;
+
         try {
           const { data } = await axios.get("/api/products/search", {
             params: { q: cleanQ, limit: 60 },
+            signal: controller?.signal,
           });
+          if (seq !== searchSeqRef.current) return [];
           const list = Array.isArray(data?.data)
             ? data.data
             : Array.isArray(data)

@@ -6,6 +6,7 @@ import ProtectedRoute from "../components/ProtectedRoute.jsx";
 import AuthGuard from "../components/AuthGuard.jsx";
 import SaleSystemGuard from "../components/SaleSystemGuard.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
+import LazyErrorBoundary from "../components/LazyErrorBoundary.jsx";
 
 const ROUTE_PRELOADERS = new Map();
 const preloadedPaths = new Set();
@@ -144,7 +145,8 @@ function RouteFallback() {
 
 export default function AppRoutes() {
   return (
-    <Suspense fallback={<RouteFallback />}>
+    <LazyErrorBoundary>
+      <Suspense fallback={<RouteFallback />}>
       <Routes>
         {/* Public - Login page (redirects to dashboard if already authenticated) */}
         <Route
@@ -414,6 +416,7 @@ export default function AppRoutes() {
         {/* Fallback catch-all so unmatched URLs never render a blank white screen */}
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
-    </Suspense>
+      </Suspense>
+    </LazyErrorBoundary>
   );
 }

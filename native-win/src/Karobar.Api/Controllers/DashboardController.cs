@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using Dapper;
 using Karobar.Api.Infrastructure;
@@ -83,6 +84,123 @@ public class DashboardController : ApiControllerBase
         var totalsOnlyRaw = Request.Query["totals_only"].FirstOrDefault() ?? "";
         var totalsOnly = totalsOnlyRaw == "1" || totalsOnlyRaw.Equals("true", StringComparison.OrdinalIgnoreCase);
 
+        await using var conn = await Db.OpenConnectionAsync();
+        var payload = await BuildSummaryPayloadAsync(conn, fromDt.ToString("yyyy-MM-dd"), toDt.ToString("yyyy-MM-dd"), totalsOnly);
+        return Ok(payload);
+    }
+
+    [HttpGet("overview")]
+    public async Task<IActionResult> Overview()
+    {
+        var authErr = await AuthorizeDashboardActionAsync(
+            "sale-invoice.view",
+            "purchase-invoice.view",
+            "report.sale-detail.view",
+            "report.purchase-detail.view",
+            "report.cost-of-sale.view"
+        );
+        if (authErr != null) return authErr;
+
+        var today = DateTime.UtcNow.ToString("yyyy-MM-dd");
+        var from = Request.Query["date_from"].FirstOrDefault();
+        var to = Request.Query["date_to"].FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(from)) from = today;
+        if (string.IsNullOrWhiteSpace(to)) to = today;
+
+        if (!DateTime.TryParse(from, out var fromDt))
+        {
+            return Unprocessable("Invalid date_from.", new Dictionary<string, string[]>
+            {
+                ["date_from"] = new[] { "The date from field must be a valid date." }
+            });
+        }
+        if (!DateTime.TryParse(to, out var toDt) || toDt.Date < fromDt.Date)
+        {
+            return Unprocessable("The date to field must be a date after or equal to date from.", new Dictionary<string, string[]>
+            {
+                ["date_to"] = new[] { "The date to field must be a date after or equal to date from." }
+            });
+        }
+
+        var prevFromRaw = Request.Query["prev_from"].FirstOrDefault();
+        var prevToRaw = Request.Query["prev_to"].FirstOrDefault();
+        DateTime? prevFromDt = DateTime.TryParse(prevFromRaw, out var pfd) ? pfd : null;
+        DateTime? prevToDt = DateTime.TryParse(prevToRaw, out var ptd) ? ptd : null;
+
+        int topLimit = 6;
+        if (int.TryParse(Request.Query["top_limit"].FirstOrDefault(), out var tl) && tl > 0 && tl <= 100)
+        {
+            topLimit = tl;
+        }
+
+        var includeCountsRaw = Request.Query["include_invoice_counts"].FirstOrDefault() ?? "1";
+        var includeInvoiceCounts = includeCountsRaw == "1" || includeCountsRaw.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+        var isAdmin = await IsAdminAsync();
+        var canViewValuation = isAdmin || await CanAsync("product.view", "report.current-stock.view");
+        var canViewPurchaseOrders = isAdmin || await CanAsync("purchase-order.view");
+        var canViewKpi = isAdmin || await CanAsync(
+            "product.view",
+            "sale-invoice.view",
+            "purchase-invoice.view",
+            "customer.view",
+            "supplier.view",
+            "user.view",
+            "report.current-stock.view");
+        var canViewInvoiceCounts = isAdmin || await CanAsync(
+            "sale-invoice.view",
+            "purchase-invoice.view",
+            "report.sale-detail.view",
+            "report.purchase-detail.view");
+
+        var fromStr = fromDt.ToString("yyyy-MM-dd");
+        var toStr = toDt.ToString("yyyy-MM-dd");
+        var toNext = toDt.AddDays(1).ToString("yyyy-MM-dd");
+
+        await using var conn = await Db.OpenConnectionAsync();
+
+        var summary = await BuildSummaryPayloadAsync(conn, fromStr, toStr, totalsOnly: false);
+
+        Dictionary<string, object?>? prevTotals = null;
+        if (prevFromDt.HasValue && prevToDt.HasValue && prevToDt.Value.Date >= prevFromDt.Value.Date)
+        {
+            var prevSummary = await BuildSummaryPayloadAsync(
+                conn,
+                prevFromDt.Value.ToString("yyyy-MM-dd"),
+                prevToDt.Value.ToString("yyyy-MM-dd"),
+                totalsOnly: true);
+            prevTotals = prevSummary["totals"] as Dictionary<string, object?>;
+        }
+
+        var kpiMetrics = canViewKpi
+            ? await BuildKpiMetricsPayloadAsync(conn, fromDt, toDt, canViewValuation, canViewPurchaseOrders)
+            : null;
+
+        var topProducts = await BuildTopProductsAsync(conn, fromStr, toNext, topLimit);
+        var salesByBrands = await BuildSalesByBrandsAsync(conn, fromStr, toNext);
+        var invoiceCounts = (includeInvoiceCounts && canViewInvoiceCounts)
+            ? await BuildInvoiceCountsAsync(conn)
+            : null;
+
+        return Ok(new Dictionary<string, object?>
+        {
+            ["summary"] = summary,
+            ["prev_totals"] = prevTotals,
+            ["kpi_metrics"] = kpiMetrics,
+            ["top_products"] = topProducts,
+            ["sales_by_brands"] = salesByBrands,
+            ["invoice_counts"] = invoiceCounts
+        });
+    }
+
+    private async Task<Dictionary<string, object?>> BuildSummaryPayloadAsync(
+        IDbConnection conn,
+        string fromStr,
+        string toStr,
+        bool totalsOnly)
+    {
+        var toEnd = $"{toStr} 23:59:59";
+
         if (totalsOnly)
         {
             var salesAgg = await Db.QuerySingleOrDefaultAsync(@"
@@ -91,7 +209,8 @@ public class DashboardController : ApiControllerBase
                 FROM sale_invoices
                 WHERE date BETWEEN @from AND @toEnd
                   AND (status IS NULL OR status != 'reversed')",
-                new { from = fromStr, toEnd });
+                new { from = fromStr, toEnd },
+                existingConn: conn);
 
             var purchasesAgg = await Db.QuerySingleOrDefaultAsync(@"
                 SELECT COALESCE(SUM(total_amount), 0) AS total,
@@ -99,26 +218,29 @@ public class DashboardController : ApiControllerBase
                 FROM purchase_invoices
                 WHERE ((posted_date BETWEEN @from AND @toEnd) OR (posted_date IS NULL AND created_at BETWEEN @from AND @toEnd))
                   AND (status IS NULL OR status != 'reversed')",
-                new { from = fromStr, toEnd });
+                new { from = fromStr, toEnd },
+                existingConn: conn);
 
             var saleReturnsTotal = await Db.ExecuteScalarAsync<double>(@"
                 SELECT COALESCE(SUM(total), 0)
                 FROM sale_returns
                 WHERE date BETWEEN @from AND @toEnd",
-                new { from = fromStr, toEnd });
+                new { from = fromStr, toEnd },
+                existingConn: conn);
 
             var purchaseReturnsTotal = await Db.ExecuteScalarAsync<double>(@"
                 SELECT COALESCE(SUM(total), 0)
                 FROM purchase_returns
                 WHERE date BETWEEN @from AND @toEnd",
-                new { from = fromStr, toEnd });
+                new { from = fromStr, toEnd },
+                existingConn: conn);
 
             var salesTotal = ToDouble(salesAgg, "total");
             var salesCredit = ToDouble(salesAgg, "credit_total");
             var purchasesTotal = ToDouble(purchasesAgg, "total");
             var purchasesCredit = ToDouble(purchasesAgg, "credit_total");
 
-            return Ok(new Dictionary<string, object?>
+            return new Dictionary<string, object?>
             {
                 ["totals"] = new Dictionary<string, object?>
                 {
@@ -139,7 +261,7 @@ public class DashboardController : ApiControllerBase
                     ["sale_returns"] = Array.Empty<object>(),
                     ["purchase_returns"] = Array.Empty<object>()
                 }
-            });
+            };
         }
 
         var salesRows = await Db.QueryListAsync(@"
@@ -151,7 +273,8 @@ public class DashboardController : ApiControllerBase
               AND (status IS NULL OR status != 'reversed')
             GROUP BY SUBSTR(date, 1, 10)
             ORDER BY date ASC",
-            new { from = fromStr, toEnd });
+            new { from = fromStr, toEnd },
+            existingConn: conn);
 
         var purchaseRows = await Db.QueryListAsync(@"
             SELECT SUBSTR(COALESCE(posted_date, created_at), 1, 10) AS date,
@@ -162,7 +285,8 @@ public class DashboardController : ApiControllerBase
               AND (status IS NULL OR status != 'reversed')
             GROUP BY SUBSTR(COALESCE(posted_date, created_at), 1, 10)
             ORDER BY date ASC",
-            new { from = fromStr, toEnd });
+            new { from = fromStr, toEnd },
+            existingConn: conn);
 
         var saleReturnRows = await Db.QueryListAsync(@"
             SELECT SUBSTR(date, 1, 10) AS date,
@@ -171,7 +295,8 @@ public class DashboardController : ApiControllerBase
             WHERE date BETWEEN @from AND @toEnd
             GROUP BY SUBSTR(date, 1, 10)
             ORDER BY date ASC",
-            new { from = fromStr, toEnd });
+            new { from = fromStr, toEnd },
+            existingConn: conn);
 
         var purchaseReturnRows = await Db.QueryListAsync(@"
             SELECT SUBSTR(date, 1, 10) AS date,
@@ -180,7 +305,8 @@ public class DashboardController : ApiControllerBase
             WHERE date BETWEEN @from AND @toEnd
             GROUP BY SUBSTR(date, 1, 10)
             ORDER BY date ASC",
-            new { from = fromStr, toEnd });
+            new { from = fromStr, toEnd },
+            existingConn: conn);
 
         var sTotal = salesRows.Sum(r => ToDouble(r, "value"));
         var sCredit = salesRows.Sum(r => ToDouble(r, "credit_value"));
@@ -189,7 +315,7 @@ public class DashboardController : ApiControllerBase
         var srTotal = saleReturnRows.Sum(r => ToDouble(r, "value"));
         var prTotal = purchaseReturnRows.Sum(r => ToDouble(r, "value"));
 
-        return Ok(new Dictionary<string, object?>
+        return new Dictionary<string, object?>
         {
             ["totals"] = new Dictionary<string, object?>
             {
@@ -210,7 +336,7 @@ public class DashboardController : ApiControllerBase
                 ["sale_returns"] = saleReturnRows.Select(r => new { date = GetStr(r, "date"), value = ToDouble(r, "value") }).ToList(),
                 ["purchase_returns"] = purchaseReturnRows.Select(r => new { date = GetStr(r, "date"), value = ToDouble(r, "value") }).ToList()
             }
-        });
+        };
     }
 
     [HttpGet("near-expiry")]
@@ -309,20 +435,27 @@ public class DashboardController : ApiControllerBase
         );
         if (authErr != null) return authErr;
 
+        await using var conn = await Db.OpenConnectionAsync();
+        return Ok(await BuildInvoiceCountsAsync(conn));
+    }
+
+    private async Task<Dictionary<string, object?>> BuildInvoiceCountsAsync(IDbConnection conn)
+    {
         var counts = await Db.QuerySingleOrDefaultAsync(@"
             SELECT
                 (SELECT COUNT(*) FROM sale_invoices WHERE status IS NULL OR status != 'reversed') AS sale_invoices,
-                (SELECT COUNT(*) FROM purchase_invoices WHERE status IS NULL OR status != 'reversed') AS purchase_invoices");
+                (SELECT COUNT(*) FROM purchase_invoices WHERE status IS NULL OR status != 'reversed') AS purchase_invoices",
+            existingConn: conn);
 
         var saleCount = (int)ToLong(counts, "sale_invoices");
         var purchaseCount = (int)ToLong(counts, "purchase_invoices");
 
-        return Ok(new Dictionary<string, object?>
+        return new Dictionary<string, object?>
         {
             ["sale_invoices"] = saleCount,
             ["purchase_invoices"] = purchaseCount,
             ["total"] = saleCount + purchaseCount
-        });
+        };
     }
 
     [HttpGet("sales-by-brands")]
@@ -343,25 +476,33 @@ public class DashboardController : ApiControllerBase
         var to = Request.Query["date_to"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(from)) from = startOfMonth;
         if (string.IsNullOrWhiteSpace(to)) to = today;
+        var toNext = DateTime.TryParse(to, out var toDtParsed) ? toDtParsed.AddDays(1).ToString("yyyy-MM-dd") : $"{to} 23:59:59";
 
-        var data = await Db.QueryListAsync(@"
+        await using var conn = await Db.OpenConnectionAsync();
+        var data = await BuildSalesByBrandsAsync(conn, from, toNext);
+
+        return Ok(new Dictionary<string, object?>
+        {
+            ["data"] = data
+        });
+    }
+
+    private Task<List<Dictionary<string, object?>>> BuildSalesByBrandsAsync(IDbConnection conn, string from, string toNext)
+    {
+        return Db.QueryListAsync(@"
             SELECT COALESCE(br.name, 'No Brand') AS brand,
                    COALESCE(SUM(sii.sub_total), 0) AS revenue
             FROM sale_invoice_items sii
             INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
             INNER JOIN products p ON p.id = sii.product_id
             LEFT JOIN brands br ON br.id = p.brand_id
-            WHERE si.date BETWEEN @from AND @to
+            WHERE si.date >= @from AND si.date < @toNext
               AND (si.status IS NULL OR si.status != 'reversed')
             GROUP BY br.name
             ORDER BY revenue DESC
             LIMIT 5",
-            new { from, to });
-
-        return Ok(new Dictionary<string, object?>
-        {
-            ["data"] = data
-        });
+            new { from, toNext },
+            existingConn: conn);
     }
 
     [HttpGet("sales-by-category")]
@@ -382,6 +523,7 @@ public class DashboardController : ApiControllerBase
         var to = Request.Query["date_to"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(from)) from = startOfMonth;
         if (string.IsNullOrWhiteSpace(to)) to = today;
+        var toNext = DateTime.TryParse(to, out var toDtParsed) ? toDtParsed.AddDays(1).ToString("yyyy-MM-dd") : $"{to} 23:59:59";
 
         var data = await Db.QueryListAsync(@"
             SELECT COALESCE(c.name, 'Uncategorized') AS category,
@@ -392,12 +534,12 @@ public class DashboardController : ApiControllerBase
             INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
             INNER JOIN products p ON p.id = sii.product_id
             LEFT JOIN categories c ON c.id = p.category_id
-            WHERE si.date BETWEEN @from AND @to
+            WHERE si.date >= @from AND si.date < @toNext
               AND (si.status IS NULL OR si.status != 'reversed')
             GROUP BY c.name
             ORDER BY value DESC
             LIMIT 10",
-            new { from, to });
+            new { from, toNext });
 
         return Ok(new Dictionary<string, object?>
         {
@@ -423,6 +565,7 @@ public class DashboardController : ApiControllerBase
         var to = Request.Query["date_to"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(from)) from = startOfMonth;
         if (string.IsNullOrWhiteSpace(to)) to = today;
+        var toNext = DateTime.TryParse(to, out var toDtParsed) ? toDtParsed.AddDays(1).ToString("yyyy-MM-dd") : $"{to} 23:59:59";
 
         int limit = 10;
         if (int.TryParse(Request.Query["limit"].FirstOrDefault(), out var l) && l > 0 && l <= 100)
@@ -430,7 +573,18 @@ public class DashboardController : ApiControllerBase
             limit = l;
         }
 
-        var data = await Db.QueryListAsync(@"
+        await using var conn = await Db.OpenConnectionAsync();
+        var data = await BuildTopProductsAsync(conn, from, toNext, limit);
+
+        return Ok(new Dictionary<string, object?>
+        {
+            ["data"] = data
+        });
+    }
+
+    private Task<List<Dictionary<string, object?>>> BuildTopProductsAsync(IDbConnection conn, string from, string toNext, int limit)
+    {
+        return Db.QueryListAsync(@"
             SELECT p.id,
                    p.name AS product_name,
                    COALESCE(SUM(sii.quantity), 0) AS total_sold,
@@ -438,17 +592,13 @@ public class DashboardController : ApiControllerBase
             FROM sale_invoice_items sii
             INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
             INNER JOIN products p ON p.id = sii.product_id
-            WHERE si.date BETWEEN @from AND @to
+            WHERE si.date >= @from AND si.date < @toNext
               AND (si.status IS NULL OR si.status != 'reversed')
             GROUP BY p.id, p.name
             ORDER BY total_sold DESC
             LIMIT @limit",
-            new { from, to, limit });
-
-        return Ok(new Dictionary<string, object?>
-        {
-            ["data"] = data
-        });
+            new { from, toNext, limit },
+            existingConn: conn);
     }
 
     [HttpGet("kpi-metrics")]
@@ -486,8 +636,21 @@ public class DashboardController : ApiControllerBase
             });
         }
 
-        var canViewValuation = await IsAdminAsync() || await CanAsync("product.view", "report.current-stock.view");
+        var isAdmin = await IsAdminAsync();
+        var canViewValuation = isAdmin || await CanAsync("product.view", "report.current-stock.view");
+        var canViewPurchaseOrders = isAdmin || await CanAsync("purchase-order.view");
 
+        await using var conn = await Db.OpenConnectionAsync();
+        return Ok(await BuildKpiMetricsPayloadAsync(conn, fromDt, toDt, canViewValuation, canViewPurchaseOrders));
+    }
+
+    private async Task<Dictionary<string, object?>> BuildKpiMetricsPayloadAsync(
+        IDbConnection conn,
+        DateTime fromDt,
+        DateTime toDt,
+        bool canViewValuation,
+        bool canViewPurchaseOrders)
+    {
         var productSql = canViewValuation
             ? @"SELECT COUNT(*) AS active_products,
                        COALESCE(SUM(quantity), 0) AS stock_units,
@@ -501,7 +664,7 @@ public class DashboardController : ApiControllerBase
                        COALESCE(SUM(quantity), 0) AS stock_units
                 FROM products";
 
-        var productStats = await Db.QuerySingleOrDefaultAsync(productSql);
+        var productStats = await Db.QuerySingleOrDefaultAsync(productSql, existingConn: conn);
         var activeProducts = (int)ToLong(productStats, "active_products");
         var stockUnits = ToDouble(productStats, "stock_units");
         double? stockValue = canViewValuation ? ToDouble(productStats, "stock_value") : null;
@@ -522,7 +685,8 @@ public class DashboardController : ApiControllerBase
                 (SELECT COUNT(*) FROM stock_adjustments) AS stock_adjustments,
                 {pendingDemandsSubquery} AS pending_demands,
                 (SELECT COUNT(*) FROM batches b WHERE b.expiry_date IS NOT NULL AND b.quantity > 0 AND b.expiry_date >= @todayNextDay AND b.expiry_date < @threeMonthsNextDay) AS near_expiry",
-            new { todayNextDay, threeMonthsNextDay });
+            new { todayNextDay, threeMonthsNextDay },
+            existingConn: conn);
 
         var lowStockCount = await Db.ExecuteScalarAsync<int>(@"
             SELECT COUNT(*)
@@ -530,10 +694,11 @@ public class DashboardController : ApiControllerBase
             INNER JOIN (SELECT DISTINCT product_id FROM purchase_invoice_items WHERE product_id IS NOT NULL) pii
                 ON pii.product_id = p.id
             WHERE p.quantity IS NOT NULL
-              AND p.quantity < p.pack_size");
+              AND p.quantity < p.pack_size",
+            existingConn: conn);
 
         double? expectedOrdersAmount = null;
-        if (await IsAdminAsync() || await CanAsync("purchase-order.view"))
+        if (canViewPurchaseOrders)
         {
             if (await Db.HasTableAsync("purchase_orders") && await Db.HasTableAsync("purchase_order_items"))
             {
@@ -558,7 +723,8 @@ public class DashboardController : ApiControllerBase
                     WHERE po.status = 'ordered'
                       {notReceivedClause}
                       AND {dateExpr} BETWEEN @fromStr AND @toStr",
-                    new { fromStr, toStr });
+                    new { fromStr, toStr },
+                    existingConn: conn);
             }
             else
             {
@@ -566,7 +732,7 @@ public class DashboardController : ApiControllerBase
             }
         }
 
-        return Ok(new Dictionary<string, object?>
+        return new Dictionary<string, object?>
         {
             ["active_products"] = activeProducts,
             ["customers"] = (int)ToLong(counts, "customers"),
@@ -581,7 +747,7 @@ public class DashboardController : ApiControllerBase
             ["stock_units"] = stockUnits,
             ["stock_value"] = stockValue,
             ["expected_orders_amount"] = expectedOrdersAmount
-        });
+        };
     }
 
     private static double ToDouble(Dictionary<string, object?>? row, string key)

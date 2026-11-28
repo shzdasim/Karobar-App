@@ -20,6 +20,7 @@ import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl } from "@/utils/printHelper.js";
+import { fetchBatchStockSnapshot, attachPosStockSync } from "@/utils/posStockSync.js";
 
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -913,52 +914,56 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
   };
 
+  const isSubmittingRef = useRef(false);
   const isRefreshingStockRef = useRef(false);
-  const refreshActiveInvoiceStock = useCallback(async () => {
-    if (isRefreshingStockRef.current) return;
+  const refreshActiveInvoiceStock = useCallback(async ({ signal, isCurrent } = {}) => {
+    if (isRefreshingStockRef.current) return true;
     isRefreshingStockRef.current = true;
     try {
-      // 1. Fetch fresh product catalog list
-      let freshCatalog = [];
-      try {
-        const { data } = await axios.get("/api/products/search", {
-          params: { limit: 150 },
-          cache: false,
-        });
-        freshCatalog = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-        if (freshCatalog.length > 0) {
-          upsertProducts(freshCatalog);
-        }
-      } catch {}
-
-      // 2. Identify all products currently in the invoice rows
       const currentItems = formRef.current?.items || [];
       const productIds = Array.from(
-        new Set(currentItems.map((it) => it.product_id).filter(Boolean))
+        new Set(currentItems.map((it) => Number(it.product_id)).filter((id) => Number.isFinite(id) && id > 0))
       );
 
-      if (productIds.length === 0) return;
+      if (productIds.length === 0) return true;
 
-      // 3. For each active product, fetch fresh batches and fresh product details
-      const freshBatchMap = {};
-      const freshProdMap = {};
+      const normalizeWholesaleBatch = (b) => ({
+        id: b?.id,
+        batch_number: String(b?.batch_number ?? b?.batch ?? b?.number ?? "").trim(),
+        expiry: b?.expiry ?? b?.expiration_date ?? b?.expiry_date ?? "",
+        expiry_date: b?.expiry_date ?? b?.expiry ?? "",
+        available_units: Number(b?.available_units ?? b?.available_quantity ?? b?.quantity ?? 0),
+        pack_size: Number(b?.pack_size ?? 0),
+        unit_sale_price: b?.unit_sale_price != null ? Number(b.unit_sale_price) : null,
+        pack_sale_price: b?.pack_sale_price != null ? Number(b.pack_sale_price) : null,
+        whole_sale_unit_price: b?.whole_sale_unit_price != null ? Number(b.whole_sale_unit_price) : null,
+        whole_sale_pack_price: b?.whole_sale_pack_price != null ? Number(b.whole_sale_pack_price) : null,
+        is_expired: Boolean(b?.is_expired || (b?.expiry_date && b?.expiry_date < new Date().toISOString().slice(0, 10))),
+        is_fefo_recommended: Boolean(b?.is_fefo_recommended),
+        is_unbatched: Boolean(b?.is_unbatched),
+      });
 
-      await Promise.all(
-        productIds.map(async (pid) => {
-          try {
-            const batches = await fetchBatches(pid, true);
-            freshBatchMap[String(pid)] = batches;
-          } catch {}
+      let snapshot = null;
+      try {
+        snapshot = await fetchBatchStockSnapshot({
+          productIds,
+          normalizeBatch: normalizeWholesaleBatch,
+          signal,
+        });
+      } catch (err) {
+        if (err?.name === "CanceledError" || err?.name === "AbortError" || err?.code === "ERR_CANCELED") {
+          return true;
+        }
+        return false;
+      }
 
-          try {
-            const { data } = await axios.get(`/api/products/${pid}`, { cache: false });
-            if (data?.id) {
-              freshProdMap[String(pid)] = data;
-            }
-          } catch {}
-        })
-      );
+      if (!snapshot || (isCurrent && !isCurrent())) return true;
 
+      const { freshBatchMap, freshProdMap, batchCacheUpdates } = snapshot;
+
+      if (Object.keys(batchCacheUpdates).length > 0) {
+        setBatchesByProduct((prev) => ({ ...prev, ...batchCacheUpdates }));
+      }
       if (Object.keys(freshProdMap).length > 0) {
         upsertProducts(Object.values(freshProdMap));
       }
@@ -1019,46 +1024,20 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           items: updatedItems,
         };
       });
+      return true;
     } finally {
       isRefreshingStockRef.current = false;
     }
   }, [saleId]);
 
-  // Real-time stock sync listeners (defer background-window refreshes until visible)
+  // Real-time stock sync listeners & bounded visibility-aware poller
   useEffect(() => {
-    let pendingRefresh = false;
-    const handleInventoryChange = () => {
-      if (typeof document !== "undefined" && document.hidden) {
-        pendingRefresh = true;
-        return;
-      }
-      pendingRefresh = false;
-      refreshActiveInvoiceStock();
-    };
-
-    window.addEventListener("karobar:inventory-changed", handleInventoryChange);
-    window.addEventListener("karobar:products-updated", handleInventoryChange);
-
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible" && pendingRefresh) {
-        pendingRefresh = false;
-        refreshActiveInvoiceStock();
-      }
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible" && formRef.current?.items?.some((it) => it.product_id)) {
-        refreshActiveInvoiceStock();
-      }
-    }, 15000);
-
-    return () => {
-      window.removeEventListener("karobar:inventory-changed", handleInventoryChange);
-      window.removeEventListener("karobar:products-updated", handleInventoryChange);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      clearInterval(interval);
-    };
+    return attachPosStockSync({
+      refreshTask: refreshActiveInvoiceStock,
+      hasActiveItems: () => Boolean(formRef.current?.items?.some((it) => it.product_id)),
+      intervalMs: 15000,
+      maxBackoffMs: 60000,
+    });
   }, [refreshActiveInvoiceStock]);
 
   const fetchSale = async () => {
@@ -2437,6 +2416,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         );
         return;
       }
+      if (isSubmittingRef.current) return;
+      isSubmittingRef.current = true;
 
       try {
         if (saleId) {
@@ -2533,6 +2514,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           return;
         }
         invoiceErrors.showError(err);
+      } finally {
+        isSubmittingRef.current = false;
       }
     };
 

@@ -10,6 +10,8 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        StartupDiagnostics.Current.ConfigureFromEnvironmentAndArgs(args);
+        StartupDiagnostics.Current.MarkStage("process_start");
         var parsed = CommandLineRouter.Parse(args);
 
         // 1. Headless CLI execution (`--cli <command>`)
@@ -108,10 +110,12 @@ public static class Program
             }
 #endif
             bootTask.GetAwaiter().GetResult();
+            StartupDiagnostics.Current.MarkStage("kestrel_ready");
 
             windowManager.CreateSystemTray();
             windowManager.PrewarmPrintWindow();
             var mainWin = windowManager.CreateMainWindow();
+            StartupDiagnostics.Current.MarkStage("main_window_created");
 
             if (isOfflineTerminal)
             {
@@ -210,6 +214,8 @@ public static class Program
                 Task.Run(() => hostServer.DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(5));
             }
             catch { }
+            StartupDiagnostics.Current.MarkStage("shutdown_complete");
+            StartupDiagnostics.Current.FlushAsync();
         }
     }
 

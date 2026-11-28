@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading;
 using Dapper;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -20,6 +22,19 @@ public class KarobarDb
     private static readonly ConcurrentDictionary<string, bool> TableCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, HashSet<string>> ColumnCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, bool> WalInitializedDbPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConditionalWeakTable<SQLitePCL.sqlite3, object> InitializedPhysicalHandles = new();
+    private static readonly object HandleInitializedMarker = new();
+    private static long _logicalOpenCount;
+    private static long _physicalPragmaInitCount;
+
+    public static long LogicalOpenCount => Interlocked.Read(ref _logicalOpenCount);
+    public static long PhysicalPragmaInitCount => Interlocked.Read(ref _physicalPragmaInitCount);
+
+    public static void ResetConnectionCounters()
+    {
+        Interlocked.Exchange(ref _logicalOpenCount, 0);
+        Interlocked.Exchange(ref _physicalPragmaInitCount, 0);
+    }
 
     private static readonly HashSet<string> JsonColumns = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -203,7 +218,7 @@ public class KarobarDb
             DataSource = _sqlitePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
-            Pooling = false,
+            Pooling = true,
             DefaultTimeout = 20
         }.ToString();
     }
@@ -211,6 +226,17 @@ public class KarobarDb
     private static string BuildConnectionPragmaSql(bool needsWal) => needsWal
         ? "PRAGMA busy_timeout=15000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000; PRAGMA foreign_keys=ON;"
         : "PRAGMA busy_timeout=15000; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000; PRAGMA foreign_keys=ON;";
+
+    private static bool IsPhysicalHandleInitialized(SqliteConnection conn) =>
+        conn.Handle != null && InitializedPhysicalHandles.TryGetValue(conn.Handle, out _);
+
+    private static void MarkPhysicalHandleInitialized(SqliteConnection conn)
+    {
+        if (conn.Handle != null)
+        {
+            InitializedPhysicalHandles.AddOrUpdate(conn.Handle, HandleInitializedMarker);
+        }
+    }
 
     public SqliteConnection CreateConnection()
     {
@@ -224,25 +250,31 @@ public class KarobarDb
         try
         {
             conn.Open();
+            Interlocked.Increment(ref _logicalOpenCount);
 
-            var needsWal = !WalInitializedDbPaths.ContainsKey(_sqlitePath);
-            int[] delaysMs = [35, 90, 200, 420];
-            for (var attempt = 0; ; attempt++)
+            if (!IsPhysicalHandleInitialized(conn))
             {
-                try
+                var needsWal = !WalInitializedDbPaths.ContainsKey(_sqlitePath);
+                int[] delaysMs = [35, 90, 200, 420];
+                for (var attempt = 0; ; attempt++)
                 {
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = BuildConnectionPragmaSql(needsWal);
-                    cmd.ExecuteNonQuery();
-                    break;
+                    try
+                    {
+                        using var cmd = conn.CreateCommand();
+                        cmd.CommandText = BuildConnectionPragmaSql(needsWal);
+                        cmd.ExecuteNonQuery();
+                        break;
+                    }
+                    catch (SqliteException ex) when ((ex.SqliteErrorCode is 5 or 6) && attempt < delaysMs.Length)
+                    {
+                        Thread.Sleep(delaysMs[attempt] + Random.Shared.Next(5, 30));
+                    }
                 }
-                catch (SqliteException ex) when ((ex.SqliteErrorCode is 5 or 6) && attempt < delaysMs.Length)
-                {
-                    Thread.Sleep(delaysMs[attempt] + Random.Shared.Next(5, 30));
-                }
-            }
 
-            if (needsWal) WalInitializedDbPaths[_sqlitePath] = true;
+                if (needsWal) WalInitializedDbPaths[_sqlitePath] = true;
+                MarkPhysicalHandleInitialized(conn);
+                Interlocked.Increment(ref _physicalPragmaInitCount);
+            }
 
             return conn;
         }
@@ -265,17 +297,23 @@ public class KarobarDb
         try
         {
             await conn.OpenAsync();
+            Interlocked.Increment(ref _logicalOpenCount);
 
-            var needsWal = !WalInitializedDbPaths.ContainsKey(_sqlitePath);
-            await ExecuteWithSqliteRetryAsync(async () =>
+            if (!IsPhysicalHandleInitialized(conn))
             {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = BuildConnectionPragmaSql(needsWal);
-                await cmd.ExecuteNonQueryAsync();
-                return 0;
-            });
+                var needsWal = !WalInitializedDbPaths.ContainsKey(_sqlitePath);
+                await ExecuteWithSqliteRetryAsync(async () =>
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = BuildConnectionPragmaSql(needsWal);
+                    await cmd.ExecuteNonQueryAsync();
+                    return 0;
+                });
 
-            if (needsWal) WalInitializedDbPaths[_sqlitePath] = true;
+                if (needsWal) WalInitializedDbPaths[_sqlitePath] = true;
+                MarkPhysicalHandleInitialized(conn);
+                Interlocked.Increment(ref _physicalPragmaInitCount);
+            }
 
             return conn;
         }
@@ -577,16 +615,20 @@ public class KarobarDb
         perPage = perPage <= 0 ? 15 : Math.Min(perPage, Math.Max(1, maxPerPage));
         var offset = (page - 1) * perPage;
 
-        await using var conn = await OpenConnectionAsync();
-        var total = await conn.ExecuteScalarAsync<int>(countSql, param);
+        int total;
+        List<Dictionary<string, object?>> items;
+        await using (var conn = await OpenConnectionAsync())
+        {
+            total = await conn.ExecuteScalarAsync<int>(countSql, param);
 
-        var dynParams = new DynamicParameters(param);
-        dynParams.Add("__limit", perPage);
-        dynParams.Add("__offset", offset);
+            var dynParams = new DynamicParameters(param);
+            dynParams.Add("__limit", perPage);
+            dynParams.Add("__offset", offset);
 
-        var pagedSql = $"{selectSql} LIMIT @__limit OFFSET @__offset";
-        var rawRows = await conn.QueryAsync(pagedSql, dynParams);
-        var items = rawRows.Select(NormalizeRow).ToList();
+            var pagedSql = $"{selectSql} LIMIT @__limit OFFSET @__offset";
+            var rawRows = await conn.QueryAsync(pagedSql, dynParams);
+            items = rawRows.Select(NormalizeRow).ToList();
+        }
 
         if (enrichBatch != null && items.Count > 0)
         {
@@ -689,7 +731,7 @@ public class KarobarDb
     // Spatie Role & Permission Helpers
     // -------------------------------------------------------------------------
 
-    public async Task<List<Dictionary<string, object?>>> GetUserRolesAsync(long userId)
+    public async Task<List<Dictionary<string, object?>>> GetUserRolesAsync(long userId, IDbConnection? existingConn = null)
     {
         if (!await HasTableAsync("roles") || !await HasTableAsync("model_has_roles"))
         {
@@ -702,12 +744,12 @@ public class KarobarDb
             INNER JOIN model_has_roles mhr ON mhr.role_id = r.id
             WHERE mhr.model_id = @userId
             ORDER BY r.id ASC";
-        return await QueryListAsync(sql, new { userId });
+        return await QueryListAsync(sql, new { userId }, existingConn);
     }
 
-    public async Task<List<string>> GetUserRoleNamesAsync(long userId)
+    public async Task<List<string>> GetUserRoleNamesAsync(long userId, IDbConnection? existingConn = null)
     {
-        var roles = await GetUserRolesAsync(userId);
+        var roles = await GetUserRolesAsync(userId, existingConn);
         return roles
             .Select(r => r.TryGetValue("name", out var n) ? n?.ToString() ?? "" : "")
             .Where(n => !string.IsNullOrEmpty(n))
@@ -715,7 +757,7 @@ public class KarobarDb
             .ToList();
     }
 
-    public async Task<List<Dictionary<string, object?>>> GetUserDirectPermissionsAsync(long userId)
+    public async Task<List<Dictionary<string, object?>>> GetUserDirectPermissionsAsync(long userId, IDbConnection? existingConn = null)
     {
         if (!await HasTableAsync("permissions") || !await HasTableAsync("model_has_permissions"))
         {
@@ -728,7 +770,7 @@ public class KarobarDb
             INNER JOIN model_has_permissions mhp ON mhp.permission_id = p.id
             WHERE mhp.model_id = @userId
             ORDER BY p.name ASC";
-        return await QueryListAsync(sql, new { userId });
+        return await QueryListAsync(sql, new { userId }, existingConn);
     }
 
     public static readonly string[] AdminRoleNames = ["Admin", "admin", "super-admin", "Super Admin"];
@@ -743,22 +785,24 @@ public class KarobarDb
     }
 
     public Task<List<string>> GetUserAllPermissionNamesAsync(long userId)
-        => GetUserAllPermissionNamesAsync(userId, null);
+        => GetUserAllPermissionNamesAsync(userId, null, sort: true);
 
-    public async Task<List<string>> GetUserAllPermissionNamesAsync(long userId, IReadOnlyList<string>? knownRoleNames)
+    public async Task<List<string>> GetUserAllPermissionNamesAsync(long userId, IReadOnlyList<string>? knownRoleNames, bool sort = true)
     {
         if (!await HasTableAsync("permissions"))
         {
             return new List<string>();
         }
 
+        var orderBy = sort ? " ORDER BY p.name ASC" : "";
+        var orderByPlain = sort ? " ORDER BY name ASC" : "";
         var roleNames = knownRoleNames ?? await GetUserRoleNamesAsync(userId);
         if (roleNames.Any(IsAdminRoleName))
         {
-            var allPerms = await QueryListAsync("SELECT name FROM permissions WHERE guard_name = 'sanctum' ORDER BY name ASC");
+            var allPerms = await QueryListAsync($"SELECT name FROM permissions WHERE guard_name = 'sanctum'{orderByPlain}");
             if (allPerms.Count == 0)
             {
-                allPerms = await QueryListAsync("SELECT DISTINCT name FROM permissions ORDER BY name ASC");
+                allPerms = await QueryListAsync($"SELECT DISTINCT name FROM permissions{orderByPlain}");
             }
             return allPerms
                 .Select(p => p.TryGetValue("name", out var n) ? n?.ToString() ?? "" : "")
@@ -766,14 +810,13 @@ public class KarobarDb
                 .ToList();
         }
 
-        const string sql = @"
+        var sql = $@"
             SELECT DISTINCT p.name
             FROM permissions p
             LEFT JOIN model_has_permissions mhp ON mhp.permission_id = p.id AND mhp.model_id = @userId
             LEFT JOIN role_has_permissions rhp ON rhp.permission_id = p.id
             LEFT JOIN model_has_roles mhr ON mhr.role_id = rhp.role_id AND mhr.model_id = @userId
-            WHERE mhp.model_id IS NOT NULL OR mhr.model_id IS NOT NULL
-            ORDER BY p.name ASC";
+            WHERE mhp.model_id IS NOT NULL OR mhr.model_id IS NOT NULL{orderBy}";
 
         var rows = await QueryListAsync(sql, new { userId });
         return rows
@@ -879,7 +922,8 @@ public class KarobarDb
 
     public async Task<Dictionary<string, object?>?> GetUserWithRolesAndPermissionsAsync(long userId, bool includePinCode = false)
     {
-        var user = await QuerySingleOrDefaultAsync("SELECT * FROM users WHERE id = @userId", new { userId });
+        await using var conn = await OpenConnectionAsync();
+        var user = await QuerySingleOrDefaultAsync("SELECT * FROM users WHERE id = @userId", new { userId }, existingConn: conn);
         if (user == null) return null;
 
         user.Remove("password");
@@ -889,8 +933,8 @@ public class KarobarDb
             user.Remove("pin_code");
         }
 
-        user["roles"] = await GetUserRolesAsync(userId);
-        user["permissions"] = await GetUserDirectPermissionsAsync(userId);
+        user["roles"] = await GetUserRolesAsync(userId, existingConn: conn);
+        user["permissions"] = await GetUserDirectPermissionsAsync(userId, existingConn: conn);
         return user;
     }
 }

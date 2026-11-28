@@ -381,7 +381,17 @@ public sealed class OffscreenPrintWorker : IDisposable
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
 
-            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+            var appBaseUrl = _windowManager.NetworkConfig.GetAppBaseUrl();
+            if (!string.IsNullOrWhiteSpace(appBaseUrl) && appBaseUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            {
+                core.AddWebResourceRequestedFilter($"{appBaseUrl.TrimEnd('/')}/*", CoreWebView2WebResourceContext.All);
+            }
+            var activePort = _windowManager.NetworkConfig.ActivePort;
+            if (!_windowManager.NetworkConfig.IsTerminalMode() && activePort > 0)
+            {
+                core.AddWebResourceRequestedFilter($"http://127.0.0.1:{activePort}/*", CoreWebView2WebResourceContext.All);
+                core.AddWebResourceRequestedFilter($"http://localhost:{activePort}/*", CoreWebView2WebResourceContext.All);
+            }
             core.WebResourceRequested += (_, reqArgs) =>
             {
                 try

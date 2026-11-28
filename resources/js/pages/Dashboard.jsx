@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { memo, useEffect, useMemo, useState, useCallback } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select, { createFilter } from "react-select";
@@ -283,7 +283,7 @@ const getPeriodSelectStyles = (isDark = false) => ({
 });
 
 /* ===================== Reusable Modular Components ===================== */
-function Sparkline({ data, color, suffix }) {
+const Sparkline = memo(function Sparkline({ data, color, suffix }) {
   const gradId = `sparkGrad_${suffix}`;
   return (
     <div className="w-full h-9">
@@ -306,7 +306,7 @@ function Sparkline({ data, color, suffix }) {
       )}
     </div>
   );
-}
+});
 
 function SectionCard({ children, className = "" }) {
   return (
@@ -568,89 +568,115 @@ export default function Dashboard() {
     return Math.max(1, ...(brandSales || []).map((b) => Number(b.revenue) || 0));
   }, [brandSales]);
 
-  // Fetch all dashboard data
-  const fetchAll = useCallback(async () => {
+  const fetchAbortRef = useRef(null);
+  const fetchSeqRef = useRef(0);
+  const invoiceCountsLoadedRef = useRef(false);
+  const expiryAbortRef = useRef(null);
+  const expirySeqRef = useRef(0);
+
+  // Fetch all dashboard data via single aggregated overview endpoint
+  const fetchAll = useCallback(async (forceCounts = false) => {
     const f = from || todayStr();
     const t = to || todayStr();
+    const seq = ++fetchSeqRef.current;
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     setLoading(true);
 
     try {
-      const params = { date_from: f, date_to: t };
       const days = Math.max(1, inclusiveDaysUTC(f, t));
       const prevTo = addDays(f, -1);
       const prevFrom = addDays(prevTo, -(days - 1));
-      const prevParams = { date_from: prevFrom, date_to: prevTo, totals_only: 1 };
+      const includeCounts = forceCounts || !invoiceCountsLoadedRef.current;
 
-      const [summaryRes, prevRes, metricsRes, topRes, brandRes, invoiceRes] = await Promise.allSettled([
-        axios.get("/api/dashboard/summary", { params }),
-        axios.get("/api/dashboard/summary", { params: prevParams }),
-        axios.get("/api/dashboard/kpi-metrics", { params }),
-        axios.get("/api/dashboard/top-products", { params: { ...params, limit: 6 } }),
-        axios.get("/api/dashboard/sales-by-brands", { params }),
-        axios.get("/api/dashboard/invoice-counts"),
-      ]);
+      const { data: overview } = await axios.get("/api/dashboard/overview", {
+        params: {
+          date_from: f,
+          date_to: t,
+          prev_from: prevFrom,
+          prev_to: prevTo,
+          top_limit: 6,
+          include_invoice_counts: includeCounts ? 1 : 0,
+        },
+        signal: controller.signal,
+      });
 
-      if (summaryRes.status === 'fulfilled') {
-        const data = summaryRes.value.data;
+      if (seq !== fetchSeqRef.current) return;
+
+      const summary = overview?.summary;
+      if (summary) {
         const scaf = scaffoldSeries(f, t);
         setCards({
-          sales: Number(data?.totals?.sales || 0),
-          purchases: Number(data?.totals?.purchases || 0),
-          saleReturns: Number(data?.totals?.sale_returns || 0),
-          purchaseReturns: Number(data?.totals?.purchase_returns || 0),
-          salesDebit: Number(data?.totals?.sales_debit ?? (data?.totals?.sales || 0)),
-          salesCredit: Number(data?.totals?.sales_credit || 0),
-          purchasesDebit: Number(data?.totals?.purchases_debit ?? (data?.totals?.purchases || 0)),
-          purchasesCredit: Number(data?.totals?.purchases_credit || 0),
+          sales: Number(summary?.totals?.sales || 0),
+          purchases: Number(summary?.totals?.purchases || 0),
+          saleReturns: Number(summary?.totals?.sale_returns || 0),
+          purchaseReturns: Number(summary?.totals?.purchase_returns || 0),
+          salesDebit: Number(summary?.totals?.sales_debit ?? (summary?.totals?.sales || 0)),
+          salesCredit: Number(summary?.totals?.sales_credit || 0),
+          purchasesDebit: Number(summary?.totals?.purchases_debit ?? (summary?.totals?.purchases || 0)),
+          purchasesCredit: Number(summary?.totals?.purchases_credit || 0),
         });
         setSeries({
-          sales: mergeSeries(scaf, data?.series?.sales || []),
-          purchases: mergeSeries(scaf, data?.series?.purchases || []),
-          saleReturns: mergeSeries(scaf, data?.series?.sale_returns || []),
-          purchaseReturns: mergeSeries(scaf, data?.series?.purchase_returns || []),
+          sales: mergeSeries(scaf, summary?.series?.sales || []),
+          purchases: mergeSeries(scaf, summary?.series?.purchases || []),
+          saleReturns: mergeSeries(scaf, summary?.series?.sale_returns || []),
+          purchaseReturns: mergeSeries(scaf, summary?.series?.purchase_returns || []),
         });
       }
 
-      if (prevRes.status === 'fulfilled') {
-        const data = prevRes.value.data?.totals || {};
+      if (overview?.prev_totals) {
+        const prev = overview.prev_totals;
         setPrevCards({
-          sales: Number(data.sales || 0),
-          purchases: Number(data.purchases || 0),
-          saleReturns: Number(data.sale_returns || 0),
-          purchaseReturns: Number(data.purchase_returns || 0),
-          salesDebit: Number(data.sales_debit ?? (data.sales || 0)),
-          salesCredit: Number(data.sales_credit || 0),
-          purchasesDebit: Number(data.purchases_debit ?? (data.purchases || 0)),
-          purchasesCredit: Number(data.purchases_credit || 0),
+          sales: Number(prev.sales || 0),
+          purchases: Number(prev.purchases || 0),
+          saleReturns: Number(prev.sale_returns || 0),
+          purchaseReturns: Number(prev.purchase_returns || 0),
+          salesDebit: Number(prev.sales_debit ?? (prev.sales || 0)),
+          salesCredit: Number(prev.sales_credit || 0),
+          purchasesDebit: Number(prev.purchases_debit ?? (prev.purchases || 0)),
+          purchasesCredit: Number(prev.purchases_credit || 0),
         });
       }
 
-      if (metricsRes.status === 'fulfilled') {
-        setKpiMetrics((prev) => ({ ...prev, ...(metricsRes.value.data || {}) }));
+      if (overview?.kpi_metrics) {
+        setKpiMetrics((prev) => ({ ...prev, ...overview.kpi_metrics }));
       }
-      if (topRes.status === 'fulfilled') {
-        const rows = Array.isArray(topRes.value.data?.data) ? topRes.value.data.data : [];
-        setTopProducts(rows.slice(0, 6));
+      if (Array.isArray(overview?.top_products)) {
+        setTopProducts(overview.top_products.slice(0, 6));
       }
-      if (brandRes.status === 'fulfilled') {
-        const rows = Array.isArray(brandRes.value.data?.data) ? brandRes.value.data.data : [];
-        setBrandSales(rows.slice(0, 5));
+      if (Array.isArray(overview?.sales_by_brands)) {
+        setBrandSales(overview.sales_by_brands.slice(0, 5));
       }
-      if (invoiceRes.status === 'fulfilled') {
-        setInvoiceCounts(invoiceRes.value.data || { total: 0, sale_invoices: 0, purchase_invoices: 0 });
+      if (overview?.invoice_counts) {
+        invoiceCountsLoadedRef.current = true;
+        setInvoiceCounts(overview.invoice_counts);
       }
 
       setLastUpdated(new Date());
       setBooted(true);
     } catch (e) {
+      if (e?.name === "CanceledError" || e?.code === "ERR_CANCELED") return;
       toast.error("Failed to load dashboard metrics");
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [from, to]);
 
   // Fetch near-expiry products (used in operations tab)
   const fetchNearExpiry = useCallback(async () => {
+    const seq = ++expirySeqRef.current;
+    if (expiryAbortRef.current) {
+      expiryAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    expiryAbortRef.current = controller;
+
     setLoadingExpiry(true);
     try {
       const params = {
@@ -658,7 +684,8 @@ export default function Dashboard() {
         supplier_id: supplierId || undefined,
         brand_id: brandId || undefined,
       };
-      const { data } = await axios.get("/api/dashboard/near-expiry", { params });
+      const { data } = await axios.get("/api/dashboard/near-expiry", { params, signal: controller.signal });
+      if (seq !== expirySeqRef.current) return;
       const rows = Array.isArray(data?.rows)
         ? data.rows
         : Array.isArray(data?.data)
@@ -667,10 +694,13 @@ export default function Dashboard() {
         ? data
         : [];
       setNearExpiryRows(rows);
-    } catch {
+    } catch (e) {
+      if (e?.name === "CanceledError" || e?.code === "ERR_CANCELED") return;
       toast.error("Failed to load near-expiry items");
     } finally {
-      setLoadingExpiry(false);
+      if (seq === expirySeqRef.current) {
+        setLoadingExpiry(false);
+      }
     }
   }, [expiryMonths, supplierId, brandId]);
 

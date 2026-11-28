@@ -60,10 +60,27 @@ public class SpatiePermissionAuthorizationFilter : Attribute, IAsyncActionFilter
         }
         else
         {
-            allowed = await db.UserCanWithKnownRolesAsync(userId, cachedRoles, PermissionsOrRoles) ||
-                      (cachedRoles != null
-                          ? PermissionsOrRoles.Any(req => cachedRoles.Any(ur => ur.Equals(req, StringComparison.OrdinalIgnoreCase)))
-                          : await db.UserHasRoleAsync(userId, PermissionsOrRoles));
+            var hasRole = cachedRoles != null
+                ? PermissionsOrRoles.Any(req => cachedRoles.Any(ur => ur.Equals(req, StringComparison.OrdinalIgnoreCase)))
+                : await db.UserHasRoleAsync(userId, PermissionsOrRoles);
+
+            if (hasRole)
+            {
+                allowed = true;
+            }
+            else if (context.HttpContext.Items.TryGetValue(SanctumAuthenticationHandler.UserPermissionsItemKey, out var permsObj) &&
+                     permsObj is HashSet<string> cachedPerms)
+            {
+                allowed = PermissionsOrRoles.Any(req => cachedPerms.Contains(req));
+            }
+            else
+            {
+                var userRoles = cachedRoles ?? await db.GetUserRoleNamesAsync(userId);
+                var perms = await db.GetUserAllPermissionNamesAsync(userId, userRoles, sort: false);
+                var permSet = new HashSet<string>(perms, StringComparer.OrdinalIgnoreCase);
+                context.HttpContext.Items[SanctumAuthenticationHandler.UserPermissionsItemKey] = permSet;
+                allowed = PermissionsOrRoles.Any(req => permSet.Contains(req));
+            }
         }
 
         if (!allowed)

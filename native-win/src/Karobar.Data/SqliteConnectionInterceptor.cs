@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -8,6 +9,8 @@ namespace Karobar.Data;
 public sealed class SqliteConnectionInterceptor : DbConnectionInterceptor
 {
     private static readonly ConcurrentDictionary<string, bool> WalInitializedPaths = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConditionalWeakTable<SQLitePCL.sqlite3, object> InitializedPhysicalHandles = new();
+    private static readonly object HandleInitializedMarker = new();
 
     public const string HighConcurrencyPragmaSql =
         "PRAGMA busy_timeout=15000; " +
@@ -58,6 +61,11 @@ public sealed class SqliteConnectionInterceptor : DbConnectionInterceptor
             return;
         }
 
+        if (sqliteConn.Handle != null && InitializedPhysicalHandles.TryGetValue(sqliteConn.Handle, out _))
+        {
+            return;
+        }
+
         var dbKey = sqliteConn.DataSource ?? string.Empty;
         var needsWal = string.IsNullOrEmpty(dbKey) || !WalInitializedPaths.ContainsKey(dbKey);
 
@@ -69,11 +77,21 @@ public sealed class SqliteConnectionInterceptor : DbConnectionInterceptor
         {
             WalInitializedPaths[dbKey] = true;
         }
+
+        if (sqliteConn.Handle != null)
+        {
+            InitializedPhysicalHandles.AddOrUpdate(sqliteConn.Handle, HandleInitializedMarker);
+        }
     }
 
     public static async Task ApplyPragmasAsync(DbConnection connection, CancellationToken cancellationToken = default)
     {
         if (connection is not SqliteConnection sqliteConn)
+        {
+            return;
+        }
+
+        if (sqliteConn.Handle != null && InitializedPhysicalHandles.TryGetValue(sqliteConn.Handle, out _))
         {
             return;
         }
@@ -88,6 +106,11 @@ public sealed class SqliteConnectionInterceptor : DbConnectionInterceptor
         if (needsWal && !string.IsNullOrEmpty(dbKey))
         {
             WalInitializedPaths[dbKey] = true;
+        }
+
+        if (sqliteConn.Handle != null)
+        {
+            InitializedPhysicalHandles.AddOrUpdate(sqliteConn.Handle, HandleInitializedMarker);
         }
     }
 }

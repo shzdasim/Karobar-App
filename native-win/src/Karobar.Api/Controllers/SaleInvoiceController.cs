@@ -155,15 +155,21 @@ public class SaleInvoiceController : ApiControllerBase
             where.Add("si.customer_id = @cid");
             dyn.Add("cid", customer_id.Value);
         }
-        if (normSaleType is "retail" or "wholesale")
+        if (normSaleType == "retail")
         {
-            where.Add("LOWER(COALESCE(si.sale_type, 'retail')) = @saleType");
-            dyn.Add("saleType", normSaleType);
+            where.Add("(si.sale_type = 'retail' OR si.sale_type IS NULL)");
         }
-        if (normInvoiceType is "credit" or "debit")
+        else if (normSaleType == "wholesale")
         {
-            where.Add("LOWER(COALESCE(si.invoice_type, 'debit')) = @invoiceType");
-            dyn.Add("invoiceType", normInvoiceType);
+            where.Add("si.sale_type = 'wholesale'");
+        }
+        if (normInvoiceType == "debit")
+        {
+            where.Add("(si.invoice_type = 'debit' OR si.invoice_type IS NULL)");
+        }
+        else if (normInvoiceType == "credit")
+        {
+            where.Add("si.invoice_type = 'credit'");
         }
         if (!string.IsNullOrWhiteSpace(posted))
         {
@@ -2868,28 +2874,34 @@ public class SaleInvoiceController : ApiControllerBase
         var empIds = rows.Select(r => ToLong(r.GetValueOrDefault("salesman_id"))).Where(id => id > 0).Distinct().ToArray();
 
         var customers = new Dictionary<long, Dictionary<string, object?>>();
-        if (custIds.Length > 0 && await Db.HasTableAsync("customers"))
-        {
-            var cRows = await Db.QueryListAsync("SELECT * FROM customers WHERE id IN @ids", new { ids = custIds });
-            foreach (var cr in cRows) customers[ToLong(cr["id"])] = cr;
-        }
-
         var users = new Dictionary<long, Dictionary<string, object?>>();
-        if (userIds.Length > 0 && await Db.HasTableAsync("users"))
-        {
-            var uRows = await Db.QueryListAsync("SELECT id, name FROM users WHERE id IN @ids", new { ids = userIds });
-            foreach (var ur in uRows) users[ToLong(ur["id"])] = ur;
-        }
-
         var employees = new Dictionary<long, Dictionary<string, object?>>();
-        if (empIds.Length > 0 && await Db.HasTableAsync("employees"))
+
+        if (custIds.Length > 0 || userIds.Length > 0 || empIds.Length > 0)
         {
-            var hasEmpCode = await Db.HasColumnAsync("employees", "employee_code");
-            var empSql = hasEmpCode
-                ? "SELECT id, name, employee_code FROM employees WHERE id IN @ids"
-                : "SELECT id, name FROM employees WHERE id IN @ids";
-            var eRows = await Db.QueryListAsync(empSql, new { ids = empIds });
-            foreach (var er in eRows) employees[ToLong(er["id"])] = er;
+            await using var conn = await Db.OpenConnectionAsync();
+
+            if (custIds.Length > 0 && await Db.HasTableAsync("customers"))
+            {
+                var cRows = await Db.QueryListAsync("SELECT * FROM customers WHERE id IN @ids", new { ids = custIds }, existingConn: conn);
+                foreach (var cr in cRows) customers[ToLong(cr["id"])] = cr;
+            }
+
+            if (userIds.Length > 0 && await Db.HasTableAsync("users"))
+            {
+                var uRows = await Db.QueryListAsync("SELECT id, name FROM users WHERE id IN @ids", new { ids = userIds }, existingConn: conn);
+                foreach (var ur in uRows) users[ToLong(ur["id"])] = ur;
+            }
+
+            if (empIds.Length > 0 && await Db.HasTableAsync("employees"))
+            {
+                var hasEmpCode = await Db.HasColumnAsync("employees", "employee_code");
+                var empSql = hasEmpCode
+                    ? "SELECT id, name, employee_code FROM employees WHERE id IN @ids"
+                    : "SELECT id, name FROM employees WHERE id IN @ids";
+                var eRows = await Db.QueryListAsync(empSql, new { ids = empIds }, existingConn: conn);
+                foreach (var er in eRows) employees[ToLong(er["id"])] = er;
+            }
         }
 
         foreach (var r in rows)

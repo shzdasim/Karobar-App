@@ -1316,6 +1316,7 @@ public sealed class KestrelHostServer : IAsyncDisposable
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
             await _app.StopAsync(timeoutCts.Token);
             await _app.DisposeAsync();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
         catch
         {

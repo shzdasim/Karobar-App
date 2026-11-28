@@ -25,6 +25,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useSyncPulse } from "@/hooks/useSyncPulse.js";
 import ThemeToggle from "./ThemeToggle.jsx";
+import { createManagedPoller } from "../utils/pollingLifecycle.js";
 import {
   GuideBotTopbarButton,
   useGuideBotOpenState,
@@ -32,7 +33,8 @@ import {
 import axios from "axios";
 import { printCurrentView } from "@/utils/printHelper.js";
 
-import PageSearchModal from "@/components/PageSearchModal.jsx";
+import LazyErrorBoundary from "@/components/LazyErrorBoundary.jsx";
+const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const KeyboardShortcutsModal = lazy(() => import("@/components/KeyboardShortcutsModal.jsx"));
 const LicenseViewerModal = lazy(() => import("@/components/LicenseViewerModal.jsx"));
@@ -110,6 +112,14 @@ export default function Topbar({
 
   // Screen-Aware Bilingual Feature Guide Bot state (opens anywhere with Ctrl+G and stays open across pages)
   const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+  const [hasOpenedGuideBot, setHasOpenedGuideBot] = useState(
+    () => !window.karobarDesktop?.isNative && Boolean(guideBotOpen)
+  );
+  useEffect(() => {
+    if (guideBotOpen && !window.karobarDesktop?.isNative) {
+      setHasOpenedGuideBot(true);
+    }
+  }, [guideBotOpen]);
 
   // Real-time Multi-PC LAN Sync Pulse & Terminal Presence
   const syncPulse = useSyncPulse({ enabled: Boolean(user?.id), intervalMs: 4000 });
@@ -311,10 +321,10 @@ export default function Topbar({
       }
     };
 
-    const fetchCount = async ({ isInitialMount = false } = {}) => {
+    const fetchCount = async ({ signal, isInitial = false, isCurrent = () => !cancelled } = {}) => {
       try {
         let justLoggedIn = false;
-        if (isInitialMount) {
+        if (isInitial) {
           try {
             if (sessionStorage.getItem("karobar_just_logged_in") === "1") {
               justLoggedIn = true;
@@ -325,7 +335,7 @@ export default function Topbar({
           }
         }
         const shouldShowToasts =
-          justLoggedIn || (!isInitialMount && hasBaselinedNotifsRef.current);
+          justLoggedIn || (!isInitial && hasBaselinedNotifsRef.current);
 
         const canViewProducts = has("product.view");
         const canViewDemands = has("user-demands.view");
@@ -337,16 +347,27 @@ export default function Topbar({
 
         const [lowStockRes, demandsRes, expiryRes] = await Promise.allSettled([
           canViewProducts
-            ? axios.get("/api/notifications/low-stock", { params: { limit: 15 } })
+            ? axios.get("/api/notifications/low-stock", { params: { limit: 15 }, signal })
             : Promise.resolve({ data: { count: 0, rows: [] } }),
           canViewDemands
-            ? axios.get("/api/user-demands", { params: { status: "pending", limit: 15 } })
+            ? axios.get("/api/user-demands", { params: { status: "pending", limit: 15 }, signal })
             : Promise.resolve({ data: { pending_count: 0, rows: [] } }),
           canViewExpiry
-            ? axios.get("/api/notifications/expiry-alerts", { params: { limit: 15 } })
+            ? axios.get("/api/notifications/expiry-alerts", { params: { limit: 15 }, signal })
             : Promise.resolve({ data: { count: 0, rows: [] } }),
         ]);
-        if (cancelled) return;
+        if (cancelled || !isCurrent()) return true;
+
+        const anyNetworkAttempted = canViewProducts || canViewDemands || canViewExpiry;
+        const allFailed =
+          anyNetworkAttempted &&
+          (!canViewProducts || lowStockRes.status === "rejected") &&
+          (!canViewDemands || demandsRes.status === "rejected") &&
+          (!canViewExpiry || expiryRes.status === "rejected");
+        if (allFailed) {
+          // Preserve last known count and signal transient failure for bounded backoff
+          return false;
+        }
 
         const lowStockCount =
           lowStockRes.status === "fulfilled" ? Number(lowStockRes.value.data?.count || 0) : 0;
@@ -614,26 +635,19 @@ export default function Topbar({
 
         hasBaselinedNotifsRef.current = true;
         saveSeenSet(seen);
+        return true;
       } catch {
-        if (!cancelled) setNotifCount(0);
+        return false;
       }
     };
-    let lastFetchAt = Date.now();
     let changedTimer = null;
-
-    fetchCount({ isInitialMount: true });
-    const interval = setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      lastFetchAt = Date.now();
-      fetchCount({ isInitialMount: false });
-    }, 30000); // poll every 30s only while window is visible
-
-    const onVisibilityChange = () => {
-      if (typeof document !== "undefined" && !document.hidden && Date.now() - lastFetchAt >= 30000) {
-        lastFetchAt = Date.now();
-        fetchCount({ isInitialMount: false });
-      }
-    };
+    const poller = createManagedPoller({
+      baseIntervalMs: 30000,
+      maxBackoffMs: 120000,
+      pauseWhenHidden: true,
+      task: fetchCount,
+    });
+    poller.start({ immediate: true });
 
     // Refresh immediately when any relevant event occurs across the application
     const onChanged = () => {
@@ -641,22 +655,19 @@ export default function Topbar({
       changedTimer = setTimeout(() => {
         changedTimer = null;
         if (typeof document !== "undefined" && document.hidden) return;
-        lastFetchAt = Date.now();
-        fetchCount({ isInitialMount: false });
+        poller.triggerNow();
       }, 250);
     };
     const onCustomLive = (e) => {
       if (e?.detail) showLiveNotificationCard(e.detail);
     };
-    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("notifications-changed", onChanged);
     window.addEventListener("live-notification", onCustomLive);
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      poller.stop();
       if (changedTimer) clearTimeout(changedTimer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("notifications-changed", onChanged);
       window.removeEventListener("live-notification", onCustomLive);
     };
@@ -1274,12 +1285,16 @@ export default function Topbar({
         )}
       </Suspense>
 
-      <Suspense fallback={null}>
-        <FeatureGuideBot
-          isOpen={window.karobarDesktop?.isNative ? false : guideBotOpen}
-          onClose={() => setGuideBotOpen(false)}
-        />
-      </Suspense>
+      {hasOpenedGuideBot && !window.karobarDesktop?.isNative && (
+        <LazyErrorBoundary inline>
+          <Suspense fallback={null}>
+            <FeatureGuideBot
+              isOpen={guideBotOpen}
+              onClose={() => setGuideBotOpen(false)}
+            />
+          </Suspense>
+        </LazyErrorBoundary>
+      )}
     </div>
   );
 }
