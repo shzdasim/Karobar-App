@@ -14,7 +14,7 @@ import {
   TagIcon,
   XMarkIcon,
 } from "@heroicons/react/24/solid";
-import { GlassToolbar } from "@/components/glass";
+import { GlassToolbar } from "@/components/Glass";
 
 const PREF_KEY_POS = "productSearchModalPos";
 const PREF_KEY_SIZE = "productSearchModalSize";

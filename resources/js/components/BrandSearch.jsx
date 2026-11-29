@@ -6,7 +6,7 @@ import {
   ArrowPathIcon,
   TagIcon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */
 function ResultRow({ brand, active, selected, multiple, onHover, onOpen, rowRef }) {

@@ -8,7 +8,7 @@ import {
   UserIcon,
   CurrencyDollarIcon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassInput, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassInput, GlassToolbar } from "@/components/Glass";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 
 /* ─────────────── Helpers ─────────────── */

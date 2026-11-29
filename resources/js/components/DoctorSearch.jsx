@@ -11,7 +11,7 @@ import {
   PlusCircleIcon,
   IdentificationIcon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 function DoctorResultRow({ doctor, active, onHover, onOpen, rowRef }) {
   return (

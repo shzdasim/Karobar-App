@@ -6,7 +6,7 @@ import {
   ArrowPathIcon,
   Squares2X2Icon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */
 function ResultRow({ category, active, onHover, onOpen, rowRef }) {
