@@ -231,8 +231,8 @@ public class Milestone3WindowsAndOtaTests
 
         var precheckDllCandidates = new[]
         {
-            Path.Combine(repoRoot, "native-win", "src", "Karobar.Precheck", "bin", "Release", "net9.0", "Karobar-Precheck.dll"),
-            Path.Combine(repoRoot, "native-win", "src", "Karobar.Precheck", "bin", "Debug", "net9.0", "Karobar-Precheck.dll")
+            Path.Combine(repoRoot, "native-win", "src", "Karobar.Precheck", "bin", "Release", "net10.0", "Karobar-Precheck.dll"),
+            Path.Combine(repoRoot, "native-win", "src", "Karobar.Precheck", "bin", "Debug", "net10.0", "Karobar-Precheck.dll")
         };
         var precheckDll = precheckDllCandidates.FirstOrDefault(File.Exists);
         if (precheckDll != null)
