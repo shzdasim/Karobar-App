@@ -1,6 +1,6 @@
 # Karobar-App Native — Server & Multi-PC Terminals Setup Guide
 
-This guide explains how **Server & Terminals (Multi-PC LAN Mode)** works under the hood in **Karobar-App Native (.NET 9 + Embedded Kestrel + Multi-Tab WebView2)** and gives you a step-by-step checklist for deploying a rock-solid multi-counter store/pharmacy network on Windows.
+This guide explains how **Server & Terminals (Multi-PC LAN Mode)** works under the hood in **Karobar-App Native (.NET 10 + Embedded Kestrel + Multi-Tab WebView2)** and gives you a step-by-step checklist for deploying a rock-solid multi-counter store/pharmacy network on Windows.
 
 ---
 
