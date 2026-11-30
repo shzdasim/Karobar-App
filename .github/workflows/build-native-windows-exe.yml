@@ -1,4 +1,4 @@
-name: Build & Release Karobar-App Native (.NET 10 + WebView2 Standalone Windows .exe)
+name: Build & Release Karobar-App Native (.NET 9 + WebView2 Standalone Windows .exe)
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
 
 jobs:
   build-native-windows-exe:
-    name: Compile & Release Karobar-Native-Setup.exe (Win64 .NET 10)
+    name: Compile & Release Karobar-Native-Setup.exe (Win64 .NET 9)
     runs-on: windows-latest
     permissions:
       contents: write
@@ -25,10 +25,10 @@ jobs:
         with:
           fetch-depth: 10
 
-      - name: Setup .NET 10.0 SDK
+      - name: Setup .NET 9.0 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "9.0.x"
 
       - name: Setup Node.js 22 LTS
         uses: actions/setup-node@v4
@@ -84,7 +84,7 @@ jobs:
           $AppVersion = $Manifest.version
           $BuildNumber = $Manifest.build_number
           $ReleaseTag = "native-latest"
-          $ReleaseTitle = "Karobar-App Native v$AppVersion (Build #$BuildNumber — Standalone C#/.NET 10 + Waseela Multi-Tab WebView2)"
+          $ReleaseTitle = "Karobar-App Native v$AppVersion (Build #$BuildNumber — Standalone C#/.NET 9 + Waseela Multi-Tab WebView2)"
           $BundleZip = "dist/installer/Karobar-Native-Setup-Bundle.zip"
           if (Test-Path $BundleZip) { Remove-Item -Force $BundleZip }
 
@@ -98,12 +98,12 @@ jobs:
 
           $RecentChanges = $Manifest.notes
           $ReleaseNotes = @"
-          ## Karobar-App Native v$AppVersion (Build #$BuildNumber — Standalone C#/.NET 10 + WebView2 Edition)
+          ## Karobar-App Native v$AppVersion (Build #$BuildNumber — Standalone C#/.NET 9 + WebView2 Edition)
           **Author & Developer:** Malik Asim Shahzad ([@shzdasim](https://github.com/shzdasim))
 
           ### Standalone Native Windows Release (`Karobar-Native-Setup.exe`)
           - **100% Separate Standalone Identity:** Installs into `C:\Program Files\Karobar-App-Native` (`Karobar-Native.exe`) with its own AppId, mutex (`Global\KarobarNativeErpV2Mutex`), `%APPDATA%\Karobar-App-Native` profile, and Kestrel port (`18960`), so it can run side-by-side on the same PC with the Electron edition (`Karobar-App.exe`) without any conflict.
-          - **Pure Native C#/.NET 10 + Embedded Kestrel + WebView2:** Zero PHP runtime required.
+          - **Pure Native C#/.NET 9 + Embedded Kestrel + WebView2:** Zero PHP runtime required.
           - **Abuzar Waseela & SQLite Migration Built-In:** Supports direct import of existing Karobar SQLite databases and Abuzar Waseela schemas.
 
           ### What's New in Build #$BuildNumber

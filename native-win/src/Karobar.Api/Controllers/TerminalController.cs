@@ -112,7 +112,7 @@ public class TerminalController : ApiControllerBase
             server_time = DateTime.UtcNow.ToString("O"),
             db_driver = "sqlite",
             os_family = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Windows" : "Darwin",
-            php_version = ".NET 10.0",
+            php_version = ".NET 9.0",
             terminal = currentTerminal
         });
     }
@@ -1025,7 +1025,7 @@ public class TerminalController : ApiControllerBase
             ["hostname"] = Dns.GetHostName(),
             ["os_family"] = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "Windows" : "Darwin",
             ["os_release"] = RuntimeInformation.OSDescription,
-            ["php_version"] = ".NET 10.0",
+            ["php_version"] = ".NET 9.0",
             ["db_driver"] = "sqlite",
             ["db_version"] = "SQLite 3 (WAL)",
             ["cache_driver"] = "memory",
