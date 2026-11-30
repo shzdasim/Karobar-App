@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Automated Native Windows Single-Binary (.NET 10 + Kestrel + WebView2) Build,
+    Automated Native Windows Single-Binary (.NET 9 + Kestrel + WebView2) Build,
     Authenticode Code Signing & Zero-Data-Loss Inno Setup Release Pipeline for Karobar-App Native.
 .DESCRIPTION
     1. Stamps `public/version.json` with the current version & build number (`2.0.<run_number>`)
@@ -55,7 +55,7 @@ $VersionMeta = [ordered]@{
     commit_sha     = $CommitSha
     repository     = $RepoSlug
     released_at    = $ReleasedAt
-    runtime        = "native-dotnet10-win-x64"
+    runtime        = "native-dotnet9-win-x64"
     runtime_layout = "split-v2"
 }
 $VersionMetaJson = $VersionMeta | ConvertTo-Json -Depth 4
@@ -256,7 +256,7 @@ try {
 
 # Compute deterministic DECLARATIVE runtime dependency fingerprint BEFORE Inno Setup & OTA patch packaging.
 # IMPORTANT: Hash ONLY intentional dependency declarations (TargetFrameworks, pinned NuGet PackageReferences,
-# major Node.js version, and WhatsApp Agent package versions) — NEVER volatile byte sizes of .NET 10.0.x framework
+# major Node.js version, and WhatsApp Agent package versions) — NEVER volatile byte sizes of .NET 9.0.x framework
 # DLLs or node.exe, which shift on routine GitHub Actions runner servicing updates and would otherwise force
 # unnecessary 120 MB full installer downloads instead of the ~4 MB differential OTA patch.
 $TargetFrameworks = New-Object System.Collections.Generic.HashSet[string] ([System.StringComparer]::OrdinalIgnoreCase)
@@ -510,7 +510,7 @@ start "" "%~dp0Karobar-Native-Setup.exe"
 "@
 Set-Content -Path $HelperBatPath -Value $HelperBatContent -Encoding ASCII
 
-# Package LIGHTWEIGHT differential OTA patch zip (~3-5 MB ONLY — app assemblies + React SPA + print templates, NEVER the .NET 10 runtime!)
+# Package LIGHTWEIGHT differential OTA patch zip (~3-5 MB ONLY — app assemblies + React SPA + print templates, NEVER the .NET 9 runtime!)
 $PatchStageDir = Join-Path $CacheDir "native-patch-stage"
 if (Test-Path $PatchStageDir) { Remove-Item -Recurse -Force $PatchStageDir }
 New-Item -ItemType Directory -Force -Path $PatchStageDir | Out-Null
@@ -569,7 +569,7 @@ $LatestReleaseManifest = [ordered]@{
     commit_sha        = $CommitSha
     release_name      = "Karobar-App Native v$AppVersion (Build #$BuildNumber)"
     released_at       = $ReleasedAt
-    notes             = "Native Windows C#/.NET 10 + Kestrel + Waseela Multi-Tab WebView2 Release (Fast Differential Patch: ${PatchSizeMB} MB)."
+    notes             = "Native Windows C#/.NET 9 + Kestrel + Waseela Multi-Tab WebView2 Release (Fast Differential Patch: ${PatchSizeMB} MB)."
     runtime_layout             = "split-v2"
     deps_fingerprint           = $DepsHash8
     compatible_deps_fingerprints = @($DepsHash8)

@@ -1,9 +1,9 @@
 ; ==============================================================================
-; Karobar-App Native (.NET 10 + WebView2) — Inno Setup 6 Windows (.exe) Installer
+; Karobar-App Native (.NET 9 + WebView2) — Inno Setup 6 Windows (.exe) Installer
 ; & Zero-Data-Loss OTA Updater
 ; ==============================================================================
 ; Features:
-;   1. Pure Native Single-Binary C#/.NET 10 + Kestrel + WebView2 Architecture (Zero PHP!)
+;   1. Pure Native Single-Binary C#/.NET 9 + Kestrel + WebView2 Architecture (Zero PHP!)
 ;   2. Terms & Conditions (EULA) acceptance gate
 ;   3. Privacy Policy & Data Ownership acceptance gate
 ;   4. Smart Database Mode:
@@ -92,7 +92,7 @@ Name: "{app}\storage\logs"; Permissions: users-modify
 ; Lightweight standalone precheck helper extracted on wizard boot to compute Machine ID & verify Ed25519 signature BEFORE installation
 Source: "{#PrecheckStageDir}\{#MyPrecheckExeName}"; Flags: dontcopy
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
-; Full staged Native C#/.NET 10 + WebView2 + React 19 SPA bundle (+ portable Node.js for optional WhatsApp sidecar)
+; Full staged Native C#/.NET 9 + WebView2 + React 19 SPA bundle (+ portable Node.js for optional WhatsApp sidecar)
 ; CRITICAL ZERO-DATA-LOSS EXCLUSIONS: Never overwrite existing SQLite database, .env, machine-id, license-clock, WhatsApp session, uploaded logos/files, network-mode, Cube learned knowledge, logs, or backups!
 Source: "{#BuildStageDir}\*"; DestDir: "{app}"; \
   Excludes: "database\database.sqlite*,storage\app\.machine-id,storage\app\.license-clock,storage\app\.app-key,storage\app\network-mode.json,storage\app\cube-learned-knowledge.json,storage\app\whatsapp-auth\*,storage\app\whatsapp-agent\*,storage\app\public\*,storage\app\backups\*,storage\backups\*,storage\logs\*,.env"; \

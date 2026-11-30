@@ -1271,7 +1271,7 @@ export default function NetworkTerminalSettings() {
               <div className="flex items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-100">
                   <CommandLineIcon className="w-4 h-4 text-emerald-400" />
-                  {serverInfo?.php_version === ".NET 10.0"
+                  {serverInfo?.php_version === ".NET 9.0"
                     ? `Live Native Server Log (storage/logs/native-startup.log • ${diagnostics?.log_size_kb ?? 0} KB)`
                     : `Live Server Error Log (storage/logs/laravel.log • ${diagnostics?.log_size_kb ?? 0} KB)`}
                 </div>
@@ -1294,17 +1294,17 @@ export default function NetworkTerminalSettings() {
 
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70 space-y-2.5">
               <div className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-slate-200">
-                {serverInfo?.php_version === ".NET 10.0"
+                {serverInfo?.php_version === ".NET 9.0"
                   ? "Native Windows Server CLI"
                   : "Linux Server CLI (`karobar-ctl`)"}
               </div>
               <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                {serverInfo?.php_version === ".NET 10.0"
+                {serverInfo?.php_version === ".NET 9.0"
                   ? "Run these commands from PowerShell in the Karobar-App-Native folder:"
                   : "You can also run these commands in the Linux terminal at any time:"}
               </p>
               <div className="space-y-1.5 text-[11px] font-mono">
-                {(serverInfo?.php_version === ".NET 10.0"
+                {(serverInfo?.php_version === ".NET 9.0"
                   ? [
                       "Karobar-Native.exe --server-only",
                       "Karobar-Native.exe --cli install --upgrade-only",
