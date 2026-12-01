@@ -885,3 +885,690 @@ CREATE TABLE IF NOT EXISTS customer_whole_sale_prices (
   CONSTRAINT customer_whole_sale_prices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_whole_sale_prices_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================ Phase 3 — Accounting / expenses ============================
+-- Merged from schema-p3-accounting.sql (accounts, chart_of_accounts, journal_entries, tax_rates, expenses).
+-- Karobar-App Phase 3 — Accounting / financial accounts / expenses schema.
+-- Idempotent fragment: CREATE TABLE IF NOT EXISTS + INSERT IGNORE seeds.
+-- Port of Laravel migrations:
+--   2026_10_23_000008_create_financial_accounts_tables.php
+--   2026_10_23_000009_add_code_and_icon_to_accounts_table.php
+--   2026_10_23_000010_create_expenses_and_categories_tables.php
+--   2026_10_29_000001_create_accounting_and_tax_engine_tables.php
+-- Apply: mysql -uroot --socket=/var/run/mysqld/mysqld.sock karobar < server/schema-p3-accounting.sql
+-- NOTE: expenses.cash_drawer_session_id has NO foreign key — the
+-- cash_drawer_sessions table belongs to the (not yet ported) cash-drawer
+-- module, so the column is a plain nullable BIGINT until that lands.
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  type VARCHAR(50) NOT NULL DEFAULT 'bank',
+  code VARCHAR(50) NULL,
+  icon VARCHAR(50) NULL,
+  color VARCHAR(50) NULL,
+  bank_name VARCHAR(100) NULL,
+  account_number VARCHAR(100) NULL,
+  opening_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
+  current_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  notes TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY accounts_type_index (type),
+  KEY accounts_code_index (code),
+  KEY accounts_is_active_index (is_active),
+  KEY accounts_is_default_index (is_default)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS account_transactions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  account_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  type VARCHAR(50) NOT NULL,
+  amount DECIMAL(15,2) NOT NULL,
+  balance_after DECIMAL(15,2) NOT NULL DEFAULT 0,
+  reference_type VARCHAR(100) NULL,
+  reference_id BIGINT UNSIGNED NULL,
+  description VARCHAR(255) NULL,
+  transaction_date DATETIME NOT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY account_transactions_type_index (type),
+  KEY account_transactions_reference_id_index (reference_id),
+  KEY account_transactions_transaction_date_index (transaction_date),
+  KEY account_transactions_account_date_index (account_id, transaction_date),
+  KEY account_transactions_reference_index (reference_type, reference_id),
+  CONSTRAINT account_transactions_account_id_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE,
+  CONSTRAINT account_transactions_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS chart_of_accounts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(30) NOT NULL,
+  name VARCHAR(150) NOT NULL,
+  account_type VARCHAR(30) NOT NULL,
+  sub_type VARCHAR(50) NULL,
+  normal_balance VARCHAR(10) NOT NULL DEFAULT 'debit',
+  system_key VARCHAR(60) NULL,
+  opening_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
+  is_system TINYINT(1) NOT NULL DEFAULT 0,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  description VARCHAR(500) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY chart_of_accounts_code_unique (code),
+  UNIQUE KEY chart_of_accounts_system_key_unique (system_key),
+  KEY chart_of_accounts_account_type_index (account_type),
+  KEY chart_of_accounts_sub_type_index (sub_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS journal_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  entry_number VARCHAR(50) NOT NULL,
+  entry_date DATE NOT NULL,
+  reference_type VARCHAR(50) NOT NULL DEFAULT 'manual',
+  reference_number VARCHAR(100) NULL,
+  account_id BIGINT UNSIGNED NULL,
+  description VARCHAR(500) NOT NULL,
+  total_debit DECIMAL(15,2) NOT NULL DEFAULT 0,
+  total_credit DECIMAL(15,2) NOT NULL DEFAULT 0,
+  status VARCHAR(20) NOT NULL DEFAULT 'posted',
+  created_by BIGINT UNSIGNED NULL,
+  reversed_by BIGINT UNSIGNED NULL,
+  reversed_at DATETIME NULL,
+  reversal_reason VARCHAR(500) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY journal_entries_entry_number_unique (entry_number),
+  KEY journal_entries_entry_date_index (entry_date),
+  KEY journal_entries_reference_type_index (reference_type),
+  KEY journal_entries_account_id_index (account_id),
+  KEY journal_entries_status_index (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS journal_entry_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  journal_entry_id BIGINT UNSIGNED NOT NULL,
+  chart_of_account_id BIGINT UNSIGNED NOT NULL,
+  party_type VARCHAR(30) NULL,
+  party_id BIGINT UNSIGNED NULL,
+  description VARCHAR(300) NULL,
+  debit DECIMAL(15,2) NOT NULL DEFAULT 0,
+  credit DECIMAL(15,2) NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY journal_entry_lines_coa_entry_index (chart_of_account_id, journal_entry_id),
+  CONSTRAINT journal_entry_lines_journal_entry_id_fk FOREIGN KEY (journal_entry_id) REFERENCES journal_entries (id) ON DELETE CASCADE,
+  CONSTRAINT journal_entry_lines_chart_of_account_id_fk FOREIGN KEY (chart_of_account_id) REFERENCES chart_of_accounts (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tax_rates (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  code VARCHAR(40) NOT NULL,
+  rate DECIMAL(8,2) NOT NULL DEFAULT 0,
+  type VARCHAR(30) NOT NULL DEFAULT 'both',
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  description VARCHAR(300) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY tax_rates_code_unique (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS expense_categories (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  code VARCHAR(50) NULL,
+  description TEXT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY expense_categories_code_unique (code),
+  KEY expense_categories_is_active_index (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  expense_number VARCHAR(50) NOT NULL,
+  expense_category_id BIGINT UNSIGNED NOT NULL,
+  account_id BIGINT UNSIGNED NULL,
+  user_id BIGINT UNSIGNED NULL,
+  cash_drawer_session_id BIGINT UNSIGNED NULL,
+  amount DECIMAL(15,2) NOT NULL,
+  date DATE NOT NULL,
+  payment_method VARCHAR(50) NOT NULL DEFAULT 'cash',
+  reference_number VARCHAR(100) NULL,
+  payee VARCHAR(255) NULL,
+  description TEXT NULL,
+  receipt_path VARCHAR(500) NULL,
+  is_recurring TINYINT(1) NOT NULL DEFAULT 0,
+  recurring_frequency VARCHAR(50) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  deleted_at DATETIME NULL,
+  UNIQUE KEY expenses_expense_number_unique (expense_number),
+  KEY expenses_expense_number_index (expense_number),
+  KEY expenses_date_index (date),
+  KEY expenses_date_category_index (date, expense_category_id),
+  KEY expenses_payment_method_date_index (payment_method, date),
+  CONSTRAINT expenses_expense_category_id_fk FOREIGN KEY (expense_category_id) REFERENCES expense_categories (id) ON DELETE CASCADE,
+  CONSTRAINT expenses_account_id_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE SET NULL,
+  CONSTRAINT expenses_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---- Idempotent seeds (mirrors the Laravel migrations) ----
+
+-- Default Cash in Hand (Drawer) account, only when the table is empty.
+INSERT INTO accounts (name, type, code, icon, color, bank_name, account_number, opening_balance, current_balance, is_active, is_default, notes, created_at, updated_at)
+SELECT 'Cash in Hand (Drawer)', 'cash', 'cash_drawer', 'drawer', '#10b981', NULL, NULL, 0, 0, 1, 1, 'Primary cash counter / drawer balance', NOW(), NOW()
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM accounts);
+
+-- Standard Chart of Accounts (2026_10_29_000001).
+INSERT IGNORE INTO chart_of_accounts (code, name, account_type, sub_type, normal_balance, system_key, opening_balance, is_system, is_active, description, created_at, updated_at) VALUES
+('1010', 'Cash & Bank Equivalents (Treasury)', 'asset', 'cash_bank', 'debit', 'cash_and_banks', 0, 1, 1, 'Cash in hand, active drawers, commercial bank accounts, and mobile wallets', NOW(), NOW()),
+('1200', 'Accounts Receivable (Trade Debtors)', 'asset', 'accounts_receivable', 'debit', 'accounts_receivable', 0, 1, 1, 'Receivable balances due from credit customers', NOW(), NOW()),
+('1300', 'Merchandise Inventory (Stock-on-Hand)', 'asset', 'inventory', 'debit', 'merchandise_inventory', 0, 1, 1, 'On-hand product inventory valued at weighted-average cost', NOW(), NOW()),
+('1400', 'Input Tax Receivable (Purchase GST/VAT)', 'asset', 'tax_receivable', 'debit', 'input_tax_receivable', 0, 1, 1, 'Input sales tax / VAT paid on supplier purchases claimable against output tax', NOW(), NOW()),
+('1500', 'Prepayments & Supplier Advances', 'asset', 'current_asset', 'debit', 'supplier_advances', 0, 0, 1, 'Advance payments, security deposits, and prepaid store expenses', NOW(), NOW()),
+('1600', 'Store Equipment, Fixtures & Fixed Assets', 'asset', 'fixed_asset', 'debit', 'fixed_assets', 0, 0, 1, 'Shelving, refrigerators, generators, POS hardware, and vehicles', NOW(), NOW()),
+('2100', 'Accounts Payable (Trade Creditors)', 'liability', 'accounts_payable', 'credit', 'accounts_payable', 0, 1, 1, 'Payable balances owed to pharmaceutical & wholesale suppliers', NOW(), NOW()),
+('2200', 'Output Tax Payable (Sales GST/VAT)', 'liability', 'tax_payable', 'credit', 'output_tax_payable', 0, 1, 1, 'Output GST / VAT collected on customer sales invoices', NOW(), NOW()),
+('2300', 'Withholding Tax (WHT) & Statutory Dues Payable', 'liability', 'tax_payable', 'credit', 'withholding_tax_payable', 0, 0, 1, 'Withholding tax deducted on supplier payments and statutory obligations', NOW(), NOW()),
+('2400', 'Accrued Expenses & Short-Term Liabilities', 'liability', 'current_liability', 'credit', 'accrued_liabilities', 0, 0, 1, 'Unpaid utility bills, rent accruals, and customer credit notes', NOW(), NOW()),
+('3100', 'Owner''s Capital & Opening Equity Reserve', 'equity', 'equity', 'credit', 'owners_capital', 0, 1, 1, 'Owner capital contributions and opening inventory/treasury equity reserve', NOW(), NOW()),
+('3200', 'Owner''s Drawings & Distributions', 'equity', 'equity', 'debit', 'owners_drawings', 0, 0, 1, 'Personal withdrawals and profit distributions to owners/partners', NOW(), NOW()),
+('3300', 'Retained Earnings & Cumulative Net Income', 'equity', 'equity', 'credit', 'retained_earnings', 0, 1, 1, 'Accumulated net operating earnings retained in the business', NOW(), NOW()),
+('4100', 'Gross Sales Revenue (Retail & Wholesale)', 'revenue', 'sales_revenue', 'credit', 'gross_sales_revenue', 0, 1, 1, 'Gross revenue from retail counter and wholesale distribution sales', NOW(), NOW()),
+('4200', 'Sales Returns & Allowances (Contra-Revenue)', 'revenue', 'contra_revenue', 'debit', 'sales_returns', 0, 1, 1, 'Merchandise returned by customers (net of tax)', NOW(), NOW()),
+('4300', 'Sales Discounts Allowed (Contra-Revenue)', 'revenue', 'contra_revenue', 'debit', 'sales_discounts', 0, 1, 1, 'Line-item and invoice-level promotional/trade discounts granted to customers', NOW(), NOW()),
+('4400', 'Other Operating Income & Supplier Rebates', 'revenue', 'other_income', 'credit', 'other_income', 0, 0, 1, 'Purchase trade discounts, supplier rebates, and miscellaneous income', NOW(), NOW()),
+('5100', 'Cost of Goods Sold (COGS)', 'expense', 'cogs', 'debit', 'cost_of_goods_sold', 0, 1, 1, 'Direct inventory cost of items sold (net of returned item cost)', NOW(), NOW()),
+('5200', 'Inventory Shrinkage, Quarantine & Expiry Write-Offs', 'expense', 'cogs', 'debit', 'inventory_shrinkage', 0, 1, 1, 'Expired batch disposals, quarantine write-offs, and negative stocktake variances', NOW(), NOW()),
+('5300', 'Store Operating & Administrative Expenses (OpEx)', 'expense', 'operating_expense', 'debit', 'operating_expenses', 0, 1, 1, 'Rent, salaries, electricity, delivery fuel, and general store expenses', NOW(), NOW()),
+('5400', 'Depreciation & Amortization Expense', 'expense', 'operating_expense', 'debit', 'depreciation_expense', 0, 0, 1, 'Periodic depreciation of store equipment, fixtures, and vehicles', NOW(), NOW());
+
+-- Standard statutory tax rates (2026_10_29_000001).
+INSERT IGNORE INTO tax_rates (name, code, rate, type, is_default, is_active, description, created_at, updated_at) VALUES
+('Standard GST / VAT (18%)', 'GST-18', 18.00, 'both', 1, 1, 'Standard statutory General Sales Tax (18%)', NOW(), NOW()),
+('Standard GST (17%)', 'GST-17', 17.00, 'both', 0, 1, 'Standard Sales Tax 17%', NOW(), NOW()),
+('Reduced Retail / Pharma Tax (5%)', 'GST-5', 5.00, 'both', 0, 1, 'Reduced statutory tax rate (5%)', NOW(), NOW()),
+('Further Tax - Unregistered Buyer (4%)', 'FT-4', 4.00, 'sales', 0, 1, 'Further tax on wholesale supplies to unregistered persons', NOW(), NOW()),
+('Advance / Withholding Tax u/s 236G/H (1%)', 'WHT-1', 1.00, 'withholding', 0, 1, 'Advance withholding tax on distribution / retail supplies', NOW(), NOW()),
+('Zero-Rated / Essential Medicine (0%)', 'ZERO-0', 0.00, 'both', 0, 1, 'Zero-rated / Essential pharmaceutical or grocery supplies', NOW(), NOW());
+
+-- Default expense categories (2026_10_23_000010).
+INSERT IGNORE INTO expense_categories (name, code, description, is_active, created_at, updated_at) VALUES
+('Shop / Premises Rent', 'rent', 'Store, shop, warehouse or premises rent', 1, NOW(), NOW()),
+('Salaries & Staff Wages', 'salaries', 'Staff monthly salaries, commission, and daily wages', 1, NOW(), NOW()),
+('Electricity & Utilities', 'utilities', 'WAPDA / K-Electric, Sui Gas, Water, and utility bills', 1, NOW(), NOW()),
+('Generator & Fuel', 'fuel', 'Petrol/diesel for generator, delivery bikes, or UPS', 1, NOW(), NOW()),
+('Tea & Refreshments (Kharcha)', 'refreshments', 'Daily staff tea, customer hospitality, and store petty cash', 1, NOW(), NOW()),
+('Maintenance & Repairs', 'maintenance', 'AC servicing, electrical, furniture, shop fixtures repairs', 1, NOW(), NOW()),
+('Packaging & Bags', 'packaging', 'Shopping shopper bags, medicine covers, cartons, tape', 1, NOW(), NOW()),
+('Delivery, Courier & Carriage', 'delivery', 'Delivery boy fuel, local cargo, courier charges', 1, NOW(), NOW()),
+('Printing & Office Supplies', 'stationery', 'Thermal paper rolls, invoice pads, stationery, cleaning items', 1, NOW(), NOW()),
+('Licenses, Taxes & Fees', 'licenses', 'Drug license renewal, trade license, municipal taxes', 1, NOW(), NOW()),
+('Bank & POS Card Charges', 'bank_charges', 'Bank transaction fees, POS machine merchant swipe charges', 1, NOW(), NOW()),
+('Marketing & Signboards', 'marketing', 'Shop signboards, banners, social media promotions', 1, NOW(), NOW()),
+('Miscellaneous / General', 'miscellaneous', 'Other general operational and ad-hoc business expenses', 1, NOW(), NOW());
+
+-- ============================ Phase 3 — HR & payroll ============================
+-- Merged from schema-p3-hr-orders.sql (employees, attendances, advances, payroll runs/items).
+-- Phase 3 HR & Payroll tables — port of
+-- database/migrations/2026_10_29_000002_create_hr_payroll_and_commissions_tables.php
+-- Idempotent (CREATE TABLE IF NOT EXISTS). Applies to the `karobar` DB.
+-- NOTE: the migration also adds `salesman_id` to sale_invoices; that column
+-- already exists in this database, so it is not included here.
+-- NOTE: there is no `commissions` table in Laravel — commissions are computed
+-- on the fly from sale_invoices (see src/routes/hr.js).
+-- NOTE: purchase_orders / returns tables are NOT included here; they already exist.
+
+CREATE TABLE IF NOT EXISTS employees (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  employee_code VARCHAR(40) NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  name VARCHAR(150) NOT NULL,
+  phone VARCHAR(50) NULL,
+  email VARCHAR(150) NULL,
+  cnic VARCHAR(50) NULL,
+  address VARCHAR(500) NULL,
+  department VARCHAR(100) NOT NULL DEFAULT 'Sales & Counter',
+  designation VARCHAR(100) NOT NULL DEFAULT 'Sales Associate',
+  employment_type VARCHAR(40) NOT NULL DEFAULT 'full_time',
+  joining_date DATE NULL,
+  shift_name VARCHAR(80) NOT NULL DEFAULT 'Regular Shift',
+  shift_start VARCHAR(10) NOT NULL DEFAULT '09:00',
+  shift_end VARCHAR(10) NOT NULL DEFAULT '18:00',
+  working_days_per_month SMALLINT UNSIGNED NOT NULL DEFAULT 26,
+  basic_salary DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  default_allowances DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  hourly_overtime_rate DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  commission_type VARCHAR(40) NOT NULL DEFAULT 'none',
+  commission_rate DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  monthly_sales_target DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  target_bonus_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  payment_method VARCHAR(30) NOT NULL DEFAULT 'cash',
+  bank_name VARCHAR(120) NULL,
+  bank_account_number VARCHAR(100) NULL,
+  advance_balance DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  status VARCHAR(30) NOT NULL DEFAULT 'active',
+  notes TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY employees_employee_code_unique (employee_code),
+  KEY employees_user_id_index (user_id),
+  KEY employees_department_index (department),
+  KEY employees_status_index (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS employee_attendances (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  date DATE NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'present',
+  check_in VARCHAR(10) NULL,
+  check_out VARCHAR(10) NULL,
+  late_minutes INT UNSIGNED NOT NULL DEFAULT 0,
+  overtime_hours DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+  fine_amount DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  notes VARCHAR(300) NULL,
+  recorded_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY employee_attendances_employee_id_date_unique (employee_id, date),
+  KEY employee_attendances_date_index (date),
+  KEY employee_attendances_status_index (status),
+  CONSTRAINT employee_attendances_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS employee_advances (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  advance_number VARCHAR(50) NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  type VARCHAR(30) NOT NULL DEFAULT 'advance',
+  amount DECIMAL(15,2) NOT NULL,
+  balance_after DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  date DATE NOT NULL,
+  payment_method VARCHAR(30) NOT NULL DEFAULT 'cash',
+  account_id BIGINT UNSIGNED NULL,
+  payroll_item_id BIGINT UNSIGNED NULL,
+  reference_number VARCHAR(100) NULL,
+  description VARCHAR(400) NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY employee_advances_advance_number_unique (advance_number),
+  KEY employee_advances_type_index (type),
+  KEY employee_advances_date_index (date),
+  KEY employee_advances_account_id_index (account_id),
+  KEY employee_advances_payroll_item_id_index (payroll_item_id),
+  CONSTRAINT employee_advances_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payroll_runs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  run_number VARCHAR(50) NOT NULL,
+  period_month VARCHAR(7) NOT NULL,
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'draft',
+  total_basic DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_allowances DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_overtime DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_commissions DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_bonuses DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_deductions DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_advance_deductions DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_net_payable DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_paid DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  notes TEXT NULL,
+  generated_by BIGINT UNSIGNED NULL,
+  paid_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY payroll_runs_run_number_unique (run_number),
+  UNIQUE KEY payroll_runs_period_month_unique (period_month),
+  KEY payroll_runs_status_index (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS payroll_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  payroll_run_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  working_days SMALLINT UNSIGNED NOT NULL DEFAULT 26,
+  present_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  absent_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  late_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  half_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  leave_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  overtime_hours DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+  basic_salary DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  allowances DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  overtime_pay DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  sales_invoices_count INT UNSIGNED NOT NULL DEFAULT 0,
+  sales_volume DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  sales_gross_profit DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  sales_commission DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  target_bonus DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  other_bonus DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  gross_earnings DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  absence_deduction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  late_or_fine_deduction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  advance_deduction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  other_deduction DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  total_deductions DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  net_payable DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+  payment_status VARCHAR(30) NOT NULL DEFAULT 'unpaid',
+  payment_method VARCHAR(30) NULL,
+  account_id BIGINT UNSIGNED NULL,
+  expense_id BIGINT UNSIGNED NULL,
+  paid_at DATETIME NULL,
+  notes VARCHAR(400) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY payroll_items_payroll_run_id_employee_id_unique (payroll_run_id, employee_id),
+  KEY payroll_items_payment_status_index (payment_status),
+  CONSTRAINT payroll_items_payroll_run_id_fk FOREIGN KEY (payroll_run_id) REFERENCES payroll_runs (id) ON DELETE CASCADE,
+  CONSTRAINT payroll_items_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================ Phase 3 — Operations ============================
+-- Merged from schema-p3-ops.sql (cash drawer, stocktake, disposals, backups, barcodes, document histories).
+-- Phase 3 Operations schema fragment (Karobar-App Node.js backend).
+-- Idempotent: CREATE TABLE IF NOT EXISTS throughout. Apply with:
+--   mysql -uroot --socket=/var/run/mysqld/mysqld.sock karobar < server/schema-p3-ops.sql
+-- Column-for-column port of the Laravel migrations:
+--   2026_10_23_000006_create_cash_drawer_tables
+--   2026_10_25_000001_create_stocktake_sessions_table
+--   2026_10_25_000002_create_stocktake_items_table
+--   2026_10_25_000004_create_stock_disposals_tables
+--   2026_10_24_153900_create_barcode_templates_table (incl. its 7 seeded presets)
+--   2026_10_23_000003_create_document_histories_and_invoice_reversals (document_histories only)
+--   2026_01_29_061647_create_backup_logs_table (+ 2026_10_24_071429 offsite fields)
+--   2026_10_24_071423_create_backup_schedules_table (+ 2026_10_24_090929 custom_backup_path)
+--
+-- NOTES / deliberate deviations from Laravel:
+-- * Laravel's backup table is `backup_logs` (not `backups`); this file creates
+--   `backup_logs` + `backup_schedules` under those real names.
+-- * No FOREIGN KEY on stock_disposals.expense_id: the `expenses` table does not
+--   exist in the Node MySQL DB yet (Phase 3 accounting is a separate module).
+--   All other FKs point at tables that exist here.
+
+-- ---------- Cash drawer ----------
+CREATE TABLE IF NOT EXISTS cash_drawer_sessions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NOT NULL,
+  opened_at DATETIME NOT NULL,
+  closed_at DATETIME NULL,
+  status ENUM('open','closed') NOT NULL DEFAULT 'open',
+  opening_balance DECIMAL(15,2) NOT NULL DEFAULT 0,
+  closing_balance_expected DECIMAL(15,2) NOT NULL DEFAULT 0,
+  closing_balance_actual DECIMAL(15,2) NULL,
+  difference DECIMAL(15,2) NOT NULL DEFAULT 0,
+  notes TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_cash_drawer_sessions_user_id (user_id),
+  KEY idx_cash_drawer_sessions_opened_at (opened_at),
+  KEY idx_cash_drawer_sessions_closed_at (closed_at),
+  KEY idx_cash_drawer_sessions_status (status),
+  CONSTRAINT fk_cash_drawer_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS cash_drawer_transactions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  session_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  type VARCHAR(50) NOT NULL,
+  amount DECIMAL(15,2) NOT NULL,
+  reference_type VARCHAR(100) NULL,
+  reference_id BIGINT UNSIGNED NULL,
+  notes VARCHAR(255) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_cash_drawer_txns_session_id (session_id),
+  KEY idx_cash_drawer_txns_user_id (user_id),
+  KEY idx_cash_drawer_txns_type (type),
+  KEY idx_cash_drawer_txns_reference_id (reference_id),
+  KEY idx_cash_drawer_txns_session_type (session_id, type),
+  CONSTRAINT fk_cash_drawer_txns_session FOREIGN KEY (session_id) REFERENCES cash_drawer_sessions (id) ON DELETE CASCADE,
+  CONSTRAINT fk_cash_drawer_txns_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Stocktake ----------
+CREATE TABLE IF NOT EXISTS stocktake_sessions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  reference_no VARCHAR(255) NOT NULL,
+  session_type ENUM('full','cycle') NOT NULL DEFAULT 'full',
+  is_blind TINYINT(1) NOT NULL DEFAULT 1,
+  status ENUM('draft','in_progress','pending_review','finalized','cancelled') NOT NULL DEFAULT 'draft',
+  scope_type VARCHAR(255) NULL,
+  scope_id BIGINT UNSIGNED NULL,
+  notes TEXT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  stock_adjustment_id BIGINT UNSIGNED NULL,
+  started_at TIMESTAMP NULL,
+  completed_at TIMESTAMP NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_stocktake_sessions_reference_no (reference_no),
+  KEY idx_stocktake_sessions_status (status),
+  KEY idx_stocktake_sessions_user_id (user_id),
+  KEY idx_stocktake_sessions_stock_adjustment_id (stock_adjustment_id),
+  KEY idx_stocktake_sessions_scope (scope_type, scope_id),
+  CONSTRAINT fk_stocktake_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
+  CONSTRAINT fk_stocktake_sessions_adj FOREIGN KEY (stock_adjustment_id) REFERENCES stock_adjustments (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS stocktake_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  stocktake_session_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  batch_number VARCHAR(255) NULL,
+  expiry_date DATE NULL,
+  system_qty DECIMAL(18,3) NOT NULL DEFAULT 0,
+  counted_qty DECIMAL(18,3) NULL,
+  variance_qty DECIMAL(18,3) NOT NULL DEFAULT 0,
+  variance_value DECIMAL(18,2) NOT NULL DEFAULT 0,
+  unit_purchase_price DECIMAL(18,4) NOT NULL DEFAULT 0,
+  status ENUM('pending','counted') NOT NULL DEFAULT 'pending',
+  discrepancy_reason TEXT NULL,
+  counted_by BIGINT UNSIGNED NULL,
+  counted_at TIMESTAMP NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_stocktake_items_session_id (stocktake_session_id),
+  KEY idx_stocktake_items_product_batch (product_id, batch_number),
+  KEY idx_stocktake_items_product_id (product_id),
+  KEY idx_stocktake_items_counted_by (counted_by),
+  CONSTRAINT fk_stocktake_items_session FOREIGN KEY (stocktake_session_id) REFERENCES stocktake_sessions (id) ON DELETE CASCADE,
+  CONSTRAINT fk_stocktake_items_product FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_stocktake_items_counter FOREIGN KEY (counted_by) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Stock disposals ----------
+CREATE TABLE IF NOT EXISTS stock_disposals (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  disposal_number VARCHAR(50) NOT NULL,
+  disposal_date DATE NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'quarantined',
+  cause VARCHAR(50) NOT NULL,
+  disposal_method VARCHAR(50) NOT NULL DEFAULT 'quarantine_holding',
+  reference_no VARCHAR(100) NULL,
+  witness_name VARCHAR(191) NULL,
+  witness_designation VARCHAR(191) NULL,
+  notes TEXT NULL,
+  total_qty DECIMAL(12,2) NOT NULL DEFAULT 0,
+  total_cost_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  total_retail_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  has_narcotics TINYINT(1) NOT NULL DEFAULT 0,
+  record_expense TINYINT(1) NOT NULL DEFAULT 1,
+  stock_adjustment_id BIGINT UNSIGNED NULL,
+  expense_id BIGINT UNSIGNED NULL,
+  created_by BIGINT UNSIGNED NULL,
+  disposed_by BIGINT UNSIGNED NULL,
+  disposed_at TIMESTAMP NULL,
+  restored_by BIGINT UNSIGNED NULL,
+  restored_at TIMESTAMP NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_stock_disposals_number (disposal_number),
+  KEY idx_stock_disposals_number (disposal_number),
+  KEY idx_stock_disposals_date (disposal_date),
+  KEY idx_stock_disposals_status (status),
+  KEY idx_stock_disposals_cause (cause),
+  KEY idx_stock_disposals_created_by (created_by),
+  KEY idx_stock_disposals_stock_adjustment_id (stock_adjustment_id),
+  CONSTRAINT fk_stock_disposals_adj FOREIGN KEY (stock_adjustment_id) REFERENCES stock_adjustments (id) ON DELETE SET NULL,
+  CONSTRAINT fk_stock_disposals_creator FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL,
+  CONSTRAINT fk_stock_disposals_disposer FOREIGN KEY (disposed_by) REFERENCES users (id) ON DELETE SET NULL,
+  CONSTRAINT fk_stock_disposals_restorer FOREIGN KEY (restored_by) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS stock_disposal_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  stock_disposal_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  batch_id BIGINT UNSIGNED NULL,
+  batch_number VARCHAR(191) NULL,
+  expiry_date DATE NULL,
+  pack_size INT UNSIGNED NOT NULL DEFAULT 1,
+  previous_qty DECIMAL(12,2) NOT NULL DEFAULT 0,
+  dispose_qty DECIMAL(12,2) NOT NULL DEFAULT 0,
+  remaining_qty DECIMAL(12,2) NOT NULL DEFAULT 0,
+  unit_purchase_price DECIMAL(15,2) NOT NULL DEFAULT 0,
+  unit_sale_price DECIMAL(15,2) NOT NULL DEFAULT 0,
+  cost_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  retail_value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  item_note VARCHAR(500) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_stock_disposal_items_disposal_id (stock_disposal_id),
+  KEY idx_stock_disposal_items_product_id (product_id),
+  KEY idx_stock_disposal_items_batch_id (batch_id),
+  CONSTRAINT fk_stock_disposal_items_disposal FOREIGN KEY (stock_disposal_id) REFERENCES stock_disposals (id) ON DELETE CASCADE,
+  CONSTRAINT fk_stock_disposal_items_product FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE,
+  CONSTRAINT fk_stock_disposal_items_batch FOREIGN KEY (batch_id) REFERENCES batches (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Backups (Laravel table names: backup_logs / backup_schedules) ----------
+CREATE TABLE IF NOT EXISTS backup_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  filename VARCHAR(255) NOT NULL,
+  type VARCHAR(255) NOT NULL COMMENT 'full, database, settings',
+  size BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'file size in bytes',
+  path VARCHAR(255) NOT NULL COMMENT 'relative path to backup file',
+  metadata JSON NULL,
+  created_by VARCHAR(255) NULL,
+  is_automated TINYINT(1) NOT NULL DEFAULT 0,
+  storage_destination VARCHAR(30) NOT NULL DEFAULT 'local',
+  remote_path VARCHAR(255) NULL,
+  remote_file_id VARCHAR(255) NULL,
+  remote_status ENUM('pending','success','failed','skipped') NOT NULL DEFAULT 'skipped',
+  remote_error TEXT NULL,
+  status ENUM('pending','completed','failed','restored') NOT NULL DEFAULT 'pending',
+  error_message TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  expires_at TIMESTAMP NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_backup_logs_filename (filename),
+  KEY idx_backup_logs_status_created (status, created_at),
+  KEY idx_backup_logs_type_created (type, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS backup_schedules (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  is_automated TINYINT(1) NOT NULL DEFAULT 0,
+  frequency VARCHAR(20) NOT NULL DEFAULT 'daily',
+  time_of_day VARCHAR(10) NOT NULL DEFAULT '02:00',
+  day_of_week TINYINT UNSIGNED NULL DEFAULT 0,
+  day_of_month TINYINT UNSIGNED NULL DEFAULT 1,
+  backup_type VARCHAR(20) NOT NULL DEFAULT 'full',
+  retention_days INT UNSIGNED NOT NULL DEFAULT 30,
+  max_backups_keep INT UNSIGNED NOT NULL DEFAULT 10,
+  custom_backup_path VARCHAR(500) NULL,
+  storage_destination VARCHAR(30) NOT NULL DEFAULT 'local',
+  destination_config JSON NULL,
+  notify_on_failure TINYINT(1) NOT NULL DEFAULT 1,
+  notification_email VARCHAR(255) NULL,
+  last_run_at TIMESTAMP NULL,
+  last_run_status VARCHAR(20) NOT NULL DEFAULT 'none',
+  last_error_message TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Barcode templates (with Laravel's 7 seeded presets, inserted only when empty) ----------
+CREATE TABLE IF NOT EXISTS barcode_templates (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  name VARCHAR(255) NOT NULL,
+  paper_type VARCHAR(255) NOT NULL DEFAULT 'roll',
+  width_mm DECIMAL(6,2) NOT NULL,
+  height_mm DECIMAL(6,2) NOT NULL,
+  orientation VARCHAR(255) NOT NULL DEFAULT 'landscape',
+  `columns` INT UNSIGNED NOT NULL DEFAULT 1,
+  `rows` INT UNSIGNED NOT NULL DEFAULT 1,
+  gap_x_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  gap_y_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  margin_top_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  margin_left_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  margin_right_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  margin_bottom_mm DECIMAL(6,2) NOT NULL DEFAULT 0,
+  layout_options JSON NULL,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_barcode_templates_is_default (is_default)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO barcode_templates
+  (name, paper_type, width_mm, height_mm, orientation, `columns`, `rows`, gap_x_mm, gap_y_mm,
+   margin_top_mm, margin_left_mm, margin_right_mm, margin_bottom_mm, layout_options, is_default)
+SELECT * FROM (
+  SELECT 'Thermal Roll 50x25mm (Standard Retail)' AS name, 'roll' AS paper_type, 50.00 AS width_mm, 25.00 AS height_mm, 'landscape' AS orientation, 1 AS `columns`, 1 AS `rows`, 0 AS gap_x_mm, 3.00 AS gap_y_mm, 1.00 AS margin_top_mm, 1.00 AS margin_left_mm, 1.00 AS margin_right_mm, 1.00 AS margin_bottom_mm, '{"show_store_name":true,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":28,"font_scale":10}' AS layout_options, 1 AS is_default
+  UNION ALL SELECT 'Thermal Roll 38x25mm (Pharmacy Compact)', 'roll', 38.00, 25.00, 'landscape', 1, 1, 0, 3.00, 1.00, 1.00, 1.00, 1.00, '{"show_store_name":false,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":24,"font_scale":9}', 0
+  UNION ALL SELECT 'Thermal Roll 40x30mm (Detailed with Batch/Expiry)', 'roll', 40.00, 30.00, 'landscape', 1, 1, 0, 3.00, 1.50, 1.50, 1.50, 1.50, '{"show_store_name":true,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":30,"font_scale":10}', 0
+  UNION ALL SELECT 'Thermal Roll 2-Up (2 across, 38x25mm each)', 'roll', 38.00, 25.00, 'landscape', 2, 1, 2.00, 3.00, 1.00, 1.00, 1.00, 1.00, '{"show_store_name":false,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":24,"font_scale":9}', 0
+  UNION ALL SELECT 'Avery 5160 / 8160 Sheet (30 labels/page, 3x10)', 'sheet', 66.70, 25.40, 'portrait', 3, 10, 3.10, 0, 12.70, 4.80, 4.80, 12.70, '{"show_store_name":true,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":26,"font_scale":10}', 0
+  UNION ALL SELECT 'Standard A4 Sheet 24-Up (3x8, 70x37mm)', 'sheet', 70.00, 37.00, 'portrait', 3, 8, 0, 0, 0, 0, 0, 0, '{"show_store_name":true,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":34,"font_scale":11}', 0
+  UNION ALL SELECT 'Standard A4 Sheet 40-Up (4x10, 48.5x25.4mm)', 'sheet', 48.50, 25.40, 'portrait', 4, 10, 0, 0, 0, 0, 0, 0, '{"show_store_name":false,"show_product_name":true,"show_product_code":false,"show_barcode":true,"show_barcode_text":true,"show_price":true,"price_type":"retail","show_batch":true,"show_expiry":true,"expiry_format":"MM/YY","barcode_height":24,"font_scale":9}', 0
+) AS presets
+WHERE NOT EXISTS (SELECT 1 FROM barcode_templates);
+
+-- ---------- Document histories (audit trail) ----------
+CREATE TABLE IF NOT EXISTS document_histories (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id BIGINT UNSIGNED NULL,
+  entity_type VARCHAR(120) NOT NULL,
+  entity_id BIGINT UNSIGNED NOT NULL,
+  action VARCHAR(30) NOT NULL,
+  reason TEXT NULL,
+  before_payload JSON NULL,
+  after_payload JSON NULL,
+  diff JSON NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_document_histories_entity (entity_type, entity_id),
+  KEY idx_document_histories_user_id (user_id),
+  KEY idx_document_histories_action (action),
+  CONSTRAINT fk_document_histories_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

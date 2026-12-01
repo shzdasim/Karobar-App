@@ -32,6 +32,28 @@ app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
 // Routers that define resource-relative paths (/, /:id, /search) are mounted
 // at their resource prefix; routers with full /api paths mount at /api.
 app.use('/api', require('./routes/auth'));
+
+// ---- API routes (Phase 3: accounting, HR, reports, operations) ----
+// Full-path routers mount at /api; resource-relative routers at their prefix.
+// Mounted AFTER auth (so public /login, /forgot-password etc. are not
+// 401'd by these routers' router.use(authMiddleware)) and BEFORE the
+// Phase 1 prefix routers (so /customers/:id/whole-sale-prices and
+// */import/* match here first).
+app.use('/api/accounts', require('./routes/accounts'));
+app.use('/api/purchase-orders', require('./routes/purchaseOrders'));
+app.use('/api', require('./routes/accounting'));
+app.use('/api', require('./routes/expenses'));
+app.use('/api', require('./routes/hr'));
+app.use('/api', require('./routes/returns'));
+app.use('/api', require('./routes/reports'));
+app.use('/api', require('./routes/cashDrawer'));
+app.use('/api', require('./routes/stocktake'));
+app.use('/api', require('./routes/stockDisposals'));
+app.use('/api', require('./routes/barcodes'));
+app.use('/api', require('./routes/backups'));
+app.use('/api', require('./routes/imports'));
+app.use('/api', require('./routes/misc'));
+
 app.use('/api/dashboard', require('./routes/dashboard'));
 app.use('/api/products', require('./routes/products'));
 app.use('/api/brands', require('./routes/brands'));

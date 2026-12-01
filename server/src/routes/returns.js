@@ -1,0 +1,1260 @@
+// Sale & Purchase Returns — port of App\Http\Controllers\SaleReturnController,
+// App\Http\Controllers\PurchaseReturnController, plus the ledger/payment parts of
+// App\Services\ReturnSettlementService and App\Services\ReturnEntitlement.
+//
+// NOTES / deltas vs Laravel:
+// - Account / cash-drawer effects are NOT ported: the `accounts` and
+//   `account_transactions` tables do not exist in this DB (same deferral as
+//   payments.js). cash_refund mode therefore only clears any credit-note
+//   ledger/payment rows; it moves no money. credit_note / invoice_offset
+//   modes DO update the customer/supplier ledger and create the matching
+//   credit-note (customer) / debit-note (supplier) Payment row, with
+//   invoice_offset auto-allocating to the linked open invoice.
+// - The ledgers in this DB have NO `sale_return_id` / `purchase_return_id`
+//   columns (Laravel's updateOrCreate key). Ledger rows for a return are
+//   identified by payment_ref = the return's posted_number + entry_type
+//   'payment' + the party id instead.
+// - Totals are server-computed (port of InvoiceCalculationService
+//   calculateAndValidateSaleReturn / calculateAndValidatePurchaseReturn);
+//   client-submitted totals are ignored.
+// - Update settlement sync is implemented as revert-then-apply, which is
+//   equivalent here because there are no account transactions to reconcile.
+const express = require('express');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const { vfail } = require('../services/invoiceCalc');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
+
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+const SETTLEMENT_MODES = ['cash_refund', 'credit_note', 'invoice_offset'];
+const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet'];
+
+// ---------- server-authoritative totals (port of InvoiceCalculationService) ----------
+async function calcSaleReturn(conn, data) {
+  const items = data.items || [];
+  if (!Array.isArray(items) || items.length === 0) vfail({ items: ['At least one item is required.'] });
+  let sourceItems = [];
+  if (data.sale_invoice_id) {
+    const [rows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ?', [data.sale_invoice_id]);
+    sourceItems = rows;
+  }
+  const calculatedItems = [];
+  let rowsTotal = 0;
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = items[idx] || {};
+    const returnQty = Number(raw.unit_return_quantity ?? 0);
+    const unitPrice = Number(raw.unit_sale_price ?? 0);
+    let discPct = Number(raw.item_discount_percentage ?? 0);
+    if (!Number.isInteger(returnQty) || returnQty < 0) vfail({ [`items.${idx}.unit_return_quantity`]: ['Return quantity cannot be negative.'] });
+    if (unitPrice < 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price cannot be negative.'] });
+    if (discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
+    if (data.sale_invoice_id && discPct === 0 && raw.item_discount_percentage === undefined) {
+      const src = sourceItems.find((s) => Number(s.product_id) === Number(raw.product_id));
+      if (src && toNum(src.item_discount_percentage) > 0) discPct = toNum(src.item_discount_percentage);
+    }
+    const lineGross = r2(returnQty * unitPrice);
+    const lineDiscAmt = r2((lineGross * discPct) / 100);
+    const lineSubTotal = r2(lineGross - lineDiscAmt);
+    rowsTotal += lineSubTotal;
+    calculatedItems.push({
+      ...raw,
+      unit_return_quantity: returnQty,
+      unit_sale_price: unitPrice,
+      item_discount_percentage: discPct,
+      sub_total: lineSubTotal,
+    });
+  }
+  rowsTotal = r2(rowsTotal);
+  let billDiscPct = 0, billDiscAmt = 0;
+  if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    billDiscAmt = Math.max(0, Number(data.discount_amount));
+    billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
+  } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    billDiscPct = Math.max(0, Math.min(100, Number(data.discount_percentage)));
+    billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
+  }
+  if (billDiscAmt > rowsTotal) { billDiscAmt = rowsTotal; billDiscPct = rowsTotal > 0 ? 100 : 0; }
+  const afterDiscount = Math.max(0, r2(rowsTotal - billDiscAmt));
+  let taxPct = 0, taxAmt = 0;
+  if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    taxAmt = Math.max(0, Number(data.tax_amount));
+    taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
+  } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    taxPct = Math.max(0, Math.min(100, Number(data.tax_percentage)));
+    taxAmt = r2((afterDiscount * taxPct) / 100);
+  }
+  return {
+    items: calculatedItems, gross_total: rowsTotal,
+    discount_percentage: billDiscPct, discount_amount: billDiscAmt,
+    tax_percentage: taxPct, tax_amount: taxAmt, total: r2(afterDiscount + taxAmt),
+  };
+}
+
+function calcPurchaseReturn(data) {
+  const items = data.items || [];
+  if (!Array.isArray(items) || items.length === 0) vfail({ items: ['At least one item is required.'] });
+  const calculatedItems = [];
+  let rowsTotal = 0;
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = items[idx] || {};
+    const packSize = Number(raw.pack_size ?? 0);
+    const returnPackQty = Number(raw.return_pack_quantity ?? 0);
+    const returnUnitQty = Number(raw.return_unit_quantity ?? 0);
+    let packPurchasePrice = Number(raw.pack_purchase_price ?? 0);
+    let unitPurchasePrice = Number(raw.unit_purchase_price ?? 0);
+    const discPct = Number(raw.item_discount_percentage ?? 0);
+    if (!Number.isInteger(returnUnitQty) || returnUnitQty < 0) vfail({ [`items.${idx}.return_unit_quantity`]: ['Return unit quantity cannot be negative.'] });
+    if (packPurchasePrice < 0 || unitPurchasePrice < 0) vfail({ [`items.${idx}.unit_purchase_price`]: ['Purchase price cannot be negative.'] });
+    if (discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
+    if (packSize > 0) {
+      if (unitPurchasePrice <= 0 && packPurchasePrice > 0) unitPurchasePrice = Math.round((packPurchasePrice / packSize) * 10000) / 10000;
+      else if (packPurchasePrice <= 0 && unitPurchasePrice > 0) packPurchasePrice = r2(unitPurchasePrice * packSize);
+    }
+    const lineGross = r2(returnUnitQty * unitPurchasePrice);
+    const lineDiscAmt = r2((lineGross * discPct) / 100);
+    const lineSubTotal = r2(lineGross - lineDiscAmt);
+    rowsTotal += lineSubTotal;
+    calculatedItems.push({
+      ...raw, pack_size: packSize, return_pack_quantity: returnPackQty,
+      return_unit_quantity: returnUnitQty, pack_purchase_price: packPurchasePrice,
+      unit_purchase_price: unitPurchasePrice, item_discount_percentage: discPct,
+      sub_total: lineSubTotal,
+    });
+  }
+  rowsTotal = r2(rowsTotal);
+  let billDiscPct = 0, billDiscAmt = 0;
+  if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    billDiscAmt = Math.max(0, Number(data.discount_amount));
+    billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
+  } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    billDiscPct = Math.max(0, Math.min(100, Number(data.discount_percentage)));
+    billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
+  }
+  if (billDiscAmt > rowsTotal) { billDiscAmt = rowsTotal; billDiscPct = rowsTotal > 0 ? 100 : 0; }
+  const afterDiscount = Math.max(0, r2(rowsTotal - billDiscAmt));
+  let taxPct = 0, taxAmt = 0;
+  if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    taxAmt = Math.max(0, Number(data.tax_amount));
+    taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
+  } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    taxPct = Math.max(0, Math.min(100, Number(data.tax_percentage)));
+    taxAmt = r2((afterDiscount * taxPct) / 100);
+  }
+  return {
+    items: calculatedItems, gross_total: rowsTotal,
+    discount_percentage: billDiscPct, discount_amount: billDiscAmt,
+    tax_percentage: taxPct, tax_amount: taxAmt, total: r2(afterDiscount + taxAmt),
+  };
+}
+
+// ---------- return entitlement (port of App\Services\ReturnEntitlement) ----------
+const entKey = (product, batch, expiry) => JSON.stringify([Number(product), String(batch || '').trim(), String(expiry || '').trim().slice(0, 10)]);
+
+async function remainingEntitlement(conn, kind, invoice, excludeId) {
+  const sale = kind === 'sale';
+  const headers = sale ? 'sale_returns' : 'purchase_returns';
+  const lines = sale ? 'sale_return_items' : 'purchase_return_items';
+  const link = sale ? 'sale_invoice_id' : 'purchase_invoice_id';
+  const parent = sale ? 'sale_return_id' : 'purchase_return_id';
+  const quantity = sale ? 'unit_return_quantity' : 'return_unit_quantity';
+  const batchCol = sale ? 'batch_number' : 'batch';
+  const original = {};
+  const [invItems] = await conn.query(
+    `SELECT * FROM ${sale ? 'sale_invoice_items' : 'purchase_invoice_items'} WHERE ${sale ? 'sale_invoice_id' : 'purchase_invoice_id'} = ?`,
+    [invoice.id]);
+  for (const item of invItems) {
+    const key = entKey(item.product_id, item[batchCol], item.expiry);
+    const units = Number(item.quantity || 0) + (sale ? Math.max(0, Number(item.bonus || 0)) : 0);
+    original[key] = (original[key] || 0) + units;
+  }
+  const [returned] = await conn.query(
+    `SELECT l.product_id, l.${batchCol} AS batch, l.expiry, l.${quantity} AS quantity
+     FROM ${lines} l JOIN ${headers} h ON h.id = l.${parent}
+     WHERE h.${link} = ? ${excludeId ? 'AND h.id != ?' : ''}`,
+    excludeId ? [invoice.id, excludeId] : [invoice.id]);
+  for (const line of returned) {
+    const key = entKey(line.product_id, line.batch, line.expiry);
+    if (Object.prototype.hasOwnProperty.call(original, key) || String(line.batch || '').trim() !== '' || String(line.expiry || '').trim() !== '') {
+      original[key] = (original[key] || 0) - Number(line.quantity);
+    } else {
+      let remToDeduct = Number(line.quantity);
+      const prefix = `[${Number(line.product_id)},`;
+      for (const oKey of Object.keys(original)) {
+        if (remToDeduct <= 0) break;
+        if (oKey.startsWith(prefix) && original[oKey] > 0) {
+          const deduct = Math.min(original[oKey], remToDeduct);
+          original[oKey] -= deduct;
+          remToDeduct -= deduct;
+        }
+      }
+      if (remToDeduct > 0) original[key] = (original[key] || 0) - remToDeduct;
+    }
+  }
+  return original;
+}
+
+async function validateEntitlement(conn, kind, data, existing) {
+  const sale = kind === 'sale';
+  const link = sale ? 'sale_invoice_id' : 'purchase_invoice_id';
+  const party = sale ? 'customer_id' : 'supplier_id';
+  const table = sale ? 'sale_invoices' : 'purchase_invoices';
+  const field = sale ? 'unit_return_quantity' : 'return_unit_quantity';
+  if (!data[link]) return; // unlinked returns are preserved as-is
+  const [invRows] = await conn.query(`SELECT * FROM ${table} WHERE id = ? LIMIT 1 FOR UPDATE`, [data[link]]);
+  const invoice = invRows[0];
+  if (!invoice || Number(invoice[party]) !== Number(data[party])) {
+    vfail({ [link]: [`The selected invoice does not belong to this ${sale ? 'customer.' : 'supplier.'}`] });
+  }
+  const remaining = await remainingEntitlement(conn, kind, invoice, existing?.id);
+  const totalByProduct = {};
+  for (const [rKey, rQty] of Object.entries(remaining)) {
+    const pid = Number(JSON.parse(rKey)[0] || 0);
+    if (pid > 0) totalByProduct[pid] = (totalByProduct[pid] || 0) + Math.max(0, Number(rQty));
+  }
+  const requested = {};
+  const requestedByProduct = {};
+  for (let index = 0; index < data.items.length; index++) {
+    const row = data.items[index];
+    const pid = Number(row.product_id || 0);
+    const batchVal = String(row[sale ? 'batch_number' : 'batch'] || '').trim();
+    const expiryVal = String(row.expiry || '').trim();
+    const key = entKey(pid, batchVal, expiryVal);
+    const qty = Number(row[field] || 0);
+    requestedByProduct[pid] = (requestedByProduct[pid] || 0) + qty;
+    const productAvailable = Math.max(0, totalByProduct[pid] || 0);
+    if (batchVal === '' && expiryVal === '' && !Object.prototype.hasOwnProperty.call(remaining, key)
+      && Object.prototype.hasOwnProperty.call(totalByProduct, pid)) {
+      if (requestedByProduct[pid] > productAvailable) {
+        vfail({ [`items.${index}.${field}`]: [`Only ${productAvailable} units remain available to return for this product/batch on the selected invoice.`] });
+      }
+      continue;
+    }
+    const available = Math.max(0, remaining[key] || 0);
+    requested[key] = (requested[key] || 0) + qty;
+    if (!Object.prototype.hasOwnProperty.call(remaining, key) || requested[key] > available || requestedByProduct[pid] > productAvailable) {
+      vfail({ [`items.${index}.${field}`]: [`Only ${available} units remain available to return for this product/batch on the selected invoice.`] });
+    }
+  }
+}
+
+// ---------- stock smart delta (port of applyStockDeltaSmart in both controllers) ----------
+async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits) {
+  batchNo = String(batchNo || '').trim();
+  expiry = String(expiry || '').trim();
+  let actualApplied = deltaUnits;
+  let batch = null;
+  if (batchNo !== '') {
+    const [rows] = await conn.query(
+      `SELECT * FROM batches WHERE product_id = ? AND batch_number = ?
+         AND (? = '' OR expiry_date = ? OR expiry_date = ?) ORDER BY id LIMIT 1 FOR UPDATE`,
+      [productId, batchNo, expiry, expiry.slice(0, 10), expiry]);
+    if (rows.length) batch = rows[0];
+    else {
+      const [rows2] = await conn.query(
+        'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id LIMIT 1 FOR UPDATE',
+        [productId, batchNo]);
+      if (rows2.length) batch = rows2[0];
+    }
+  }
+  if (batch) {
+    const before = Number(batch.quantity);
+    const after = before + deltaUnits;
+    if (after < 0) {
+      vfail({ items: [`Insufficient stock in batch ${batch.batch_number}.`] });
+    }
+    actualApplied = after - before;
+    await conn.query('UPDATE batches SET quantity = ? WHERE id = ?', [after, batch.id]);
+  }
+  const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1 FOR UPDATE', [productId]);
+  const product = pRows[0];
+  if (product) {
+    const pAfter = Number(product.quantity) + actualApplied;
+    if (pAfter < 0) {
+      vfail({ items: [`Insufficient stock for ${product.name}.`] });
+    }
+    if (pAfter <= 0) {
+      await conn.query('UPDATE products SET quantity = ?, avg_price = 0, margin = 0, whole_sale_margin = 0 WHERE id = ?', [pAfter, productId]);
+    } else {
+      await conn.query('UPDATE products SET quantity = ? WHERE id = ?', [pAfter, productId]);
+    }
+  }
+}
+
+// ---------- settlement: credit/debit-note payments + ledger (port of ReturnSettlementService, ledger part only) ----------
+function resolveSaleSettlementMode(requested, fallback, invoice) {
+  if (requested && SETTLEMENT_MODES.includes(requested)) return requested;
+  if (fallback && SETTLEMENT_MODES.includes(fallback)) return fallback;
+  if (invoice && invoice.invoice_type === 'credit') return 'credit_note';
+  return 'cash_refund';
+}
+function resolvePurchaseSettlementMode(requested, fallback, invoice) {
+  if (requested && SETTLEMENT_MODES.includes(requested)) return requested;
+  if (fallback && SETTLEMENT_MODES.includes(fallback)) return fallback;
+  if (invoice && invoice.invoice_type === 'credit') return 'credit_note';
+  return 'cash_refund';
+}
+
+// Delete the credit-note payment for a sale return, reversing any invoice allocations.
+async function deleteSaleReturnCreditPayment(conn, saleReturnId) {
+  const [pays] = await conn.query(
+    "SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1", [`sale_return:${saleReturnId}`]);
+  const payment = pays[0];
+  if (!payment) return;
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+  for (const alloc of allocs) {
+    if (alloc.invoice_type === 'sale_invoice') {
+      await conn.query(
+        'UPDATE sale_invoices SET total_receive = GREATEST(0, ROUND(total_receive - ?, 2)) WHERE id = ?',
+        [Number(alloc.amount), alloc.invoice_id]);
+    }
+  }
+  await conn.query('DELETE FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+  await conn.query('DELETE FROM payments WHERE id = ?', [payment.id]);
+}
+
+async function deletePurchaseReturnCreditPayment(conn, purchaseReturnId) {
+  const [pays] = await conn.query(
+    "SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1", [`purchase_return:${purchaseReturnId}`]);
+  const payment = pays[0];
+  if (!payment) return;
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+  for (const alloc of allocs) {
+    if (alloc.invoice_type === 'purchase_invoice') {
+      await conn.query(
+        'UPDATE purchase_invoices SET total_paid = GREATEST(0, ROUND(total_paid - ?, 2)) WHERE id = ?',
+        [Number(alloc.amount), alloc.invoice_id]);
+    }
+  }
+  await conn.query('DELETE FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+  await conn.query('DELETE FROM payments WHERE id = ?', [payment.id]);
+}
+
+async function deleteCustomerLedgerForSaleReturn(conn, saleReturn) {
+  await deleteSaleReturnCreditPayment(conn, saleReturn.id);
+  await conn.query(
+    "DELETE FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment'",
+    [saleReturn.customer_id, saleReturn.posted_number]);
+}
+
+async function deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn) {
+  await deletePurchaseReturnCreditPayment(conn, purchaseReturn.id);
+  await conn.query(
+    "DELETE FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment'",
+    [purchaseReturn.supplier_id, purchaseReturn.posted_number]);
+}
+
+// Create/update the credit-note Payment for a sale return; auto-allocate for invoice_offset.
+async function syncSaleReturnCreditPayment(conn, saleReturn, amount, mode, user) {
+  amount = r2(amount);
+  if (amount <= 0) { await deleteSaleReturnCreditPayment(conn, saleReturn.id); return null; }
+  const idempotencyKey = `sale_return:${saleReturn.id}`;
+  const entryDate = String(saleReturn.date).slice(0, 10);
+  let [pays] = await conn.query('SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [idempotencyKey]);
+  let payment = pays[0];
+  if (!payment) {
+    const baseNo = 'CN-' + (saleReturn.posted_number || ('SR-' + String(saleReturn.id).padStart(4, '0')));
+    let paymentNumber = baseNo;
+    const [dup] = await conn.query('SELECT id FROM payments WHERE payment_number = ? LIMIT 1', [baseNo]);
+    if (dup.length) paymentNumber = `${baseNo}-${saleReturn.id}`;
+    const [ins] = await conn.query(
+      `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
+         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id)
+       VALUES (?, 'customer', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?)`,
+      [paymentNumber, saleReturn.customer_id, entryDate, amount, amount,
+       saleReturn.posted_number, `Credit Note from Sale Return #${saleReturn.posted_number}`,
+       idempotencyKey, user?.id ?? saleReturn.user_id ?? null]);
+    [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [ins.insertId]);
+  }
+  let [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
+  if (mode !== 'invoice_offset' || Number(payment.party_id) !== Number(saleReturn.customer_id)) {
+    for (const alloc of allocs) {
+      if (alloc.invoice_type === 'sale_invoice') {
+        await conn.query('UPDATE sale_invoices SET total_receive = GREATEST(0, ROUND(total_receive - ?, 2)) WHERE id = ?',
+          [Number(alloc.amount), alloc.invoice_id]);
+      }
+      await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+    }
+    allocs = [];
+  } else if (saleReturn.sale_invoice_id) {
+    for (const alloc of allocs) {
+      if (alloc.invoice_type === 'sale_invoice' && Number(alloc.invoice_id) !== Number(saleReturn.sale_invoice_id)) {
+        await conn.query('UPDATE sale_invoices SET total_receive = GREATEST(0, ROUND(total_receive - ?, 2)) WHERE id = ?',
+          [Number(alloc.amount), alloc.invoice_id]);
+        await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+      }
+    }
+    [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
+  }
+  let allocatedSum = r2(allocs.reduce((s, a) => s + Number(a.amount), 0));
+  if (allocatedSum > amount) {
+    let excess = r2(allocatedSum - amount);
+    for (const alloc of allocs) {
+      if (excess <= 0) break;
+      const reduceBy = Math.min(Number(alloc.amount), excess);
+      if (reduceBy > 0) {
+        await conn.query('UPDATE sale_invoices SET total_receive = GREATEST(0, ROUND(total_receive - ?, 2)) WHERE id = ?',
+          [reduceBy, alloc.invoice_id]);
+        const newAmt = r2(Number(alloc.amount) - reduceBy);
+        if (newAmt <= 0.001) await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+        else await conn.query('UPDATE payment_allocations SET amount = ? WHERE id = ?', [newAmt, alloc.id]);
+        excess = r2(excess - reduceBy);
+      }
+    }
+    const [[s]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS s FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+    allocatedSum = r2(Number(s.s));
+  }
+  if (mode === 'invoice_offset' && saleReturn.sale_invoice_id && allocatedSum < amount) {
+    const [invRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [saleReturn.sale_invoice_id]);
+    const inv = invRows[0];
+    if (inv && Number(inv.customer_id) === Number(saleReturn.customer_id) && (inv.status || 'posted') !== 'reversed') {
+      const invDue = r2(Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0));
+      const toAutoAlloc = r2(Math.min(amount - allocatedSum, invDue));
+      if (toAutoAlloc > 0) {
+        const [ex] = await conn.query(
+          "SELECT * FROM payment_allocations WHERE payment_id = ? AND invoice_type = 'sale_invoice' AND invoice_id = ? LIMIT 1",
+          [payment.id, inv.id]);
+        if (ex.length) {
+          await conn.query('UPDATE payment_allocations SET amount = ROUND(amount + ?, 2) WHERE id = ?', [toAutoAlloc, ex[0].id]);
+        } else {
+          await conn.query(
+            "INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, amount) VALUES (?, 'sale_invoice', ?, ?)",
+            [payment.id, inv.id, toAutoAlloc]);
+        }
+        await conn.query('UPDATE sale_invoices SET total_receive = ROUND(total_receive + ?, 2) WHERE id = ?', [toAutoAlloc, inv.id]);
+        allocatedSum = r2(allocatedSum + toAutoAlloc);
+      }
+    }
+  }
+  await conn.query(
+    `UPDATE payments SET party_id = ?, payment_date = ?, amount = ?, allocated_amount = ?,
+       unapplied_amount = ?, payment_method = 'credit_note', reference = ?, status = 'posted',
+       notes = ? WHERE id = ?`,
+    [saleReturn.customer_id, entryDate, amount, allocatedSum, r2(Math.max(amount - allocatedSum, 0)),
+     saleReturn.posted_number, `Credit Note from Sale Return #${saleReturn.posted_number}`, payment.id]);
+  [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
+  return payment;
+}
+
+async function syncPurchaseReturnCreditPayment(conn, purchaseReturn, amount, mode, user) {
+  amount = r2(amount);
+  if (amount <= 0) { await deletePurchaseReturnCreditPayment(conn, purchaseReturn.id); return null; }
+  const idempotencyKey = `purchase_return:${purchaseReturn.id}`;
+  const entryDate = String(purchaseReturn.date).slice(0, 10);
+  let [pays] = await conn.query('SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [idempotencyKey]);
+  let payment = pays[0];
+  if (!payment) {
+    const baseNo = 'DN-' + (purchaseReturn.posted_number || ('PR-' + String(purchaseReturn.id).padStart(4, '0')));
+    let paymentNumber = baseNo;
+    const [dup] = await conn.query('SELECT id FROM payments WHERE payment_number = ? LIMIT 1', [baseNo]);
+    if (dup.length) paymentNumber = `${baseNo}-${purchaseReturn.id}`;
+    const [ins] = await conn.query(
+      `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
+         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id)
+       VALUES (?, 'supplier', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?)`,
+      [paymentNumber, purchaseReturn.supplier_id, entryDate, amount, amount,
+       purchaseReturn.posted_number, `Debit Note from Purchase Return #${purchaseReturn.posted_number}`,
+       idempotencyKey, user?.id ?? null]);
+    [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [ins.insertId]);
+  }
+  let [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
+  if (mode !== 'invoice_offset' || Number(payment.party_id) !== Number(purchaseReturn.supplier_id)) {
+    for (const alloc of allocs) {
+      if (alloc.invoice_type === 'purchase_invoice') {
+        await conn.query('UPDATE purchase_invoices SET total_paid = GREATEST(0, ROUND(total_paid - ?, 2)) WHERE id = ?',
+          [Number(alloc.amount), alloc.invoice_id]);
+      }
+      await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+    }
+    allocs = [];
+  } else if (purchaseReturn.purchase_invoice_id) {
+    for (const alloc of allocs) {
+      if (alloc.invoice_type === 'purchase_invoice' && Number(alloc.invoice_id) !== Number(purchaseReturn.purchase_invoice_id)) {
+        await conn.query('UPDATE purchase_invoices SET total_paid = GREATEST(0, ROUND(total_paid - ?, 2)) WHERE id = ?',
+          [Number(alloc.amount), alloc.invoice_id]);
+        await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+      }
+    }
+    [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
+  }
+  let allocatedSum = r2(allocs.reduce((s, a) => s + Number(a.amount), 0));
+  if (allocatedSum > amount) {
+    let excess = r2(allocatedSum - amount);
+    for (const alloc of allocs) {
+      if (excess <= 0) break;
+      const reduceBy = Math.min(Number(alloc.amount), excess);
+      if (reduceBy > 0) {
+        await conn.query('UPDATE purchase_invoices SET total_paid = GREATEST(0, ROUND(total_paid - ?, 2)) WHERE id = ?',
+          [reduceBy, alloc.invoice_id]);
+        const newAmt = r2(Number(alloc.amount) - reduceBy);
+        if (newAmt <= 0.001) await conn.query('DELETE FROM payment_allocations WHERE id = ?', [alloc.id]);
+        else await conn.query('UPDATE payment_allocations SET amount = ? WHERE id = ?', [newAmt, alloc.id]);
+        excess = r2(excess - reduceBy);
+      }
+    }
+    const [[s]] = await conn.query('SELECT COALESCE(SUM(amount), 0) AS s FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+    allocatedSum = r2(Number(s.s));
+  }
+  if (mode === 'invoice_offset' && purchaseReturn.purchase_invoice_id && allocatedSum < amount) {
+    const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [purchaseReturn.purchase_invoice_id]);
+    const inv = invRows[0];
+    if (inv && Number(inv.supplier_id) === Number(purchaseReturn.supplier_id) && (inv.status || 'posted') !== 'reversed') {
+      const invDue = r2(Math.max(Number(inv.total_amount || 0) - Number(inv.total_paid || 0), 0));
+      const toAutoAlloc = r2(Math.min(amount - allocatedSum, invDue));
+      if (toAutoAlloc > 0) {
+        const [ex] = await conn.query(
+          "SELECT * FROM payment_allocations WHERE payment_id = ? AND invoice_type = 'purchase_invoice' AND invoice_id = ? LIMIT 1",
+          [payment.id, inv.id]);
+        if (ex.length) {
+          await conn.query('UPDATE payment_allocations SET amount = ROUND(amount + ?, 2) WHERE id = ?', [toAutoAlloc, ex[0].id]);
+        } else {
+          await conn.query(
+            "INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, amount) VALUES (?, 'purchase_invoice', ?, ?)",
+            [payment.id, inv.id, toAutoAlloc]);
+        }
+        await conn.query('UPDATE purchase_invoices SET total_paid = ROUND(total_paid + ?, 2) WHERE id = ?', [toAutoAlloc, inv.id]);
+        allocatedSum = r2(allocatedSum + toAutoAlloc);
+      }
+    }
+  }
+  await conn.query(
+    `UPDATE payments SET party_id = ?, payment_date = ?, amount = ?, allocated_amount = ?,
+       unapplied_amount = ?, payment_method = 'credit_note', reference = ?, status = 'posted',
+       notes = ? WHERE id = ?`,
+    [purchaseReturn.supplier_id, entryDate, amount, allocatedSum, r2(Math.max(amount - allocatedSum, 0)),
+     purchaseReturn.posted_number, `Debit Note from Purchase Return #${purchaseReturn.posted_number}`, payment.id]);
+  [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
+  return payment;
+}
+
+async function syncCustomerLedgerForSaleReturn(conn, saleReturn, amount, mode, user) {
+  if (amount <= 0) { await deleteCustomerLedgerForSaleReturn(conn, saleReturn); return; }
+  const payment = await syncSaleReturnCreditPayment(conn, saleReturn, amount, mode, user);
+  let invPosted = null;
+  if (saleReturn.sale_invoice_id) {
+    const [inv] = await conn.query('SELECT posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [saleReturn.sale_invoice_id]);
+    invPosted = inv[0]?.posted_number ?? null;
+  }
+  const label = mode === 'invoice_offset' ? 'Invoice Offset' : 'Credit Note';
+  const description = `${label} - Sale Return #${saleReturn.posted_number}` + (invPosted ? ` (Inv #${invPosted})` : '');
+  const entryDate = String(saleReturn.date).slice(0, 10);
+  const [existing] = await conn.query(
+    "SELECT id FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment' LIMIT 1",
+    [saleReturn.customer_id, saleReturn.posted_number]);
+  const values = [saleReturn.customer_id, null, 'payment', 0, entryDate, saleReturn.posted_number,
+    0, 0, 0, amount, saleReturn.posted_number, description,
+    user?.id ?? saleReturn.user_id ?? null, payment?.id ?? null];
+  if (existing.length) {
+    await conn.query(
+      `UPDATE customer_ledgers SET sale_invoice_id = ?, entry_type = ?, is_manual = ?, entry_date = ?,
+         posted_number = ?, invoice_total = ?, total_received = ?, balance_remaining = ?,
+         credited_amount = ?, payment_ref = ?, description = ?, created_by = ?, payment_id = ?
+       WHERE id = ?`,
+      [...values.slice(1), existing[0].id]);
+  } else {
+    await conn.query(
+      `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_type, is_manual, entry_date,
+         posted_number, invoice_total, total_received, balance_remaining, credited_amount,
+         payment_ref, description, created_by, payment_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      values);
+  }
+}
+
+async function syncSupplierLedgerForPurchaseReturn(conn, purchaseReturn, amount, mode, user) {
+  if (amount <= 0) { await deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn); return; }
+  const payment = await syncPurchaseReturnCreditPayment(conn, purchaseReturn, amount, mode, user);
+  let invPosted = null, invNumber = null;
+  if (purchaseReturn.purchase_invoice_id) {
+    const [inv] = await conn.query(
+      'SELECT posted_number, invoice_number FROM purchase_invoices WHERE id = ? LIMIT 1',
+      [purchaseReturn.purchase_invoice_id]);
+    invPosted = inv[0]?.posted_number ?? null;
+    invNumber = inv[0]?.invoice_number ?? null;
+  }
+  const label = mode === 'invoice_offset' ? 'Invoice Offset' : 'Debit Note';
+  const description = `${label} - Purchase Return #${purchaseReturn.posted_number}` + (invPosted ? ` (Inv #${invPosted})` : '');
+  const entryDate = String(purchaseReturn.date).slice(0, 10);
+  const [existing] = await conn.query(
+    "SELECT id FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment' LIMIT 1",
+    [purchaseReturn.supplier_id, purchaseReturn.posted_number]);
+  const values = [purchaseReturn.supplier_id, null, 'payment', 0, entryDate, purchaseReturn.posted_number,
+    invNumber, 0, 0, amount, 0, purchaseReturn.posted_number, description,
+    user?.id ?? null, payment?.id ?? null];
+  if (existing.length) {
+    await conn.query(
+      `UPDATE supplier_ledgers SET purchase_invoice_id = ?, entry_type = ?, is_manual = ?, entry_date = ?,
+         posted_number = ?, invoice_number = ?, invoice_total = ?, total_paid = ?,
+         debited_amount = ?, credit_remaining = ?, payment_ref = ?, description = ?,
+         created_by = ?, payment_id = ? WHERE id = ?`,
+      [...values.slice(1), existing[0].id]);
+  } else {
+    await conn.query(
+      `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, is_manual, entry_date,
+         posted_number, invoice_number, invoice_total, total_paid, debited_amount,
+         credit_remaining, payment_ref, description, created_by, payment_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      values);
+  }
+}
+async function applySaleReturnSettlement(conn, saleReturn, user) {
+  const mode = saleReturn.settlement_mode || 'cash_refund';
+  const amount = r2(toNum(saleReturn.total));
+  if (['credit_note', 'invoice_offset'].includes(mode)) {
+    await conn.query('UPDATE sale_returns SET settlement_mode = ?, credited_amount = ?, account_id = NULL WHERE id = ?',
+      [mode, amount, saleReturn.id]);
+    saleReturn.settlement_mode = mode;
+    saleReturn.credited_amount = amount;
+    await syncCustomerLedgerForSaleReturn(conn, saleReturn, amount, mode, user);
+    return;
+  }
+  // cash_refund: clear any ledger/credit rows; no account movement (no accounts table).
+  await deleteCustomerLedgerForSaleReturn(conn, saleReturn);
+  await conn.query(
+    'UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, credited_amount = 0 WHERE id = ?',
+    ['cash_refund', saleReturn.payment_method || 'cash', saleReturn.id]);
+  saleReturn.settlement_mode = 'cash_refund';
+  saleReturn.credited_amount = 0;
+}
+
+async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
+  const mode = purchaseReturn.settlement_mode || 'cash_refund';
+  const amount = r2(toNum(purchaseReturn.total));
+  if (['credit_note', 'invoice_offset'].includes(mode)) {
+    await conn.query('UPDATE purchase_returns SET settlement_mode = ?, credited_amount = ?, account_id = NULL WHERE id = ?',
+      [mode, amount, purchaseReturn.id]);
+    purchaseReturn.settlement_mode = mode;
+    purchaseReturn.credited_amount = amount;
+    await syncSupplierLedgerForPurchaseReturn(conn, purchaseReturn, amount, mode, user);
+    return;
+  }
+  await deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn);
+  await conn.query(
+    'UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, credited_amount = 0 WHERE id = ?',
+    ['cash_refund', purchaseReturn.payment_method || 'cash', purchaseReturn.id]);
+  purchaseReturn.settlement_mode = 'cash_refund';
+  purchaseReturn.credited_amount = 0;
+}
+
+// Revert settlement on update/delete: delete ledger + credit payment rows.
+async function revertSaleReturnSettlement(conn, saleReturn) {
+  await deleteCustomerLedgerForSaleReturn(conn, saleReturn);
+}
+async function revertPurchaseReturnSettlement(conn, purchaseReturn) {
+  await deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn);
+}
+
+// ---------- sale return item stock helpers ----------
+function saleCostSnapshot(sourceItems, raw, originalItems) {
+  const match = (rows) => rows.filter((s) =>
+    Number(s.product_id) === Number(raw.product_id)
+    && String(s.batch_number || '').trim() === String(raw.batch_number ?? raw.batch ?? '').trim()
+    && String(s.expiry || '').slice(0, 10) === String(raw.expiry || '').slice(0, 10));
+  if (originalItems) {
+    const byId = originalItems.find((o) => String(o.id) === String(raw.id ?? '') && Number(o.product_id) === Number(raw.product_id));
+    if (byId) return byId.cost_price_snapshot ?? null;
+    return unambiguousCost(match(originalItems));
+  }
+  return unambiguousCost(match(sourceItems));
+}
+function unambiguousCost(rows) {
+  if (!rows.length || rows.some((r) => r.cost_price_snapshot === null || r.cost_price_snapshot === undefined)) return null;
+  const costs = [...new Set(rows.map((r) => String(r.cost_price_snapshot)))];
+  return costs.length === 1 ? Number(costs[0]) : null;
+}
+
+async function createSaleItemsAndIncrease(conn, saleReturn, items, originalItems) {
+  let sourceItems = [];
+  if (saleReturn.sale_invoice_id) {
+    const [rows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ?', [saleReturn.sale_invoice_id]);
+    sourceItems = rows;
+  }
+  for (const raw of items) {
+    const cost = saleCostSnapshot(sourceItems, raw, originalItems || null);
+    const [ins] = await conn.query(
+      `INSERT INTO sale_return_items (sale_return_id, product_id, batch_number, expiry, unit_sale_quantity,
+         unit_return_quantity, unit_sale_price, item_discount_percentage, sub_total, cost_price_snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [saleReturn.id, raw.product_id, raw.batch_number ?? raw.batch ?? null,
+       raw.expiry ? String(raw.expiry).slice(0, 10) : null,
+       Number(raw.unit_sale_quantity ?? 0), Number(raw.unit_return_quantity ?? 0),
+       Number(raw.unit_sale_price ?? 0), Number(raw.item_discount_percentage ?? 0),
+       Number(raw.sub_total ?? 0), cost]);
+    await applyStockDeltaSmart(conn, Number(raw.product_id),
+      raw.batch_number ?? raw.batch ?? null, raw.expiry ?? null, Number(raw.unit_return_quantity ?? 0));
+  }
+}
+
+async function revertSaleItems(conn, saleReturnId) {
+  const [items] = await conn.query('SELECT * FROM sale_return_items WHERE sale_return_id = ?', [saleReturnId]);
+  for (const it of items) {
+    await applyStockDeltaSmart(conn, Number(it.product_id), it.batch_number, it.expiry, -Number(it.unit_return_quantity));
+  }
+  return items;
+}
+
+async function createPurchaseItemsAndReduce(conn, purchaseReturn, items) {
+  for (const raw of items) {
+    await conn.query(
+      `INSERT INTO purchase_return_items (purchase_return_id, product_id, batch, expiry, pack_size,
+         pack_purchased_quantity, return_pack_quantity, return_unit_quantity, pack_purchase_price,
+         unit_purchase_price, item_discount_percentage, sub_total)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [purchaseReturn.id, raw.product_id, raw.batch ?? null,
+       raw.expiry ? String(raw.expiry).slice(0, 10) : null,
+       Number(raw.pack_size ?? 0), Number(raw.pack_purchased_quantity ?? 0),
+       Number(raw.return_pack_quantity ?? 0), Number(raw.return_unit_quantity ?? 0),
+       Number(raw.pack_purchase_price ?? 0), Number(raw.unit_purchase_price ?? 0),
+       Number(raw.item_discount_percentage ?? 0), Number(raw.sub_total ?? 0)]);
+    await applyStockDeltaSmart(conn, Number(raw.product_id), raw.batch ?? null, raw.expiry ?? null,
+      -Number(raw.return_unit_quantity ?? 0));
+  }
+}
+
+async function revertPurchaseItems(conn, purchaseReturnId) {
+  const [items] = await conn.query('SELECT * FROM purchase_return_items WHERE purchase_return_id = ?', [purchaseReturnId]);
+  for (const it of items) {
+    await applyStockDeltaSmart(conn, Number(it.product_id), it.batch, it.expiry, Number(it.return_unit_quantity));
+  }
+  return items;
+}
+
+// Purchase-return stock availability (port of validateStockAvailability).
+async function validatePurchaseReturnStock(conn, items, originalItems) {
+  const originals = originalItems || [];
+  const ids = [...new Set([...items, ...originals].map((r) => Number(r.product_id)).filter(Boolean))];
+  if (!ids.length) return;
+  const [products] = await conn.query(
+    `SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`, ids);
+  const productById = new Map(products.map((p) => [Number(p.id), p]));
+  const [batches] = await conn.query(
+    `SELECT * FROM batches WHERE product_id IN (${ids.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`, ids);
+  const restored = new Map();
+  const batchRestored = new Map();
+  const unbatchedRestored = new Map();
+  for (const old of originals) {
+    const qty = Number(old.return_unit_quantity || 0);
+    restored.set(Number(old.product_id), (restored.get(Number(old.product_id)) || 0) + qty);
+    const batchNo = String(old.batch || '').trim();
+    if (batchNo !== '') {
+      const b = batches.find((x) => Number(x.product_id) === Number(old.product_id) && String(x.batch_number).trim() === batchNo);
+      if (b) batchRestored.set(Number(b.id), (batchRestored.get(Number(b.id)) || 0) + qty);
+    } else {
+      unbatchedRestored.set(Number(old.product_id), (unbatchedRestored.get(Number(old.product_id)) || 0) + qty);
+    }
+  }
+  const requested = new Map();
+  const batchRequested = new Map();
+  const unbatchedRequested = new Map();
+  for (let index = 0; index < items.length; index++) {
+    const row = items[index];
+    const productId = Number(row.product_id || 0);
+    const product = productById.get(productId);
+    if (!product) vfail({ [`items.${index}.product_id`]: ['Selected product is invalid or unavailable.'] });
+    const returnQty = Number(row.return_unit_quantity || 0);
+    if (returnQty <= 0) continue;
+    requested.set(productId, (requested.get(productId) || 0) + returnQty);
+    const available = Number(product.quantity || 0) + (restored.get(productId) || 0);
+    if (requested.get(productId) > available) {
+      vfail({ [`items.${index}.return_unit_quantity`]: [`Only ${available} units remain available on hand for ${product.name}. Insufficient stock (requested: ${requested.get(productId)} units).`] });
+    }
+    const batchNo = String(row.batch || '').trim();
+    if (batchNo !== '') {
+      const b = batches.find((x) => Number(x.product_id) === productId && String(x.batch_number).trim() === batchNo);
+      if (b) {
+        batchRequested.set(Number(b.id), (batchRequested.get(Number(b.id)) || 0) + returnQty);
+        const batchAvailable = Number(b.quantity || 0) + (batchRestored.get(Number(b.id)) || 0);
+        if (batchRequested.get(Number(b.id)) > batchAvailable) {
+          vfail({ [`items.${index}.return_unit_quantity`]: [`Only ${batchAvailable} units remain available in batch ${b.batch_number} for ${product.name}. Insufficient stock (requested: ${batchRequested.get(Number(b.id))} units).`] });
+        }
+      }
+    } else {
+      const productBatches = batches.filter((x) => Number(x.product_id) === productId);
+      if (productBatches.length) {
+        const totalBatched = productBatches.reduce((s, x) => s + Number(x.quantity || 0), 0);
+        const unbatchedAvailable = Math.max(0, Number(product.quantity || 0) - totalBatched) + (unbatchedRestored.get(productId) || 0);
+        unbatchedRequested.set(productId, (unbatchedRequested.get(productId) || 0) + returnQty);
+        if (unbatchedRequested.get(productId) > unbatchedAvailable) {
+          vfail({ [`items.${index}.return_unit_quantity`]: [`Only ${unbatchedAvailable} unassigned units remain available on hand for ${product.name}. Insufficient unassigned stock (requested: ${unbatchedRequested.get(productId)} units).`] });
+        }
+      }
+    }
+  }
+}
+
+// ---------- loaders ----------
+async function loadSaleReturn(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const sr = rows[0];
+  const [cust] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [sr.customer_id]);
+  sr.customer = cust[0] || null;
+  sr.sale_invoice = null;
+  if (sr.sale_invoice_id) {
+    const [inv] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [sr.sale_invoice_id]);
+    sr.sale_invoice = inv[0] || null;
+  }
+  const [items] = await conn.query(
+    `SELECT sri.*, p.id AS product_id, p.name AS product_name, p.product_code
+     FROM sale_return_items sri JOIN products p ON p.id = sri.product_id
+     WHERE sri.sale_return_id = ? ORDER BY sri.id`, [id]);
+  sr.items = items.map((it) => ({ ...it, product: { id: it.product_id, name: it.product_name, product_code: it.product_code } }));
+  sr.account = null;
+  return sr;
+}
+
+async function loadPurchaseReturn(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM purchase_returns WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const pr = rows[0];
+  const [sup] = await conn.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [pr.supplier_id]);
+  pr.supplier = sup[0] || null;
+  pr.purchase_invoice = null;
+  if (pr.purchase_invoice_id) {
+    const [inv] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [pr.purchase_invoice_id]);
+    pr.purchase_invoice = inv[0] || null;
+  }
+  const [items] = await conn.query(
+    `SELECT pri.*, p.id AS product_id, p.name AS product_name, p.product_code
+     FROM purchase_return_items pri JOIN products p ON p.id = pri.product_id
+     WHERE pri.purchase_return_id = ? ORDER BY pri.id`, [id]);
+  pr.items = items.map((it) => ({ ...it, product: { id: it.product_id, name: it.product_name, product_code: it.product_code } }));
+  pr.account = null;
+  return pr;
+}
+
+async function nextPostedNumber(conn, table, prefix, patterns) {
+  const [rows] = await conn.query(`SELECT posted_number FROM ${table} ORDER BY id DESC LIMIT 1 FOR UPDATE`);
+  let next = 1;
+  const last = rows[0]?.posted_number;
+  if (last) {
+    for (const re of patterns) {
+      const m = re.exec(String(last));
+      if (m) { next = parseInt(m[1], 10) + 1; break; }
+    }
+  }
+  return prefix + String(next).padStart(4, '0');
+}
+
+// ---------- shared payload validation ----------
+function validateReturnHeader(body, kind, isUpdate) {
+  const errors = {};
+  const data = { ...body };
+  const partyField = kind === 'sale' ? 'customer_id' : 'supplier_id';
+  const partyId = Number(body[partyField]);
+  if (!body[partyField] || !Number.isInteger(partyId)) errors[partyField] = [`The ${partyField} field is required.`];
+  if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors.date = ['The date field is required.'];
+  if (isUpdate && !body.posted_number) errors.posted_number = ['The posted number field is required.'];
+  if (body.settlement_mode !== undefined && body.settlement_mode !== null && body.settlement_mode !== ''
+    && !SETTLEMENT_MODES.includes(String(body.settlement_mode))) errors.settlement_mode = ['The selected settlement mode is invalid.'];
+  if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
+    && !PAYMENT_METHODS.includes(String(body.payment_method))) errors.payment_method = ['The selected payment method is invalid.'];
+  if (!Array.isArray(body.items) || body.items.length < 1) errors.items = ['At least one item is required.'];
+  return { errors, data };
+}
+
+async function validateReturnItemsExist(conn, items) {
+  const ids = [...new Set(items.map((i) => Number(i.product_id)).filter(Boolean))];
+  if (!ids.length) return;
+  const [rows] = await conn.query(`SELECT id FROM products WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+  const found = new Set(rows.map((r) => Number(r.id)));
+  const errors = {};
+  items.forEach((it, idx) => {
+    if (!it.product_id || !found.has(Number(it.product_id))) {
+      errors[`items.${idx}.product_id`] = ['The selected product id is invalid.'];
+    }
+  });
+  if (Object.keys(errors).length) vfail(errors);
+}
+
+// ================= SALE RETURNS =================
+
+// GET /api/sale-returns/new-code (before /:id)
+router.get('/sale-returns/new-code', requirePerm('sale-return.create'), async (req, res, next) => {
+  try {
+    const code = await withTx(async (conn) => nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]));
+    res.json({ posted_number: code });
+  } catch (e) { next(e); }
+});
+
+// GET /api/sale-returns
+router.get('/sale-returns', requirePerm('sale-return.view'), async (req, res, next) => {
+  try {
+    const where = [];
+    const params = [];
+    if (String(req.query.posted || '').trim() !== '') { where.push('posted_number LIKE ?'); params.push(`%${String(req.query.posted).trim()}%`); }
+    if (String(req.query.customer || '').trim() !== '') {
+      where.push(`EXISTS (SELECT 1 FROM customers c WHERE c.id = sale_returns.customer_id AND c.name LIKE ?)`);
+      params.push(`%${String(req.query.customer).trim()}%`);
+    }
+    const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const [rows] = await pool.query(
+      `SELECT sale_returns.* FROM sale_returns ${clause} ORDER BY id DESC ${req.query.per_page ? '' : 'LIMIT 500'}`,
+      params);
+    const custIds = [...new Set(rows.map((r) => Number(r.customer_id)))];
+    const invIds = [...new Set(rows.map((r) => Number(r.sale_invoice_id)).filter(Boolean))];
+    const custById = new Map();
+    const invById = new Map();
+    if (custIds.length) {
+      const [cs] = await pool.query(`SELECT * FROM customers WHERE id IN (${custIds.map(() => '?').join(',')})`, custIds);
+      for (const c of cs) custById.set(Number(c.id), c);
+    }
+    if (invIds.length) {
+      const [invs] = await pool.query(`SELECT * FROM sale_invoices WHERE id IN (${invIds.map(() => '?').join(',')})`, invIds);
+      for (const i of invs) invById.set(Number(i.id), i);
+    }
+    const data = rows.map((r) => ({
+      ...r,
+      customer: custById.get(Number(r.customer_id)) || null,
+      sale_invoice: r.sale_invoice_id ? (invById.get(Number(r.sale_invoice_id)) || null) : null,
+    }));
+    if (req.query.per_page) {
+      const { perPage, page, offset } = pageParams(req, 25, 200);
+      const [[countRow]] = await pool.query(`SELECT COUNT(*) AS n FROM sale_returns ${clause}`, params);
+      return res.json(paginate(req, Number(countRow.n),
+        data.slice(offset, offset + perPage), perPage, page));
+    }
+    res.json(serialize(data));
+  } catch (e) { next(e); }
+});
+
+// POST /api/sale-returns
+router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res, next) => {
+  try {
+    const { errors, data } = validateReturnHeader(req.body || {}, 'sale', false);
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      await validateReturnItemsExist(conn, data.items);
+      const calc = await calcSaleReturn(conn, data);
+      data.items = calc.items;
+      const [cust] = await conn.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+      if (!cust.length) vfail({ customer_id: ['The selected customer id is invalid.'] });
+      if (data.sale_invoice_id) {
+        const [inv] = await conn.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+        if (!inv.length) vfail({ sale_invoice_id: ['The selected sale invoice id is invalid.'] });
+      }
+      await validateEntitlement(conn, 'sale', data, null);
+      const posted = await nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]);
+      const [ins] = await conn.query(
+        `INSERT INTO sale_returns (user_id, customer_id, sale_invoice_id, posted_number, date,
+           gross_total, discount_percentage, discount_amount, tax_percentage, tax_amount, total, remarks)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [req.user?.id, data.customer_id, data.sale_invoice_id ?? null, posted,
+         String(data.date).slice(0, 10), calc.gross_total, calc.discount_percentage,
+         calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
+         data.remarks ?? null]);
+      const sr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total };
+      await createSaleItemsAndIncrease(conn, sr, data.items, null);
+      let invoice = null;
+      if (data.sale_invoice_id) {
+        const [inv] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+        invoice = inv[0] || null;
+      }
+      sr.settlement_mode = resolveSaleSettlementMode(data.settlement_mode ?? null, null, invoice);
+      sr.payment_method = data.payment_method || 'cash';
+      sr.account_id = data.account_id ? Number(data.account_id) : null;
+      await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
+        [sr.settlement_mode, sr.payment_method, sr.account_id, sr.id]);
+      await applySaleReturnSettlement(conn, sr, req.user);
+      return loadSaleReturn(conn, sr.id);
+    });
+    res.status(201).json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// GET /api/sale-returns/:id
+router.get('/sale-returns/:id', requirePerm('sale-return.view'), async (req, res, next) => {
+  try {
+    const sr = await loadSaleReturn(pool, Number(req.params.id));
+    if (!sr) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(sr));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/sale-returns/:id
+router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const { errors, data } = validateReturnHeader(req.body || {}, 'sale', true);
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      const [existingRows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!existingRows.length) return null;
+      const existing = existingRows[0];
+      await validateReturnItemsExist(conn, data.items);
+      const calc = await calcSaleReturn(conn, data);
+      data.items = calc.items;
+      const [cust] = await conn.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+      if (!cust.length) vfail({ customer_id: ['The selected customer id is invalid.'] });
+      await validateEntitlement(conn, 'sale', data, existing);
+      const [originalItems] = await conn.query('SELECT * FROM sale_return_items WHERE sale_return_id = ?', [id]);
+      const sameSource = Number(existing.sale_invoice_id || 0) === Number(data.sale_invoice_id || 0)
+        && Number(existing.customer_id) === Number(data.customer_id);
+      // Revert previous stock effects, then replace items.
+      await revertSaleItems(conn, id);
+      await conn.query('DELETE FROM sale_return_items WHERE sale_return_id = ?', [id]);
+      await conn.query(
+        `UPDATE sale_returns SET user_id = ?, customer_id = ?, sale_invoice_id = ?, posted_number = ?,
+           date = ?, gross_total = ?, discount_percentage = ?, discount_amount = ?, tax_percentage = ?,
+           tax_amount = ?, total = ?, remarks = ? WHERE id = ?`,
+        [req.user?.id, data.customer_id, data.sale_invoice_id ?? null, data.posted_number,
+         String(data.date).slice(0, 10), calc.gross_total, calc.discount_percentage,
+         calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
+         data.remarks ?? null, id]);
+      const sr = { id, ...data, total: calc.total };
+      await createSaleItemsAndIncrease(conn, sr, data.items, sameSource ? originalItems : null);
+      // Settlement: revert old, then apply new (equivalent here — no account rows).
+      await revertSaleReturnSettlement(conn, existing);
+      let invoice = null;
+      if (data.sale_invoice_id) {
+        const [inv] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+        invoice = inv[0] || null;
+      }
+      sr.settlement_mode = resolveSaleSettlementMode(data.settlement_mode ?? null, existing.settlement_mode || null, invoice);
+      sr.payment_method = data.payment_method || existing.payment_method || 'cash';
+      sr.account_id = data.account_id !== undefined ? (data.account_id ? Number(data.account_id) : null) : existing.account_id;
+      await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
+        [sr.settlement_mode, sr.payment_method, sr.account_id, id]);
+      await applySaleReturnSettlement(conn, sr, req.user);
+      return loadSaleReturn(conn, id);
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// DELETE /api/sale-returns/:id
+router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const sr = rows[0];
+      if (sr.sale_invoice_id) {
+        await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [sr.sale_invoice_id]);
+      }
+      await revertSaleReturnSettlement(conn, sr);
+      await revertSaleItems(conn, id);
+      await conn.query('DELETE FROM sale_return_items WHERE sale_return_id = ?', [id]);
+      await conn.query('DELETE FROM sale_returns WHERE id = ?', [id]);
+      return true;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json({ message: 'Sale return deleted' });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// ================= PURCHASE RETURNS =================
+
+// GET /api/purchase-returns/new-code (before /:id)
+router.get('/purchase-returns/new-code', requirePerm('purchase-return.create'), async (req, res, next) => {
+  try {
+    const code = await withTx(async (conn) => nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/]));
+    res.json({ posted_number: code });
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-returns
+router.get('/purchase-returns', requirePerm('purchase-return.view'), async (req, res, next) => {
+  try {
+    const where = [];
+    const params = [];
+    if (String(req.query.posted || '').trim() !== '') { where.push('posted_number LIKE ?'); params.push(`%${String(req.query.posted).trim()}%`); }
+    if (String(req.query.supplier || '').trim() !== '') {
+      where.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_returns.supplier_id AND s.name LIKE ?)`);
+      params.push(`%${String(req.query.supplier).trim()}%`);
+    }
+    const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const [rows] = await pool.query(
+      `SELECT purchase_returns.* FROM purchase_returns ${clause} ORDER BY id DESC ${req.query.per_page ? '' : 'LIMIT 500'}`,
+      params);
+    const supIds = [...new Set(rows.map((r) => Number(r.supplier_id)))];
+    const invIds = [...new Set(rows.map((r) => Number(r.purchase_invoice_id)).filter(Boolean))];
+    const supById = new Map();
+    const invById = new Map();
+    if (supIds.length) {
+      const [ss] = await pool.query(`SELECT * FROM suppliers WHERE id IN (${supIds.map(() => '?').join(',')})`, supIds);
+      for (const s of ss) supById.set(Number(s.id), s);
+    }
+    if (invIds.length) {
+      const [invs] = await pool.query(`SELECT * FROM purchase_invoices WHERE id IN (${invIds.map(() => '?').join(',')})`, invIds);
+      for (const i of invs) invById.set(Number(i.id), i);
+    }
+    const data = rows.map((r) => ({
+      ...r,
+      supplier: supById.get(Number(r.supplier_id)) || null,
+      purchase_invoice: r.purchase_invoice_id ? (invById.get(Number(r.purchase_invoice_id)) || null) : null,
+    }));
+    if (req.query.per_page) {
+      const { perPage, page, offset } = pageParams(req, 25, 200);
+      const [[countRow]] = await pool.query(`SELECT COUNT(*) AS n FROM purchase_returns ${clause}`, params);
+      return res.json(paginate(req, Number(countRow.n),
+        data.slice(offset, offset + perPage), perPage, page));
+    }
+    res.json(serialize(data));
+  } catch (e) { next(e); }
+});
+
+// POST /api/purchase-returns
+router.post('/purchase-returns', requirePerm('purchase-return.create'), async (req, res, next) => {
+  try {
+    const { errors, data } = validateReturnHeader(req.body || {}, 'purchase', false);
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      await validateReturnItemsExist(conn, data.items);
+      const calc = calcPurchaseReturn(data);
+      data.items = calc.items;
+      const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
+      if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });
+      if (data.purchase_invoice_id) {
+        const [inv] = await conn.query('SELECT id FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
+        if (!inv.length) vfail({ purchase_invoice_id: ['The selected purchase invoice id is invalid.'] });
+      }
+      await validatePurchaseReturnStock(conn, data.items, null);
+      await validateEntitlement(conn, 'purchase', data, null);
+      const posted = await nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/]);
+      const [ins] = await conn.query(
+        `INSERT INTO purchase_returns (supplier_id, posted_number, date, purchase_invoice_id, remarks,
+           gross_total, discount_percentage, tax_percentage, discount_amount, tax_amount, total)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.supplier_id, posted, String(data.date).slice(0, 10), data.purchase_invoice_id ?? null,
+         data.remarks ?? null, calc.gross_total, calc.discount_percentage, calc.tax_percentage,
+         calc.discount_amount, calc.tax_amount, calc.total]);
+      const pr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total };
+      await createPurchaseItemsAndReduce(conn, pr, data.items);
+      let invoice = null;
+      if (data.purchase_invoice_id) {
+        const [inv] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
+        invoice = inv[0] || null;
+      }
+      pr.settlement_mode = resolvePurchaseSettlementMode(data.settlement_mode ?? null, null, invoice);
+      pr.payment_method = data.payment_method || 'cash';
+      pr.account_id = data.account_id ? Number(data.account_id) : null;
+      await conn.query('UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
+        [pr.settlement_mode, pr.payment_method, pr.account_id, pr.id]);
+      await applyPurchaseReturnSettlement(conn, pr, req.user);
+      return loadPurchaseReturn(conn, pr.id);
+    });
+    res.status(201).json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// GET /api/purchase-returns/:id
+router.get('/purchase-returns/:id', requirePerm('purchase-return.view'), async (req, res, next) => {
+  try {
+    const pr = await loadPurchaseReturn(pool, Number(req.params.id));
+    if (!pr) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(pr));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/purchase-returns/:id
+router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const { errors, data } = validateReturnHeader(req.body || {}, 'purchase', true);
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      const [existingRows] = await conn.query('SELECT * FROM purchase_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!existingRows.length) return null;
+      const existing = existingRows[0];
+      await validateReturnItemsExist(conn, data.items);
+      const calc = calcPurchaseReturn(data);
+      data.items = calc.items;
+      const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
+      if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });
+      const [originalItems] = await conn.query('SELECT * FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
+      await validatePurchaseReturnStock(conn, data.items, originalItems);
+      await validateEntitlement(conn, 'purchase', data, existing);
+      await revertPurchaseItems(conn, id);
+      await conn.query('DELETE FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
+      await conn.query(
+        `UPDATE purchase_returns SET supplier_id = ?, posted_number = ?, date = ?, purchase_invoice_id = ?,
+           remarks = ?, gross_total = ?, discount_percentage = ?, tax_percentage = ?, discount_amount = ?,
+           tax_amount = ?, total = ? WHERE id = ?`,
+        [data.supplier_id, data.posted_number, String(data.date).slice(0, 10),
+         data.purchase_invoice_id ?? null, data.remarks ?? null, calc.gross_total,
+         calc.discount_percentage, calc.tax_percentage, calc.discount_amount,
+         calc.tax_amount, calc.total, id]);
+      const pr = { id, ...data, total: calc.total };
+      await createPurchaseItemsAndReduce(conn, pr, data.items);
+      await revertPurchaseReturnSettlement(conn, existing);
+      let invoice = null;
+      if (data.purchase_invoice_id) {
+        const [inv] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
+        invoice = inv[0] || null;
+      }
+      pr.settlement_mode = resolvePurchaseSettlementMode(data.settlement_mode ?? null, existing.settlement_mode || null, invoice);
+      pr.payment_method = data.payment_method || existing.payment_method || 'cash';
+      pr.account_id = data.account_id !== undefined ? (data.account_id ? Number(data.account_id) : null) : existing.account_id;
+      await conn.query('UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
+        [pr.settlement_mode, pr.payment_method, pr.account_id, id]);
+      await applyPurchaseReturnSettlement(conn, pr, req.user);
+      return loadPurchaseReturn(conn, id);
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// DELETE /api/purchase-returns/:id
+router.delete('/purchase-returns/:id', requirePerm('purchase-return.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM purchase_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const pr = rows[0];
+      if (pr.purchase_invoice_id) {
+        await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [pr.purchase_invoice_id]);
+      }
+      await revertPurchaseReturnSettlement(conn, pr);
+      await revertPurchaseItems(conn, id);
+      await conn.query('DELETE FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
+      await conn.query('DELETE FROM purchase_returns WHERE id = ?', [id]);
+      return true;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.status(204).send();
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+module.exports = router;

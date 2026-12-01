@@ -1,0 +1,374 @@
+// Cash drawer — port of App\Http\Controllers\CashDrawerController +
+// App\Services\CashDrawerService (session open / manual transactions / close
+// with reconciliation, history, single-session detail).
+//
+// NOTE: the Laravel service also syncs every open/close/transaction into the
+// `accounts` / AccountTransaction treasury tables. Those tables do not exist
+// in this Node MySQL DB (Phase 3 accounting is a separate module), so the
+// account sync is skipped and `cash_in_hand_balance` is returned as null.
+// Drawer balances themselves are fully computed from the session's own
+// transactions, exactly like Laravel's recalculateExpectedBalance().
+const express = require('express');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const CASH_IN_TYPES = ['cash_sale', 'customer_payment', 'purchase_return', 'cash_in'];
+const CASH_OUT_TYPES = ['cash_purchase', 'cash_return', 'supplier_payment', 'expense', 'cash_out'];
+
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+function durationLabel(openedAt, closedAt) {
+  const start = new Date(openedAt).getTime();
+  const end = closedAt ? new Date(closedAt).getTime() : Date.now();
+  if (Number.isNaN(start) || end < start) return null;
+  const mins = Math.floor((end - start) / 60000);
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m} minute${m === 1 ? '' : 's'}`;
+  return `${h} hour${h === 1 ? '' : 's'} ${m} minute${m === 1 ? '' : 's'}`;
+}
+
+// Port of CashDrawerService::getSessionSummary.
+async function sessionSummary(conn, session) {
+  const [txns] = await conn.query(
+    'SELECT id, session_id, type, reference_type, amount FROM cash_drawer_transactions WHERE session_id = ?',
+    [session.id]);
+  const sum = (pred) => r2(txns.filter(pred).reduce((s, t) => s + Number(t.amount || 0), 0));
+  const cashSales = sum((t) => t.type === 'cash_sale');
+  const cashReturns = sum((t) => t.type === 'cash_return');
+  const cashPurchases = sum((t) => t.type === 'cash_purchase');
+  const purchaseReturns = sum((t) => t.type === 'purchase_return');
+  const customerPayments = sum((t) => t.type === 'customer_payment');
+  const supplierPayments = sum((t) => t.type === 'supplier_payment');
+  const cashIn = sum((t) => t.type === 'cash_in');
+  const expenses = sum((t) => t.type === 'expense'
+    || (t.type === 'cash_out' && (t.reference_type === 'expense')));
+  const staffAdvances = sum((t) => t.type === 'cash_out'
+    && (t.reference_type === 'employee_advance'));
+  const cashOut = sum((t) => t.type === 'cash_out'
+    && t.reference_type !== 'expense' && t.reference_type !== 'employee_advance');
+  const totalCashIn = r2(cashSales + customerPayments + purchaseReturns + cashIn);
+  const totalCashOut = r2(cashPurchases + cashReturns + supplierPayments + expenses + staffAdvances + cashOut);
+  const [uRows] = await conn.query('SELECT id, name FROM users WHERE id = ? LIMIT 1', [session.user_id]);
+  return {
+    session_id: session.id,
+    status: session.status,
+    opened_at: session.opened_at,
+    closed_at: session.closed_at,
+    duration: durationLabel(session.opened_at, session.closed_at),
+    user: uRows[0] ? { id: uRows[0].id, name: uRows[0].name } : null,
+    opening_balance: Number(session.opening_balance || 0),
+    cash_sales: cashSales,
+    cash_returns: cashReturns,
+    cash_purchases: cashPurchases,
+    purchase_returns: purchaseReturns,
+    customer_payments: customerPayments,
+    supplier_payments: supplierPayments,
+    expenses,
+    staff_advances: staffAdvances,
+    manual_cash_in: cashIn,
+    manual_cash_out: cashOut,
+    total_cash_in: totalCashIn,
+    total_cash_out: totalCashOut,
+    expected_balance: r2(Number(session.opening_balance || 0) + totalCashIn - totalCashOut),
+    actual_balance: session.closing_balance_actual === null ? null : Number(session.closing_balance_actual),
+    difference: Number(session.difference || 0),
+    notes: session.notes,
+    transactions_count: txns.length,
+  };
+}
+
+// Port of CashDrawerService::recalculateExpectedBalance.
+async function recalcExpected(conn, session) {
+  const [rows] = await conn.query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN type IN (${CASH_IN_TYPES.map(() => '?').join(',')}) THEN amount ELSE 0 END), 0) AS cash_in,
+       COALESCE(SUM(CASE WHEN type IN (${CASH_OUT_TYPES.map(() => '?').join(',')}) THEN amount ELSE 0 END), 0) AS cash_out
+     FROM cash_drawer_transactions WHERE session_id = ?`,
+    [...CASH_IN_TYPES, ...CASH_OUT_TYPES, session.id]);
+  const expected = r2(Number(session.opening_balance || 0) + Number(rows[0].cash_in) - Number(rows[0].cash_out));
+  await conn.query('UPDATE cash_drawer_sessions SET closing_balance_expected = ? WHERE id = ?',
+    [expected, session.id]);
+  return expected;
+}
+
+async function getCurrentSession(conn, userId) {
+  const [rows] = await conn.query(
+    "SELECT * FROM cash_drawer_sessions WHERE status = 'open' AND user_id = ? ORDER BY opened_at DESC, id DESC LIMIT 1",
+    [userId]);
+  return rows[0] || null;
+}
+
+async function getLastClosedSession(conn, userId) {
+  const [rows] = await conn.query(
+    "SELECT * FROM cash_drawer_sessions WHERE status = 'closed' AND user_id = ? ORDER BY closed_at DESC, id DESC LIMIT 1",
+    [userId]);
+  if (rows.length) return rows[0];
+  const [anyOpen] = await conn.query("SELECT id FROM cash_drawer_sessions WHERE status = 'open' LIMIT 1");
+  if (anyOpen.length) return null;
+  const [all] = await conn.query(
+    "SELECT * FROM cash_drawer_sessions WHERE status = 'closed' ORDER BY closed_at DESC, id DESC LIMIT 1");
+  return all[0] || null;
+}
+
+async function loadSessionWithTxns(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const session = rows[0];
+  const [uRows] = await conn.query('SELECT id, name, email FROM users WHERE id = ? LIMIT 1', [session.user_id]);
+  const [txns] = await conn.query(
+    `SELECT t.*, u.id AS u_id, u.name AS u_name
+     FROM cash_drawer_transactions t LEFT JOIN users u ON u.id = t.user_id
+     WHERE t.session_id = ? ORDER BY t.created_at ASC, t.id ASC`, [id]);
+  session.user = uRows[0] || null;
+  session.transactions = txns.map((t) => ({
+    ...t,
+    user: t.u_id ? { id: t.u_id, name: t.u_name } : null,
+    u_id: undefined, u_name: undefined,
+  }));
+  return session;
+}
+
+// GET /api/cash-drawer/current
+router.get('/cash-drawer/current',
+  requirePerm('cash-drawer.view', 'cash-drawer.open', 'cash-drawer.close', 'cash-drawer.transaction',
+    'sale-invoice.create', 'barcode-pos.view', 'barcode-pos.create'),
+  async (req, res, next) => {
+    try {
+      const session = await getCurrentSession(pool, req.user.id);
+      const summaryOnly = req.query.summary_only === 'true' || req.query.summary_only === '1';
+      if (!session) {
+        const lastClosed = await getLastClosedSession(pool, req.user.id);
+        return res.json({
+          is_open: false,
+          session: null,
+          summary: null,
+          last_closed_session: summaryOnly ? null : serialize(lastClosed),
+          last_closed_summary: (summaryOnly || !lastClosed) ? null : await sessionSummary(pool, lastClosed),
+          // No accounts table in the Node DB, so no treasury cash-in-hand figure.
+          cash_in_hand_balance: null,
+        });
+      }
+      const summary = await sessionSummary(pool, session);
+      if (summaryOnly) {
+        return res.json({ is_open: true, session: null, summary, cash_in_hand_balance: null });
+      }
+      const full = await loadSessionWithTxns(pool, session.id);
+      return res.json({ is_open: true, session: serialize(full), summary, cash_in_hand_balance: null });
+    } catch (e) { next(e); }
+  });
+
+// GET /api/cash-drawer/session/:id
+router.get('/cash-drawer/session/:id', requirePerm('cash-drawer.view'), async (req, res, next) => {
+  try {
+    const session = await loadSessionWithTxns(pool, req.params.id);
+    if (!session) return res.status(404).json({ message: 'Not found' });
+    const summary = await sessionSummary(pool, session);
+    res.json({ session: serialize(session), summary, transactions: serialize(session.transactions) });
+  } catch (e) { next(e); }
+});
+
+// POST /api/cash-drawer/open
+router.post('/cash-drawer/open', requirePerm('cash-drawer.open'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    const errors = {};
+    if (data.opening_balance === undefined || data.opening_balance === null || data.opening_balance === ''
+      || Number.isNaN(Number(data.opening_balance)) || Number(data.opening_balance) < 0) {
+      errors.opening_balance = ['The opening balance field is required and must be at least 0.'];
+    }
+    if (data.notes !== undefined && data.notes !== null && String(data.notes).length > 500) {
+      errors.notes = ['The notes must not be greater than 500 characters.'];
+    }
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      const [existing] = await conn.query(
+        "SELECT id FROM cash_drawer_sessions WHERE user_id = ? AND status = 'open' LIMIT 1 FOR UPDATE",
+        [req.user.id]);
+      if (existing.length) {
+        const e = new Error('Validation failed');
+        e.status = 422;
+        e.body = { message: 'The given data was invalid.', errors: { session: ['A cash drawer session is already open for this user. Please close it first.'] } };
+        throw e;
+      }
+      const opening = r2(Math.max(Number(data.opening_balance), 0));
+      const [ins] = await conn.query(
+        `INSERT INTO cash_drawer_sessions
+           (user_id, opened_at, status, opening_balance, closing_balance_expected, closing_balance_actual, difference, notes)
+         VALUES (?, NOW(), 'open', ?, ?, NULL, 0, ?)`,
+        [req.user.id, opening, opening, data.notes ?? null]);
+      return ins.insertId;
+    });
+    const session = await loadSessionWithTxns(pool, result);
+    const summary = await sessionSummary(pool, session);
+    res.status(201).json({ message: 'Cash drawer opened successfully.', session: serialize(session), summary });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/cash-drawer/transaction
+router.post('/cash-drawer/transaction', requirePerm('cash-drawer.transaction'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    const errors = {};
+    if (!['cash_in', 'cash_out'].includes(data.type)) errors.type = ['The selected type is invalid.'];
+    if (data.amount === undefined || data.amount === null || data.amount === ''
+      || Number.isNaN(Number(data.amount)) || Number(data.amount) < 0.01) {
+      errors.amount = ['The amount field is required and must be at least 0.01.'];
+    }
+    if (!data.notes || String(data.notes).trim() === '') errors.notes = ['The notes field is required.'];
+    else if (String(data.notes).length > 255) errors.notes = ['The notes must not be greater than 255 characters.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      const session = await getCurrentSession(conn, req.user.id);
+      if (!session) {
+        const e = new Error('No active drawer');
+        e.status = 422;
+        e.body = { message: 'No active cash drawer is open. Please open the drawer first.' };
+        throw e;
+      }
+      const [locked] = await conn.query(
+        'SELECT * FROM cash_drawer_sessions WHERE id = ? FOR UPDATE', [session.id]);
+      if (!locked.length || locked[0].status !== 'open') {
+        const e = new Error('No active drawer');
+        e.status = 422;
+        e.body = { message: 'No active cash drawer is open. Please open the drawer first.' };
+        throw e;
+      }
+      const [ins] = await conn.query(
+        `INSERT INTO cash_drawer_transactions
+           (session_id, user_id, type, amount, reference_type, reference_id, notes)
+         VALUES (?, ?, ?, ?, 'manual', NULL, ?)`,
+        [session.id, req.user.id, data.type, r2(Math.abs(Number(data.amount))), data.notes]);
+      await recalcExpected(conn, locked[0]);
+      const [tRows] = await conn.query('SELECT * FROM cash_drawer_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
+      const [fresh] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [session.id]);
+      return { txn: tRows[0], session: fresh[0] };
+    });
+    const summary = await sessionSummary(pool, result.session);
+    res.json({
+      message: (data.type === 'cash_in' ? 'Cash in' : 'Cash out') + ' recorded successfully.',
+      transaction: serialize({ ...result.txn, user: { id: req.user.id, name: req.user.name } }),
+      summary,
+    });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/cash-drawer/close
+router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    const errors = {};
+    if (data.closing_balance_actual === undefined || data.closing_balance_actual === null || data.closing_balance_actual === ''
+      || Number.isNaN(Number(data.closing_balance_actual)) || Number(data.closing_balance_actual) < 0) {
+      errors.closing_balance_actual = ['The closing balance actual field is required and must be at least 0.'];
+    }
+    if (data.notes !== undefined && data.notes !== null && String(data.notes).length > 500) {
+      errors.notes = ['The notes must not be greater than 500 characters.'];
+    }
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      let session = null;
+      if (data.session_id) {
+        const [rows] = await conn.query(
+          "SELECT * FROM cash_drawer_sessions WHERE status = 'open' AND id = ? LIMIT 1 FOR UPDATE", [data.session_id]);
+        session = rows[0] || null;
+        if (session && Number(session.user_id) !== Number(req.user.id)
+          && !(req.user.roles || []).some((r) => ['Admin', 'admin', 'super-admin'].includes(r.name))) {
+          const e = new Error('Forbidden');
+          e.status = 403;
+          e.body = { message: "You are not authorized to close another user's cash drawer session." };
+          throw e;
+        }
+      } else {
+        session = await getCurrentSession(conn, req.user.id);
+        if (session) {
+          const [locked] = await conn.query(
+            'SELECT * FROM cash_drawer_sessions WHERE id = ? FOR UPDATE', [session.id]);
+          session = locked[0] || null;
+        }
+      }
+      if (!session) {
+        const e = new Error('No active drawer');
+        e.status = 422;
+        e.body = { message: 'No active cash drawer session is open to close.' };
+        throw e;
+      }
+      if (session.status !== 'open') {
+        const e = new Error('Already closed');
+        e.status = 422;
+        e.body = { message: 'This cash drawer session has already been closed.', errors: { session: ['This cash drawer session has already been closed.'] } };
+        throw e;
+      }
+      const expected = await recalcExpected(conn, session);
+      const actual = r2(Number(data.closing_balance_actual));
+      const difference = r2(actual - expected);
+      const notes = [session.notes, data.notes].filter((n) => n && String(n).trim() !== '').join('\n') || null;
+      await conn.query(
+        `UPDATE cash_drawer_sessions
+         SET status = 'closed', closed_at = NOW(), closing_balance_expected = ?, closing_balance_actual = ?, difference = ?, notes = ?
+         WHERE id = ?`,
+        [expected, actual, difference, notes, session.id]);
+      return session.id;
+    });
+    const session = await loadSessionWithTxns(pool, result);
+    const summary = await sessionSummary(pool, session);
+    res.json({ message: 'Cash drawer closed successfully.', session: serialize(session), summary });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// GET /api/cash-drawer/history
+router.get('/cash-drawer/history', requirePerm('cash-drawer.view'), async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 15, 100);
+    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM cash_drawer_sessions');
+    const [rows] = await pool.query(
+      `SELECT s.*, u.id AS u_id, u.name AS u_name,
+              (SELECT COUNT(*) FROM cash_drawer_transactions t WHERE t.session_id = s.id) AS transactions_count,
+              (SELECT COALESCE(SUM(t.amount), 0) FROM cash_drawer_transactions t
+                WHERE t.session_id = s.id AND t.type IN ('cash_sale','customer_payment','purchase_return','cash_in')) AS total_cash_in,
+              (SELECT COALESCE(SUM(t.amount), 0) FROM cash_drawer_transactions t
+                WHERE t.session_id = s.id AND t.type IN ('cash_purchase','supplier_payment','cash_return','expense','cash_out')) AS total_cash_out
+       FROM cash_drawer_sessions s LEFT JOIN users u ON u.id = s.user_id
+       ORDER BY s.id DESC LIMIT ? OFFSET ?`,
+      [perPage, offset]);
+    const out = rows.map((r) => ({
+      ...r,
+      user: r.u_id ? { id: r.u_id, name: r.u_name } : null,
+      transactions_count: Number(r.transactions_count),
+      total_cash_in: Number(r.total_cash_in),
+      total_cash_out: Number(r.total_cash_out),
+      u_id: undefined, u_name: undefined,
+    }));
+    res.json(paginate(req, Number(cnt.n), out, perPage, page));
+  } catch (e) { next(e); }
+});
+
+module.exports = router;

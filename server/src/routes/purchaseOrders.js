@@ -1,0 +1,904 @@
+// Purchase Orders — port of App\Http\Controllers\PurchaseOrderController.
+//
+// NOTES / deltas vs Laravel:
+// - `receive` in Laravel is DRAFT-ONLY: it returns a prefilled purchase-invoice
+//   draft (receipt_key + remaining items) and moves no stock; stock moves when
+//   the draft is saved as a Purchase Invoice (already ported in
+//   routes/purchaseInvoices.js via purchase_order_id + receipt_key).
+//   This port keeps that draft mode as the default (no `items` in the body).
+//   It ALSO accepts an `items` array to perform the receipt directly: it
+//   records the receipt as a real debit Purchase Invoice linked by
+//   purchase_order_id + receipt_key (the same record the Laravel frontend
+//   creates after fetching the draft), applies stock via applyPurchaseChanges
+//   and syncs the order status per PurchaseOrderReceiving::sync, so a receipt
+//   can be executed standalone and remaining/received quantities stay
+//   consistent. The direct mode is used by the Phase 3 verification harness.
+// - `supplier-sort-order` reads `supplier_product_positions`; that table does
+//   not exist in this DB, so it returns an empty order (items keep their
+//   saved order) until the table is added.
+const express = require('express');
+const crypto = require('crypto');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
+const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+async function loadOrderWithItems(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const order = rows[0];
+  const [sup] = await conn.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [order.supplier_id]);
+  order.supplier = sup[0] || null;
+  const [items] = await conn.query(
+    `SELECT poi.*, p.id AS product_id, p.name AS product_name, p.product_code, p.brand_id,
+            p.unit_sale_price, p.whole_sale_unit_price, p.pack_size AS product_pack_size
+     FROM purchase_order_items poi JOIN products p ON p.id = poi.product_id
+     WHERE poi.purchase_order_id = ? ORDER BY poi.id`, [id]);
+  // Received quantities come from purchase invoice items linked by
+  // purchase_order_item_id, counting only non-reversed invoices
+  // (port of PurchaseOrderReceiving::sync).
+  const itemIds = items.map((i) => Number(i.id));
+  const receivedByItem = new Map();
+  if (itemIds.length) {
+    const [rec] = await conn.query(
+      `SELECT pii.purchase_order_item_id, COALESCE(SUM(pii.unit_quantity), 0) AS received_qty,
+              COALESCE(SUM(pii.unit_bonus), 0) AS received_bonus
+       FROM purchase_invoice_items pii
+       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+       WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
+         AND pii.purchase_order_item_id IN (${itemIds.map(() => '?').join(',')})
+       GROUP BY pii.purchase_order_item_id`,
+      [id, ...itemIds]);
+    for (const r of rec) receivedByItem.set(Number(r.purchase_order_item_id), r);
+  }
+  const [invRows] = await conn.query(
+    'SELECT * FROM purchase_invoices WHERE purchase_order_id = ? ORDER BY id', [id]);
+  order.invoices = invRows;
+  order.items = items.map((it) => {
+    const rec = receivedByItem.get(Number(it.id)) || { received_qty: 0, received_bonus: 0 };
+    const received = Number(rec.received_qty || 0);
+    const receivedBonus = Number(rec.received_bonus || 0);
+    return {
+      ...it,
+      product: it.product_id ? {
+        id: it.product_id, name: it.product_name, product_code: it.product_code,
+        brand_id: it.brand_id, unit_sale_price: it.unit_sale_price,
+        whole_sale_unit_price: it.whole_sale_unit_price, pack_size: it.product_pack_size,
+      } : null,
+      received_quantity: received,
+      received_bonus: receivedBonus,
+      remaining_quantity: Math.max(0, Number(it.ordered_quantity) - received),
+      remaining_bonus: Math.max(0, Number(it.unit_bonus || 0) - receivedBonus),
+    };
+  });
+  return order;
+}
+
+// SupplierProductSorting::productIds — empty until the positions table exists.
+async function supplierSortProductIds(conn, supplierId) {
+  try {
+    const [rows] = await conn.query(
+      'SELECT product_id FROM supplier_product_positions WHERE supplier_id = ? ORDER BY position',
+      [supplierId]);
+    return rows.map((r) => Number(r.product_id));
+  } catch (e) {
+    if (e.code === 'ER_NO_SUCH_TABLE') return [];
+    throw e;
+  }
+}
+function sortLinesByProductIds(lines, productIds) {
+  if (!productIds.length) return lines;
+  const rank = new Map(productIds.map((id, i) => [id, i]));
+  const offset = productIds.length;
+  return [...lines]
+    .map((line, idx) => [line, rank.has(Number(line.product_id)) ? rank.get(Number(line.product_id)) : offset + idx])
+    .sort((a, b) => a[1] - b[1])
+    .map(([line]) => line);
+}
+
+// Most recent batch (or last purchase-invoice item batch) for a product,
+// mirroring the Laravel receive() prefill.
+async function recentBatchForProduct(conn, productId) {
+  const [batches] = await conn.query(
+    `SELECT * FROM batches WHERE product_id = ? AND TRIM(batch_number) != '' ORDER BY id DESC LIMIT 1`,
+    [productId]);
+  if (batches.length) {
+    return {
+      batch_number: String(batches[0].batch_number).trim(),
+      expiry: batches[0].expiry_date ? String(batches[0].expiry_date).slice(0, 10) : '',
+    };
+  }
+  const [piItems] = await conn.query(
+    `SELECT batch, expiry FROM purchase_invoice_items
+     WHERE product_id = ? AND batch IS NOT NULL AND TRIM(batch) != '' ORDER BY id DESC LIMIT 1`,
+    [productId]);
+  if (piItems.length) {
+    return {
+      batch_number: String(piItems[0].batch).trim(),
+      expiry: piItems[0].expiry ? String(piItems[0].expiry).slice(0, 10) : '',
+    };
+  }
+  return { batch_number: '', expiry: '' };
+}
+
+// Validate + normalise an order payload (port of validateOrder).
+async function validateOrder(conn, body, isUpdate = false) {
+  const errors = {};
+  const data = {};
+  const supplierId = Number(body.supplier_id);
+  if (!body.supplier_id || !Number.isInteger(supplierId)) errors.supplier_id = ['Please select a supplier before saving the Purchase Order.'];
+  else {
+    const [s] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [supplierId]);
+    if (!s.length) errors.supplier_id = ['The selected supplier id is invalid.'];
+    else data.supplier_id = supplierId;
+  }
+  if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors.date = ['The date field is required.'];
+  else data.date = String(body.date).slice(0, 10);
+  if (!body.expected_received_date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.expected_received_date))) {
+    errors.expected_received_date = ['The expected received date field is required.'];
+  } else {
+    data.expected_received_date = String(body.expected_received_date).slice(0, 10);
+    if (data.date && data.expected_received_date < data.date) {
+      errors.expected_received_date = ['The expected received date must be a date after or equal to date.'];
+    }
+  }
+  if (body.reference !== undefined && body.reference !== null) data.reference = String(body.reference).slice(0, 255);
+  if (body.notes !== undefined && body.notes !== null) data.notes = String(body.notes).slice(0, 10000);
+  if (!Array.isArray(body.items) || body.items.length < 1) errors.items = ['At least one item is required.'];
+  if (Object.keys(errors).length) return { errors, data: null };
+
+  const items = [];
+  const seenProducts = new Set();
+  const productIds = [...new Set(body.items.map((i) => Number(i.product_id)).filter(Boolean))];
+  const [products] = productIds.length
+    ? await conn.query(`SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds)
+    : [[]];
+  const productById = new Map(products.map((p) => [Number(p.id), p]));
+
+  for (let idx = 0; idx < body.items.length; idx++) {
+    const raw = body.items[idx] || {};
+    const pfx = `items.${idx}`;
+    const productId = Number(raw.product_id);
+    if (!raw.product_id || !Number.isInteger(productId)) { errors[`${pfx}.product_id`] = ['The product id field is required.']; continue; }
+    if (seenProducts.has(productId)) { errors[`${pfx}.product_id`] = ['The product id field has a duplicate value.']; continue; }
+    seenProducts.add(productId);
+    const product = productById.get(productId);
+    if (!product) { errors[`${pfx}.product_id`] = ['The selected product id is invalid.']; continue; }
+    const packSize = Math.max(1, Number(product.pack_size) || 1);
+    if (Number(raw.pack_size) !== packSize) {
+      errors[`${pfx}.pack_size`] = ['Pack size must match the selected product.'];
+      continue;
+    }
+    let quantity;
+    if (raw.ordered_packs !== undefined && raw.ordered_packs !== null && raw.ordered_packs !== '') {
+      const packs = Number(raw.ordered_packs);
+      if (!Number.isInteger(packs) || packs < 1) { errors[`${pfx}.ordered_packs`] = ['The ordered packs must be an integer greater than or equal to 1.']; continue; }
+      quantity = packs * packSize;
+    } else if (raw.ordered_quantity !== undefined && raw.ordered_quantity !== null && raw.ordered_quantity !== '') {
+      const q = Number(raw.ordered_quantity);
+      if (!Number.isInteger(q) || q < 1) { errors[`${pfx}.ordered_quantity`] = ['The ordered quantity must be an integer greater than or equal to 1.']; continue; }
+      quantity = q;
+    } else {
+      errors[`${pfx}.ordered_quantity`] = ['The ordered quantity field is required.'];
+      continue;
+    }
+    if (quantity > 2147483647 || quantity % packSize !== 0) {
+      errors[`${pfx}.ordered_packs`] = ['Order a positive whole number of packs.'];
+      continue;
+    }
+    let unitPrice = null;
+    if (raw.pack_purchase_price !== undefined && raw.pack_purchase_price !== null && raw.pack_purchase_price !== '') {
+      const pp = Number(raw.pack_purchase_price);
+      if (Number.isNaN(pp) || pp < 0) { errors[`${pfx}.pack_purchase_price`] = ['The pack purchase price must be a number greater than or equal to 0.']; continue; }
+      unitPrice = pp / packSize;
+    } else if (raw.unit_purchase_price !== undefined && raw.unit_purchase_price !== null && raw.unit_purchase_price !== '') {
+      const up = Number(raw.unit_purchase_price);
+      if (Number.isNaN(up) || up < 0) { errors[`${pfx}.unit_purchase_price`] = ['The unit purchase price must be a number greater than or equal to 0.']; continue; }
+      unitPrice = up;
+    } else {
+      errors[`${pfx}.unit_purchase_price`] = ['The unit purchase price field is required.'];
+      continue;
+    }
+    const disc = raw.item_discount_percentage === undefined || raw.item_discount_percentage === null || raw.item_discount_percentage === ''
+      ? 0 : Number(raw.item_discount_percentage);
+    if (Number.isNaN(disc) || disc < 0 || disc > 100) { errors[`${pfx}.item_discount_percentage`] = ['The item discount percentage must be between 0 and 100.']; continue; }
+    const bonus = raw.unit_bonus === undefined || raw.unit_bonus === null || raw.unit_bonus === '' ? 0 : Number(raw.unit_bonus);
+    if (!Number.isInteger(bonus) || bonus < 0) { errors[`${pfx}.unit_bonus`] = ['The unit bonus must be an integer greater than or equal to 0.']; continue; }
+    items.push({
+      product_id: productId,
+      ordered_quantity: quantity,
+      pack_size: packSize,
+      unit_purchase_price: unitPrice,
+      item_discount_percentage: disc,
+      unit_bonus: bonus,
+    });
+  }
+  if (Object.keys(errors).length) return { errors, data: null };
+  data.items = items;
+  return { errors: null, data };
+}
+
+function orderTotalAmount(items) {
+  return r2(items.reduce((s, it) => s + Number(it.ordered_quantity) * Number(it.unit_purchase_price) * (1 - Number(it.item_discount_percentage || 0) / 100), 0));
+}
+
+// ---------- static routes first (before /:id) ----------
+
+// GET /api/purchase-orders/forecast
+router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res, next) => {
+  try {
+    const body = req.query;
+    const errors = {};
+    if (!body.date_from || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date_from))) errors.date_from = ['The date from field is required.'];
+    if (!body.date_to || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date_to))) errors.date_to = ['The date to field is required.'];
+    const projectedDays = Number(body.projected_days);
+    if (!body.projected_days || !Number.isInteger(projectedDays) || projectedDays < 1) errors.projected_days = ['The projected days must be an integer greater than or equal to 1.'];
+    if (body.date_from && body.date_to && String(body.date_to) < String(body.date_from)) errors.date_to = ['The date to must be a date after or equal to date from.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const from = String(body.date_from).slice(0, 10);
+    const to = String(body.date_to).slice(0, 10);
+    const days = Math.max(1, Math.round((new Date(to) - new Date(from)) / 86400000) + 1);
+    const proj = projectedDays;
+    const safetyPacks = Math.max(0, Number(body.safety_packs) || 0);
+    const moqPacks = Math.max(0, Number(body.moq_packs) || 0);
+    const supplierId = body.supplier_id ? Number(body.supplier_id) : null;
+    let brandIds = [];
+    if (body.brand_id) brandIds.push(Number(body.brand_id));
+    if (body.brand_ids) {
+      const arr = Array.isArray(body.brand_ids) ? body.brand_ids : String(body.brand_ids).split(',');
+      for (const b of arr) { const n = Number(b); if (Number.isInteger(n) && n > 0) brandIds.push(n); }
+    }
+    brandIds = [...new Set(brandIds)];
+
+    // Sales in range (excluding reversed), net of sale returns in range.
+    const [saleRows] = await pool.query(
+      `SELECT sii.product_id, SUM(sii.quantity + COALESCE(sii.bonus, 0)) AS units_sold_raw,
+              MAX(si.date) AS last_sold_date_in_range
+       FROM sale_invoice_items sii JOIN sale_invoices si ON si.id = sii.sale_invoice_id
+       WHERE si.date BETWEEN ? AND ? AND (si.status IS NULL OR si.status != 'reversed')
+       GROUP BY sii.product_id`, [from, to]);
+    const [retRows] = await pool.query(
+      `SELECT sri.product_id, SUM(sri.unit_return_quantity) AS units_returned
+       FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.sale_return_id
+       WHERE sr.date BETWEEN ? AND ?
+       GROUP BY sri.product_id`, [from, to]);
+    const returnedByProduct = new Map(retRows.map((r) => [Number(r.product_id), Number(r.units_returned)]));
+    const soldByProduct = new Map();
+    for (const r of saleRows) {
+      const units = Math.max(0, Number(r.units_sold_raw) - (returnedByProduct.get(Number(r.product_id)) || 0));
+      if (units > 0) soldByProduct.set(Number(r.product_id), { units_sold: units, last_sold_date: r.last_sold_date_in_range });
+    }
+
+    const productFilter = (alias) => {
+      const conds = [];
+      const params = [];
+      if (supplierId) { conds.push(`${alias}.supplier_id = ?`); params.push(supplierId); }
+      if (brandIds.length) { conds.push(`${alias}.brand_id IN (${brandIds.map(() => '?').join(',')})`); params.push(...brandIds); }
+      return { conds, params };
+    };
+
+    const soldIds = [...soldByProduct.keys()];
+    let soldRows = [];
+    if (soldIds.length) {
+      const { conds, params } = productFilter('p');
+      const [rows] = await pool.query(
+        `SELECT p.id AS product_id, p.product_code, p.name AS product_name, p.pack_size AS product_pack_size,
+                p.quantity AS current_stock_units, p.unit_purchase_price, p.pack_purchase_price,
+                p.unit_sale_price, p.brand_id, p.supplier_id, b.name AS brand_name, s.name AS supplier_name
+         FROM products p LEFT JOIN brands b ON b.id = p.brand_id LEFT JOIN suppliers s ON s.id = p.supplier_id
+         WHERE p.id IN (${soldIds.map(() => '?').join(',')}) ${conds.length ? 'AND ' + conds.join(' AND ') : ''}
+         ORDER BY FIELD(p.id, ${soldIds.map(() => '?').join(',')})`,
+        [...soldIds, ...params, ...soldIds]);
+      // Order by units sold desc (Laravel orderByDesc sx.units_sold).
+      soldRows = rows
+        .map((r) => ({ ...r, units_sold: soldByProduct.get(Number(r.product_id)).units_sold, last_sold_date: soldByProduct.get(Number(r.product_id)).last_sold_date, is_user_demand: 0 }))
+        .sort((a, b) => b.units_sold - a.units_sold);
+    }
+
+    // Pending user demands (even for products that did not sell).
+    const { conds: dConds, params: dParams } = productFilter('p');
+    const [demandRows] = await pool.query(
+      `SELECT p.id AS product_id, p.product_code, p.name AS product_name, p.pack_size AS product_pack_size,
+              p.quantity AS current_stock_units, p.unit_purchase_price, p.pack_purchase_price,
+              p.unit_sale_price, p.brand_id, p.supplier_id, b.name AS brand_name, s.name AS supplier_name,
+              SUM(ud.requested_quantity) AS units_sold, MAX(ud.created_at) AS last_sold_date, 1 AS is_user_demand
+       FROM user_demands ud JOIN products p ON p.id = ud.product_id
+       LEFT JOIN brands b ON b.id = p.brand_id LEFT JOIN suppliers s ON s.id = p.supplier_id
+       WHERE ud.status = 'pending' ${dConds.length ? 'AND ' + dConds.join(' AND ') : ''}
+       GROUP BY p.id, p.product_code, p.name, p.pack_size, p.quantity, p.unit_purchase_price,
+                p.pack_purchase_price, p.unit_sale_price, p.brand_id, p.supplier_id, b.name, s.name`,
+      dParams);
+    const [demandInfoRows] = await pool.query(
+      `SELECT ud.product_id, GROUP_CONCAT(DISTINCT COALESCE(c.name, ud.requested_name)) AS customer_names,
+              SUM(ud.requested_quantity) AS demand_quantity
+       FROM user_demands ud LEFT JOIN customers c ON c.id = ud.customer_id
+       WHERE ud.status = 'pending' GROUP BY ud.product_id`);
+    const demandInfoByProduct = new Map(demandInfoRows.map((r) => [Number(r.product_id), r]));
+    const pendingDemandProductIds = new Set(demandInfoRows.map((r) => Number(r.product_id)));
+
+    const [purchaseRetRows] = await pool.query(
+      `SELECT pri.product_id, SUM(pri.return_unit_quantity) AS returned_units, MAX(pr.date) AS last_purchase_return_date
+       FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id = pri.purchase_return_id
+       WHERE pr.date >= ? AND pr.date <= ?
+       GROUP BY pri.product_id`, [from, to]);
+    const purchaseRetByProduct = new Map(purchaseRetRows.map((r) => [Number(r.product_id), r]));
+
+    const seen = new Set();
+    const merged = [];
+    for (const r of soldRows) {
+      seen.add(Number(r.product_id));
+      r.is_user_demand = pendingDemandProductIds.has(Number(r.product_id)) ? 1 : 0;
+      merged.push(r);
+    }
+    for (const r of demandRows) {
+      if (seen.has(Number(r.product_id))) continue;
+      merged.push({ ...r, units_sold: Number(r.units_sold), is_user_demand: 1 });
+    }
+
+    const items = merged.map((row) => {
+      const packSize = Math.max(1, Number(row.product_pack_size || 0));
+      const unitsSold = Number(row.units_sold || 0);
+      const dailyUnits = days > 0 ? unitsSold / days : 0;
+      const projUnits = dailyUnits * proj;
+      const stockUnits = Number(row.current_stock_units || 0);
+      const safetyUnits = safetyPacks * packSize;
+      const endingUnits = stockUnits - projUnits;
+      const dueUnits = Math.max(0, safetyUnits - endingUnits);
+      let suggested = Math.ceil(dueUnits / packSize);
+      if (suggested > 0 && moqPacks > 0) suggested = Math.max(suggested, moqPacks);
+      const ppu = Number(row.unit_purchase_price || 0);
+      const ppp = Number(row.pack_purchase_price || 0);
+      const packPrice = ppp > 0 ? ppp : (ppu > 0 ? ppu * packSize : 0);
+      const demandInfo = demandInfoByProduct.get(Number(row.product_id));
+      const returnInfo = purchaseRetByProduct.get(Number(row.product_id));
+      const isUserDemand = Number(row.is_user_demand) === 1 || !!demandInfo;
+      return {
+        product_id: Number(row.product_id),
+        product_code: row.product_code,
+        product_name: row.product_name,
+        brand_id: row.brand_id,
+        brand_name: row.brand_name,
+        supplier_id: row.supplier_id,
+        supplier_name: row.supplier_name,
+        pack_size: packSize,
+        units_sold: unitsSold,
+        current_stock_units: stockUnits,
+        projected_days: proj,
+        suggested_packs: suggested,
+        suggested_units: suggested * packSize,
+        pack_price: r2(packPrice),
+        pack_purchase_price: ppp,
+        last_sold_date: row.last_sold_date ? String(row.last_sold_date).slice(0, 10) : null,
+        unit_purchase_price: ppu,
+        unit_sale_price: row.unit_sale_price,
+        is_user_demand: isUserDemand ? 1 : 0,
+        user_demand_customers: demandInfo?.customer_names ?? null,
+        user_demand_quantity: demandInfo ? Number(demandInfo.demand_quantity) : 0,
+        has_purchase_return: returnInfo ? 1 : 0,
+        purchase_return_units: returnInfo ? Number(returnInfo.returned_units) : 0,
+        last_purchase_return_date: returnInfo ? String(returnInfo.last_purchase_return_date).slice(0, 10) : null,
+        policy: {
+          daily_units: Math.round(dailyUnits * 10000) / 10000,
+          proj_units: r2(projUnits),
+          ending_units: r2(endingUnits),
+          safety_units: safetyUnits,
+          due_units: r2(dueUnits),
+          moq_packs: moqPacks,
+        },
+      };
+    });
+
+    res.json(serialize({
+      meta: {
+        date_from: from,
+        date_to: to,
+        days,
+        projected_days: proj,
+        filter: {
+          supplier_id: supplierId,
+          brand_id: body.brand_id ? Number(body.brand_id) : null,
+          brand_ids: brandIds.length ? brandIds : null,
+          safety_packs: safetyPacks,
+          moq_packs: moqPacks,
+        },
+      },
+      items,
+    }));
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-orders/supplier-sort-order/:supplier
+router.get('/supplier-sort-order/:supplier', requirePerm('purchase-order.view'), async (req, res, next) => {
+  try {
+    const supplierId = Number(req.params.supplier);
+    const [s] = await pool.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [supplierId]);
+    if (!s.length) return res.status(404).json({ message: 'Not found' });
+    const productIds = await supplierSortProductIds(pool, supplierId);
+    res.json({ product_ids: productIds });
+  } catch (e) { next(e); }
+});
+
+// POST /api/purchase-orders/:id/receive
+// Draft mode (no `items`): Laravel-faithful prefilled invoice draft.
+// Receipt mode (`items` present): validates against remaining ordered
+// quantities, then records the receipt as a real Purchase Invoice (debit,
+// paid in full) linked by purchase_order_id + receipt_key — exactly the
+// flow the Laravel frontend performs after fetching the draft — applies
+// stock via the stock service and syncs the order status per
+// PurchaseOrderReceiving::sync (received / partially_received).
+router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const body = req.body || {};
+    const hasItems = Array.isArray(body.items) && body.items.length > 0;
+
+    if (!hasItems) {
+      const result = await withTx(async (conn) => {
+        const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+        if (!rows.length) return null;
+        const order = rows[0];
+        if (!['ordered', 'partially_received'].includes(order.status)) {
+          vfail({ purchase_order: ['This order cannot be received.'] });
+        }
+        const full = await loadOrderWithItems(conn, id);
+        const remainingUnits = full.items.reduce((s, it) => s + it.remaining_quantity, 0);
+        const [invCount] = await conn.query(
+          'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
+        const items = [];
+        for (const line of full.items) {
+          if (line.remaining_quantity <= 0) continue;
+          const prodRows = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [line.product_id]);
+          const p = prodRows[0][0];
+          const recent = await recentBatchForProduct(conn, line.product_id);
+          const hasBatch = recent.batch_number !== '';
+          const bonusRemaining = line.remaining_bonus;
+          items.push({
+            purchase_order_item_id: line.id,
+            product_id: p.id,
+            pack_size: line.pack_size,
+            unit_quantity: line.remaining_quantity,
+            pack_quantity: line.remaining_quantity / line.pack_size,
+            unit_purchase_price: Number(line.unit_purchase_price),
+            pack_purchase_price: Number(line.unit_purchase_price) * line.pack_size,
+            unit_sale_price: Number(p.unit_sale_price || 0),
+            pack_sale_price: Number(p.unit_sale_price || 0) * line.pack_size,
+            whole_sale_unit_price: Number(p.whole_sale_unit_price || 0),
+            whole_sale_pack_price: Number(p.whole_sale_unit_price || 0) * line.pack_size,
+            item_discount_percentage: Number(line.item_discount_percentage || 0),
+            unit_bonus: bonusRemaining,
+            pack_bonus: bonusRemaining / line.pack_size,
+            batch: hasBatch ? recent.batch_number : '',
+            expiry: hasBatch ? recent.expiry : '',
+            is_unbatched: !hasBatch,
+            product: p,
+          });
+        }
+        const sorted = sortLinesByProductIds(items, await supplierSortProductIds(conn, order.supplier_id));
+        return {
+          purchase_order_id: order.id,
+          receipt_key: crypto.randomUUID(),
+          purchase_order: {
+            id: order.id,
+            number: order.number,
+            previous_receipts: Number(invCount[0].n),
+            remaining_units: remainingUnits,
+          },
+          supplier_id: order.supplier_id,
+          supplier: full.supplier,
+          posted_date: todayStr(),
+          remarks: order.notes,
+          items: sorted,
+        };
+      });
+      if (!result) return res.status(404).json({ message: 'Not found' });
+      return res.json(serialize(result));
+    }
+
+    // ---- Receipt mode: record a purchase invoice and apply stock ----
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const order = rows[0];
+      if (!['ordered', 'partially_received'].includes(order.status)) {
+        vfail({ purchase_order: ['This order cannot be received.'] });
+      }
+      const full = await loadOrderWithItems(conn, id);
+      const lineByProduct = new Map(full.items.map((it) => [Number(it.product_id), it]));
+      const errors = {};
+      const invoiceItems = [];
+      for (let i = 0; i < body.items.length; i++) {
+        const raw = body.items[i] || {};
+        const productId = Number(raw.product_id);
+        const line = lineByProduct.get(productId);
+        if (!line) { errors[`items.${i}.product_id`] = [`Product #${productId} is not on this purchase order.`]; continue; }
+        const qty = Number(raw.unit_quantity ?? raw.quantity ?? 0);
+        const bonus = Number(raw.unit_bonus ?? raw.bonus ?? 0);
+        if (!Number.isInteger(qty) || qty < 0) { errors[`items.${i}.unit_quantity`] = ['The unit quantity must be an integer greater than or equal to 0.']; continue; }
+        if (!Number.isInteger(bonus) || bonus < 0) { errors[`items.${i}.unit_bonus`] = ['The unit bonus must be an integer greater than or equal to 0.']; continue; }
+        if (qty > line.remaining_quantity) {
+          errors[`items.${i}.unit_quantity`] = [`Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`];
+          continue;
+        }
+        if (bonus > line.remaining_bonus) {
+          errors[`items.${i}.unit_bonus`] = [`Only ${line.remaining_bonus} bonus units remain to be received for ${line.product_name}.`];
+          continue;
+        }
+        if (qty + bonus <= 0) continue;
+        const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
+        const p = pRows[0];
+        const recent = await recentBatchForProduct(conn, productId);
+        const batch = raw.batch !== undefined && raw.batch !== null && String(raw.batch) !== '' ? String(raw.batch) : recent.batch_number;
+        const expiry = raw.expiry !== undefined && raw.expiry !== null && String(raw.expiry) !== '' ? String(raw.expiry).slice(0, 10) : recent.expiry;
+        const unitPrice = raw.unit_purchase_price !== undefined && raw.unit_purchase_price !== null && raw.unit_purchase_price !== ''
+          ? Number(raw.unit_purchase_price) : Number(line.unit_purchase_price);
+        const packSize = Number(line.pack_size) || 1;
+        invoiceItems.push({
+          product_id: productId,
+          purchase_order_item_id: line.id,
+          pack_size: packSize,
+          pack_quantity: qty / packSize,
+          unit_quantity: qty,
+          pack_bonus: bonus / packSize,
+          unit_bonus: bonus,
+          pack_purchase_price: r2(unitPrice * packSize),
+          unit_purchase_price: unitPrice,
+          pack_sale_price: r2(Number(p.unit_sale_price || 0) * packSize),
+          unit_sale_price: Number(p.unit_sale_price || 0),
+          whole_sale_pack_price: r2(Number(p.whole_sale_unit_price || 0) * packSize),
+          whole_sale_unit_price: Number(p.whole_sale_unit_price || 0),
+          item_discount_percentage: Number(line.item_discount_percentage || 0),
+          batch: batch || null,
+          expiry: expiry || null,
+          storage_location_id: raw.storage_location_id ?? null,
+          rack: raw.rack ?? null,
+        });
+      }
+      if (Object.keys(errors).length) vfail(errors);
+      if (!invoiceItems.length) vfail({ items: ['At least one item with a quantity to receive is required.'] });
+
+      // Server-authoritative purchase totals (same calc as purchase invoices).
+      const calc = await calculateAndValidatePurchase({ items: invoiceItems }, req.user);
+      const postedDate = body.posted_date ? String(body.posted_date).slice(0, 10) : todayStr();
+      const [[last]] = await conn.query("SELECT posted_number FROM purchase_invoices WHERE posted_number LIKE 'PRINV-%' ORDER BY id DESC LIMIT 1 FOR UPDATE");
+      let nextNum = 1;
+      if (last?.posted_number) {
+        const m = /^PRINV-(\d+)$/.exec(last.posted_number);
+        if (m) nextNum = parseInt(m[1], 10) + 1;
+      }
+      const nextCode = 'PRINV-' + String(nextNum).padStart(4, '0');
+      const receiptKey = crypto.randomUUID();
+      const paymentMethod = body.payment_method || 'cash';
+      const [ins] = await conn.query(
+        `INSERT INTO purchase_invoices (supplier_id, invoice_type, payment_method, posted_number, posted_date, due_date,
+           remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
+           total_amount, total_paid, purchase_order_id, receipt_key, account_id)
+         VALUES (?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [order.supplier_id, paymentMethod, nextCode, postedDate, postedDate,
+         order.notes ?? null, body.invoice_number ?? nextCode,
+         calc.invoice_amount, calc.tax_percentage ?? 0, calc.tax_amount ?? 0,
+         calc.discount_percentage ?? 0, calc.discount_amount ?? 0, calc.total_amount,
+         calc.total_amount, order.id, receiptKey,
+         body.account_id ? Number(body.account_id) : null]);
+      const invoiceId = ins.insertId;
+      const itemFields = ['purchase_invoice_id', 'product_id', 'batch', 'expiry', 'pack_quantity',
+        'pack_size', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price',
+        'unit_sale_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage', 'margin', 'sub_total',
+        'avg_price', 'quantity', 'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin',
+        'purchase_order_item_id'];
+      const itemRows = calc.items.map((it) => ({
+        purchase_invoice_id: invoiceId,
+        product_id: it.product_id,
+        batch: it.batch ?? null,
+        expiry: it.expiry ? String(it.expiry).slice(0, 10) : null,
+        pack_quantity: Number(it.pack_quantity || 0),
+        pack_size: it.pack_size !== undefined && it.pack_size !== null ? Number(it.pack_size) : null,
+        unit_quantity: Number(it.unit_quantity || 0),
+        pack_purchase_price: Number(it.pack_purchase_price || 0),
+        unit_purchase_price: Number(it.unit_purchase_price || 0),
+        pack_sale_price: Number(it.pack_sale_price || 0),
+        unit_sale_price: Number(it.unit_sale_price || 0),
+        pack_bonus: it.pack_bonus !== undefined && it.pack_bonus !== null ? Number(it.pack_bonus) : null,
+        unit_bonus: it.unit_bonus !== undefined && it.unit_bonus !== null ? Number(it.unit_bonus) : null,
+        item_discount_percentage: it.item_discount_percentage !== undefined && it.item_discount_percentage !== null ? Number(it.item_discount_percentage) : null,
+        margin: 0,
+        sub_total: Number(it.sub_total || 0),
+        avg_price: Number(it.avg_price || 0),
+        quantity: Number(it.quantity || 0),
+        whole_sale_pack_price: it.whole_sale_pack_price !== undefined && it.whole_sale_pack_price !== null ? Number(it.whole_sale_pack_price) : null,
+        whole_sale_unit_price: it.whole_sale_unit_price !== undefined && it.whole_sale_unit_price !== null ? Number(it.whole_sale_unit_price) : null,
+        whole_sale_margin: null,
+        purchase_order_item_id: it.purchase_order_item_id ? Number(it.purchase_order_item_id) : null,
+      }));
+      await bulkInsert(conn, 'purchase_invoice_items', itemRows, itemFields);
+      // Batched stock-in, grouped by stock key (same shape as purchaseInvoices).
+      const groups = new Map();
+      for (const it of calc.items) {
+        const key = [Number(it.product_id || 0), String(it.batch ?? '').trim(), String(it.expiry ?? '').trim().slice(0, 10), Number(it.pack_size || 0)].join('|');
+        if (!groups.has(key)) groups.set(key, { product_id: Number(it.product_id), quantity: 0, avg_total: 0, avg_price: 0, source: it });
+        const g = groups.get(key);
+        const qty = Number(it.quantity || 0);
+        const avg = Number(it.avg_price ?? it.unit_purchase_price ?? 0);
+        g.quantity += qty;
+        g.avg_total += qty * avg;
+      }
+      for (const g of groups.values()) {
+        g.avg_price = g.quantity > 0 ? r2(g.avg_total / g.quantity) : 0;
+        delete g.avg_total;
+      }
+      await applyPurchaseChanges(conn, [...groups.values()].map((g) => ({
+        product_id: g.product_id,
+        delta: g.quantity,
+        effCost: g.avg_price,
+        batch: g.source.batch ?? null,
+        expiry: g.source.expiry ?? null,
+        pack_size: g.source.pack_size ?? null,
+        pricing: g.source,
+        storage_location_id: g.source.storage_location_id ?? null,
+        rack: g.source.rack ?? null,
+      })));
+      await syncProductSupplierLinks(conn, Number(order.supplier_id), calc.items);
+      await fulfillUserDemands(conn, calc.items.map((i) => i.product_id));
+      // Sync PO status per PurchaseOrderReceiving::sync.
+      const after = await loadOrderWithItems(conn, id);
+      const complete = after.items.every((it) => it.received_quantity >= Number(it.ordered_quantity));
+      const newStatus = complete ? 'received' : 'partially_received';
+      await conn.query(
+        'UPDATE purchase_orders SET status = ?, received_by = COALESCE(received_by, ?), received_at = COALESCE(received_at, ?), updated_by = ? WHERE id = ?',
+        [newStatus, req.user?.id ?? null, new Date().toISOString().slice(0, 19).replace('T', ' '), req.user?.id ?? null, id]);
+      const updated = await loadOrderWithItems(conn, id);
+      const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [invoiceId]);
+      updated.purchase_invoice = invRows[0] || null;
+      updated.receipt_key = receiptKey;
+      return updated;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/purchase-orders/:id/cancel
+router.post('/:id/cancel', requirePerm('purchase-order.cancel'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const order = rows[0];
+      const [[invCount]] = await conn.query(
+        'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
+      if (order.status !== 'ordered' || Number(invCount.n) > 0) {
+        const e = new Error('Only unreceived orders can be cancelled.');
+        e.status = 409; e.body = { message: 'Only unreceived orders can be cancelled.' };
+        throw e;
+      }
+      await conn.query('UPDATE purchase_orders SET status = ?, updated_by = ? WHERE id = ?',
+        ['cancelled', req.user?.id ?? null, id]);
+      return loadOrderWithItems(conn, id);
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// GET /api/purchase-orders
+router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 20, 100);
+    const where = ["purchase_orders.status NOT IN ('received', 'partially_received')"];
+    const params = [];
+    const supplier = String(req.query.supplier ?? req.query.search ?? req.query.q ?? '').trim();
+    if (supplier !== '') {
+      where.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_orders.supplier_id AND s.name LIKE ?)`);
+      params.push(`%${supplier}%`);
+    }
+    const totalAmountSub = `(SELECT COALESCE(SUM(ordered_quantity * unit_purchase_price * (1 - COALESCE(item_discount_percentage, 0) / 100.0)), 0)
+       FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id)`;
+    const supplierNameSub = `(SELECT name FROM suppliers WHERE suppliers.id = purchase_orders.supplier_id LIMIT 1)`;
+    let orderBy = 'purchase_orders.id DESC';
+    switch (String(req.query.sort || 'newest')) {
+      case 'oldest': orderBy = 'purchase_orders.id ASC'; break;
+      case 'date_desc': orderBy = 'purchase_orders.date DESC, purchase_orders.id DESC'; break;
+      case 'date_asc': orderBy = 'purchase_orders.date ASC, purchase_orders.id ASC'; break;
+      case 'supplier_asc': orderBy = `${supplierNameSub} ASC, purchase_orders.id DESC`; break;
+      case 'supplier_desc': orderBy = `${supplierNameSub} DESC, purchase_orders.id DESC`; break;
+      case 'total_desc': orderBy = 'total_amount DESC, purchase_orders.id DESC'; break;
+      case 'total_asc': orderBy = 'total_amount ASC, purchase_orders.id DESC'; break;
+      case 'units_desc': orderBy = 'items_sum_ordered_quantity DESC, purchase_orders.id DESC'; break;
+      case 'units_asc': orderBy = 'items_sum_ordered_quantity ASC, purchase_orders.id DESC'; break;
+      case 'items_desc': orderBy = 'items_count DESC, purchase_orders.id DESC'; break;
+      case 'items_asc': orderBy = 'items_count ASC, purchase_orders.id DESC'; break;
+      case 'status_asc': orderBy = 'purchase_orders.status ASC, purchase_orders.id DESC'; break;
+      case 'status_desc': orderBy = 'purchase_orders.status DESC, purchase_orders.id DESC'; break;
+      default: orderBy = 'purchase_orders.id DESC';
+    }
+    const [[countRow]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM purchase_orders WHERE ${where.join(' AND ')}`, params);
+    const [rows] = await pool.query(
+      `SELECT purchase_orders.*,
+              ${totalAmountSub} AS total_amount,
+              (SELECT COUNT(*) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_count,
+              (SELECT COALESCE(SUM(ordered_quantity), 0) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_sum_ordered_quantity
+       FROM purchase_orders WHERE ${where.join(' AND ')}
+       ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]);
+    const supplierIds = [...new Set(rows.map((r) => Number(r.supplier_id)))];
+    const supById = new Map();
+    if (supplierIds.length) {
+      const [sups] = await pool.query(`SELECT * FROM suppliers WHERE id IN (${supplierIds.map(() => '?').join(',')})`, supplierIds);
+      for (const s of sups) supById.set(Number(s.id), s);
+    }
+    const [invCounts] = rows.length
+      ? await pool.query(
+          `SELECT purchase_order_id, COUNT(*) AS n FROM purchase_invoices
+           WHERE purchase_order_id IN (${rows.map(() => '?').join(',')}) GROUP BY purchase_order_id`,
+          rows.map((r) => r.id))
+      : [[]];
+    const invCountByOrder = new Map(invCounts.map((r) => [Number(r.purchase_order_id), Number(r.n)]));
+    const data = rows.map((r) => ({
+      ...r,
+      supplier: supById.get(Number(r.supplier_id)) || null,
+      invoices_count: invCountByOrder.get(Number(r.id)) || 0,
+    }));
+    res.json(paginate(req, Number(countRow.n), data, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// POST /api/purchase-orders
+router.post('/', requirePerm('purchase-order.create'), async (req, res, next) => {
+  try {
+    const result = await withTx(async (conn) => {
+      const { errors, data } = await validateOrder(conn, req.body || {});
+      if (errors) vfail(errors);
+      const [ins] = await conn.query(
+        `INSERT INTO purchase_orders (supplier_id, date, expected_received_date, reference, notes, status, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, 'ordered', ?, ?)`,
+        [data.supplier_id, data.date, data.expected_received_date, data.reference ?? null,
+         data.notes ?? null, req.user?.id ?? null, req.user?.id ?? null]);
+      const orderId = ins.insertId;
+      const number = 'PO-' + String(orderId).padStart(5, '0');
+      await conn.query('UPDATE purchase_orders SET number = ? WHERE id = ?', [number, orderId]);
+      for (const it of data.items) {
+        await conn.query(
+          `INSERT INTO purchase_order_items (purchase_order_id, product_id, ordered_quantity, pack_size,
+             unit_purchase_price, item_discount_percentage, unit_bonus) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [orderId, it.product_id, it.ordered_quantity, it.pack_size, it.unit_purchase_price,
+           it.item_discount_percentage, it.unit_bonus]);
+      }
+      const productIds = [...new Set(data.items.map((i) => i.product_id))];
+      if (productIds.length) {
+        await conn.query(
+          `UPDATE user_demands SET status = 'ordered' WHERE product_id IN (${productIds.map(() => '?').join(',')}) AND status = 'pending'`,
+          productIds);
+      }
+      return loadOrderWithItems(conn, orderId);
+    });
+    res.status(201).json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// GET /api/purchase-orders/:id
+router.get('/:id', requirePerm('purchase-order.view'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const order = await loadOrderWithItems(pool, id);
+    if (!order) return res.status(404).json({ message: 'Not found' });
+    // Load brand on each item's product (Laravel: items.product.brand).
+    const brandIds = [...new Set(order.items.map((i) => i.product?.brand_id).filter(Boolean))];
+    const brandById = new Map();
+    if (brandIds.length) {
+      const [brands] = await pool.query(`SELECT * FROM brands WHERE id IN (${brandIds.map(() => '?').join(',')})`, brandIds);
+      for (const b of brands) brandById.set(Number(b.id), b);
+    }
+    for (const it of order.items) {
+      if (it.product) it.product.brand = it.product.brand_id ? (brandById.get(Number(it.product.brand_id)) || null) : null;
+    }
+    order.items = sortLinesByProductIds(order.items, await supplierSortProductIds(pool, order.supplier_id));
+    res.json(serialize(order));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/purchase-orders/:id
+router.put('/:id', requirePerm('purchase-order.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const order = rows[0];
+      const [[invCount]] = await conn.query(
+        'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
+      if (order.status !== 'ordered' || Number(invCount.n) > 0) {
+        const e = new Error('Only unreceived orders can be edited.');
+        e.status = 409; e.body = { message: 'Only unreceived orders can be edited.' };
+        throw e;
+      }
+      const { errors, data } = await validateOrder(conn, req.body || {}, true);
+      if (errors) vfail(errors);
+      await conn.query(
+        `UPDATE purchase_orders SET supplier_id = ?, date = ?, expected_received_date = ?,
+           reference = ?, notes = ?, updated_by = ? WHERE id = ?`,
+        [data.supplier_id, data.date, data.expected_received_date, data.reference ?? null,
+         data.notes ?? null, req.user?.id ?? null, id]);
+      await conn.query('DELETE FROM purchase_order_items WHERE purchase_order_id = ?', [id]);
+      for (const it of data.items) {
+        await conn.query(
+          `INSERT INTO purchase_order_items (purchase_order_id, product_id, ordered_quantity, pack_size,
+             unit_purchase_price, item_discount_percentage, unit_bonus) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [id, it.product_id, it.ordered_quantity, it.pack_size, it.unit_purchase_price,
+           it.item_discount_percentage, it.unit_bonus]);
+      }
+      const productIds = [...new Set(data.items.map((i) => i.product_id))];
+      if (productIds.length) {
+        await conn.query(
+          `UPDATE user_demands SET status = 'ordered' WHERE product_id IN (${productIds.map(() => '?').join(',')}) AND status = 'pending'`,
+          productIds);
+      }
+      return loadOrderWithItems(conn, id);
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// DELETE /api/purchase-orders/:id
+router.delete('/:id', requirePerm('purchase-order.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    await withTx(async (conn) => {
+      const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) {
+        const e = new Error('Not found');
+        e.status = 404; e.body = { message: 'Not found' };
+        throw e;
+      }
+      const order = rows[0];
+      const [[invCount]] = await conn.query(
+        'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
+      if (!['ordered', 'cancelled'].includes(order.status) || Number(invCount.n) > 0) {
+        const e = new Error('Received Purchase Orders cannot be deleted.');
+        e.status = 409; e.body = { message: 'Received Purchase Orders cannot be deleted.' };
+        throw e;
+      }
+      await conn.query('DELETE FROM purchase_orders WHERE id = ?', [id]);
+    });
+    res.status(204).send();
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+module.exports = router;
