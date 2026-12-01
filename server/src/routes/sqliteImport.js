@@ -31,6 +31,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { pool } = require('../db');
@@ -333,7 +334,15 @@ async function loadTargetSchema() {
 
 // sqlite3 CLI (read-only). -json gives a JSON array; -readonly refuses writes.
 async function sqliteQuery(filePath, sql) {
-  const uri = `file:${filePath}?mode=ro`;
+  // Build a proper file:// URI: a raw `file:${filePath}?mode=ro` breaks when
+  // the path contains a space (e.g. "Github New" in the repo location) —
+  // SQLite then fails with "unable to open database file (14)".
+  // pathToFileURL percent-encodes the path (space -> %20) and the query
+  // param is set through the URL object so it is never confused with the
+  // path itself.
+  const url = pathToFileURL(filePath);
+  url.searchParams.set('mode', 'ro');
+  const uri = url.href;
   const { stdout } = await execFileAsync(
     'sqlite3', ['-json', '-readonly', uri, sql],
     { maxBuffer: 512 * 1024 * 1024, timeout: 120000 });
