@@ -415,9 +415,13 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     const doctorPmdc = req.body?.doctor_pmdc !== undefined ? req.body.doctor_pmdc : inv.doctor_pmdc;
     const doctorHospital = req.body?.doctor_hospital !== undefined ? req.body.doctor_hospital : inv.doctor_hospital;
     const patient = req.body?.patient_name !== undefined ? req.body.patient_name : inv.patient_name;
-    await pool.query('UPDATE sale_invoices SET doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ? WHERE id = ?',
-      [doctor ?? null, doctorId ?? null, doctorPmdc ?? null, doctorHospital ?? null, patient ?? null, inv.id]);
-    res.json({ success: true, doctor_name: doctor ?? null, doctor_id: doctorId ?? null, doctor_pmdc: doctorPmdc ?? null, doctor_hospital: doctorHospital ?? null, patient_name: patient ?? null });
+    const rxNo = req.body?.prescription_no !== undefined ? req.body.prescription_no : inv.prescription_no;
+    const patientCnic = req.body?.patient_cnic !== undefined ? req.body.patient_cnic : inv.patient_cnic;
+    const patientAddress = req.body?.patient_address !== undefined ? req.body.patient_address : inv.patient_address;
+    const pharmacist = req.body?.pharmacist_name !== undefined ? req.body.pharmacist_name : inv.pharmacist_name;
+    await pool.query('UPDATE sale_invoices SET doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ?, prescription_no = ?, patient_cnic = ?, patient_address = ?, pharmacist_name = ? WHERE id = ?',
+      [doctor ?? null, doctorId ?? null, doctorPmdc ?? null, doctorHospital ?? null, patient ?? null, rxNo ?? null, patientCnic ?? null, patientAddress ?? null, pharmacist ?? null, inv.id]);
+    res.json({ success: true, doctor_name: doctor ?? null, doctor_id: doctorId ?? null, doctor_pmdc: doctorPmdc ?? null, doctor_hospital: doctorHospital ?? null, patient_name: patient ?? null, prescription_no: rxNo ?? null, patient_cnic: patientCnic ?? null, patient_address: patientAddress ?? null, pharmacist_name: pharmacist ?? null });
   } catch (e) { next(e); }
 });
 
@@ -515,14 +519,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const posted = 'SI-' + String(nextNum).padStart(6, '0');
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (user_id, customer_id, invoice_type, sale_type, wholesale_type, posted_number,
-           date, due_date, remarks, doctor_name, doctor_id, doctor_pmdc, doctor_hospital, patient_name, discount_percentage, discount_amount,
+           date, due_date, remarks, doctor_name, doctor_id, doctor_pmdc, doctor_hospital, patient_name, prescription_no, discount_percentage, discount_amount,
            tax_percentage, tax_amount, item_discount, gross_amount, total, total_receive, payment_method, account_id, salesman_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [req.user.id, data.customer_id, data.invoice_type || 'debit', data.sale_type || 'retail',
          data.wholesale_type || 'unit', posted, String(data.date).slice(0, 10), dueDate,
          data.remarks ?? null, data.doctor_name ?? null,
          data.doctor_id ? Number(data.doctor_id) : null, data.doctor_pmdc ?? null, data.doctor_hospital ?? null,
-         data.patient_name ?? null,
+         data.patient_name ?? null, data.prescription_no ?? null,
          data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
          data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
          data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
@@ -632,14 +636,14 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
       await conn.query(
         `UPDATE sale_invoices SET customer_id = ?, invoice_type = ?, sale_type = ?, wholesale_type = ?,
-           posted_number = ?, date = ?, due_date = ?, remarks = ?, doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ?,
+           posted_number = ?, date = ?, due_date = ?, remarks = ?, doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ?, prescription_no = ?,
            discount_percentage = ?, discount_amount = ?, tax_percentage = ?, tax_amount = ?, item_discount = ?,
            gross_amount = ?, total = ?, total_receive = ?, payment_method = ? WHERE id = ?`,
         [data.customer_id, newType, data.sale_type || locked.sale_type || 'retail',
          data.wholesale_type || locked.wholesale_type || 'unit', data.posted_number,
          String(data.date).slice(0, 10), dueDate, data.remarks ?? null, data.doctor_name ?? null,
          data.doctor_id ? Number(data.doctor_id) : null, data.doctor_pmdc ?? null, data.doctor_hospital ?? null,
-         data.patient_name ?? null, data.discount_percentage ?? 0, data.discount_amount ?? 0,
+         data.patient_name ?? null, data.prescription_no ?? null, data.discount_percentage ?? 0, data.discount_amount ?? 0,
          data.tax_percentage ?? 0, data.tax_amount ?? 0, data.item_discount ?? 0,
          data.gross_amount, data.total, submittedReceive,
          data.payment_method || locked.payment_method || 'cash', id]);

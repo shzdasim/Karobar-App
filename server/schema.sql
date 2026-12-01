@@ -335,7 +335,22 @@ CREATE TABLE IF NOT EXISTS settings (
   dosage_sticker_config JSON NULL,
   require_operator_pin TINYINT(1) NOT NULL DEFAULT 0,
   operator_pin_auto_submit TINYINT(1) NOT NULL DEFAULT 1,
-  operator_pin_modules JSON NULL
+  operator_pin_modules JSON NULL,
+  fbr_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  fbr_environment VARCHAR(255) NOT NULL DEFAULT 'sandbox',
+  fbr_mode VARCHAR(255) NOT NULL DEFAULT 'digital_invoicing',
+  fbr_bearer_token TEXT NULL,
+  fbr_pos_id VARCHAR(255) NULL,
+  fbr_seller_ntn VARCHAR(255) NULL,
+  fbr_seller_strn VARCHAR(255) NULL,
+  fbr_seller_province VARCHAR(255) NOT NULL DEFAULT 'Punjab',
+  fbr_sandbox_url VARCHAR(255) NULL,
+  fbr_production_url VARCHAR(255) NULL,
+  fbr_default_hs_code VARCHAR(255) NOT NULL DEFAULT '3004.9099',
+  fbr_scenario_id VARCHAR(255) NOT NULL DEFAULT 'SN001',
+  fbr_pos_fee_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  fbr_pos_fee_amount DECIMAL(15,2) NOT NULL DEFAULT 1,
+  fbr_auto_sync TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (
@@ -475,6 +490,9 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   prescription_image_path VARCHAR(255) NULL,
   prescription_no VARCHAR(255) NULL,
   patient_name VARCHAR(255) NULL,
+  patient_cnic VARCHAR(50) NULL,
+  patient_address VARCHAR(500) NULL,
+  pharmacist_name VARCHAR(255) NULL,
   discount_percentage DECIMAL(15,2) NULL DEFAULT 0,
   discount_amount DECIMAL(15,2) NULL DEFAULT 0,
   tax_percentage DECIMAL(15,2) NULL DEFAULT 0,
@@ -1676,4 +1694,18 @@ CREATE TABLE IF NOT EXISTS customer_regular_items (
   KEY idx_cri_product_id (product_id),
   CONSTRAINT customer_regular_items_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_regular_items_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS fbr_sync_queue (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  document_type VARCHAR(255) NOT NULL,
+  document_id BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(255) NOT NULL DEFAULT 'queued',
+  attempts INT NOT NULL DEFAULT 0,
+  last_error TEXT NULL,
+  payload JSON NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY fbr_sync_queue_document_unique (document_type, document_id),
+  KEY fbr_sync_queue_status_index (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

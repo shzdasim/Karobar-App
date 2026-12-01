@@ -85,6 +85,7 @@ const CurrentStockReport = registerLazy(() => import("../pages/Reports/CurrentSt
 const StockAdjustmentReport = registerLazy(() => import("../pages/Reports/StockAdjustmentReport.jsx"), ["/reports/stock-adjustment"]);
 const ProductComprehensiveReport = registerLazy(() => import("../pages/Reports/ProductComprehensiveReport.jsx"), ["/reports/product-comprehensive"]);
 const NearExpiryProductReport = registerLazy(() => import("../pages/Reports/NearExpiryProductReport.jsx"), ["/reports/near-expiry-product"]);
+const NarcoticsReport = registerLazy(() => import("../pages/Reports/NarcoticsReport.jsx"), ["/reports/narcotics"]);
 const BatchExpiryTracking = registerLazy(() => import("../pages/BatchExpiry/BatchExpiryTracking.jsx"), ["/batch-expiry"]);
 const NetProfitReport = registerLazy(() => import("../pages/Reports/NetProfitReport.jsx"), ["/reports/net-profit"]);
 const ExpensesIndex = registerLazy(() => import("../pages/Expenses/index.jsx"), ["/expenses"]);
@@ -325,6 +326,7 @@ export default function AppRoutes() {
           <Route path="/reports/stock-adjustment" element={<StockAdjustmentReport />} />
           <Route path="/reports/product-comprehensive" element={<ProductComprehensiveReport />} />
           <Route path="/reports/near-expiry-product" element={<NearExpiryProductReport />} />
+          <Route path="/reports/narcotics" element={<NarcoticsReport />} />
           <Route path="/reports/purchase-returns" element={<MissingReports type="purchase-returns" />} />
           <Route path="/reports/sale-returns" element={<MissingReports type="sale-returns" />} />
           <Route path="/reports/purchase-summary" element={<MissingReports type="purchase-summary" />} />

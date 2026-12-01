@@ -61,6 +61,8 @@ app.use('/api', require('./routes/returns'));
 app.use('/api', require('./routes/reports'));
 app.use('/api', require('./routes/cashDrawer'));
 app.use('/api', require('./routes/cashDrawerReconcile'));
+app.use('/api', require('./routes/fbr'));
+app.use('/api', require('./routes/narcoticsReport'));
 app.use('/api', require('./routes/stocktake'));
 app.use('/api', require('./routes/stockDisposals'));
 app.use('/api', require('./routes/barcodes'));

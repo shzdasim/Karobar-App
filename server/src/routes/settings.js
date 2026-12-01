@@ -19,6 +19,10 @@ const SETTING_DEFAULTS = {
   enable_dosage_stickers: 1, enable_prescription_attachments: 1,
   enable_drug_interaction_warnings: 1, enable_cold_chain_log: 1,
   require_operator_pin: 0, operator_pin_auto_submit: 1,
+  fbr_enabled: 0, fbr_environment: 'sandbox', fbr_mode: 'digital_invoicing',
+  fbr_seller_province: 'Punjab', fbr_default_hs_code: '3004.9099',
+  fbr_scenario_id: 'SN001', fbr_pos_fee_enabled: 0, fbr_pos_fee_amount: 1,
+  fbr_auto_sync: 1,
 };
 
 
@@ -53,7 +57,11 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version',
       'enable_dosage_stickers', 'enable_prescription_attachments',
       'enable_drug_interaction_warnings', 'enable_cold_chain_log',
-      'require_operator_pin', 'operator_pin_auto_submit', 'operator_pin_modules'];
+      'require_operator_pin', 'operator_pin_auto_submit', 'operator_pin_modules',
+      'fbr_enabled', 'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
+      'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
+      'fbr_default_hs_code', 'fbr_scenario_id', 'fbr_pos_fee_enabled',
+      'fbr_pos_fee_amount', 'fbr_auto_sync'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -66,6 +74,13 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     if (b.operator_pin_modules !== undefined) {
       try { updates.operator_pin_modules = JSON.stringify(JSON.parse(b.operator_pin_modules)); }
       catch (_) { /* ignore malformed modules, keep existing */ }
+    }
+    // FBR bearer token: never blank it by accident. clear_fbr_bearer_token=1
+    // clears it; a non-empty token replaces it; empty/missing leaves it alone.
+    if (b.clear_fbr_bearer_token) {
+      updates.fbr_bearer_token = null;
+    } else if (b.fbr_bearer_token !== undefined && String(b.fbr_bearer_token).trim() !== '') {
+      updates.fbr_bearer_token = b.fbr_bearer_token;
     }
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -102,6 +117,11 @@ router.get('/sale-system', async (req, res, next) => {
       require_operator_pin: Number(s.require_operator_pin ?? 0) === 1,
       operator_pin_auto_submit: Number(s.operator_pin_auto_submit ?? 1) === 1,
       operator_pin_modules: (() => { try { return typeof s.operator_pin_modules === 'string' ? JSON.parse(s.operator_pin_modules) : (s.operator_pin_modules || null); } catch (_) { return null; } })(),
+      fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,
+      fbr_environment: s.fbr_environment || 'sandbox',
+      fbr_mode: s.fbr_mode || 'digital_invoicing',
+      has_fbr_bearer_token: !!s.fbr_bearer_token,
+      fbr_auto_sync: Number(s.fbr_auto_sync ?? 1) === 1,
     });
   } catch (e) { next(e); }
 });

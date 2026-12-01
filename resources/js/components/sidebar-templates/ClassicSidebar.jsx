@@ -553,6 +553,13 @@ export default function ClassicSidebar({
             icon: <ArrowsRightLeftIcon className="w-5 h-5" />,
             perm: "report.stock-adjustment.view",
           },
+          {
+            name: "Narcotics Register",
+            path: "/reports/narcotics",
+            subGroup: "Inventory & Stock",
+            icon: <BeakerIcon className="w-5 h-5" />,
+            perm: "report.narcotics.view",
+          },
         ],
       },
       {

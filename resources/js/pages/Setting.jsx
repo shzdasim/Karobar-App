@@ -42,6 +42,7 @@ import CubeAiSetting from "@/components/settings/CubeAiSetting.jsx";
 import LicenseSetting from "@/components/settings/LicenseSetting.jsx";
 import OperatorPinSetting from "@/components/settings/OperatorPinSetting.jsx";
 import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/settings/PharmacyClinicalSetting.jsx";
+import FbrSetting from "@/components/settings/FbrSetting.jsx";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 
@@ -88,6 +89,12 @@ const SETTING_GROUPS = [
         label: "Operator PINs",
         subtitle: "4-digit staff codes for sensitive actions",
         icon: KeyIcon,
+      },
+      {
+        id: "fbr",
+        label: "FBR Fiscalization",
+        subtitle: "FBR Digital Invoicing / POS sync & retry queue",
+        icon: BeakerIcon,
       },
     ],
   },
@@ -224,6 +231,22 @@ export default function Setting() {
       "sale_invoice", "purchase_invoice", "sale_return", "purchase_return",
       "discount", "credit", "void", "drawer",
     ],
+    fbr_enabled: false,
+    fbr_environment: "sandbox",
+    fbr_mode: "digital_invoicing",
+    fbr_bearer_token: "",
+    clear_fbr_bearer_token: false,
+    fbr_pos_id: "",
+    fbr_seller_ntn: "",
+    fbr_seller_strn: "",
+    fbr_seller_province: "Punjab",
+    fbr_sandbox_url: "",
+    fbr_production_url: "",
+    fbr_default_hs_code: "3004.9099",
+    fbr_scenario_id: "SN001",
+    fbr_pos_fee_enabled: false,
+    fbr_pos_fee_amount: 1,
+    fbr_auto_sync: true,
   });
 
   const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
@@ -454,6 +477,22 @@ export default function Setting() {
           ? data.operator_pin_modules
           : ["sale_invoice", "purchase_invoice", "sale_return", "purchase_return",
              "discount", "credit", "void", "drawer"],
+        fbr_enabled: Boolean(Number(data.fbr_enabled ?? 0)),
+        fbr_environment: data.fbr_environment || "sandbox",
+        fbr_mode: data.fbr_mode || "digital_invoicing",
+        fbr_bearer_token: "",
+        clear_fbr_bearer_token: false,
+        fbr_pos_id: data.fbr_pos_id || "",
+        fbr_seller_ntn: data.fbr_seller_ntn || "",
+        fbr_seller_strn: data.fbr_seller_strn || "",
+        fbr_seller_province: data.fbr_seller_province || "Punjab",
+        fbr_sandbox_url: data.fbr_sandbox_url || "",
+        fbr_production_url: data.fbr_production_url || "",
+        fbr_default_hs_code: data.fbr_default_hs_code || "3004.9099",
+        fbr_scenario_id: data.fbr_scenario_id || "SN001",
+        fbr_pos_fee_enabled: Boolean(Number(data.fbr_pos_fee_enabled ?? 0)),
+        fbr_pos_fee_amount: Number(data.fbr_pos_fee_amount ?? 1),
+        fbr_auto_sync: data.fbr_auto_sync === undefined ? true : Boolean(Number(data.fbr_auto_sync)),
       });
 
       if (data.cube_usage_summary) {
@@ -567,6 +606,22 @@ export default function Setting() {
       fd.append("require_operator_pin", form.require_operator_pin ? "1" : "0");
       fd.append("operator_pin_auto_submit", form.operator_pin_auto_submit !== false ? "1" : "0");
       fd.append("operator_pin_modules", JSON.stringify(form.operator_pin_modules || []));
+      fd.append("fbr_enabled", form.fbr_enabled ? "1" : "0");
+      fd.append("fbr_environment", form.fbr_environment || "sandbox");
+      fd.append("fbr_mode", form.fbr_mode || "digital_invoicing");
+      if (form.fbr_bearer_token) fd.append("fbr_bearer_token", form.fbr_bearer_token);
+      if (form.clear_fbr_bearer_token) fd.append("clear_fbr_bearer_token", "1");
+      fd.append("fbr_pos_id", form.fbr_pos_id || "");
+      fd.append("fbr_seller_ntn", form.fbr_seller_ntn || "");
+      fd.append("fbr_seller_strn", form.fbr_seller_strn || "");
+      fd.append("fbr_seller_province", form.fbr_seller_province || "Punjab");
+      fd.append("fbr_sandbox_url", form.fbr_sandbox_url || "");
+      fd.append("fbr_production_url", form.fbr_production_url || "");
+      fd.append("fbr_default_hs_code", form.fbr_default_hs_code || "3004.9099");
+      fd.append("fbr_scenario_id", form.fbr_scenario_id || "SN001");
+      fd.append("fbr_pos_fee_enabled", form.fbr_pos_fee_enabled ? "1" : "0");
+      fd.append("fbr_pos_fee_amount", String(form.fbr_pos_fee_amount ?? 1));
+      fd.append("fbr_auto_sync", form.fbr_auto_sync !== false ? "1" : "0");
 
       if (files.length > 0 && files[0].file) {
         fd.append("logo", files[0].file);
@@ -967,6 +1022,10 @@ export default function Setting() {
               setForm={setForm}
               disableInputs={disableInputs}
             />
+          )}
+
+          {activeTab === "fbr" && (
+            <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
           )}
 
           {/* Bottom Save Bar */}
