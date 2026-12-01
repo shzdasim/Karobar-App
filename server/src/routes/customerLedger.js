@@ -1,0 +1,470 @@
+// Customer ledger — port of App\Http\Controllers\CustomerLedgerController.
+// Invoice rows are read-through from sale_invoices (credit, non-reversed);
+// payment + manual rows live in customer_ledgers. The print route is public
+// (unsigned URL, same divergence as the sale-invoice print route). Account /
+// cash-drawer effects in settle-invoice are deferred to Phase 3.
+// Note: this schema has no sale_return_id column, so that field is null.
+const express = require('express');
+const { pool } = require('../db');
+const { validationError, serialize } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const { recordPayment, reversePayment } = require('../services/payments');
+
+const router = express.Router();
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const isWalkInName = (name) => /walk[\s\-_]*in/i.test(String(name || '').trim());
+const dateOnly = (v) => (v ? String(v).slice(0, 10) : null);
+
+// Sum of POSTED payment allocations per invoice, in one query.
+async function allocatedByInvoice(conn, invoiceType, ids) {
+  if (!ids.length) return {};
+  const [rows] = await conn.query(
+    `SELECT pa.invoice_id, COALESCE(SUM(pa.amount), 0) AS total FROM payment_allocations pa
+     JOIN payments p ON p.id = pa.payment_id AND p.status = 'posted'
+     WHERE pa.invoice_type = ? AND pa.invoice_id IN (${ids.map(() => '?').join(',')}) GROUP BY pa.invoice_id`,
+    [invoiceType, ...ids]);
+  const map = {};
+  for (const r of rows) map[Number(r.invoice_id)] = Number(r.total);
+  return map;
+}
+
+async function calculateOpeningBalance(conn, customerId, from) {
+  if (!from) return 0;
+  const [priorInvoices] = await conn.query(
+    `SELECT id, total, total_receive FROM sale_invoices
+     WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed') AND date < ?`,
+    [customerId, from]);
+  const priorIds = priorInvoices.map((i) => i.id);
+  const priorAllocated = await allocatedByInvoice(conn, 'sale_invoice', priorIds);
+  let opening = 0;
+  for (const inv of priorInvoices) {
+    const t = Number(inv.total || 0);
+    const rawR = Number(inv.total_receive || 0);
+    const alloc = priorAllocated[Number(inv.id)] || 0;
+    const r = Math.max(0, Math.min(rawR - alloc, t));
+    opening += Math.max(0, t - r);
+  }
+  const [priorLedgers] = await conn.query(
+    `SELECT * FROM customer_ledgers WHERE customer_id = ? AND entry_type IN ('payment','manual') AND entry_date < ?`,
+    [customerId, from]);
+  for (const row of priorLedgers) {
+    if (String(row.entry_type).toLowerCase() === 'manual') {
+      opening += Number(row.invoice_total || 0) - Number(row.total_received || 0);
+    } else if (String(row.entry_type).toLowerCase() === 'payment') {
+      opening -= Number(row.credited_amount || 0);
+    }
+  }
+  return r2(opening);
+}
+
+// Shared ledger view builder used by index and print.
+async function buildLedgerView(conn, customerId, from, to) {
+  const toPlusOne = to ? (() => { const d = new Date(to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); })() : null;
+  const [mpRows] = await conn.query(
+    `SELECT * FROM customer_ledgers WHERE customer_id = ? AND entry_type IN ('payment','manual')
+     ${from ? 'AND entry_date >= ?' : ''} ${toPlusOne ? 'AND entry_date < ?' : ''}
+     ORDER BY entry_date ASC, id ASC`,
+    [customerId, ...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])]);
+  const [invoices] = await conn.query(
+    `SELECT id, posted_number, date, total, total_receive FROM sale_invoices
+     WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')
+     ${from ? 'AND date >= ?' : ''} ${toPlusOne ? 'AND date < ?' : ''}
+     ORDER BY date ASC, id ASC`,
+    [customerId, ...(from ? [from] : []), ...(toPlusOne ? [toPlusOne] : [])]);
+  const allocated = await allocatedByInvoice(conn, 'sale_invoice', invoices.map((i) => i.id));
+  const invoiceRows = invoices.map((inv) => {
+    const total = Number(inv.total || 0);
+    const rawReceived = Number(inv.total_receive || 0);
+    const alloc = allocated[Number(inv.id)] || 0;
+    const receivedOnInv = Math.max(0, Math.min(rawReceived - alloc, total));
+    const balanceRemaining = Math.max(total - receivedOnInv, 0);
+    const invoiceSettled = Math.min(rawReceived, total);
+    const invoiceDue = Math.max(total - invoiceSettled, 0);
+    return {
+      id: inv.id, customer_id: customerId, sale_invoice_id: inv.id,
+      entry_type: 'invoice', is_manual: false, entry_date: dateOnly(inv.date),
+      posted_number: inv.posted_number ?? null, invoice_total: total,
+      total_received: r2(receivedOnInv), credited_amount: r2(balanceRemaining),
+      payment_ref: '', balance_remaining: r2(balanceRemaining),
+      invoice_settled: r2(invoiceSettled), invoice_due: r2(invoiceDue),
+      description: 'Sale Invoice ' + (inv.posted_number ?? ''),
+    };
+  });
+  const mp = mpRows.map((r) => {
+    const isInvoiceLike = String(r.entry_type) === 'manual';
+    const invTotal = isInvoiceLike ? Number(r.invoice_total || 0) : 0;
+    const invRecv = isInvoiceLike ? Number(r.total_received || 0) : 0;
+    const balRemain = isInvoiceLike
+      ? (invTotal < 0 ? (invTotal - invRecv) : Math.max(invTotal - invRecv, 0)) : 0;
+    return {
+      id: r.id, customer_id: r.customer_id, sale_invoice_id: r.sale_invoice_id ?? null,
+      sale_return_id: null, payment_id: r.payment_id ?? null,
+      entry_type: r.entry_type, is_manual: Boolean(r.is_manual),
+      entry_date: dateOnly(r.entry_date), posted_number: r.posted_number ?? null,
+      invoice_total: invTotal, total_received: invRecv,
+      credited_amount: Number(r.credited_amount || 0), payment_ref: r.payment_ref ?? null,
+      balance_remaining: r2(balRemain), description: r.description ?? null,
+    };
+  });
+  const all = [...invoiceRows, ...mp].sort((a, b) => {
+    const d = String(a.entry_date || '').localeCompare(String(b.entry_date || ''));
+    return d !== 0 ? d : Number(a.id) - Number(b.id);
+  });
+  const openingBalance = await calculateOpeningBalance(conn, customerId, from);
+  let running = openingBalance;
+  for (const row of all) {
+    if (row.entry_type === 'invoice' || row.entry_type === 'manual') running += Number(row.balance_remaining || 0);
+    else if (row.entry_type === 'payment') running -= Number(row.credited_amount || 0);
+    row.running_balance = r2(running);
+  }
+  let totalInvoiced = 0;
+  let receivedOnInv = 0;
+  let paymentsCred = 0;
+  for (const row of all) {
+    if (row.entry_type === 'invoice' || row.entry_type === 'manual') {
+      totalInvoiced += Number(row.invoice_total || 0);
+      receivedOnInv += Number(row.total_received || 0);
+    }
+    if (row.entry_type === 'payment') paymentsCred += Number(row.credited_amount || 0);
+  }
+  const summary = {
+    opening_balance: r2(openingBalance),
+    total_invoiced: r2(totalInvoiced),
+    received_on_invoice: r2(receivedOnInv),
+    payments_credited: r2(paymentsCred),
+    net_balance: r2(openingBalance + (totalInvoiced - receivedOnInv) - paymentsCred),
+  };
+  return { data: all, summary };
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// GET /api/customer-ledger/print — public (unsigned URL, see print-url).
+router.get('/print', async (req, res, next) => {
+  try {
+    const customerId = Number(req.query.customer_id);
+    if (!customerId) return res.status(404).json({ message: 'Customer is required' });
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    const customer = cRows[0];
+    const [sRows] = await pool.query('SELECT * FROM settings ORDER BY id LIMIT 1');
+    const setting = sRows[0] || {};
+    const type = ['a4', 'thermal'].includes(String(req.query.type || setting.printer_type || 'a4').toLowerCase())
+      ? String(req.query.type || setting.printer_type || 'a4').toLowerCase() : 'a4';
+    const from = req.query.from || null;
+    const to = req.query.to || null;
+    const { data, summary } = await buildLedgerView(pool, customerId, from, to);
+    const rowsHtml = data.map((r) => `<tr>
+      <td>${esc(r.entry_date)}</td><td>${esc(r.posted_number || '')}</td>
+      <td>${esc(r.entry_type)}</td><td>${esc(r.description || '')}</td>
+      <td style="text-align:right">${Number(r.invoice_total || 0).toFixed(2)}</td>
+      <td style="text-align:right">${Number(r.total_received || 0).toFixed(2)}</td>
+      <td style="text-align:right">${Number(r.credited_amount || 0).toFixed(2)}</td>
+      <td style="text-align:right">${Number(r.running_balance || 0).toFixed(2)}</td></tr>`).join('');
+    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Customer Ledger — ${esc(customer.name)}</title>
+      <style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}</style></head>
+      <body><h1>${esc(setting.name || 'Karobar')}</h1><h2>Customer Ledger — ${esc(customer.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
+      <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Received on invoice: ${summary.received_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments credited: ${summary.payments_credited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
+      <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Received</th><th style="text-align:right">Credited</th><th style="text-align:right">Running</th></tr></thead>
+      <tbody>${rowsHtml}</tbody></table>
+      <script>window.print&&window.print()</script></body></html>`);
+  } catch (e) { next(e); }
+});
+
+router.use(authMiddleware);
+
+// GET /api/customer-ledger
+router.get('/', requirePerm('customer-ledger.view'), async (req, res, next) => {
+  try {
+    const errors = {};
+    if (!req.query.customer_id) errors.customer_id = ['The customer id field is required.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const customerId = Number(req.query.customer_id);
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    if (isWalkInName(cRows[0].name)) {
+      return res.json({
+        data: [],
+        summary: { opening_balance: 0, total_invoiced: 0, received_on_invoice: 0, payments_credited: 0, net_balance: 0 },
+      });
+    }
+    const view = await buildLedgerView(pool, customerId, req.query.from || null, req.query.to || null);
+    res.json(serialize(view));
+  } catch (e) { next(e); }
+});
+
+// GET /api/customer-ledger/print-url
+router.get('/print-url', requirePerm('customer-ledger.view'), async (req, res, next) => {
+  try {
+    const customerId = Number(req.query.customer_id);
+    if (!customerId) return res.status(422).json({ message: 'Customer is required' });
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    const params = new URLSearchParams();
+    params.set('customer_id', String(customerId));
+    for (const k of ['type', 'from', 'to']) if (req.query[k]) params.set(k, req.query[k]);
+    res.json({ url: `/api/customer-ledger/print?${params.toString()}` });
+  } catch (e) { next(e); }
+});
+
+// POST /api/customer-ledger
+router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    const errors = {};
+    if (!data.customer_id) errors.customer_id = ['The customer id field is required.'];
+    if (!data.entry_date) errors.entry_date = ['The entry date field is required.'];
+    if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    if (isWalkInName(cRows[0].name)) {
+      const walkInMsg = 'Walk-In Customer bills cannot be saved with unpaid credit (Udhar)—select or create a named Customer if the bill is not paid in full.';
+      return res.status(422).json({ message: walkInMsg, errors: { customer_id: [walkInMsg] } });
+    }
+    const type = data.entry_type || (data.credited_amount ? 'payment' : 'manual');
+    const invoiceTotal = Number(data.invoice_total ?? 0);
+    const totalReceived = Number(data.total_received ?? 0);
+    const [ins] = await pool.query(
+      `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_date, entry_type, is_manual, posted_number,
+         invoice_total, total_received, balance_remaining, credited_amount, payment_ref, description, created_by)
+       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [data.customer_id, data.sale_invoice_id || null, String(data.entry_date).slice(0, 10), type,
+       data.posted_number ?? null, invoiceTotal, totalReceived, Math.max(invoiceTotal - totalReceived, 0),
+       Number(data.credited_amount ?? 0), data.payment_ref ?? null, data.description ?? null, req.user.id]);
+    const [rows] = await pool.query('SELECT * FROM customer_ledgers WHERE id = ? LIMIT 1', [ins.insertId]);
+    return res.status(201).json({ status: 'ok', row: serialize(rows[0]) });
+  } catch (e) { next(e); }
+});
+
+// PUT /api/customer-ledger/bulk
+router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next) => {
+  try {
+    const rows = req.body?.rows;
+    if (!Array.isArray(rows) || rows.length < 1) {
+      return validationError(res, { rows: ['The rows field is required.'] });
+    }
+    const errors = {};
+    rows.forEach((r, i) => {
+      if (!r || !r.id) errors[`rows.${i}.id`] = ['The rows.' + i + '.id field is required.'];
+      if (!r || !r.entry_date) errors[`rows.${i}.entry_date`] = ['The rows.' + i + '.entry date field is required.'];
+    });
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      for (const r of rows) {
+        const [found] = await conn.query('SELECT * FROM customer_ledgers WHERE id = ? FOR UPDATE', [r.id]);
+        const row = found[0];
+        if (!row) continue;
+        if (row.entry_type === 'invoice' && !row.is_manual) {
+          const e = new Error('Cannot update invoice rows');
+          e.status = 422; e.body = { message: 'Cannot update invoice rows' };
+          throw e;
+        }
+        const isSystemLinked = Boolean(row.payment_id);
+        const updates = {
+          entry_date: String(r.entry_date).slice(0, 10),
+          posted_number: r.posted_number ?? null,
+          description: r.description ?? null,
+        };
+        if (row.entry_type === 'manual' && !isSystemLinked) {
+          updates.invoice_total = Number(r.invoice_total ?? 0);
+          updates.total_received = Number(r.total_received ?? 0);
+          updates.balance_remaining = Math.max(updates.invoice_total - updates.total_received, 0);
+        }
+        if ((row.entry_type === 'payment' || row.is_manual) && !isSystemLinked) {
+          updates.credited_amount = Number(r.credited_amount ?? 0);
+          updates.payment_ref = r.payment_ref ?? null;
+        }
+        const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+        await conn.query(`UPDATE customer_ledgers SET ${sets} WHERE id = ?`, [...Object.values(updates), r.id]);
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    res.json({ status: 'ok' });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// DELETE /api/customer-ledger/:id
+router.delete('/:id', requirePerm('customer-ledger.delete'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM customer_ledgers WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const row = rows[0];
+    if (row.entry_type === 'invoice' && !row.is_manual) {
+      return res.status(422).json({ message: 'Cannot delete invoice row' });
+    }
+    if (row.payment_id) {
+      const [pRows] = await pool.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [row.payment_id]);
+      const payment = pRows[0];
+      if (payment && payment.status !== 'reversed') {
+        const conn = await pool.getConnection();
+        try {
+          await conn.beginTransaction();
+          await reversePayment(conn, payment, 'Deleted from Customer Ledger', req.user);
+          await conn.commit();
+        } catch (e) {
+          await conn.rollback().catch(() => {});
+          throw e;
+        } finally {
+          conn.release();
+        }
+        return res.json({ status: 'ok' });
+      }
+    }
+    await pool.query('DELETE FROM customer_ledgers WHERE id = ?', [row.id]);
+    res.json({ status: 'ok' });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/customer-ledger/rebuild
+router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, next) => {
+  try {
+    const customerId = Number(req.body?.customer_id);
+    if (!customerId) return validationError(res, { customer_id: ['The customer id field is required.'] });
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    if (isWalkInName(cRows[0].name)) {
+      await pool.query('DELETE FROM customer_ledgers WHERE customer_id = ?', [customerId]);
+      return res.json({ status: 'ok' });
+    }
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [reversed] = await conn.query(
+        "SELECT id FROM sale_invoices WHERE customer_id = ? AND status = 'reversed'", [customerId]);
+      const revIds = reversed.map((r) => r.id);
+      if (revIds.length) {
+        await conn.query(
+          `DELETE FROM customer_ledgers WHERE customer_id = ? AND sale_invoice_id IN (${revIds.map(() => '?').join(',')})`,
+          [customerId, ...revIds]);
+      }
+      const [invoices] = await conn.query(
+        `SELECT id, posted_number, date, total, total_receive FROM sale_invoices
+         WHERE customer_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')`,
+        [customerId]);
+      const allocated = await allocatedByInvoice(conn, 'sale_invoice', invoices.map((i) => i.id));
+      for (const inv of invoices) {
+        const invTotal = Number(inv.total || 0);
+        const rawRecv = Number(inv.total_receive || 0);
+        const alloc = allocated[Number(inv.id)] || 0;
+        const recv = Math.max(0, rawRecv - alloc);
+        const recvOnInv = Math.min(recv, invTotal);
+        const excess = Math.max(0, recv - invTotal);
+        const entryDate = dateOnly(inv.date) || new Date().toISOString().slice(0, 10);
+        const [existingInv] = await conn.query(
+          "SELECT id FROM customer_ledgers WHERE customer_id = ? AND sale_invoice_id = ? AND entry_type = 'invoice' AND is_manual = 0 LIMIT 1",
+          [customerId, inv.id]);
+        if (existingInv.length) {
+          await conn.query(
+            `UPDATE customer_ledgers SET entry_date = ?, posted_number = ?, invoice_total = ?, total_received = ?,
+               balance_remaining = ?, credited_amount = 0, payment_ref = NULL, description = ? WHERE id = ?`,
+            [entryDate, inv.posted_number ?? null, invTotal, recvOnInv,
+             Math.max(invTotal - recvOnInv, 0), 'Sale Invoice ' + (inv.posted_number ?? ''), existingInv[0].id]);
+        } else {
+          await conn.query(
+            `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_type, is_manual, entry_date, posted_number,
+               invoice_total, total_received, balance_remaining, credited_amount, payment_ref, description, created_by)
+             VALUES (?, ?, 'invoice', 0, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+            [customerId, inv.id, entryDate, inv.posted_number ?? null, invTotal, recvOnInv,
+             Math.max(invTotal - recvOnInv, 0), 'Sale Invoice ' + (inv.posted_number ?? ''), req.user.id]);
+        }
+        if (excess > 0) {
+          const [existingEx] = await conn.query(
+            "SELECT id FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment' AND is_manual = 0 AND payment_id IS NULL LIMIT 1",
+            [customerId, `Inv #${inv.posted_number ?? ''}`]);
+          if (existingEx.length) {
+            await conn.query(
+              `UPDATE customer_ledgers SET entry_date = ?, posted_number = ?, credited_amount = ?, description = ? WHERE id = ?`,
+              [entryDate, inv.posted_number ?? null, excess,
+               'Payment received on invoice ' + (inv.posted_number ?? ''), existingEx[0].id]);
+          } else {
+            await conn.query(
+              `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_type, is_manual, entry_date, posted_number,
+                 invoice_total, total_received, balance_remaining, credited_amount, payment_ref, description, created_by)
+               VALUES (?, NULL, 'payment', 0, ?, ?, 0, 0, 0, ?, ?, ?, ?)`,
+              [customerId, entryDate, inv.posted_number ?? null, excess,
+               `Inv #${inv.posted_number ?? ''}`, 'Payment received on invoice ' + (inv.posted_number ?? ''), req.user.id]);
+          }
+        } else {
+          await conn.query(
+            "DELETE FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment' AND is_manual = 0 AND payment_id IS NULL",
+            [customerId, `Inv #${inv.posted_number ?? ''}`]);
+        }
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    res.json({ status: 'ok', message: 'Rebuilt from sale invoices' });
+  } catch (e) { next(e); }
+});
+
+// POST /api/customer-ledger/settle-invoice
+router.post('/settle-invoice', requirePerm('customer-ledger.update'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    if (!data.sale_invoice_id) return validationError(res, { sale_invoice_id: ['The sale invoice id field is required.'] });
+    const [invRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+    if (!invRows.length) return res.status(404).json({ message: 'Not found' });
+    const invoice = invRows[0];
+    const invoiceTotal = Number(invoice.total || 0);
+    const received = Number(invoice.total_receive || 0);
+    const balance = r2(Math.max(invoiceTotal - received, 0));
+    if (balance <= 0) {
+      return res.json({ status: 'ok', settled: 0, message: 'Invoice is already fully paid' });
+    }
+    const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [invoice.customer_id]);
+    if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    const postedNumber = invoice.posted_number ?? String(invoice.id);
+    const entryDate = data.entry_date ? String(data.entry_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const conn = await pool.getConnection();
+    let paymentId = null;
+    try {
+      await conn.beginTransaction();
+      const payment = await recordPayment(conn, 'customer', Number(invoice.customer_id), {
+        payment_date: entryDate,
+        amount: balance,
+        payment_method: data.payment_method || 'cash',
+        account_id: data.account_id || null,
+        reference: 'Inv #' + postedNumber,
+        notes: 'Settled Sale Invoice ' + postedNumber,
+        allocations: [{ invoice_id: invoice.id, amount: balance }],
+      }, req.user);
+      paymentId = payment.id;
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    res.json({
+      status: 'ok', settled: balance, sale_invoice_id: invoice.id,
+      posted_number: postedNumber, payment_id: paymentId,
+    });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+module.exports = router;

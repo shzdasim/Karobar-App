@@ -9,77 +9,400 @@ const { authMiddleware, requirePerm } = require('../auth');
 const router = express.Router();
 router.use(authMiddleware);
 
-// ---- Batches (product batches) ----
-// GET /api/products/:product/batches
-router.get('/products/:product/batches', requirePerm('product.view'), async (req, res, next) => {
+// ---- Batches (product batches) — port of App\Http\Controllers\BatchController ----
+// GET /api/products/:product/batches — FEFO-sorted, optional storage_location_id
+// filter, optional include_unbatched virtual row, X-*-Units headers.
+router.get('/products/:product/batches',
+  requirePerm('product.view', 'barcode.view', 'barcode.print', 'barcode-pos.view', 'barcode-pos.create',
+    'batch-expiry.view', 'sale-invoice.create', 'sale-invoice.update', 'purchase-invoice.create',
+    'purchase-invoice.update', 'sale-return.create', 'sale-return.update', 'purchase-return.create',
+    'purchase-return.update', 'stock-adjustment.create', 'stock-adjustment.update',
+    'stock-disposal.create', 'stocktake.create', 'stocktake.update'),
+  async (req, res, next) => {
   try {
+    const [pRows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [req.params.product]);
+    if (!pRows.length) return res.status(404).json({ message: 'Not found' });
+    const product = pRows[0];
+    const today = todayStr();
     const [rows] = await pool.query(
-      `SELECT b.*, sl.code AS storage_location_code, sl.name AS storage_location_name
+      `SELECT b.*, sl.code AS storage_location_code, sl.name AS storage_location_name,
+              sl.type AS storage_location_type, sl.default_rack AS storage_location_default_rack
        FROM batches b LEFT JOIN storage_locations sl ON sl.id = b.storage_location_id
-       WHERE b.product_id = ? ORDER BY b.expiry_date`, [req.params.product]);
-    res.json(serialize(rows));
+       WHERE b.product_id = ? ${req.query.storage_location_id ? 'AND b.storage_location_id = ?' : ''}
+       ORDER BY b.expiry_date, b.id`,
+      req.query.storage_location_id ? [req.params.product, req.query.storage_location_id] : [req.params.product]);
+    const locRank = (type) => (type === 'shop' ? 0 : (type === 'cold_storage' ? 1 : 2));
+    const isExpired = (exp) => Boolean(exp && String(exp).slice(0, 10) < today);
+    const sorted = [...rows].sort((a, b) => {
+      const aExp = a.expiry_date ? String(a.expiry_date).slice(0, 10) : null;
+      const bExp = b.expiry_date ? String(b.expiry_date).slice(0, 10) : null;
+      const aValid = (aExp && aExp >= today) ? 0 : 1;
+      const bValid = (bExp && bExp >= today) ? 0 : 1;
+      if (aValid !== bValid) return aValid - bValid;
+      const expCmp = (aExp || '9999-12-31').localeCompare(bExp || '9999-12-31');
+      if (expCmp !== 0) return expCmp;
+      const rank = locRank(a.storage_location_type) - locRank(b.storage_location_type);
+      if (rank !== 0) return rank;
+      return Number(a.id) - Number(b.id);
+    });
+    let fefoFound = false;
+    const priceFields = ['unit_sale_price', 'pack_sale_price', 'unit_purchase_price',
+      'pack_purchase_price', 'whole_sale_unit_price', 'whole_sale_pack_price'];
+    const out = sorted.map((b) => {
+      const expired = isExpired(b.expiry_date);
+      const eligible = !expired && Number(b.quantity || 0) > 0;
+      const isFefo = eligible && !fefoFound;
+      if (isFefo) fefoFound = true;
+      const { storage_location_code, storage_location_name, storage_location_type,
+        storage_location_default_rack, ...row } = b;
+      row.is_expired = expired;
+      row.is_fefo_recommended = isFefo;
+      for (const f of priceFields) {
+        if (row[f] === null && product[f] !== null && product[f] !== undefined) row[f] = Number(product[f]);
+      }
+      row.storage_location = b.storage_location_id ? {
+        id: b.storage_location_id, code: storage_location_code,
+        name: storage_location_name, type: storage_location_type,
+        default_rack: storage_location_default_rack,
+      } : null;
+      return row;
+    });
+    const totalProductQty = Math.trunc(Number(product.quantity || 0));
+    const totalBatchedQty = rows.reduce((s, b) => s + Math.trunc(Number(b.quantity || 0)), 0);
+    const unbatchedQty = Math.max(0, totalProductQty - totalBatchedQty);
+    if ((req.query.include_unbatched === '1' || req.query.include_unbatched === 'true') && unbatchedQty > 0) {
+      out.push({
+        id: null, product_id: product.id, batch_number: '', expiry_date: null,
+        quantity: unbatchedQty, storage_location_id: product.storage_location_id ?? null,
+        rack: product.rack ?? null,
+        unit_sale_price: product.unit_sale_price, pack_sale_price: product.pack_sale_price,
+        unit_purchase_price: product.unit_purchase_price, pack_purchase_price: product.pack_purchase_price,
+        whole_sale_unit_price: product.whole_sale_unit_price, whole_sale_pack_price: product.whole_sale_pack_price,
+        storage_location: null, is_unbatched: true, display_label: 'Unbatched Stock',
+        is_fefo_recommended: false, is_expired: false,
+      });
+    }
+    res.set('X-Total-Units', String(totalProductQty));
+    res.set('X-Batched-Units', String(totalBatchedQty));
+    res.set('X-Unbatched-Units', String(unbatchedQty));
+    res.json(serialize(out));
   } catch (e) { next(e); }
 });
-// POST /api/products/:product/batches
+
+async function loadBatchWithLocation(conn, id) {
+  const [rows] = await conn.query(
+    `SELECT b.*, sl.code AS storage_location_code, sl.name AS storage_location_name,
+            sl.type AS storage_location_type, sl.default_rack AS storage_location_default_rack
+     FROM batches b LEFT JOIN storage_locations sl ON sl.id = b.storage_location_id
+     WHERE b.id = ? LIMIT 1`, [id]);
+  if (!rows.length) return null;
+  const b = rows[0];
+  const { storage_location_code, storage_location_name, storage_location_type,
+    storage_location_default_rack, ...rest } = b;
+  return {
+    ...rest,
+    storage_location: b.storage_location_id ? {
+      id: b.storage_location_id, code: storage_location_code,
+      name: storage_location_name, type: storage_location_type,
+      default_rack: storage_location_default_rack,
+    } : null,
+  };
+}
+
+// POST /api/products/:product/batches — allocate from unassigned stock only;
+// product total is preserved.
 router.post('/products/:product/batches', requirePerm('product.update'), async (req, res, next) => {
   try {
     const b = req.body || {};
-    if (!b.batch_number || !b.expiry_date) {
-      return validationError(res, {
-        ...( !b.batch_number ? { batch_number: ['The batch number field is required.'] } : {}),
-        ...( !b.expiry_date ? { expiry_date: ['The expiry date field is required.'] } : {}),
-      });
+    const errors = {};
+    if (!b.batch_number || String(b.batch_number).trim() === '') errors.batch_number = ['The batch number field is required.'];
+    if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
+    if (b.quantity !== undefined && b.quantity !== null && (Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0)) errors.quantity = ['The quantity must be at least 0.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const batchNumber = String(b.batch_number).trim();
+    const expiryDate = String(b.expiry_date).slice(0, 10);
+    const qty = parseInt(b.quantity ?? 0, 10);
+    const priceFields = ['unit_sale_price', 'pack_sale_price', 'unit_purchase_price',
+      'pack_purchase_price', 'whole_sale_unit_price', 'whole_sale_pack_price'];
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [req.params.product]);
+      if (!pRows.length) {
+        const e = new Error('Not found'); e.status = 404; e.body = { message: 'Not found' }; throw e;
+      }
+      const product = pRows[0];
+      const currentTotal = Math.max(0, Math.trunc(Number(product.quantity || 0)));
+      const [[sumRow]] = await conn.query('SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [product.id]);
+      const alreadyBatched = Math.trunc(Number(sumRow.s || 0));
+      const [[defLoc]] = await conn.query('SELECT id FROM storage_locations WHERE is_default = 1 ORDER BY id LIMIT 1');
+      const [[firstLoc]] = await conn.query('SELECT id FROM storage_locations ORDER BY id LIMIT 1');
+      const defaultLocationId = defLoc?.id ?? firstLoc?.id ?? null;
+      const locationId = (b.storage_location_id !== undefined && b.storage_location_id !== null && b.storage_location_id !== '')
+        ? Number(b.storage_location_id) : (product.storage_location_id ?? defaultLocationId);
+      const rack = b.rack !== undefined ? (String(b.rack).trim() || null) : (product.rack ?? null);
+      let existing = null;
+      if (locationId !== null) {
+        const [ex] = await conn.query(
+          'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND storage_location_id = ? LIMIT 1 FOR UPDATE',
+          [product.id, batchNumber, locationId]);
+        existing = ex[0] || null;
+      } else {
+        const [ex] = await conn.query(
+          'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? LIMIT 1 FOR UPDATE',
+          [product.id, batchNumber]);
+        existing = ex[0] || null;
+      }
+      const existingBatchQty = existing ? Math.trunc(Number(existing.quantity || 0)) : 0;
+      const otherBatched = Math.max(0, alreadyBatched - existingBatchQty);
+      const availableUnassigned = Math.max(0, currentTotal - otherBatched);
+      if (!existing) {
+        if (availableUnassigned <= 0) {
+          const e = new Error('Validation failed'); e.status = 422;
+          e.body = { message: 'The given data was invalid.', errors: { quantity: [`Cannot add a new batch because this product has 0 unassigned stock available (Total on-hand: ${currentTotal}, already batched: ${otherBatched}).`] } };
+          throw e;
+        }
+        if (qty <= 0) {
+          const e = new Error('Validation failed'); e.status = 422;
+          e.body = { message: 'The given data was invalid.', errors: { quantity: [`Batch quantity must be at least 1 unit from unassigned stock (Available unassigned: ${availableUnassigned}).`] } };
+          throw e;
+        }
+      }
+      if (qty > availableUnassigned) {
+        const e = new Error('Validation failed'); e.status = 422;
+        e.body = { message: 'The given data was invalid.', errors: { quantity: [`Cannot assign ${qty} units to batch. Only ${availableUnassigned} unassigned units are available for this batch (Total on-hand: ${currentTotal}, other batches: ${otherBatched}).`] } };
+        throw e;
+      }
+      let batchId;
+      if (existing) {
+        const updates = { expiry_date: expiryDate, quantity: qty, storage_location_id: locationId, rack };
+        for (const f of priceFields) {
+          if (b[f] !== undefined && b[f] !== null) updates[f] = Number(b[f]);
+        }
+        const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+        await conn.query(`UPDATE batches SET ${sets} WHERE id = ?`, [...Object.values(updates), existing.id]);
+        batchId = existing.id;
+      } else {
+        const payload = {
+          product_id: product.id, batch_number: batchNumber, expiry_date: expiryDate,
+          quantity: qty, storage_location_id: locationId, rack,
+        };
+        for (const f of priceFields) {
+          payload[f] = (b[f] !== undefined && b[f] !== null) ? Number(b[f]) : (product[f] ?? null);
+        }
+        const [ins] = await conn.query(
+          `INSERT INTO batches (product_id, batch_number, expiry_date, quantity, storage_location_id, rack,
+             unit_sale_price, pack_sale_price, unit_purchase_price, pack_purchase_price,
+             whole_sale_unit_price, whole_sale_pack_price)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [payload.product_id, payload.batch_number, payload.expiry_date, payload.quantity,
+           payload.storage_location_id, payload.rack, payload.unit_sale_price, payload.pack_sale_price,
+           payload.unit_purchase_price, payload.pack_purchase_price,
+           payload.whole_sale_unit_price, payload.whole_sale_pack_price]);
+        batchId = ins.insertId;
+      }
+      const batch = await loadBatchWithLocation(conn, batchId);
+      await conn.commit();
+      return res.status(201).json(serialize(batch));
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
     }
-    const [ins] = await pool.query(
-      `INSERT INTO batches (product_id, batch_number, expiry_date, quantity, pack_purchase_price, unit_purchase_price,
-        pack_sale_price, unit_sale_price, whole_sale_pack_price, whole_sale_unit_price, storage_location_id, rack)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [req.params.product, b.batch_number, b.expiry_date, b.quantity || 0,
-        b.pack_purchase_price || null, b.unit_purchase_price || null, b.pack_sale_price || null,
-        b.unit_sale_price || null, b.whole_sale_pack_price || null, b.whole_sale_unit_price || null,
-        b.storage_location_id || null, b.rack || null]);
-    const [rows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [ins.insertId]);
-    res.status(201).json(serialize(rows[0]));
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
+
 // PUT /api/batches/:batch
 router.put('/batches/:batch', requirePerm('product.update'), async (req, res, next) => {
   try {
     const b = req.body || {};
-    const allowed = ['batch_number', 'expiry_date', 'quantity', 'pack_purchase_price', 'unit_purchase_price',
-      'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price', 'storage_location_id', 'rack'];
-    const updates = {};
-    for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
-    if (Object.keys(updates).length) {
-      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
-      await pool.query(`UPDATE batches SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.batch]);
+    const errors = {};
+    if (!b.batch_number || String(b.batch_number).trim() === '') errors.batch_number = ['The batch number field is required.'];
+    if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
+    if (b.quantity === undefined || b.quantity === null || Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0) errors.quantity = ['The quantity field is required and must be at least 0.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const [bRows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
+    if (!bRows.length) return res.status(404).json({ message: 'Batch not found' });
+    const batch = bRows[0];
+    const targetLocationId = b.storage_location_id !== undefined
+      ? (b.storage_location_id !== null && b.storage_location_id !== '' ? Number(b.storage_location_id) : null)
+      : batch.storage_location_id;
+    const [dup] = targetLocationId !== null
+      ? await pool.query(
+          'SELECT id FROM batches WHERE product_id = ? AND storage_location_id = ? AND batch_number = ? AND id != ? LIMIT 1',
+          [batch.product_id, targetLocationId, String(b.batch_number).trim(), batch.id])
+      : await pool.query(
+          'SELECT id FROM batches WHERE product_id = ? AND storage_location_id IS NULL AND batch_number = ? AND id != ? LIMIT 1',
+          [batch.product_id, String(b.batch_number).trim(), batch.id]);
+    if (dup.length) {
+      return validationError(res, { batch_number: ['The batch number has already been taken.'] });
     }
-    const [rows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
-    if (!rows.length) return res.status(404).json({ message: 'Batch not found' });
-    res.json(serialize(rows[0]));
-  } catch (e) { next(e); }
+    const newQty = parseInt(b.quantity, 10);
+    const priceFields = ['unit_sale_price', 'pack_sale_price', 'unit_purchase_price',
+      'pack_purchase_price', 'whole_sale_unit_price', 'whole_sale_pack_price'];
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [batch.product_id]);
+      const product = pRows[0];
+      const currentTotal = Math.max(0, Math.trunc(Number(product.quantity || 0)));
+      const [[sumRow]] = await conn.query('SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ? AND id != ?', [batch.product_id, batch.id]);
+      const otherBatched = Math.trunc(Number(sumRow.s || 0));
+      const availableUnassigned = Math.max(0, currentTotal - otherBatched);
+      if (newQty > availableUnassigned) {
+        const unbatchedPool = Math.max(0, currentTotal - (otherBatched + Math.trunc(Number(batch.quantity || 0))));
+        const e = new Error('Validation failed'); e.status = 422;
+        e.body = { message: 'The given data was invalid.', errors: { quantity: [`Cannot assign ${newQty} units to batch. Maximum assignable quantity is ${availableUnassigned} units (Current batch: ${batch.quantity}, unassigned stock: ${unbatchedPool}).`] } };
+        throw e;
+      }
+      const updates = {
+        batch_number: String(b.batch_number).trim(),
+        expiry_date: String(b.expiry_date).slice(0, 10),
+        quantity: newQty,
+        storage_location_id: targetLocationId,
+      };
+      if (b.rack !== undefined) updates.rack = String(b.rack).trim() || null;
+      for (const f of priceFields) {
+        if (b[f] !== undefined && b[f] !== null) updates[f] = Number(b[f]);
+      }
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+      await conn.query(`UPDATE batches SET ${sets} WHERE id = ?`, [...Object.values(updates), batch.id]);
+      const fresh = await loadBatchWithLocation(conn, batch.id);
+      await conn.commit();
+      return res.json(serialize(fresh));
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
-// POST /api/batches/:batch/move-location
-router.post('/batches/:batch/move-location', requirePerm('product.update'), async (req, res, next) => {
+
+// POST /api/batches/:batch/move-location — split/merge by (product, batch_number,
+// storage_location); full move reassigns the row; same-location move updates rack only.
+router.post('/batches/:batch/move-location',
+  requirePerm('product.update', 'batch-expiry.update', 'stock-adjustment.create'),
+  async (req, res, next) => {
   try {
-    const { storage_location_id, rack } = req.body || {};
-    await pool.query('UPDATE batches SET storage_location_id = ?, rack = ? WHERE id = ?',
-      [storage_location_id || null, rack || null, req.params.batch]);
-    const [rows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
-    if (!rows.length) return res.status(404).json({ message: 'Batch not found' });
-    res.json(serialize(rows[0]));
-  } catch (e) { next(e); }
+    const b = req.body || {};
+    const errors = {};
+    if (!b.to_storage_location_id) errors.to_storage_location_id = ['The to storage location id field is required.'];
+    if (b.quantity === undefined || b.quantity === null || parseInt(b.quantity, 10) < 1) errors.quantity = ['The quantity field is required and must be at least 1.'];
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const moveQty = parseInt(b.quantity, 10);
+    const toLocationId = Number(b.to_storage_location_id);
+    const [locRows] = await pool.query('SELECT * FROM storage_locations WHERE id = ? LIMIT 1', [toLocationId]);
+    if (!locRows.length) return validationError(res, { to_storage_location_id: ['The selected to storage location id is invalid.'] });
+    const toLocation = locRows[0];
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [sRows] = await conn.query('SELECT * FROM batches WHERE id = ? FOR UPDATE', [req.params.batch]);
+      if (!sRows.length) {
+        const e = new Error('Not found'); e.status = 404; e.body = { message: 'Batch not found' }; throw e;
+      }
+      const sourceBatch = sRows[0];
+      const sourceQty = Math.trunc(Number(sourceBatch.quantity || 0));
+      const targetRack = (b.rack !== undefined && String(b.rack).trim() !== '')
+        ? String(b.rack).trim() : (toLocation.default_rack ?? sourceBatch.rack ?? null);
+      if (moveQty > sourceQty) {
+        const e = new Error('Validation failed'); e.status = 422;
+        e.body = { message: 'The given data was invalid.', errors: { quantity: [`Cannot move ${moveQty} units. Only ${sourceQty} units are available in this batch location.`] } };
+        throw e;
+      }
+      if (Number(sourceBatch.storage_location_id) === toLocationId) {
+        await conn.query('UPDATE batches SET rack = ? WHERE id = ?', [targetRack, sourceBatch.id]);
+        const fresh = await loadBatchWithLocation(conn, sourceBatch.id);
+        await conn.commit();
+        return res.json({ message: 'Batch rack/location updated.', source_batch: serialize(fresh), target_batch: serialize(fresh) });
+      }
+      const [tRows] = await conn.query(
+        `SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND storage_location_id = ? AND id != ? LIMIT 1 FOR UPDATE`,
+        [sourceBatch.product_id, sourceBatch.batch_number, toLocationId, sourceBatch.id]);
+      const targetBatch = tRows[0] || null;
+      if (targetBatch) {
+        await conn.query('UPDATE batches SET quantity = ?, rack = ? WHERE id = ?',
+          [Math.trunc(Number(targetBatch.quantity || 0)) + moveQty, targetRack ?? targetBatch.rack, targetBatch.id]);
+        let sourceResult = null;
+        if (sourceQty - moveQty <= 0) {
+          await conn.query('DELETE FROM batches WHERE id = ?', [sourceBatch.id]);
+        } else {
+          await conn.query('UPDATE batches SET quantity = ? WHERE id = ?', [sourceQty - moveQty, sourceBatch.id]);
+          sourceResult = await loadBatchWithLocation(conn, sourceBatch.id);
+        }
+        const freshTarget = await loadBatchWithLocation(conn, targetBatch.id);
+        await conn.commit();
+        return res.json({
+          message: `Moved ${moveQty} units to ${toLocation.name}.`,
+          source_batch: sourceResult ? serialize(sourceResult) : null,
+          target_batch: serialize(freshTarget),
+        });
+      }
+      if (moveQty === sourceQty) {
+        await conn.query('UPDATE batches SET storage_location_id = ?, rack = ? WHERE id = ?',
+          [toLocationId, targetRack, sourceBatch.id]);
+        const fresh = await loadBatchWithLocation(conn, sourceBatch.id);
+        await conn.commit();
+        return res.json({
+          message: `Moved all ${moveQty} units to ${toLocation.name}.`,
+          source_batch: null,
+          target_batch: serialize(fresh),
+        });
+      }
+      await conn.query('UPDATE batches SET quantity = ? WHERE id = ?', [sourceQty - moveQty, sourceBatch.id]);
+      const [ins] = await conn.query(
+        `INSERT INTO batches (product_id, batch_number, expiry_date, quantity, storage_location_id, rack,
+           pack_purchase_price, unit_purchase_price, pack_sale_price, unit_sale_price,
+           whole_sale_pack_price, whole_sale_unit_price)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [sourceBatch.product_id, sourceBatch.batch_number, sourceBatch.expiry_date, moveQty, toLocationId, targetRack,
+         sourceBatch.pack_purchase_price, sourceBatch.unit_purchase_price, sourceBatch.pack_sale_price,
+         sourceBatch.unit_sale_price, sourceBatch.whole_sale_pack_price, sourceBatch.whole_sale_unit_price]);
+      const sourceResult = await loadBatchWithLocation(conn, sourceBatch.id);
+      const targetResult = await loadBatchWithLocation(conn, ins.insertId);
+      await conn.commit();
+      return res.json({
+        message: `Split and moved ${moveQty} units to ${toLocation.name}.`,
+        source_batch: serialize(sourceResult),
+        target_batch: serialize(targetResult),
+      });
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
-// DELETE /api/batches/:batch
+
+// DELETE /api/batches/:batch — blocked when sale transactions reference the batch.
 router.delete('/batches/:batch', requirePerm('product.update'), async (req, res, next) => {
   try {
     const [rows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
     if (!rows.length) return res.status(404).json({ message: 'Batch not found' });
-    if (Number(rows[0].quantity || 0) > 0) {
-      return res.status(422).json({ message: 'Cannot delete: batch has quantity.' });
+    const batch = rows[0];
+    const [[sale]] = await pool.query(
+      'SELECT id FROM sale_invoice_items WHERE product_id = ? AND batch_number = ? LIMIT 1',
+      [batch.product_id, batch.batch_number]);
+    if (sale) {
+      return res.status(422).json({
+        message: 'The given data was invalid.',
+        errors: { batch: [`Cannot delete batch '${batch.batch_number}' because sale transactions are recorded for it. Adjust its quantity to 0 instead.`] },
+      });
     }
-    await pool.query('DELETE FROM batches WHERE id = ?', [req.params.batch]);
-    res.json({ message: 'Batch deleted' });
+    await pool.query('DELETE FROM batches WHERE id = ?', [batch.id]);
+    res.json({ message: 'Batch deleted successfully' });
   } catch (e) { next(e); }
 });
 

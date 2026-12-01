@@ -14,6 +14,20 @@ app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+// ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
+// Mounted BEFORE the /api-wide settings/users/support routers: those
+// routers apply authMiddleware to every /api request that reaches them,
+// which would 401 the public print pages (sale-invoice / ledgers) that
+// Laravel serves outside the auth group. The Phase 2 routers carry their
+// own authMiddleware for their protected routes, so order is safe.
+app.use('/api/sale-invoices', require('./routes/saleInvoices'));
+app.use('/api/purchase-invoices', require('./routes/purchaseInvoices'));
+app.use('/api/payments', require('./routes/payments'));
+app.use('/api/stock-adjustments', require('./routes/stockAdjustments'));
+app.use('/api/invoice-drafts', require('./routes/invoiceDrafts'));
+app.use('/api/customer-ledger', require('./routes/customerLedger'));
+app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
+
 // ---- API routes (Phase 1) ----
 // Routers that define resource-relative paths (/, /:id, /search) are mounted
 // at their resource prefix; routers with full /api paths mount at /api.

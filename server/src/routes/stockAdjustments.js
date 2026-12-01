@@ -1,0 +1,334 @@
+// Stock adjustments — port of App\Http\Controllers\StockAdjustmentController.
+// Adjustments are immutable audit records: update aborts 405, delete reverses
+// the recorded diffs. Shrinkage-expense sync is skipped: the `expenses`
+// table does not exist yet (Phase 3). Stocktake/disposal link checks are
+// skipped for the same reason (those tables do not exist yet).
+const express = require('express');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const { bulkUpdate, bulkInsert } = require('../services/stock');
+const { r2 } = require('../services/invoiceCalc');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+// Set product quantities in bulk. Rows hitting zero also reset avg/margins
+// (Laravel setProductQty); rows above zero keep their price columns —
+// bulkUpdate would write NULL for any field missing from a row, so the two
+// groups are updated with different field lists.
+async function applyProductQuantities(conn, updates) {
+  const zero = updates.filter((u) => u.quantity <= 0)
+    .map((u) => ({ id: u.id, quantity: u.quantity, avg_price: 0, margin: 0, whole_sale_margin: 0 }));
+  const rest = updates.filter((u) => u.quantity > 0);
+  if (rest.length) await bulkUpdate(conn, 'products', rest, ['quantity']);
+  if (zero.length) await bulkUpdate(conn, 'products', zero, ['quantity', 'avg_price', 'margin', 'whole_sale_margin']);
+}
+
+async function loadAdjustment(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM stock_adjustments WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const adj = rows[0];
+  const [userRows] = await conn.query('SELECT id, name, email FROM users WHERE id = ? LIMIT 1', [adj.user_id]);
+  const [itemRows] = await conn.query(
+    `SELECT sai.*, p.name AS product_name FROM stock_adjustment_items sai
+     LEFT JOIN products p ON p.id = sai.product_id
+     WHERE sai.stock_adjustment_id = ? ORDER BY sai.id`, [id]);
+  const [cnt] = await conn.query('SELECT COUNT(*) AS n FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [id]);
+  return {
+    ...adj,
+    user: userRows[0] || null,
+    items: itemRows.map((it) => ({
+      ...it,
+      product: it.product_id ? { id: it.product_id, name: it.product_name } : null,
+    })),
+    items_count: Number(cnt[0].n),
+    stocktake_session: null,
+    stock_disposal: null,
+    expense: null,
+  };
+}
+
+// GET /api/stock-adjustments/new-code
+router.get('/new-code', requirePerm('stock-adjustment.create'), async (req, res, next) => {
+  try {
+    const [[row]] = await pool.query(
+      "SELECT posted_number FROM stock_adjustments WHERE posted_number LIKE 'STADJ-%' ORDER BY id DESC LIMIT 1");
+    let nextNum = 1;
+    if (row?.posted_number) {
+      const m = /^STADJ-(\d+)$/.exec(row.posted_number);
+      if (m) nextNum = parseInt(m[1], 10) + 1;
+    }
+    res.json({ posted_number: 'STADJ-' + String(nextNum).padStart(5, '0') });
+  } catch (e) { next(e); }
+});
+
+// GET /api/stock-adjustments
+router.get('/', requirePerm('stock-adjustment.view'), async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const { perPage, page, offset } = pageParams(req, 50, 200);
+    const where = [];
+    const params = [];
+    if (q !== '') {
+      where.push('(posted_number LIKE ? OR note LIKE ?)');
+      params.push(`%${q}%`, `%${q}%`);
+    }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM stock_adjustments${whereSql}`, params);
+    const [rows] = await pool.query(
+      `SELECT * FROM stock_adjustments${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]);
+    const out = [];
+    for (const row of rows) {
+      const [u] = await pool.query('SELECT id, name FROM users WHERE id = ? LIMIT 1', [row.user_id]);
+      const [c] = await pool.query('SELECT COUNT(*) AS n FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [row.id]);
+      out.push({
+        ...row,
+        user: u[0] || null,
+        items_count: Number(c[0].n),
+        stocktake_session: null,
+        stock_disposal: null,
+        expense: null,
+      });
+    }
+    res.json(paginate(req, Number(cnt.n), out, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// GET /api/stock-adjustments/:id
+router.get('/:id', requirePerm('stock-adjustment.view'), async (req, res, next) => {
+  try {
+    const adj = await loadAdjustment(pool, req.params.id);
+    if (!adj) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(adj));
+  } catch (e) { next(e); }
+});
+
+// POST /api/stock-adjustments
+router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) => {
+  try {
+    const data = req.body || {};
+    const errors = {};
+    if (!data.posted_number) errors.posted_number = ['The posted number field is required.'];
+    else {
+      const [dup] = await pool.query('SELECT id FROM stock_adjustments WHERE posted_number = ? LIMIT 1', [data.posted_number]);
+      if (dup.length) errors.posted_number = ['The posted number has already been taken.'];
+    }
+    if (!data.posted_date) errors.posted_date = ['The posted date field is required.'];
+    if (!data.note || String(data.note).trim() === '') errors.note = ['The note field is required.'];
+    else if (String(data.note).length > 2000) errors.note = ['The note must not be greater than 2000 characters.'];
+    if (!Array.isArray(data.items) || data.items.length < 1) {
+      errors.items = ['The items field is required.'];
+    } else {
+      data.items.forEach((it, i) => {
+        if (!it || it.product_id === undefined || it.product_id === null) errors[`items.${i}.product_id`] = ['The items.' + i + '.product id field is required.'];
+        if (!it || it.actual_qty === undefined || it.actual_qty === null || Number(it.actual_qty) < 0) errors[`items.${i}.actual_qty`] = ['The items.' + i + '.actual qty field is required and must be at least 0.'];
+      });
+    }
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const result = await withTx(async (conn) => {
+      const [ins] = await conn.query(
+        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id) VALUES (?, ?, ?, 0, ?)',
+        [data.posted_number, String(data.posted_date).slice(0, 10), data.note, req.user.id]);
+      const adjId = ins.insertId;
+
+      // Load all products + the referenced batches once (FOR UPDATE).
+      const productIds = [...new Set(data.items.map((r) => Number(r.product_id)))];
+      const [products] = await conn.query(
+        `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')}) FOR UPDATE`, productIds);
+      const prodById = new Map(products.map((p) => [Number(p.id), p]));
+      for (const pid of productIds) {
+        if (!prodById.has(pid)) {
+          const e = new Error('Validation failed');
+          e.status = 422;
+          e.body = { message: 'The given data was invalid.', errors: { [`items`]: [`The selected product ${pid} is invalid.`] } };
+          throw e;
+        }
+      }
+      const batchKeys = data.items
+        .filter((r) => String(r.batch_number || '').trim() !== '')
+        .map((r) => ({ product_id: Number(r.product_id), batch_number: String(r.batch_number).trim() }));
+      const batchByKey = new Map();
+      if (batchKeys.length) {
+        const conds = batchKeys.map(() => '(product_id = ? AND batch_number = ?)').join(' OR ');
+        const params = batchKeys.flatMap((k) => [k.product_id, k.batch_number]);
+        const [batches] = await conn.query(`SELECT * FROM batches WHERE ${conds} FOR UPDATE`, params);
+        for (const b of batches) batchByKey.set(`${b.product_id}|${b.batch_number}`, b);
+      }
+
+      const itemRows = [];
+      let totalWorth = 0;
+      // productId -> new product quantity (set, not delta)
+      const productSetQty = new Map();
+      // batchKey -> { row (existing or new), quantity }
+      const batchSetQty = new Map();
+      const touchedProducts = new Set();
+      const hasUnbatchedRow = new Set();
+
+      for (const row of data.items) {
+        const product = prodById.get(Number(row.product_id));
+        const useBatch = String(row.batch_number || '').trim() !== '';
+        const unitCost = Number(row.unit_purchase_price ?? product.unit_purchase_price ?? 0);
+        let previous;
+        let actual = Number(row.actual_qty);
+        if (useBatch) {
+          const key = `${product.id}|${String(row.batch_number).trim()}`;
+          const batch = batchByKey.get(key);
+          previous = batch ? Number(batch.quantity || 0) : 0;
+          const diff = actual - previous;
+          const worth = Math.abs(diff) * unitCost;
+          totalWorth += worth;
+          itemRows.push({
+            stock_adjustment_id: adjId, product_id: product.id,
+            batch_number: String(row.batch_number).trim(),
+            expiry: row.expiry ? String(row.expiry).slice(0, 10) : null,
+            pack_size: row.pack_size !== undefined && row.pack_size !== null ? Number(row.pack_size) : null,
+            previous_qty: previous, actual_qty: actual, diff_qty: diff,
+            unit_purchase_price: unitCost, worth_adjusted: worth,
+          });
+          batchSetQty.set(key, { batch, quantity: actual, expiry: row.expiry ? String(row.expiry).slice(0, 10) : null });
+        } else {
+          previous = Number(product.quantity ?? 0);
+          const diff = actual - previous;
+          const worth = Math.abs(diff) * unitCost;
+          totalWorth += worth;
+          itemRows.push({
+            stock_adjustment_id: adjId, product_id: product.id,
+            batch_number: null, expiry: null,
+            pack_size: row.pack_size !== undefined && row.pack_size !== null ? Number(row.pack_size) : null,
+            previous_qty: previous, actual_qty: actual, diff_qty: diff,
+            unit_purchase_price: unitCost, worth_adjusted: worth,
+          });
+          productSetQty.set(product.id, actual);
+          hasUnbatchedRow.add(product.id);
+        }
+        touchedProducts.add(product.id);
+      }
+      await bulkInsert(conn, 'stock_adjustment_items', itemRows,
+        ['stock_adjustment_id', 'product_id', 'batch_number', 'expiry', 'pack_size',
+         'previous_qty', 'actual_qty', 'diff_qty', 'unit_purchase_price', 'worth_adjusted']);
+
+      // Apply batch quantities (set to actual; create missing batches).
+      const newBatches = [];
+      const batchUpdates = [];
+      for (const [key, info] of batchSetQty.entries()) {
+        if (info.batch) batchUpdates.push({ id: info.batch.id, quantity: info.quantity });
+        else {
+          const [pid, batchNumber] = key.split('|');
+          newBatches.push({
+            product_id: Number(pid), batch_number: batchNumber,
+            expiry_date: info.expiry, quantity: info.quantity,
+          });
+        }
+      }
+      if (batchUpdates.length) await bulkUpdate(conn, 'batches', batchUpdates, ['quantity']);
+      if (newBatches.length) {
+        await bulkInsert(conn, 'batches', newBatches,
+          ['product_id', 'batch_number', 'expiry_date', 'quantity']);
+      }
+      // Apply product-level quantities (set to actual).
+      await applyProductQuantities(conn,
+        [...productSetQty.entries()].map(([id, quantity]) => ({ id, quantity })));
+      // Sync product totals with batch sums for products whose items were
+      // all batch-level (Laravel behaviour).
+      for (const pid of touchedProducts) {
+        if (hasUnbatchedRow.has(pid)) continue;
+        const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
+        if (allBatches.length) {
+          const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
+          await applyProductQuantities(conn, [{ id: pid, quantity: sum }]);
+        }
+      }
+      await conn.query('UPDATE stock_adjustments SET total_worth = ? WHERE id = ?', [r2(totalWorth), adjId]);
+      const created = await loadAdjustment(conn, adjId);
+      // Laravel store() returns show() (200), not 201.
+      return { status: 200, body: serialize(created) };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// PUT /api/stock-adjustments/:id — immutable audit records.
+router.put('/:id', requirePerm('stock-adjustment.view'), async (req, res) => {
+  return res.status(405).json({ message: 'Stock adjustments are immutable audit records and cannot be edited.' });
+});
+
+// DELETE /api/stock-adjustments/:id
+router.delete('/:id', requirePerm('stock-adjustment.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const [rows] = await pool.query('SELECT * FROM stock_adjustments WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM stock_adjustments WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      const [items] = await conn.query('SELECT * FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [id]);
+      const touchedProducts = new Set();
+      const batchDeltas = new Map();
+      const productDeltas = new Map();
+      for (const item of items) {
+        const inverseDiff = Number(item.diff_qty ?? (Number(item.actual_qty) - Number(item.previous_qty)));
+        if (item.batch_number) {
+          const key = `${item.product_id}|${item.batch_number}`;
+          batchDeltas.set(key, (batchDeltas.get(key) || 0) - inverseDiff);
+        } else {
+          productDeltas.set(Number(item.product_id), (productDeltas.get(Number(item.product_id)) || 0) - inverseDiff);
+        }
+        touchedProducts.add(Number(item.product_id));
+      }
+      if (batchDeltas.size) {
+        const conds = [...batchDeltas.keys()].map(() => '(product_id = ? AND batch_number = ?)').join(' OR ');
+        const params = [...batchDeltas.keys()].flatMap((k) => { const [p, b] = k.split('|'); return [Number(p), b]; });
+        const [batches] = await conn.query(`SELECT * FROM batches WHERE ${conds} FOR UPDATE`, params);
+        const batchUpdates = [];
+        for (const b of batches) {
+          const delta = batchDeltas.get(`${b.product_id}|${b.batch_number}`) || 0;
+          batchUpdates.push({ id: b.id, quantity: Number(b.quantity || 0) + delta });
+        }
+        if (batchUpdates.length) await bulkUpdate(conn, 'batches', batchUpdates, ['quantity']);
+      }
+      if (productDeltas.size) {
+        const pids = [...productDeltas.keys()];
+        const [products] = await conn.query(`SELECT * FROM products WHERE id IN (${pids.map(() => '?').join(',')}) FOR UPDATE`, pids);
+        await applyProductQuantities(conn, products.map((p) => ({
+          id: p.id, quantity: Number(p.quantity || 0) + (productDeltas.get(Number(p.id)) || 0),
+        })));
+      }
+      await conn.query('DELETE FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [id]);
+      await conn.query('DELETE FROM stock_adjustments WHERE id = ?', [id]);
+      for (const pid of touchedProducts) {
+        const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
+        if (allBatches.length) {
+          const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
+          await applyProductQuantities(conn, [{ id: pid, quantity: sum }]);
+        }
+      }
+      return { status: 204 };
+    });
+    return res.status(204).send();
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+module.exports = router;

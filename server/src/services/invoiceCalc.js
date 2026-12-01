@@ -1,0 +1,411 @@
+// Server-authoritative invoice totals — port of
+// App\Services\InvoiceCalculationService (calculateAndValidateSale /
+// calculateAndValidatePurchase). Client-submitted totals are NEVER trusted;
+// the server recomputes every line, discount and tax from the items.
+//
+// Errors are thrown as Error objects with `.status` (422/403) and `.body`
+// (Laravel-shaped JSON) so route handlers can send them directly.
+const bcrypt = require('bcryptjs');
+const { pool } = require('../db');
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+
+function fail(status, body) {
+  const e = new Error(body.message || 'Validation failed.');
+  e.status = status;
+  e.body = body;
+  throw e;
+}
+function vfail(errors, message) {
+  fail(422, { message: message || 'The given data was invalid.', errors });
+}
+
+function isAdminUser(user) {
+  return (user?.roles || []).some((r) => ['Admin', 'admin', 'super-admin'].includes(r.name));
+}
+function canUser(user, ...names) {
+  if (!user) return false;
+  if (isAdminUser(user)) return true;
+  const set = new Set(user.permissions || []);
+  return names.some((n) => set.has(n));
+}
+
+// Resolve the supervisor authorising an override: supervisor_email +
+// supervisor_password (bcrypt-checked), or any Admin/permissioned user whose
+// password matches. Falls back to the current user.
+async function resolveAuthorizingUser(currentUser, data, permission) {
+  const supPass = String(data?.supervisor_password || '');
+  const supEmail = String(data?.supervisor_email || '').trim();
+  if (supPass !== '') {
+    if (supEmail !== '') {
+      const [rows] = await pool.query(
+        'SELECT id, name, email, password, status FROM users WHERE email = ? LIMIT 1', [supEmail]);
+      const u = rows[0];
+      if (u && (u.status || 'active') === 'active' && await bcrypt.compare(supPass, u.password)) {
+        return await loadUserAccess(u.id, u);
+      }
+    } else {
+      const [users] = await pool.query(
+        "SELECT id, name, email, password, status FROM users WHERE status = 'active'");
+      for (const u of users) {
+        const full = await loadUserAccess(u.id, u);
+        const ok = isAdminUser(full) || (permission && canUser(full, permission));
+        if (ok && await bcrypt.compare(supPass, u.password)) return full;
+      }
+    }
+  }
+  return currentUser;
+}
+
+async function loadUserAccess(userId, base) {
+  const [roles] = await pool.query(
+    `SELECT r.id, r.name FROM roles r JOIN model_has_roles mhr ON mhr.role_id = r.id
+     WHERE mhr.model_type = 'App\\\\Models\\\\User' AND mhr.model_id = ?`, [userId]);
+  const [perms] = await pool.query(
+    `SELECT DISTINCT p.name FROM permissions p
+     WHERE p.id IN (SELECT permission_id FROM model_has_permissions WHERE model_type = 'App\\\\Models\\\\User' AND model_id = ?)
+        OR p.id IN (SELECT permission_id FROM role_has_permissions WHERE role_id IN (SELECT role_id FROM model_has_roles WHERE model_type = 'App\\\\Models\\\\User' AND model_id = ?))`,
+    [userId, userId]);
+  return { ...(base || {}), id: userId, roles, permissions: perms.map((p) => p.name) };
+}
+
+function canOverrideDiscount(user) {
+  if (!user) return false;
+  return isAdminUser(user) || canUser(user, 'sale-invoice.discount-override');
+}
+function canOverrideCredit(user) {
+  if (!user) return false;
+  return isAdminUser(user) || canUser(user, 'sale-invoice.credit-override');
+}
+function canOverrideExpired(user) {
+  if (!user) return false;
+  return isAdminUser(user) || canUser(user, 'sale-invoice.expired-override');
+}
+
+// ------------------------------ SALE ------------------------------
+async function calculateAndValidateSale(data, user, discountOverride = false) {
+  const items = data.items || [];
+  if (!Array.isArray(items) || items.length === 0) {
+    vfail({ items: ['At least one item is required.'] });
+  }
+  const authorizingUser = await resolveAuthorizingUser(user, data, 'sale-invoice.discount-override');
+  const productIds = [...new Set(items.map((i) => Number(i.product_id) || 0).filter(Boolean))];
+  const [prodRows] = productIds.length
+    ? await pool.query(`SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds)
+    : [[]];
+  const products = new Map(prodRows.map((p) => [Number(p.id), p]));
+
+  const calculatedItems = [];
+  let grossSum = 0;
+  let itemDiscSum = 0;
+  const invoiceSaleType = data.sale_type || 'retail';
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = items[idx];
+    const productId = Number(raw.product_id) || 0;
+    const product = products.get(productId);
+    if (!product) {
+      vfail({ [`items.${idx}.product_id`]: [`Product #${productId} not found.`] });
+    }
+    const itemSaleType = raw.sale_type || invoiceSaleType;
+    const packSize = Math.max(1, Number(raw.pack_size ?? product.pack_size ?? 1) || 1);
+    let packQty = Math.max(0, Number(raw.pack_quantity) || 0);
+    let unitQty = Math.max(0, Math.round(Number(raw.unit_quantity) || 0));
+    let packBonus = Math.max(0, Number(raw.pack_bonus) || 0);
+    let unitBonus = Math.max(0, Math.round(Number(raw.unit_bonus) || 0));
+    let bonusQty = Math.max(0, Math.round(Number(raw.bonus) || 0));
+
+    if (unitBonus > 0 && (bonusQty < 1 || bonusQty === unitBonus)) {
+      bonusQty = unitBonus; packBonus = r2(bonusQty / packSize);
+    } else if (packBonus > 0 && (bonusQty < 1 || bonusQty === Math.round(packBonus * packSize))) {
+      bonusQty = Math.round(packBonus * packSize); unitBonus = bonusQty; packBonus = r2(bonusQty / packSize);
+    } else if (bonusQty > 0) {
+      unitBonus = bonusQty; packBonus = r2(bonusQty / packSize);
+    }
+
+    let qty = Math.max(0, Math.round(Number(raw.quantity) || 0));
+    if (itemSaleType === 'wholesale') {
+      if (unitQty > 0 && (qty < 1 || qty === unitQty)) { qty = unitQty; packQty = r2(qty / packSize); }
+      else if (packQty > 0 && (qty < 1 || qty === Math.round(packQty * packSize))) { qty = Math.round(packQty * packSize); unitQty = qty; packQty = r2(qty / packSize); }
+      else if (qty > 0) { unitQty = qty; packQty = r2(qty / packSize); }
+    } else {
+      if (qty < 1 && unitQty > 0) qty = unitQty;
+      else if (qty < 1 && packQty > 0) qty = Math.round(packQty * packSize);
+    }
+    if (qty < 1) {
+      vfail({ [`items.${idx}.quantity`]: ['Quantity must be at least 1.'] });
+    }
+
+    let price = Number(raw.price) || 0;
+    let packPrice = (raw.pack_price !== undefined && raw.pack_price !== '' && raw.pack_price !== null)
+      ? Number(raw.pack_price) : r2(price * packSize);
+    if (price <= 0 && packPrice > 0 && packSize > 0) price = r4(packPrice / packSize);
+    if (price < 0) vfail({ [`items.${idx}.price`]: ['Price cannot be negative.'] });
+
+    const discPct = Number(raw.item_discount_percentage) || 0;
+    if (discPct < 0) vfail({ [`items.${idx}.item_discount_percentage`]: ['Item discount percentage cannot be negative.'] });
+    if (discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Item discount percentage cannot exceed 100%.'] });
+
+    // Maximum discount enforcement per product.
+    const maxDiscount = product.max_discount !== null && product.max_discount !== undefined
+      ? Number(product.max_discount) : null;
+    const catalogPrice = itemSaleType === 'retail'
+      ? Number(product.unit_sale_price || 0)
+      : Number(product.whole_sale_unit_price || ((product.whole_sale_pack_price && packSize > 0) ? (Number(product.whole_sale_pack_price) / packSize) : 0));
+    let effectiveItemDiscPct = discPct;
+    if (!canOverrideDiscount(authorizingUser) && maxDiscount !== null && maxDiscount > 0 && catalogPrice > 0 && price < catalogPrice) {
+      const effAfter = price * (1 - discPct / 100);
+      effectiveItemDiscPct = Math.max(discPct, r2(((catalogPrice - effAfter) / catalogPrice) * 100));
+    }
+    if (maxDiscount !== null && maxDiscount > 0 && effectiveItemDiscPct > maxDiscount) {
+      if (!discountOverride) {
+        fail(422, {
+          message: `Item discount of ${effectiveItemDiscPct}% on product '${product.name}' exceeds maximum allowed limit of ${maxDiscount}%. Requires supervisor override.`,
+          requires_discount_override: true,
+          product_id: product.id, product_name: product.name,
+          max_discount: maxDiscount, requested_discount: effectiveItemDiscPct, item_index: idx,
+          errors: { [`items.${idx}.item_discount_percentage`]: [`Item discount of ${effectiveItemDiscPct}% exceeds maximum allowed limit of ${maxDiscount}% for '${product.name}'.`] },
+        });
+      }
+      if (!canOverrideDiscount(authorizingUser)) {
+        fail(403, {
+          message: 'You do not have permission to override maximum discount limits.',
+          errors: { discount_override: ['User does not have permission to authorize discount overrides.'] },
+        });
+      }
+    }
+
+    const lineGross = r2(qty * price);
+    const lineDiscAmt = r2((lineGross * discPct) / 100);
+    const lineSubTotal = r2(lineGross - lineDiscAmt);
+
+    // Wholesale must not sell below cost (avg_price fallback unit_purchase_price).
+    const unitCost = Number(product.avg_price || 0) > 0
+      ? Number(product.avg_price)
+      : Number(product.unit_purchase_price || ((product.pack_purchase_price && packSize > 0) ? (Number(product.pack_purchase_price) / packSize) : 0));
+    if ((itemSaleType === 'wholesale' || invoiceSaleType === 'wholesale') && unitCost > 0) {
+      const effUnitPrice = price * (1 - discPct / 100);
+      const totalOutUnits = qty + bonusQty;
+      const totalLineCost = r2(totalOutUnits * unitCost);
+      if (effUnitPrice < unitCost - 0.005 || lineSubTotal < totalLineCost - 0.05) {
+        vfail({ [`items.${idx}.price`]: [`Margin for '${product.name}' cannot be less than 0% (Net sale: ${lineSubTotal}, Cost: ${totalLineCost} at avg cost ${r2(unitCost)}/unit).`] });
+      }
+    }
+
+    grossSum += lineGross;
+    itemDiscSum += lineDiscAmt;
+
+    calculatedItems.push({
+      ...raw,
+      product_id: productId,
+      pack_size: packSize,
+      pack_quantity: packQty,
+      unit_quantity: unitQty,
+      quantity: qty,
+      pack_bonus: packBonus,
+      unit_bonus: unitBonus,
+      bonus: bonusQty,
+      pack_price: r2(packPrice),
+      price,
+      sale_type: itemSaleType,
+      item_discount_percentage: discPct,
+      sub_total: lineSubTotal,
+    });
+  }
+
+  grossSum = r2(grossSum);
+  itemDiscSum = r2(itemDiscSum);
+
+  // Bill / overall discount (amount takes precedence).
+  let billDiscPct = 0;
+  let billDiscAmt = 0;
+  if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    billDiscAmt = Number(data.discount_amount);
+    if (billDiscAmt < 0) vfail({ discount_amount: ['Discount amount cannot be negative.'] });
+    billDiscPct = grossSum > 0 ? r2((billDiscAmt / grossSum) * 100) : 0;
+  } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    billDiscPct = Number(data.discount_percentage);
+    if (billDiscPct < 0 || billDiscPct > 100) vfail({ discount_percentage: ['Discount percentage must be between 0 and 100.'] });
+    billDiscAmt = r2((grossSum * billDiscPct) / 100);
+  }
+  const maxAllowedBillDisc = Math.max(0, grossSum - itemDiscSum);
+  if (billDiscAmt > maxAllowedBillDisc) {
+    billDiscAmt = maxAllowedBillDisc;
+    billDiscPct = grossSum > 0 ? r2((billDiscAmt / grossSum) * 100) : 0;
+  }
+
+  // Combined (item + bill) discount vs product max_discount.
+  if (billDiscAmt > 0 && grossSum > 0 && !canOverrideDiscount(authorizingUser)) {
+    for (let idx = 0; idx < calculatedItems.length; idx++) {
+      const ci = calculatedItems[idx];
+      const product = products.get(ci.product_id);
+      const maxDiscount = product && product.max_discount !== null && product.max_discount !== undefined
+        ? Number(product.max_discount) : null;
+      if (maxDiscount !== null && maxDiscount > 0) {
+        const combinedPct = r2(Number(ci.item_discount_percentage) + billDiscPct);
+        if (combinedPct > maxDiscount) {
+          if (!discountOverride) {
+            fail(422, {
+              message: `Combined discount of ${combinedPct}% on product '${product.name}' exceeds maximum allowed limit of ${maxDiscount}%. Requires supervisor override.`,
+              requires_discount_override: true,
+              product_id: product.id, product_name: product.name,
+              max_discount: maxDiscount, requested_discount: combinedPct, item_index: idx,
+              errors: { discount_amount: [`Combined discount of ${combinedPct}% exceeds maximum allowed limit of ${maxDiscount}% for '${product.name}'.`] },
+            });
+          }
+          fail(403, {
+            message: 'You do not have permission to override maximum discount limits.',
+            errors: { discount_override: ['User does not have permission to authorize discount overrides.'] },
+          });
+        }
+      }
+    }
+  }
+
+  const taxableBase = Math.max(0, grossSum - itemDiscSum - billDiscAmt);
+  let taxPct = 0;
+  let taxAmt = 0;
+  if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    taxAmt = Number(data.tax_amount);
+    if (taxAmt < 0) vfail({ tax_amount: ['Tax amount cannot be negative.'] });
+    taxPct = taxableBase > 0 ? r2((taxAmt / taxableBase) * 100) : 0;
+  } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    taxPct = Number(data.tax_percentage);
+    if (taxPct < 0 || taxPct > 100) vfail({ tax_percentage: ['Tax percentage must be between 0 and 100.'] });
+    taxAmt = r2((taxableBase * taxPct) / 100);
+  }
+
+  // Final total is integer-rounded, matching the POS UI.
+  const total = Math.round(taxableBase + taxAmt);
+
+  return {
+    items: calculatedItems,
+    gross_amount: grossSum,
+    item_discount: itemDiscSum,
+    discount_percentage: billDiscPct,
+    discount_amount: billDiscAmt,
+    tax_percentage: taxPct,
+    tax_amount: taxAmt,
+    total,
+  };
+}
+
+// ------------------------------ PURCHASE ------------------------------
+async function calculateAndValidatePurchase(data, user) {
+  const items = data.items || [];
+  if (!Array.isArray(items) || items.length === 0) {
+    vfail({ items: ['At least one item is required.'] });
+  }
+  const calculatedItems = [];
+  let rowsTotal = 0;
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const raw = items[idx];
+    const packSize = Number(raw.pack_size) || 0;
+    let packQty = Number(raw.pack_quantity) || 0;
+    let unitQty = Number(raw.unit_quantity) || 0;
+    let packPurchasePrice = Number(raw.pack_purchase_price) || 0;
+    let unitPurchasePrice = Number(raw.unit_purchase_price) || 0;
+    let packBonus = Number(raw.pack_bonus) || 0;
+    let unitBonus = Number(raw.unit_bonus) || 0;
+    const discPct = Number(raw.item_discount_percentage) || 0;
+
+    const neg = (field, label) => vfail({ [`items.${idx}.${field}`]: [`${label} cannot be negative.`] });
+    if (packQty < 0) neg('pack_quantity', 'Pack quantity');
+    if (unitQty < 0) neg('unit_quantity', 'Unit quantity');
+    if (packBonus < 0) neg('pack_bonus', 'Pack bonus');
+    if (unitBonus < 0) neg('unit_bonus', 'Unit bonus');
+    if (packPurchasePrice < 0) neg('pack_purchase_price', 'Pack purchase price');
+    if (unitPurchasePrice < 0) neg('unit_purchase_price', 'Unit purchase price');
+    if (discPct < 0 || discPct > 100) {
+      vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
+    }
+
+    if (packSize > 0) {
+      if (unitQty <= 0 && packQty > 0) unitQty = Math.round(packQty * packSize);
+      else if (packQty <= 0 && unitQty > 0) packQty = r2(unitQty / packSize);
+      if (unitPurchasePrice <= 0 && packPurchasePrice > 0) unitPurchasePrice = r4(packPurchasePrice / packSize);
+      else if (packPurchasePrice <= 0 && unitPurchasePrice > 0) packPurchasePrice = r2(unitPurchasePrice * packSize);
+      if (unitBonus <= 0 && packBonus > 0) unitBonus = Math.round(packBonus * packSize);
+      else if (packBonus <= 0 && unitBonus > 0) packBonus = r2(unitBonus / packSize);
+    }
+
+    const totalUnits = unitQty + unitBonus;
+    if (raw.quantity !== undefined && raw.quantity !== null && raw.quantity !== '' && Number(raw.quantity) !== totalUnits) {
+      vfail({ [`items.${idx}.quantity`]: ['Stock quantity must equal paid units plus bonus units.'] });
+    }
+    const subTotal = r2(unitQty * unitPurchasePrice);
+    const discountAmount = r2((subTotal * discPct) / 100);
+    const netTotal = r2(subTotal - discountAmount);
+    const avgPrice = totalUnits > 0 ? r4(netTotal / totalUnits) : 0;
+    rowsTotal += netTotal;
+
+    calculatedItems.push({
+      ...raw,
+      pack_size: packSize,
+      pack_quantity: packQty,
+      unit_quantity: unitQty,
+      pack_purchase_price: packPurchasePrice,
+      unit_purchase_price: unitPurchasePrice,
+      pack_bonus: packBonus,
+      unit_bonus: unitBonus,
+      quantity: totalUnits,
+      sub_total: netTotal,
+      avg_price: avgPrice,
+    });
+  }
+
+  rowsTotal = r2(rowsTotal);
+  let billDiscPct = 0;
+  let billDiscAmt = 0;
+  if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    billDiscAmt = Number(data.discount_amount);
+    billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
+  } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    billDiscPct = Number(data.discount_percentage);
+    billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
+  }
+  if (billDiscAmt > rowsTotal) { billDiscAmt = rowsTotal; billDiscPct = 100; }
+  const afterDiscount = r2(rowsTotal - billDiscAmt);
+
+  let taxPct = 0;
+  let taxAmt = 0;
+  if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    taxAmt = Number(data.tax_amount);
+    taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
+  } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    taxPct = Number(data.tax_percentage);
+    taxAmt = r2((afterDiscount * taxPct) / 100);
+  }
+  const totalAmount = r2(afterDiscount + taxAmt);
+
+  const clientTotalMatches = data.total_amount !== undefined && data.total_amount !== null && data.total_amount !== ''
+    && !Number.isNaN(Number(data.total_amount)) && Math.abs(Number(data.total_amount) - totalAmount) < 1.0;
+  const invoiceAmount = (clientTotalMatches && data.invoice_amount !== undefined && data.invoice_amount !== null && Number(data.invoice_amount) >= 0)
+    ? r2(Number(data.invoice_amount)) : rowsTotal;
+
+  return {
+    items: calculatedItems,
+    invoice_amount: invoiceAmount,
+    discount_percentage: billDiscPct,
+    discount_amount: billDiscAmt,
+    tax_percentage: taxPct,
+    tax_amount: taxAmt,
+    total_amount: totalAmount,
+  };
+}
+
+module.exports = {
+  r2,
+  fail,
+  vfail,
+  isAdminUser,
+  canUser,
+  canOverrideDiscount,
+  canOverrideCredit,
+  canOverrideExpired,
+  resolveAuthorizingUser,
+  calculateAndValidateSale,
+  calculateAndValidatePurchase,
+};

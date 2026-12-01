@@ -1,0 +1,343 @@
+// Payment recording / reversal / allocation — port of
+// App\Services\PaymentService. Financial-account and cash-drawer side
+// effects are NOT applied here: the `accounts` module (Phase 3) does not
+// exist yet, so there is no account to deposit into. The payment, its
+// allocations, invoice totals and party ledgers are fully maintained.
+const { vfail, fail, r2 } = require('./invoiceCalc');
+const { toNum, todayStr, getAllocatedAmountForInvoice, detachInvoiceAllocations } = require('./stock');
+
+async function generatePaymentNumber(conn, partyType) {
+  const prefix = partyType === 'customer' ? 'CR' : 'SD';
+  const year = new Date().getFullYear();
+  const [rows] = await conn.query(
+    `SELECT payment_number FROM payments WHERE party_type = ? AND payment_number LIKE ? ORDER BY id DESC LIMIT 1`,
+    [partyType, `${prefix}-${year}-%`]);
+  let seq = 1;
+  if (rows.length) {
+    const parts = String(rows[0].payment_number).split('-');
+    seq = (parseInt(parts[parts.length - 1], 10) || 0) + 1;
+  }
+  return `${prefix}-${year}-${String(seq).padStart(5, '0')}`;
+}
+
+function chequeStatusFor(data) {
+  const payMethod = data.payment_method || 'cash';
+  if (payMethod !== 'cheque') return null;
+  if (data.cheque_status) return data.cheque_status;
+  const chequeDate = data.cheque_date ? String(data.cheque_date).slice(0, 10) : null;
+  if (chequeDate && chequeDate > todayStr()) return 'pending';
+  return 'cleared';
+}
+
+// Shared core for customer + supplier payment recording. `conn` must already
+// be inside a transaction. Returns the created payment row (with allocations).
+async function recordPayment(conn, partyType, partyId, data, user) {
+  if (data.idempotency_key) {
+    const [ex] = await conn.query('SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
+    if (ex.length) {
+      const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [ex[0].id]);
+      return { ...ex[0], allocations: allocs };
+    }
+  }
+  const amount = r2(Number(data.amount));
+  if (amount <= 0) vfail({ amount: 'Payment amount must be greater than zero.' });
+
+  const isCustomer = partyType === 'customer';
+  const invTable = isCustomer ? 'sale_invoices' : 'purchase_invoices';
+  const invTotalCol = isCustomer ? 'total' : 'total_amount';
+  const invPaidCol = isCustomer ? 'total_receive' : 'total_paid';
+  const invType = isCustomer ? 'sale_invoice' : 'purchase_invoice';
+  const partyCol = isCustomer ? 'customer_id' : 'supplier_id';
+  const partyNameCol = isCustomer ? 'posted_number' : 'posted_number';
+
+  const allocationsInput = Array.isArray(data.allocations) ? data.allocations : [];
+  let totalAllocated = 0;
+  const allocationsToCreate = [];
+  for (const alloc of allocationsInput) {
+    const allocAmount = r2(Number(alloc.amount) || 0);
+    if (allocAmount <= 0) continue;
+    const invoiceId = Number(alloc.invoice_id);
+    const [invRows] = await conn.query(
+      `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, partyId]);
+    const invoice = invRows[0];
+    if (!invoice) {
+      vfail({ allocations: `${isCustomer ? 'Sale' : 'Purchase'} invoice #${invoiceId} not found for this ${isCustomer ? 'customer' : 'supplier'}.` });
+    }
+    if (invoice.status === 'reversed') {
+      vfail({ allocations: `Invoice ${invoice.posted_number} is reversed and cannot receive payments.` });
+    }
+    const invTotal = Number(invoice[invTotalCol] || 0);
+    const invPaid = Number(invoice[invPaidCol] || 0);
+    const remainingDue = Math.max(invTotal - invPaid, 0);
+    if (allocAmount > remainingDue + 0.001) {
+      vfail({ allocations: `Allocated amount (${allocAmount}) exceeds invoice ${invoice.posted_number} due balance (${remainingDue}).` });
+    }
+    totalAllocated = r2(totalAllocated + allocAmount);
+    allocationsToCreate.push({ invoice, amount: allocAmount });
+  }
+  if (totalAllocated > amount + 0.001) {
+    vfail({ allocations: `Total allocated (${totalAllocated}) exceeds payment amount (${amount}).` });
+  }
+
+  const unapplied = r2(Math.max(amount - totalAllocated, 0));
+  const paymentNumber = await generatePaymentNumber(conn, partyType);
+  const payMethod = data.payment_method || 'cash';
+  const isCheque = payMethod === 'cheque';
+  const chequeStatus = chequeStatusFor(data);
+  const chequeDate = data.cheque_date ? String(data.cheque_date).slice(0, 10) : null;
+
+  const [ins] = await conn.query(
+    `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
+       unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id,
+       cheque_number, bank_name, cheque_date, cheque_status, cleared_at, account_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [paymentNumber, partyType, partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(),
+     amount, totalAllocated, unapplied, payMethod,
+     data.reference ?? (data.cheque_number ?? null), data.notes ?? null,
+     data.idempotency_key ?? null, user ? user.id : null,
+     isCheque ? (data.cheque_number ?? data.reference ?? null) : null,
+     isCheque ? (data.bank_name ?? null) : null,
+     isCheque ? (chequeDate || (data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr())) : null,
+     isCheque ? chequeStatus : null,
+     isCheque && chequeStatus === 'cleared' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
+     data.account_id ? Number(data.account_id) : null]);
+  const paymentId = ins.insertId;
+
+  for (const item of allocationsToCreate) {
+    await conn.query(
+      'INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, amount) VALUES (?, ?, ?, ?)',
+      [paymentId, invType, item.invoice.id, item.amount]);
+    const curPaid = Number(item.invoice[invPaidCol] || 0);
+    await conn.query(
+      `UPDATE ${invTable} SET ${invPaidCol} = ? WHERE id = ?`, [r2(curPaid + item.amount), item.invoice.id]);
+  }
+
+  // Party ledger entry (payment received / made).
+  const methodLabel = payMethod.charAt(0).toUpperCase() + payMethod.slice(1).replace(/_/g, ' ');
+  const methodLabelFull = (isCheque && chequeStatus && chequeStatus !== 'cleared')
+    ? `${methodLabel} (${chequeStatus.toUpperCase()})` : methodLabel;
+  const notesText = data.notes ? `: ${data.notes}` : '';
+  const paymentRef = paymentNumber + (data.reference ? ` (${data.reference})` : '');
+  if (isCustomer) {
+    await conn.query(
+      `INSERT INTO customer_ledgers (customer_id, entry_date, entry_type, is_manual, credited_amount, payment_ref, payment_id, description, created_by)
+       VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
+      [partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(), amount, paymentRef, paymentId,
+       `Payment via ${methodLabelFull}${notesText}`, user ? user.id : null]);
+  } else {
+    await conn.query(
+      `INSERT INTO supplier_ledgers (supplier_id, entry_date, entry_type, is_manual, debited_amount, payment_ref, payment_id, description, created_by)
+       VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
+      [partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(), amount, paymentRef, paymentId,
+       `Payment via ${methodLabelFull}${notesText}`, user ? user.id : null]);
+  }
+
+  const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [paymentId]);
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [paymentId]);
+  return { ...rows[0], allocations: allocs };
+}
+
+async function reversePayment(conn, payment, reason, user) {
+  if (payment.status === 'reversed') {
+    vfail({ payment: 'This payment has already been reversed.' });
+  }
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [payment.id]);
+  for (const alloc of allocs) {
+    if (alloc.invoice_type === 'sale_invoice') {
+      await conn.query('UPDATE sale_invoices SET total_receive = GREATEST(0, ROUND(total_receive - ?, 2)) WHERE id = ?',
+        [Number(alloc.amount), alloc.invoice_id]);
+    } else {
+      await conn.query('UPDATE purchase_invoices SET total_paid = GREATEST(0, ROUND(total_paid - ?, 2)) WHERE id = ?',
+        [Number(alloc.amount), alloc.invoice_id]);
+    }
+  }
+  const isCreditNote = payment.payment_method === 'credit_note';
+  if (payment.party_type === 'customer') {
+    await conn.query('DELETE FROM customer_ledgers WHERE payment_id = ?', [payment.id]);
+  } else {
+    await conn.query('DELETE FROM supplier_ledgers WHERE payment_id = ?', [payment.id]);
+  }
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  await conn.query(
+    'UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?',
+    ['reversed', now, user ? user.id : null, reason, payment.id]);
+  const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
+  return { ...rows[0], allocations: allocs };
+}
+
+// Allocate an existing posted payment's unapplied amount to invoices.
+async function allocatePayment(conn, payment, allocationsInput, user) {
+  const [lockedRows] = await conn.query('SELECT * FROM payments WHERE id = ? FOR UPDATE', [payment.id]);
+  const locked = lockedRows[0];
+  if (!locked) return null;
+  if (locked.status !== 'posted') {
+    vfail({ payment: 'Only posted payments or credit notes can be allocated.' });
+  }
+  const availableUnapplied = r2(Number(locked.unapplied_amount || 0));
+  if (availableUnapplied <= 0.001) {
+    vfail({ payment: 'This payment has no unapplied credit remaining to allocate.' });
+  }
+  const isCustomer = locked.party_type === 'customer';
+  const invTable = isCustomer ? 'sale_invoices' : 'purchase_invoices';
+  const invTotalCol = isCustomer ? 'total' : 'total_amount';
+  const invPaidCol = isCustomer ? 'total_receive' : 'total_paid';
+  const invType = isCustomer ? 'sale_invoice' : 'purchase_invoice';
+  const partyCol = isCustomer ? 'customer_id' : 'supplier_id';
+
+  let totalNewAllocated = 0;
+  const toApply = [];
+  for (const alloc of allocationsInput) {
+    const allocAmount = r2(Number(alloc.amount) || 0);
+    if (allocAmount <= 0) continue;
+    const invoiceId = Number(alloc.invoice_id);
+    if (invoiceId <= 0) continue;
+    const [invRows] = await conn.query(
+      `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, locked.party_id]);
+    const invoice = invRows[0];
+    if (!invoice) {
+      vfail({ allocations: `${isCustomer ? 'Sale' : 'Purchase'} invoice #${invoiceId} not found for this ${isCustomer ? 'customer' : 'supplier'}.` });
+    }
+    if (invoice.status === 'reversed') {
+      vfail({ allocations: `Invoice ${invoice.posted_number} is reversed and cannot receive allocations.` });
+    }
+    const remainingDue = Math.max(Number(invoice[invTotalCol] || 0) - Number(invoice[invPaidCol] || 0), 0);
+    if (allocAmount > remainingDue + 0.001) {
+      vfail({ allocations: `Allocation of ${allocAmount} exceeds remaining balance (${remainingDue}) on invoice ${invoice.posted_number}.` });
+    }
+    toApply.push({ invoice, invoiceType: invType, amount: allocAmount });
+    totalNewAllocated = r2(totalNewAllocated + allocAmount);
+  }
+  if (totalNewAllocated <= 0) {
+    vfail({ allocations: 'Please enter a valid allocation amount greater than zero.' });
+  }
+  if (totalNewAllocated > availableUnapplied + 0.001) {
+    vfail({ allocations: `Total allocation (${totalNewAllocated}) exceeds available unapplied credit (${availableUnapplied}).` });
+  }
+
+  for (const item of toApply) {
+    const [ex] = await conn.query(
+      'SELECT * FROM payment_allocations WHERE payment_id = ? AND invoice_type = ? AND invoice_id = ? LIMIT 1',
+      [locked.id, item.invoiceType, item.invoice.id]);
+    if (ex.length) {
+      await conn.query('UPDATE payment_allocations SET amount = ? WHERE id = ?',
+        [r2(Number(ex[0].amount) + item.amount), ex[0].id]);
+    } else {
+      await conn.query(
+        'INSERT INTO payment_allocations (payment_id, invoice_type, invoice_id, amount) VALUES (?, ?, ?, ?)',
+        [locked.id, item.invoiceType, item.invoice.id, item.amount]);
+    }
+    const newPaid = r2(Number(item.invoice[invPaidCol] || 0) + item.amount);
+    await conn.query(`UPDATE ${invTable} SET ${invPaidCol} = ? WHERE id = ?`, [newPaid, item.invoice.id]);
+  }
+  const newAllocated = r2(Number(locked.allocated_amount || 0) + totalNewAllocated);
+  const newUnapplied = r2(Math.max(Number(locked.amount) - newAllocated, 0));
+  await conn.query('UPDATE payments SET allocated_amount = ?, unapplied_amount = ? WHERE id = ?',
+    [newAllocated, newUnapplied, locked.id]);
+
+  const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [locked.id]);
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [locked.id]);
+  return { ...rows[0], allocations: allocs };
+}
+
+// Apply a party's available unapplied payments / credit notes (FIFO) to the
+// requested invoices. Returns { allocated_total, payments }.
+async function applyPartyCredits(conn, partyType, partyId, allocationsInput, user) {
+  const [credits] = await conn.query(
+    `SELECT * FROM payments WHERE party_type = ? AND party_id = ? AND status = 'posted' AND unapplied_amount > 0
+     ORDER BY payment_date ASC, id ASC FOR UPDATE`, [partyType, partyId]);
+  const totalAvailable = r2(credits.reduce((s, c) => s + Number(c.unapplied_amount || 0), 0));
+  if (totalAvailable <= 0.001) {
+    vfail({ credits: 'No unapplied payments or credit notes are available for this party.' });
+  }
+  const invoiceBuckets = new Map();
+  let totalRequested = 0;
+  for (const alloc of allocationsInput) {
+    const invId = Number(alloc.invoice_id) || 0;
+    const amt = r2(Number(alloc.amount) || 0);
+    if (invId <= 0 || amt <= 0) continue;
+    invoiceBuckets.set(invId, r2((invoiceBuckets.get(invId) || 0) + amt));
+    totalRequested = r2(totalRequested + amt);
+  }
+  if (totalRequested <= 0) {
+    vfail({ allocations: 'Please specify at least one invoice allocation amount greater than zero.' });
+  }
+  if (totalRequested > totalAvailable + 0.001) {
+    vfail({ allocations: `Requested credit application (${totalRequested}) exceeds total available unapplied credit (${totalAvailable}).` });
+  }
+  const updatedPayments = [];
+  let totalAllocatedAcrossAll = 0;
+  for (const credit of credits) {
+    let creditRemaining = r2(Number(credit.unapplied_amount));
+    if (creditRemaining <= 0.001) continue;
+    const perPayment = [];
+    for (const [invId, needed] of invoiceBuckets.entries()) {
+      if (needed <= 0.001 || creditRemaining <= 0.001) continue;
+      const slice = r2(Math.min(creditRemaining, needed));
+      if (slice > 0) {
+        perPayment.push({ invoice_id: invId, amount: slice });
+        invoiceBuckets.set(invId, r2(needed - slice));
+        creditRemaining = r2(creditRemaining - slice);
+        totalAllocatedAcrossAll = r2(totalAllocatedAcrossAll + slice);
+      }
+    }
+    if (perPayment.length) {
+      updatedPayments.push(await allocatePayment(conn, credit, perPayment, user));
+    }
+  }
+  return { allocated_total: totalAllocatedAcrossAll, payments: updatedPayments };
+}
+
+// Post-dated cheque lifecycle: pending -> deposited -> cleared | bounced.
+async function updateChequeStatus(conn, payment, newStatus, accountId, reason, user) {
+  const [lockedRows] = await conn.query('SELECT * FROM payments WHERE id = ? FOR UPDATE', [payment.id]);
+  const locked = lockedRows[0];
+  if (!locked) return null;
+  if (locked.payment_method !== 'cheque') {
+    vfail({ payment: 'Cheque lifecycle transitions are only valid for cheque payments.' });
+  }
+  if (locked.status === 'reversed' && newStatus !== 'bounced') {
+    vfail({ payment: 'Cannot update cheque status on a reversed payment.' });
+  }
+  if (!['deposited', 'cleared', 'bounced'].includes(newStatus)) {
+    vfail({ status: 'Invalid cheque status. Allowed: deposited, cleared, bounced.' });
+  }
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+  if (newStatus === 'deposited') {
+    if (['cleared', 'bounced'].includes(locked.cheque_status)) {
+      vfail({ status: `Cannot mark a ${locked.cheque_status} cheque as deposited.` });
+    }
+    await conn.query('UPDATE payments SET cheque_status = ?, account_id = COALESCE(?, account_id) WHERE id = ?',
+      ['deposited', accountId || null, locked.id]);
+  } else if (newStatus === 'cleared') {
+    if (locked.cheque_status === 'bounced') vfail({ status: 'Cannot clear a bounced cheque.' });
+    if (locked.cheque_status === 'cleared' && locked.cleared_at) {
+      // idempotent re-clear
+    } else {
+      await conn.query('UPDATE payments SET cheque_status = ?, cleared_at = ?, account_id = COALESCE(?, account_id) WHERE id = ?',
+        ['cleared', now, accountId || null, locked.id]);
+    }
+  } else {
+    // bounced: reverse the payment (if not already), then mark bounced.
+    let current = locked;
+    if (current.status !== 'reversed') {
+      current = await reversePayment(conn, current, reason || 'Cheque Dishonoured / Bounced', user);
+    }
+    await conn.query('UPDATE payments SET cheque_status = ?, bounced_at = ? WHERE id = ?',
+      ['bounced', now, current.id]);
+  }
+  const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [locked.id]);
+  const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [locked.id]);
+  return { ...rows[0], allocations: allocs };
+}
+
+module.exports = {
+  generatePaymentNumber,
+  recordPayment,
+  reversePayment,
+  allocatePayment,
+  applyPartyCredits,
+  updateChequeStatus,
+  getAllocatedAmountForInvoice,
+  detachInvoiceAllocations,
+};

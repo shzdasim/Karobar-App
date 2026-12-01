@@ -1,0 +1,754 @@
+// Purchase invoices — port of App\Http\Controllers\PurchaseInvoiceController.
+// Batches the stock work through services/stock.js (one transaction per
+// save; products/batches loaded once, applied with single CASE UPDATEs).
+// Purchase-order receiving validation/sync is partial: the order must exist
+// and be receivable, but detailed per-line receipt reconciliation
+// (PurchaseOrderReceiving) is not ported — see README. Account/cash-drawer
+// effects are deferred to Phase 3 (no accounts table yet).
+const express = require('express');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+const { calculateAndValidatePurchase, vfail, fail, r2 } = require('../services/invoiceCalc');
+const {
+  toNum, bulkInsert, applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands,
+  createSupplierInvoiceLedger, deleteSupplierInvoiceLedger,
+  getAllocatedAmountForInvoice, detachInvoiceAllocations,
+} = require('../services/stock');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
+function stockKey(item) {
+  return [
+    Number(item.product_id || 0),
+    String(item.batch ?? '').trim(),
+    String(item.expiry ?? '').trim().slice(0, 10),
+    Number(item.pack_size || 0),
+  ].join('|');
+}
+
+function groupByStockKey(items) {
+  const grouped = new Map();
+  for (const item of items) {
+    const key = stockKey(item);
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        product_id: Number(item.product_id || 0), quantity: 0, avg_total: 0, avg_price: 0, source: item,
+      });
+    }
+    const g = grouped.get(key);
+    const qty = Number(item.quantity || 0);
+    const avg = Number(item.avg_price ?? item.unit_purchase_price ?? 0);
+    g.quantity += qty;
+    g.avg_total += qty * avg;
+  }
+  for (const g of grouped.values()) {
+    g.avg_price = g.quantity > 0 ? r2(g.avg_total / g.quantity) : 0;
+    delete g.avg_total;
+  }
+  return grouped;
+}
+
+async function attachSupplier(conn, invoices) {
+  const ids = [...new Set(invoices.map((i) => Number(i.supplier_id)).filter(Boolean))];
+  if (!ids.length) return invoices;
+  const [rows] = await conn.query(`SELECT * FROM suppliers WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+  const byId = new Map(rows.map((r) => [Number(r.id), r]));
+  return invoices.map((inv) => ({ ...inv, supplier: byId.get(Number(inv.supplier_id)) || null }));
+}
+
+async function loadInvoice(conn, id) {
+  const [rows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [id]);
+  if (!rows.length) return null;
+  const inv = rows[0];
+  const [supRows] = await conn.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [inv.supplier_id]);
+  const [itemRows] = await conn.query(
+    `SELECT pii.*, p.name AS product_name, p.product_code, b.name AS brand_name
+     FROM purchase_invoice_items pii
+     LEFT JOIN products p ON p.id = pii.product_id
+     LEFT JOIN brands b ON b.id = p.brand_id
+     WHERE pii.purchase_invoice_id = ? ORDER BY pii.id`, [id]);
+  const items = itemRows.map((it) => ({
+    ...it,
+    product: it.product_id ? {
+      id: it.product_id, name: it.product_name, product_code: it.product_code,
+      brand: it.brand_name ? { name: it.brand_name } : null,
+    } : null,
+  }));
+  let purchaseOrder = null;
+  if (inv.purchase_order_id) {
+    const [poRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1', [inv.purchase_order_id]);
+    purchaseOrder = poRows[0] || null;
+  }
+  const remaining = Math.max(Number(inv.total_amount || 0) - Number(inv.total_paid || 0), 0);
+  return {
+    ...inv,
+    supplier: supRows[0] || null,
+    account: null,
+    items,
+    purchase_order: purchaseOrder,
+    remaining,
+    supplier_name: supRows[0]?.name ?? inv.supplier_id ?? 'N/A',
+  };
+}
+
+async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
+  const errors = {};
+  const b = body || {};
+  if (b.supplier_id === undefined || b.supplier_id === null || b.supplier_id === '') {
+    errors.supplier_id = ['The supplier id field is required.'];
+  } else {
+    const [s] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [b.supplier_id]);
+    if (!s.length) errors.supplier_id = ['The selected supplier id is invalid.'];
+  }
+  if (!b.invoice_number || String(b.invoice_number).trim() === '') {
+    errors.invoice_number = ['The invoice number field is required.'];
+  } else {
+    const [dup] = isUpdate
+      ? await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? AND id != ? LIMIT 1', [b.invoice_number, invoiceId])
+      : await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? LIMIT 1', [b.invoice_number]);
+    if (dup.length) errors.invoice_number = ['The invoice number has already been taken.'];
+  }
+  if (!b.posted_date) errors.posted_date = ['The posted date field is required.'];
+  if (b.invoice_amount === undefined || b.invoice_amount === null || b.invoice_amount === '') {
+    errors.invoice_amount = ['The invoice amount field is required.'];
+  }
+  if (b.total_amount === undefined || b.total_amount === null || b.total_amount === '') {
+    errors.total_amount = ['The total amount field is required.'];
+  } else if (Number(b.total_amount) < 0) {
+    errors.total_amount = ['The total amount must be at least 0.'];
+  }
+  if (b.purchase_order_id) {
+    if (b.receipt_key === undefined || b.receipt_key === null || b.receipt_key === '') {
+      errors.receipt_key = ['The receipt key field is required when purchase order id is present.'];
+    } else if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(b.receipt_key))) {
+      errors.receipt_key = ['The receipt key must be a valid UUID.'];
+    } else {
+      const [dup] = await conn.query('SELECT id FROM purchase_invoices WHERE receipt_key = ? LIMIT 1', [b.receipt_key]);
+      if (dup.length) errors.receipt_key = ['This receipt has already been saved. Open the Purchase Order to review its invoices.'];
+    }
+  }
+  if (!Array.isArray(b.items) || b.items.length < 1) {
+    errors.items = ['At least one item is required.'];
+  } else {
+    b.items.forEach((it, idx) => {
+      if (!it || it.product_id === undefined || it.product_id === null || it.product_id === '') {
+        errors[`items.${idx}.product_id`] = ['The items.' + idx + '.product id field is required.'];
+      }
+      for (const f of ['pack_quantity', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'margin', 'sub_total', 'avg_price', 'quantity']) {
+        if (it && (it[f] === undefined || it[f] === null || it[f] === '')) {
+          errors[`items.${idx}.${f}`] = ['The items.' + idx + '.' + f + ' field is required.'];
+        }
+      }
+    });
+  }
+  if (b.invoice_type && !['credit', 'debit'].includes(b.invoice_type)) {
+    errors.invoice_type = ['The selected invoice type is invalid.'];
+  }
+  if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(b.payment_method)) {
+    errors.payment_method = ['The selected payment method is invalid.'];
+  }
+  if (Object.keys(errors).length) {
+    fail(422, { message: 'The given data was invalid.', errors });
+  }
+}
+
+async function resolveDueDate(conn, data) {
+  if (data.due_date) return String(data.due_date).slice(0, 10);
+  const [rows] = data.supplier_id
+    ? await conn.query('SELECT credit_days FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]) : [[]];
+  const days = rows.length && rows[0].credit_days !== null && rows[0].credit_days !== undefined ? Number(rows[0].credit_days) : 30;
+  const base = new Date(String(data.posted_date || new Date().toISOString().slice(0, 10)).slice(0, 10) + 'T00:00:00Z');
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
+const PURCHASE_ITEM_FIELDS = ['purchase_invoice_id', 'product_id', 'batch', 'expiry', 'pack_quantity',
+  'pack_size', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price',
+  'unit_sale_price', 'pack_bonus', 'unit_bonus', 'item_discount_percentage', 'margin', 'sub_total',
+  'avg_price', 'quantity', 'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin',
+  'purchase_order_item_id'];
+
+function purchaseItemRow(invoiceId, it) {
+  return {
+    purchase_invoice_id: invoiceId,
+    product_id: it.product_id,
+    batch: it.batch ?? null,
+    expiry: it.expiry ? String(it.expiry).slice(0, 10) : null,
+    pack_quantity: Number(it.pack_quantity || 0),
+    pack_size: it.pack_size !== undefined && it.pack_size !== null ? Number(it.pack_size) : null,
+    unit_quantity: Number(it.unit_quantity || 0),
+    pack_purchase_price: Number(it.pack_purchase_price || 0),
+    unit_purchase_price: Number(it.unit_purchase_price || 0),
+    pack_sale_price: Number(it.pack_sale_price || 0),
+    unit_sale_price: Number(it.unit_sale_price || 0),
+    pack_bonus: it.pack_bonus !== undefined && it.pack_bonus !== null ? Number(it.pack_bonus) : null,
+    unit_bonus: it.unit_bonus !== undefined && it.unit_bonus !== null ? Number(it.unit_bonus) : null,
+    item_discount_percentage: it.item_discount_percentage !== undefined && it.item_discount_percentage !== null ? Number(it.item_discount_percentage) : null,
+    margin: Number(it.margin || 0),
+    sub_total: Number(it.sub_total || 0),
+    avg_price: Number(it.avg_price || 0),
+    quantity: Number(it.quantity || 0),
+    whole_sale_pack_price: it.whole_sale_pack_price !== undefined && it.whole_sale_pack_price !== null ? Number(it.whole_sale_pack_price) : null,
+    whole_sale_unit_price: it.whole_sale_unit_price !== undefined && it.whole_sale_unit_price !== null ? Number(it.whole_sale_unit_price) : null,
+    whole_sale_margin: it.whole_sale_margin !== undefined && it.whole_sale_margin !== null ? Number(it.whole_sale_margin) : null,
+    purchase_order_item_id: it.purchase_order_item_id ? Number(it.purchase_order_item_id) : null,
+  };
+}
+
+// Validate that stock on hand covers a purchase reversal / deletion.
+async function validatePurchaseReversalStock(conn, invoiceId) {
+  const [items] = await conn.query('SELECT * FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [invoiceId]);
+  const byProduct = new Map();
+  const byBatch = new Map();
+  for (const item of items) {
+    const pid = Number(item.product_id);
+    const qty = Number(item.quantity || 0);
+    if (pid <= 0 || qty <= 0) continue;
+    byProduct.set(pid, (byProduct.get(pid) || 0) + qty);
+    const batchNo = String(item.batch || '').trim();
+    const expiry = String(item.expiry || '').trim().slice(0, 10);
+    if (batchNo !== '' && expiry !== '') {
+      const key = `${pid}|${batchNo}|${expiry}`;
+      if (!byBatch.has(key)) byBatch.set(key, { product_id: pid, batch: batchNo, expiry, qty: 0 });
+      byBatch.get(key).qty += qty;
+    }
+  }
+  const pids = [...byProduct.keys()];
+  if (!pids.length) return items;
+  const [products] = await conn.query(`SELECT * FROM products WHERE id IN (${pids.map(() => '?').join(',')}) FOR UPDATE`, pids);
+  const byId = new Map(products.map((p) => [Number(p.id), p]));
+  for (const [pid, required] of byProduct.entries()) {
+    const product = byId.get(pid);
+    if (product && Number(product.quantity || 0) < required) {
+      vfail({ items: [`Cannot reverse or delete purchase invoice because stock for ${product.name} has already been sold or consumed (on hand: ${product.quantity}, required: ${required}).`] });
+    }
+  }
+  for (const info of byBatch.values()) {
+    const [bRows] = await conn.query(
+      'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND expiry_date = ? LIMIT 1 FOR UPDATE',
+      [info.product_id, info.batch, info.expiry]);
+    const batch = bRows[0];
+    if (batch && Number(batch.quantity || 0) < info.qty) {
+      const product = byId.get(info.product_id);
+      vfail({ items: [`Cannot reverse or delete purchase invoice because batch ${info.batch} for ${product?.name || ('Product #' + info.product_id)} has already been sold or consumed (on hand: ${batch.quantity}, required: ${info.qty}).`] });
+    }
+  }
+  return items;
+}
+
+// ------------------------------ routes ------------------------------
+// GET /api/purchase-invoices/new-code
+router.get('/new-code', requirePerm('purchase-invoice.create'), async (req, res, next) => {
+  try {
+    const [[row]] = await pool.query(
+      "SELECT posted_number FROM purchase_invoices WHERE posted_number LIKE 'PRINV-%' ORDER BY id DESC LIMIT 1");
+    let nextNum = 1;
+    if (row?.posted_number) {
+      const m = /^PRINV-(\d+)$/.exec(row.posted_number);
+      if (m) nextNum = parseInt(m[1], 10) + 1;
+    }
+    res.json({ posted_number: 'PRINV-' + String(nextNum).padStart(4, '0') });
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-invoices/check-unique
+router.get('/check-unique', requirePerm('purchase-invoice.create', 'purchase-invoice.update'), async (req, res, next) => {
+  try {
+    const supplierId = req.query.supplier_id;
+    const invoiceNumber = req.query.invoice_number;
+    const excludeId = req.query.exclude_id;
+    if (!supplierId || !invoiceNumber) {
+      return validationError(res, {
+        ...( !supplierId ? { supplier_id: ['The supplier id field is required.'] } : {}),
+        ...( !invoiceNumber ? { invoice_number: ['The invoice number field is required.'] } : {}),
+      });
+    }
+    let sql = 'SELECT id FROM purchase_invoices WHERE supplier_id = ? AND invoice_number = ?';
+    const params = [supplierId, invoiceNumber];
+    if (excludeId) { sql += ' AND id != ?'; params.push(excludeId); }
+    const [rows] = await pool.query(sql + ' LIMIT 1', params);
+    res.json({ unique: rows.length === 0 });
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-invoices/search
+router.get('/search', requirePerm('purchase-invoice.view'), async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const supplierId = req.query.supplier_id;
+    const { perPage, page, offset } = pageParams(req, 20, 200);
+    const where = [];
+    const params = [];
+    if (supplierId) { where.push('pi.supplier_id = ?'); params.push(supplierId); }
+    if (q !== '') {
+      where.push(`(pi.posted_number LIKE ? OR pi.invoice_number LIKE ? OR EXISTS (SELECT 1 FROM suppliers s WHERE s.id = pi.supplier_id AND s.name LIKE ?))`);
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM purchase_invoices pi${whereSql}`, params);
+    const [rows] = await pool.query(
+      `SELECT pi.* FROM purchase_invoices pi${whereSql} ORDER BY pi.id DESC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]);
+    const withSup = await attachSupplier(pool, rows);
+    const out = withSup.map((inv) => ({
+      ...inv,
+      remaining: Math.max(Number(inv.total_amount || 0) - Number(inv.total_paid || 0), 0),
+      supplier_name: inv.supplier?.name ?? inv.supplier_id ?? 'N/A',
+    }));
+    res.json(paginate(req, Number(cnt.n), out, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-invoices
+router.get('/', requirePerm('purchase-invoice.view'), async (req, res, next) => {
+  try {
+    const qSupplierId = req.query.supplier_id;
+    const qPosted = String(req.query.posted || '').trim();
+    const qSupplier = String(req.query.supplier || '').trim();
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const perPage = Math.max(1, Math.min(parseInt(req.query.per_page, 10) || 10, 200));
+    const offset = (page - 1) * perPage;
+    const where = [];
+    const params = [];
+    if (qPosted !== '') { where.push('pi.posted_number LIKE ?'); params.push(`%${qPosted}%`); }
+    if (qSupplierId) { where.push('pi.supplier_id = ?'); params.push(qSupplierId); }
+    if (qSupplier !== '') {
+      where.push('EXISTS (SELECT 1 FROM suppliers s WHERE s.id = pi.supplier_id AND s.name LIKE ?)');
+      params.push(`%${qSupplier}%`);
+    }
+    // Optional date range (superset of Laravel, which has no date filter
+    // here — direct range on the indexed posted_date column, never DATE()).
+    if (req.query.from) { where.push('pi.posted_date >= ?'); params.push(String(req.query.from).slice(0, 10)); }
+    if (req.query.to) {
+      const to = new Date(String(req.query.to).slice(0, 10) + 'T00:00:00Z');
+      to.setUTCDate(to.getUTCDate() + 1);
+      where.push('pi.posted_date < ?'); params.push(to.toISOString().slice(0, 10));
+    }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM purchase_invoices pi${whereSql}`, params);
+    const [rows] = await pool.query(
+      `SELECT pi.* FROM purchase_invoices pi${whereSql} ORDER BY pi.id DESC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]);
+    const out = await attachSupplier(pool, rows);
+    res.json(paginate(req, Number(cnt.n), out, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// GET /api/purchase-invoices/:id
+router.get('/:id', requirePerm('purchase-invoice.view'), async (req, res, next) => {
+  try {
+    const inv = await loadInvoice(pool, req.params.id);
+    if (!inv) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(inv));
+  } catch (e) { next(e); }
+});
+
+// POST /api/purchase-invoices
+router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const data = { ...body };
+    await validatePurchasePayload(pool, data, false, null);
+    const calc = await calculateAndValidatePurchase(data, req.user);
+    data.invoice_amount = calc.invoice_amount;
+    data.discount_percentage = calc.discount_percentage;
+    data.discount_amount = calc.discount_amount;
+    data.tax_percentage = calc.tax_percentage;
+    data.tax_amount = calc.tax_amount;
+    data.total_amount = calc.total_amount;
+    data.items = calc.items;
+    const invoiceType = data.invoice_type || 'debit';
+    if (data.total_paid === undefined || data.total_paid === null || data.total_paid === '') {
+      data.total_paid = invoiceType === 'credit' ? 0 : data.total_amount;
+    }
+    const dueDate = await resolveDueDate(pool, data);
+    const result = await withTx(async (conn) => {
+      if (data.draft_id) {
+        const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
+        const draft = draftRows[0];
+        if (draft && draft.status === 'posted') {
+          const posted = await loadInvoice(conn, draft.posted_invoice_id);
+          return { status: 200, body: serialize(posted) };
+        }
+      }
+      let order = null;
+      if (data.purchase_order_id) {
+        const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [data.purchase_order_id]);
+        order = oRows[0];
+        if (!order) vfail({ purchase_order_id: ['The selected purchase order id is invalid.'] });
+        if (!['ordered', 'partially_received'].includes(order.status)) {
+          vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
+        }
+      } else {
+        for (const row of data.items) delete row.purchase_order_item_id;
+      }
+      const [[last]] = await conn.query("SELECT posted_number FROM purchase_invoices WHERE posted_number LIKE 'PRINV-%' ORDER BY id DESC LIMIT 1 FOR UPDATE");
+      let nextNum = 1;
+      if (last?.posted_number) {
+        const m = /^PRINV-(\d+)$/.exec(last.posted_number);
+        if (m) nextNum = parseInt(m[1], 10) + 1;
+      }
+      const nextCode = 'PRINV-' + String(nextNum).padStart(4, '0');
+      const [ins] = await conn.query(
+        `INSERT INTO purchase_invoices (supplier_id, invoice_type, payment_method, posted_number, posted_date, due_date,
+           remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
+           total_amount, total_paid, purchase_order_id, receipt_key, account_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.supplier_id, invoiceType, data.payment_method || 'cash', nextCode,
+         String(data.posted_date).slice(0, 10), dueDate, data.remarks ?? null, data.invoice_number,
+         data.invoice_amount, data.tax_percentage ?? 0, data.tax_amount ?? 0,
+         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.total_amount,
+         data.total_paid ?? 0, data.purchase_order_id ? Number(data.purchase_order_id) : null,
+         data.receipt_key ?? null, data.account_id ? Number(data.account_id) : null]);
+      const invoiceId = ins.insertId;
+      await bulkInsert(conn, 'purchase_invoice_items',
+        data.items.map((it) => purchaseItemRow(invoiceId, it)), PURCHASE_ITEM_FIELDS);
+      // Batched stock-in: group by stock key, one product load, one batch
+      // load, single CASE UPDATEs (see services/stock.js).
+      const groups = groupByStockKey(data.items);
+      await applyPurchaseChanges(conn, [...groups.values()].map((g) => ({
+        product_id: g.product_id,
+        delta: g.quantity,
+        effCost: g.avg_price,
+        batch: g.source.batch ?? null,
+        expiry: g.source.expiry ?? null,
+        pack_size: g.source.pack_size ?? null,
+        pricing: g.source,
+        storage_location_id: g.source.storage_location_id ?? null,
+        rack: g.source.rack ?? null,
+      })));
+      await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
+      await fulfillUserDemands(conn, data.items.map((i) => i.product_id));
+      if (invoiceType === 'credit') {
+        await createSupplierInvoiceLedger(conn, {
+          supplierId: data.supplier_id, invoiceId, entryDate: String(data.posted_date).slice(0, 10),
+          dueDate, postedNumber: nextCode, invoiceNumber: data.invoice_number,
+          total: data.total_amount, paid: data.total_paid ?? 0,
+        });
+      }
+      if (data.draft_id) {
+        await conn.query("UPDATE invoice_drafts SET status = 'posted', posted_invoice_id = ?, posted_invoice_type = 'App\\\\Models\\\\PurchaseInvoice' WHERE id = ?",
+          [invoiceId, data.draft_id]);
+      }
+      const created = await loadInvoice(conn, invoiceId);
+      return { status: 201, body: serialize(created) };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.code === 'ER_DUP_ENTRY') {
+      const msg = String(e.message || '');
+      const errors = {};
+      if (msg.includes('invoice_number')) errors.invoice_number = ['Invoice number has already been taken for this supplier or globally.'];
+      else if (msg.includes('receipt_key')) errors.receipt_key = ['This receipt has already been saved. Open the Purchase Order to review its invoices.'];
+      else if (msg.includes('posted_number')) errors.posted_number = ['Posted number has already been assigned. Please try again.'];
+      else errors.general = ['Duplicate value detected.'];
+      return res.status(422).json({ message: 'Validation failed. Please correct the highlighted fields.', errors });
+    }
+    next(e);
+  }
+});
+
+// PUT /api/purchase-invoices/:id
+router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const [existingRows] = await pool.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [id]);
+    if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
+    const invoice = existingRows[0];
+    if (invoice.status === 'reversed') {
+      return res.status(422).json({ message: 'Cannot edit an invoice that has been reversed.' });
+    }
+    const body = req.body || {};
+    const data = { ...body };
+    await validatePurchasePayload(pool, data, true, id);
+    const calc = await calculateAndValidatePurchase(data, req.user);
+    data.invoice_amount = calc.invoice_amount;
+    data.discount_percentage = calc.discount_percentage;
+    data.discount_amount = calc.discount_amount;
+    data.tax_percentage = calc.tax_percentage;
+    data.tax_amount = calc.tax_amount;
+    data.total_amount = calc.total_amount;
+    data.items = calc.items;
+    const dueDate = await resolveDueDate(pool, data);
+    const result = await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      if (locked.purchase_order_id) {
+        const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [locked.purchase_order_id]);
+        const order = oRows[0];
+        if (order && !['ordered', 'partially_received'].includes(order.status)) {
+          vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
+        }
+      } else {
+        for (const row of data.items) delete row.purchase_order_item_id;
+      }
+      const allocated = await getAllocatedAmountForInvoice(conn, 'purchase_invoice', id);
+      const oldType = locked.invoice_type || 'debit';
+      const newType = data.invoice_type || oldType;
+      if (data.total_paid === undefined || data.total_paid === null || data.total_paid === '') {
+        data.total_paid = newType === 'credit' ? allocated : data.total_amount;
+      } else if (newType === 'credit' && allocated > 0 && Number(data.total_paid) < allocated) {
+        data.total_paid = r2(Number(data.total_paid) + allocated);
+      }
+      if (allocated > 0.009 && (newType !== 'credit' || Number(data.supplier_id) !== Number(locked.supplier_id))) {
+        vfail({ invoice_type: ['Cannot change supplier or convert a credit invoice with active payment/debit-note allocations to cash/debit. Detach or reverse payments first.'] });
+      }
+
+      const [oldItemRows] = await conn.query('SELECT * FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
+      const oldGroups = groupByStockKey(oldItemRows);
+      const newGroups = groupByStockKey(data.items);
+      const allKeys = [...new Set([...oldGroups.keys(), ...newGroups.keys()])];
+      const changes = [];
+      for (const key of allKeys) {
+        const oldGroup = oldGroups.get(key);
+        const newGroup = newGroups.get(key);
+        const productId = Number(newGroup?.product_id ?? oldGroup?.product_id ?? 0);
+        if (productId <= 0) continue;
+        const delta = (newGroup?.quantity || 0) - (oldGroup?.quantity || 0);
+        if (delta === 0) continue;
+        const source = newGroup?.source ?? oldGroup?.source ?? {};
+        if (delta < 0) {
+          const reduction = Math.abs(delta);
+          const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [productId]);
+          const product = pRows[0];
+          if (product && Number(product.quantity || 0) < reduction) {
+            vfail({ items: [`Cannot reduce purchase quantity for ${product.name} by ${reduction} units because only ${product.quantity} units remain in stock.`] });
+          }
+          const batchNo = String(source.batch ?? '').trim();
+          const expiry = String(source.expiry ?? '').trim().slice(0, 10);
+          if (batchNo !== '' && expiry !== '') {
+            const [bRows] = await conn.query(
+              'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND expiry_date = ? LIMIT 1 FOR UPDATE',
+              [productId, batchNo, expiry]);
+            const batch = bRows[0];
+            if (batch && Number(batch.quantity || 0) < reduction) {
+              vfail({ items: [`Cannot reduce purchase quantity for ${product?.name || ('Product #' + productId)} (Batch ${batchNo}) by ${reduction} units because only ${batch.quantity} units remain in that batch.`] });
+            }
+          }
+        }
+        changes.push({
+          product_id: productId,
+          delta,
+          effCost: delta > 0 ? (newGroup.avg_price ?? newGroup.source?.unit_purchase_price ?? 0)
+            : (oldGroup.avg_price ?? oldGroup.source?.unit_purchase_price ?? 0),
+          batch: source.batch ?? null,
+          expiry: source.expiry ?? null,
+          pack_size: source.pack_size ?? null,
+          pricing: newGroup ? source : null,
+          storage_location_id: source.storage_location_id ?? null,
+          rack: source.rack ?? null,
+        });
+      }
+      // Batched: one product load, one batch load, single CASE UPDATEs.
+      await applyPurchaseChanges(conn, changes);
+      // Pricing + supplier links follow the NEW groups (Laravel syncs them
+      // only for groups present in the new payload).
+      const [prodRows] = await conn.query(
+        `SELECT * FROM products WHERE id IN (${[...newGroups.values()].map(() => '?').join(',') || 'NULL'})`,
+        [...newGroups.values()].map((g) => g.product_id));
+      const prodById = new Map(prodRows.map((p) => [Number(p.id), p]));
+      const pricingUpdates = [];
+      for (const g of newGroups.values()) {
+        const p = prodById.get(Number(g.product_id));
+        if (!p) continue;
+        const src = g.source || {};
+        const upd = { id: p.id };
+        let touched = false;
+        for (const f of ['pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price']) {
+          if (src[f] !== undefined && src[f] !== null) { upd[f] = src[f]; touched = true; }
+        }
+        if (touched) pricingUpdates.push(upd);
+      }
+      if (pricingUpdates.length) {
+        // Only fields present on EVERY row are updated — bulkUpdate would
+        // write NULL for a field missing from a row.
+        const perRow = pricingUpdates.map((u) => Object.keys(u).filter((f) => f !== 'id'));
+        const fields = perRow.reduce((a, b) => a.filter((f) => b.includes(f)));
+        if (fields.length) {
+          const { bulkUpdate } = require('../services/stock');
+          await bulkUpdate(conn, 'products', pricingUpdates, fields);
+        }
+      }
+      await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
+
+      await conn.query(
+        `UPDATE purchase_invoices SET supplier_id = ?, invoice_type = ?, posted_number = ?, posted_date = ?, due_date = ?,
+           remarks = ?, invoice_number = ?, invoice_amount = ?, tax_percentage = ?, tax_amount = ?,
+           discount_percentage = ?, discount_amount = ?, total_amount = ?, total_paid = ?, payment_method = ? WHERE id = ?`,
+        [data.supplier_id, newType, locked.posted_number, String(data.posted_date).slice(0, 10), dueDate,
+         data.remarks ?? null, data.invoice_number, data.invoice_amount, data.tax_percentage ?? 0,
+         data.tax_amount ?? 0, data.discount_percentage ?? 0, data.discount_amount ?? 0,
+         data.total_amount, data.total_paid ?? 0, data.payment_method || locked.payment_method || 'cash', id]);
+      await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
+      await bulkInsert(conn, 'purchase_invoice_items',
+        data.items.map((it) => purchaseItemRow(id, it)), PURCHASE_ITEM_FIELDS);
+      await fulfillUserDemands(conn, data.items.filter((r) => Number(r.quantity || r.unit_quantity || 0) > 0).map((r) => r.product_id));
+
+      if (oldType === 'credit' && newType !== 'credit') {
+        await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
+      } else if (newType === 'credit') {
+        const invTotalAmount = r2(Number(data.total_amount));
+        const rawTotalPaid = r2(Number(data.total_paid ?? 0));
+        const directPaid = Math.max(0, r2(rawTotalPaid - allocated));
+        const directPaidOnInv = Math.min(directPaid, invTotalAmount);
+        const creditRemainingOnInv = Math.max(0, r2(invTotalAmount - directPaidOnInv));
+        const excessPaid = Math.max(0, r2(directPaid - Math.max(0, invTotalAmount - allocated)));
+        const [exLed] = await conn.query('SELECT * FROM supplier_ledgers WHERE purchase_invoice_id = ? LIMIT 1', [id]);
+        if (exLed.length) {
+          await conn.query(
+            `UPDATE supplier_ledgers SET supplier_id = ?, entry_date = ?, due_date = ?, invoice_number = ?,
+               invoice_total = ?, total_paid = ?, credit_remaining = ?, description = ? WHERE id = ?`,
+            [data.supplier_id, String(data.posted_date).slice(0, 10), dueDate, data.invoice_number,
+             invTotalAmount, directPaidOnInv, creditRemainingOnInv, `Purchase invoice ${locked.posted_number}`, exLed[0].id]);
+        } else {
+          await conn.query(
+            `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, is_manual, entry_date, due_date, posted_number, invoice_number, invoice_total, total_paid, debited_amount, credit_remaining, payment_ref, description, created_by)
+             VALUES (?, ?, 'invoice', 0, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)`,
+            [data.supplier_id, id, String(data.posted_date).slice(0, 10), dueDate, locked.posted_number,
+             data.invoice_number, invTotalAmount, directPaidOnInv, creditRemainingOnInv,
+             `Purchase invoice ${locked.posted_number}`, req.user.id]);
+        }
+        await conn.query(
+          "DELETE FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment' AND payment_id IS NULL",
+          [data.supplier_id, `Inv #${locked.posted_number}`]);
+        if (excessPaid > 0) {
+          await conn.query(
+            `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, is_manual, entry_date, posted_number, invoice_number, invoice_total, total_paid, debited_amount, credit_remaining, payment_ref, description, created_by)
+             VALUES (?, NULL, 'payment', 0, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?)`,
+            [data.supplier_id, String(data.posted_date).slice(0, 10), locked.posted_number, data.invoice_number,
+             excessPaid, `Inv #${locked.posted_number}`, `Payment made on invoice ${locked.posted_number}`, req.user.id]);
+        }
+      }
+      const updated = await loadInvoice(conn, id);
+      return { status: 200, body: serialize(updated) };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.code === 'ER_DUP_ENTRY') {
+      const msg = String(e.message || '');
+      const errors = {};
+      if (msg.includes('invoice_number')) errors.invoice_number = ['Invoice number has already been taken for this supplier or globally.'];
+      else if (msg.includes('receipt_key')) errors.receipt_key = ['This receipt has already been saved. Open the Purchase Order to review its invoices.'];
+      else if (msg.includes('posted_number')) errors.posted_number = ['Posted number has already been assigned. Please try again.'];
+      else errors.general = ['Duplicate value detected.'];
+      return res.status(422).json({ message: 'Validation failed. Please correct the highlighted fields.', errors });
+    }
+    next(e);
+  }
+});
+
+// DELETE /api/purchase-invoices/:id
+router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const [rows] = await pool.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const invoice = rows[0];
+    const [[ret]] = await pool.query('SELECT id FROM purchase_returns WHERE purchase_invoice_id = ? LIMIT 1', [id]);
+    if (ret) {
+      return res.status(422).json({ message: 'Cannot delete this invoice because linked purchase returns exist. Please delete the returns first.' });
+    }
+    const result = await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      const affectedIds = [];
+      if (locked.status !== 'reversed') {
+        const items = await validatePurchaseReversalStock(conn, id);
+        affectedIds.push(...[...new Set(items.map((i) => Number(i.product_id)))]);
+        await applyPurchaseChanges(conn, items.map((item) => ({
+          product_id: item.product_id,
+          delta: -Number(item.quantity || 0),
+          effCost: Number(item.avg_price ?? item.unit_purchase_price ?? 0),
+          batch: item.batch ?? null,
+          expiry: item.expiry ?? null,
+          pack_size: item.pack_size ?? null,
+          pricing: null,
+        })));
+        await detachInvoiceAllocations(conn, 'purchase_invoice', id);
+        await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
+      }
+      await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
+      await conn.query('DELETE FROM purchase_invoices WHERE id = ?', [id]);
+      if (locked.status !== 'reversed' && affectedIds.length) {
+        const { recalcProductAverages } = require('../services/stock');
+        await recalcProductAverages(conn, affectedIds);
+      }
+      return { status: 200, body: { message: 'Invoice and related data deleted successfully' } };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/purchase-invoices/:id/reverse
+router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const reason = String(req.body?.reason || '').trim();
+    if (reason.length < 3) {
+      return validationError(res, { reason: ['The reason field is required and must be at least 3 characters.'] });
+    }
+    const [rows] = await pool.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const invoice = rows[0];
+    if (invoice.status === 'reversed') {
+      return res.status(422).json({ message: 'Invoice has already been reversed.' });
+    }
+    const [[ret]] = await pool.query('SELECT id FROM purchase_returns WHERE purchase_invoice_id = ? LIMIT 1', [id]);
+    if (ret) {
+      return res.status(422).json({ message: 'Cannot reverse this invoice because linked purchase returns exist. Please reverse or remove the returns first.' });
+    }
+    const result = await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      const items = await validatePurchaseReversalStock(conn, id);
+      const affectedIds = [...new Set(items.map((i) => Number(i.product_id)))];
+      await applyPurchaseChanges(conn, items.map((item) => ({
+        product_id: item.product_id,
+        delta: -Number(item.quantity || 0),
+        effCost: Number(item.avg_price ?? item.unit_purchase_price ?? 0),
+        batch: item.batch ?? null,
+        expiry: item.expiry ?? null,
+        pack_size: item.pack_size ?? null,
+        pricing: null,
+      })));
+      const { recalcProductAverages } = require('../services/stock');
+      await recalcProductAverages(conn, affectedIds);
+      await detachInvoiceAllocations(conn, 'purchase_invoice', id);
+      await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      await conn.query(
+        "UPDATE purchase_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
+        [now, req.user.id, reason, id]);
+      const fresh = await loadInvoice(conn, id);
+      return { status: 200, body: { message: 'Purchase invoice reversed successfully.', invoice: serialize(fresh) } };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+module.exports = router;
