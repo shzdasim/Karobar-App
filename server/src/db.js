@@ -12,6 +12,12 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
+  // MySQL 8 uses caching_sha2_password; after a server restart its auth
+  // cache is empty and the client must fetch the server RSA public key to
+  // encrypt the password. The driver refuses that over plain connections
+  // by default — allow it. Safe here: this connects to localhost only,
+  // where there is no network path for a key-substitution attack.
+  allowPublicKeyRetrieval: true,
   // Return dates as strings (YYYY-MM-DD / YYYY-MM-DD HH:mm:ss) like Laravel does.
   dateStrings: true,
   // DECIMAL columns come back as strings by default in mysql2; keep that

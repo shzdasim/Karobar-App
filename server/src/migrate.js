@@ -13,6 +13,10 @@ async function main() {
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
     multipleStatements: true,
+    // MySQL 8 caching_sha2_password needs the server RSA public key after
+    // a restart (empty auth cache). Allow retrieval over this localhost
+    // connection — see src/db.js for the reasoning.
+    allowPublicKeyRetrieval: true,
   });
   await conn.query(`CREATE DATABASE IF NOT EXISTS \`${process.env.DB_NAME || 'karobar'}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await conn.changeUser({ database: process.env.DB_NAME || 'karobar' });
