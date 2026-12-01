@@ -8,7 +8,7 @@ import {
   MapPinIcon,
   PhoneIcon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── Helpers ─────────────── */
 

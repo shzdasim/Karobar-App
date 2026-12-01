@@ -10,7 +10,7 @@ import {
   PhoneIcon,
   PlusCircleIcon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassToolbar } from "@/components/glass";
+import { GlassCard, GlassToolbar } from "@/components/Glass";
 
 /* ─────────────── List Row ─────────────── */
 function ResultRow({ customer, active, onHover, onOpen, rowRef }) {

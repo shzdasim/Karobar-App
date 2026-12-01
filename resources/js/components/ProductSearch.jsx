@@ -11,7 +11,7 @@ import {
   FolderIcon,
   Squares2X2Icon,
 } from "@heroicons/react/24/solid";
-import { GlassCard, GlassInput, GlassToolbar, GlassBtn } from "@/components/glass";
+import { GlassCard, GlassInput, GlassToolbar, GlassBtn } from "@/components/Glass";
 
 /* ─────────────── Helpers ─────────────── */
 function fmtMoney(v) {

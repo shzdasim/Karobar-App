@@ -17,6 +17,12 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Trust the tunnel's proxy headers so Laravel sees the real
+        // scheme (https) when served through localhost.run. Without this,
+        // the app generates http:// asset URLs on an https:// page and
+        // the browser blocks them as mixed content.
+        $middleware->trustProxies(at: '*');
+
         // Route middleware aliases (Laravel 11 replaces Http\Kernel)
         $middleware->alias([
             'role'                 => RoleMiddleware::class,

@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -29,6 +30,20 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // The localhost.run tunnel terminates TLS but forwards plain HTTP
+        // with NO X-Forwarded-Proto header, so Laravel would emit http://
+        // asset URLs on an https:// page (mixed content, browser blocks
+        // CSS/JS). Force https only when the request arrives via a tunnel
+        // domain; local access (127.0.0.1 / localhost) keeps plain http.
+        try {
+            $host = request()->getHost();
+            if (str_ends_with($host, '.app.lhr.life')) {
+                URL::forceScheme('https');
+            }
+        } catch (\Throwable) {
+            // Ignore when no request is available (console, etc.)
+        }
+
         try {
             if (DB::getDriverName() === 'sqlite') {
                 DB::unprepared(
