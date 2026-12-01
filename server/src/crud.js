@@ -85,7 +85,10 @@ function makeCrud(cfg) {
       }
       if (beforeStore) {
         const r = await beforeStore(b, data, res);
-        if (r === false) return;
+        // A hook returning false means "reject this create". It MUST send a
+        // response: returning bare left the request hanging forever (the
+        // multipart brand form hit exactly this before multer existed).
+        if (r === false) return validationError(res, { name: ['Validation failed.'] });
         if (r) data = r;
       }
       for (const uf of uniqueFields) {
@@ -127,7 +130,8 @@ function makeCrud(cfg) {
       }
       if (beforeUpdate) {
         const r = await beforeUpdate(b, data, existing[0], res);
-        if (r === false) return;
+        // Same as the store hook: a `false` return must answer, not hang.
+        if (r === false) return validationError(res, { name: ['Validation failed.'] });
         if (r) data = r;
       }
       for (const uf of uniqueFields) {

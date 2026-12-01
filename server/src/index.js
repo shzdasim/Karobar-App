@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const express = require('express');
 const cors = require('cors');
+const { multipart } = require('./multipart');
 
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3001;
@@ -13,6 +14,10 @@ const PORT = parseInt(process.env.PORT, 10) || 3001;
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// Forms that carry a file (brand logo, product image, imports) submit as
+// multipart/form-data, which the json/urlencoded parsers skip. Without this
+// the body stayed empty and creates hung forever (see src/multipart.js).
+app.use(multipart);
 
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those
