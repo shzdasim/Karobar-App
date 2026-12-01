@@ -597,7 +597,7 @@ export default function SqliteImportPage() {
                 <ArrowUpTrayIcon className="w-8 h-8 mx-auto text-gray-400 mb-3" />
                 <p className="text-sm font-semibold">Drop a SQLite database, SQL dump, or Waseela CSV here</p>
                 <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
-                  .sqlite · .sqlite3 · .db · .sql · .sql.gz · .csv — max 10 MB (server upload limit)
+                  .sqlite · .sqlite3 · .db · .sql · .sql.gz · .csv — max 1 GB upload (.sql / .csv text capped at 256 MB)
                 </p>
                 <div className="pt-4">
                   <GlassBtn variant="primary" disabled={uploading} onClick={() => fileInputRef.current?.click()}>

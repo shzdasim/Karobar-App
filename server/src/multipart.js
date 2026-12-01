@@ -35,11 +35,35 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024, files: 10 },
 });
 
+// Large-DB import needs far more than the 10 MB form-file cap: a legacy
+// shop SQLite database is routinely tens or hundreds of MB. The SQLite
+// import route reads SQLite files from disk (not into memory) and caps
+// SQL/CSV text at 256 MB itself, so give its upload a 1 GB ceiling and
+// keep the 10 MB cap for ordinary form files (logos, product images).
+const LARGE_UPLOAD_PATHS = ['/api/settings/sqlite-import/upload'];
+const LARGE_FILE_LIMIT = 1024 * 1024 * 1024; // 1 GB
+const largeUpload = multer({
+  storage,
+  limits: { fileSize: LARGE_FILE_LIMIT, files: 10 },
+});
+
 function multipart(req, res, next) {
   const ct = String(req.headers['content-type'] || '');
   if (!ct.startsWith('multipart/form-data')) return next();
-  upload.any()(req, res, (err) => {
-    if (err) return next(err);
+  const uploader = LARGE_UPLOAD_PATHS.includes(req.path) ? largeUpload : upload;
+  uploader.any()(req, res, (err) => {
+    if (err) {
+      // Turn multer rejections into a clear client error instead of a
+      // bare 500 (e.g. "File too large" with no size context).
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        const maxMb = Math.round((LARGE_UPLOAD_PATHS.includes(req.path) ? LARGE_FILE_LIMIT : 10 * 1024 * 1024) / (1024 * 1024));
+        return res.status(413).json({ message: `File is too large. Maximum upload size is ${maxMb} MB.` });
+      }
+      if (err.code === 'LIMIT_FILE_COUNT') {
+        return res.status(413).json({ message: 'Too many files in this upload.' });
+      }
+      return next(err);
+    }
     // Files land in req.files; mirror each file's stored path back into
     // req.body[fieldname] so the CRUD handlers see it as a plain value.
     if (Array.isArray(req.files)) {

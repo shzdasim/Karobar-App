@@ -22,8 +22,9 @@
 //   The one exception: *_id columns fed a NAME are resolved by name in
 //   the referenced table (auto-creating categories/brands/suppliers/
 //   formulations masters), mirroring the JSON importers in imports.js.
-// - Upload size is capped by the global multer middleware (10 MB). Larger
-//   files are rejected before they reach this router.
+// - Upload size is capped at 1 GB by the multipart middleware for this
+//   route (ordinary form files stay at 10 MB). SQL/CSV text is still
+//   capped at 256 MB in-memory by this router (MAX_TEXT_BYTES).
 // - No `local_file_path` server-disk import: upload only.
 const express = require('express');
 const crypto = require('crypto');
