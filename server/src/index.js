@@ -25,8 +25,16 @@ app.use(multipart);
 // which would 401 the public print pages (sale-invoice / ledgers) that
 // Laravel serves outside the auth group. The Phase 2 routers carry their
 // own authMiddleware for their protected routes, so order is safe.
+// pharmacyClinical BEFORE saleInvoices: its public dosage-labels print page
+// must be reachable without a bearer <redacted> saleInvoices' global
+// authMiddleware (line 81) would 401 it if it fell through to that router.
+app.use('/api/sale-invoices', require('./routes/pharmacyClinical'));
+app.use('/api/sale-invoices', require('./routes/saleInvoiceMakeRegular'));
 app.use('/api/sale-invoices', require('./routes/saleInvoices'));
 app.use('/api/purchase-invoices', require('./routes/purchaseInvoices'));
+// partyCredits BEFORE payments: payments.js has GET /:id which would swallow
+// /party-credits and /party-due-details as a payment id and 404.
+app.use('/api/payments', require('./routes/partyCredits'));
 app.use('/api/payments', require('./routes/payments'));
 app.use('/api/stock-adjustments', require('./routes/stockAdjustments'));
 app.use('/api/invoice-drafts', require('./routes/invoiceDrafts'));
@@ -52,6 +60,7 @@ app.use('/api', require('./routes/hr'));
 app.use('/api', require('./routes/returns'));
 app.use('/api', require('./routes/reports'));
 app.use('/api', require('./routes/cashDrawer'));
+app.use('/api', require('./routes/cashDrawerReconcile'));
 app.use('/api', require('./routes/stocktake'));
 app.use('/api', require('./routes/stockDisposals'));
 app.use('/api', require('./routes/barcodes'));
@@ -65,6 +74,9 @@ app.use('/api/brands', require('./routes/brands'));
 app.use('/api/categories', require('./routes/categories'));
 app.use('/api/customers', require('./routes/customers'));
 app.use('/api/suppliers', require('./routes/suppliers'));
+app.use('/api/trade-schemes', require('./routes/tradeSchemes'));
+app.use('/api/doctors', require('./routes/doctors'));
+app.use('/api/operator-pins', require('./routes/operatorPins'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));

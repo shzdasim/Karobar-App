@@ -8,6 +8,8 @@ import toast from "react-hot-toast";
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import CustomerSearch from "../../components/CustomerSearch.jsx";
+import DoctorSearch from "../../components/DoctorSearch.jsx";
+import { fetchBonusForLine } from "@/Formula/TradeScheme.js";
 import { recalcWholesaleItem, recalcFooter } from "../../Formula/SaleInvoice.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
@@ -181,6 +183,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     due_date: "",
     remarks: "",
     doctor_name: "",
+    doctor_id: "",
+    doctor_pmdc: "",
+    doctor_hospital: "",
     patient_name: "",
     discount_percentage: "",
     discount_amount: "",
@@ -207,6 +212,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [marginPct, setMarginPct] = useState("");
   const [focusedRowIndex, setFocusedRowIndex] = useState(0);
   const [customerSearchOpen, setCustomerSearchOpen] = useState(false);
+  const [selectedDoctor, setSelectedDoctor] = useState(null);
+  const [doctorSearchOpen, setDoctorSearchOpen] = useState(false);
   const [originalInvoiceQuantities, setOriginalInvoiceQuantities] = useState({});
   const [drawerPrompt, setDrawerPrompt] = useState(null);
   const [customerCreditSummary, setCustomerCreditSummary] = useState(null);
@@ -416,6 +423,61 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     document.addEventListener("keydown", handle);
     return () => document.removeEventListener("keydown", handle);
   }, [form]);
+
+  // Ctrl+O doctor search
+  useEffect(() => {
+    const handle = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
+          && (e.key || "").toLowerCase() === "o") {
+        e.preventDefault();
+        setDoctorSearchOpen(true);
+      }
+    };
+    document.addEventListener("keydown", handle);
+    return () => document.removeEventListener("keydown", handle);
+  }, []);
+
+  // Doctor picker: fills doctor_id / name / PMDC / hospital.
+  const handleDoctorSelect = (doctor) => {
+    if (!doctor) return;
+    setSelectedDoctor(doctor);
+    setForm((f) => ({
+      ...f,
+      doctor_id: doctor.id || "",
+      doctor_name: doctor.name || "",
+      doctor_pmdc: doctor.pmdc_number || "",
+      doctor_hospital: doctor.hospital_clinic || doctor.hospital || "",
+    }));
+    setDoctorSearchOpen(false);
+  };
+  const handleClearDoctor = () => {
+    setSelectedDoctor(null);
+    setForm((f) => ({ ...f, doctor_id: "", doctor_name: "", doctor_pmdc: "", doctor_hospital: "" }));
+  };
+
+  // Trade scheme auto-apply: re-evaluate the bonus when a row's product or
+  // quantity changes. Manual bonus edits set is_custom_bonus so they are kept.
+  const applySchemeToRow = async (index, row) => {
+    if (!row?.product_id || row.is_custom_bonus) return;
+    const result = await fetchBonusForLine(
+      { ...row, customer_id: form.customer_id, date: form.date, sale_type: "wholesale" },
+      productDataCache[row.product_id] || null
+    );
+    if (result?.error) return;
+    setForm((prev) => {
+      const items = [...prev.items];
+      if (!items[index] || items[index].is_custom_bonus) return prev;
+      items[index] = {
+        ...items[index],
+        pack_bonus: result.pack_bonus ?? "",
+        unit_bonus: result.unit_bonus ?? "",
+        bonus: result.bonus ?? "",
+        applied_scheme_id: result.scheme_id,
+        applied_scheme_name: result.scheme_name,
+      };
+      return { ...prev, items };
+    });
+  };
 
   /* -------- helpers -------- */
   const asISODate = (s) => {
@@ -969,6 +1031,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       if (!receiveTouched && prev.invoice_type === "credit") updated.total_receive = "";
       return updated;
     });
+    // Trade scheme auto-apply when product or quantity changes; a manual
+    // bonus edit is marked custom so auto-apply does not overwrite it.
+    if (field === "product_id" || field === "pack_quantity" || field === "unit_quantity" || field === "quantity") {
+      const row = { ...(form.items[index] || {}), [field]: value };
+      applySchemeToRow(index, row);
+    } else if (field === "pack_bonus" || field === "unit_bonus" || field === "bonus") {
+      setForm((prev) => {
+        const items = [...prev.items];
+        if (items[index]) items[index] = { ...items[index], is_custom_bonus: true };
+        return { ...prev, items };
+      });
+    }
   }
 
   const addRow = () => {
@@ -1315,6 +1389,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         unitQtyRefs.current[rowIndex]?.select?.();
       }
     }, 40);
+
+    // Trade scheme auto-apply on product pick (default quantities set above).
+    applySchemeToRow(rowIndex, {
+      product_id: productId,
+      pack_quantity: defaultPackQty ?? "",
+      unit_quantity: defaultUnitQty ?? "",
+      is_custom_bonus: false,
+    });
   };
 
   const handleBatchSelect = async (rowIndex, batchNum, batchObj = null) => {
@@ -2217,15 +2299,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                     <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                       Doctor
                     </label>
-                    <input
-                      type="text"
-                      name="doctor_name"
-                      value={form.doctor_name ?? ""}
-                      placeholder="Doctor"
-                      onChange={handleHeaderChange}
-                      autoComplete="off"
-                      className="w-full h-7 border border-gray-300 dark:border-slate-600 rounded-md px-2 text-xs bg-white dark:bg-slate-700 text-gray-900 dark:text-slate-100"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setDoctorSearchOpen(true)}
+                      title="Search doctor (Ctrl+O)"
+                      className="w-full h-7 border border-gray-300 dark:border-slate-600 rounded-md px-2 text-xs bg-white dark:bg-slate-700 text-gray-900 dark:text-slate-100 text-left truncate"
+                    >
+                      {selectedDoctor
+                        ? `${selectedDoctor.name}${selectedDoctor.pmdc_number ? ` (${selectedDoctor.pmdc_number})` : ""}`
+                        : (form.doctor_name || "Doctor — Ctrl+O to search")}
+                    </button>
                   </div>
                 )}
 
@@ -3350,6 +3433,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           handleCustomerChange(customer?.id || "", customer);
           setCustomerSearchOpen(false);
         }}
+      />
+
+      {/* Doctor Search Modal */}
+      <DoctorSearch
+        isOpen={doctorSearchOpen}
+        onClose={() => setDoctorSearchOpen(false)}
+        onSelect={handleDoctorSelect}
+        onCreate={handleDoctorSelect}
+        onClear={handleClearDoctor}
+        hasSelectedDoctor={Boolean(selectedDoctor)}
       />
 
       <Suspense fallback={null}>

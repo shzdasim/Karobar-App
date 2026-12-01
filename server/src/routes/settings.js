@@ -16,6 +16,9 @@ const SETTING_DEFAULTS = {
   expiry_warning_days: 90, cube_ai_enabled: 1, cube_groq_enabled: 1,
   cube_groq_model: 'llama-3.3-70b-versatile', cube_groq_daily_limit: 250,
   cube_gemini_enabled: 1, cube_gemini_model: 'gemini-3.8-flash', cube_gemini_daily_limit: 250,
+  enable_dosage_stickers: 1, enable_prescription_attachments: 1,
+  enable_drug_interaction_warnings: 1, enable_cold_chain_log: 1,
+  require_operator_pin: 0, operator_pin_auto_submit: 1,
 };
 
 
@@ -47,10 +50,22 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name',
       'whatsapp_template_language', 'whatsapp_auto_fallback', 'note_en', 'note_ur', 'whatsapp_message_en',
       'whatsapp_message_ur', 'share_paper_size', 'share_show_logo', 'is_setup_completed',
-      'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version'];
+      'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version',
+      'enable_dosage_stickers', 'enable_prescription_attachments',
+      'enable_drug_interaction_warnings', 'enable_cold_chain_log',
+      'require_operator_pin', 'operator_pin_auto_submit', 'operator_pin_modules'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
+    }
+    // dosage_sticker_config + operator_pin_modules arrive via FormData as JSON strings.
+    if (b.dosage_sticker_config !== undefined) {
+      try { updates.dosage_sticker_config = JSON.stringify(JSON.parse(b.dosage_sticker_config)); }
+      catch (_) { /* ignore malformed config, keep existing */ }
+    }
+    if (b.operator_pin_modules !== undefined) {
+      try { updates.operator_pin_modules = JSON.stringify(JSON.parse(b.operator_pin_modules)); }
+      catch (_) { /* ignore malformed modules, keep existing */ }
     }
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -79,6 +94,14 @@ router.get('/sale-system', async (req, res, next) => {
       currency_decimal_places: Number(s.currency_decimal_places ?? 2),
       is_setup_completed: isSetupCompleted,
       setup_completed_at: s.setup_completed_at || null,
+      enable_dosage_stickers: Number(s.enable_dosage_stickers ?? 1) === 1,
+      enable_prescription_attachments: Number(s.enable_prescription_attachments ?? 1) === 1,
+      enable_drug_interaction_warnings: Number(s.enable_drug_interaction_warnings ?? 1) === 1,
+      enable_cold_chain_log: Number(s.enable_cold_chain_log ?? 1) === 1,
+      dosage_sticker_config: (() => { try { return typeof s.dosage_sticker_config === 'string' ? JSON.parse(s.dosage_sticker_config) : (s.dosage_sticker_config || null); } catch (_) { return null; } })(),
+      require_operator_pin: Number(s.require_operator_pin ?? 0) === 1,
+      operator_pin_auto_submit: Number(s.operator_pin_auto_submit ?? 1) === 1,
+      operator_pin_modules: (() => { try { return typeof s.operator_pin_modules === 'string' ? JSON.parse(s.operator_pin_modules) : (s.operator_pin_modules || null); } catch (_) { return null; } })(),
     });
   } catch (e) { next(e); }
 });

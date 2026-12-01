@@ -23,6 +23,8 @@ import {
   ShoppingCartIcon,
   SparklesIcon,
   ShareIcon,
+  KeyIcon,
+  BeakerIcon,
 } from "@heroicons/react/24/solid";
 
 // Setting Components
@@ -38,6 +40,8 @@ import DocumentSharingSetting, {
 } from "@/components/settings/DocumentSharingSetting.jsx";
 import CubeAiSetting from "@/components/settings/CubeAiSetting.jsx";
 import LicenseSetting from "@/components/settings/LicenseSetting.jsx";
+import OperatorPinSetting from "@/components/settings/OperatorPinSetting.jsx";
+import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/settings/PharmacyClinicalSetting.jsx";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 
@@ -72,6 +76,18 @@ const SETTING_GROUPS = [
         label: "Appearance & Theme",
         subtitle: "Navigation layout, colors & mode",
         icon: Bars3Icon,
+      },
+      {
+        id: "pharmacy_clinical",
+        label: "Pharmacy & Stickers",
+        subtitle: "Dosage sticker designer & prescription scan",
+        icon: BeakerIcon,
+      },
+      {
+        id: "operator-pin",
+        label: "Operator PINs",
+        subtitle: "4-digit staff codes for sensitive actions",
+        icon: KeyIcon,
       },
     ],
   },
@@ -197,6 +213,17 @@ export default function Setting() {
     cube_gemini_api_key: "",
     cube_gemini_model: "gemini-3.8-flash",
     cube_gemini_daily_limit: 250,
+    enable_dosage_stickers: true,
+    enable_prescription_attachments: true,
+    enable_drug_interaction_warnings: true,
+    enable_cold_chain_log: true,
+    dosage_sticker_config: DEFAULT_STICKER_CONFIG,
+    require_operator_pin: false,
+    operator_pin_auto_submit: true,
+    operator_pin_modules: [
+      "sale_invoice", "purchase_invoice", "sale_return", "purchase_return",
+      "discount", "credit", "void", "drawer",
+    ],
   });
 
   const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
@@ -412,6 +439,21 @@ export default function Setting() {
           data.cube_gemini_daily_limit !== null
             ? Number(data.cube_gemini_daily_limit)
             : 250,
+        enable_dosage_stickers: data.enable_dosage_stickers !== undefined && data.enable_dosage_stickers !== null ? Boolean(data.enable_dosage_stickers) : true,
+        enable_prescription_attachments: data.enable_prescription_attachments !== undefined && data.enable_prescription_attachments !== null ? Boolean(data.enable_prescription_attachments) : true,
+        enable_drug_interaction_warnings: data.enable_drug_interaction_warnings !== undefined && data.enable_drug_interaction_warnings !== null ? Boolean(data.enable_drug_interaction_warnings) : true,
+        enable_cold_chain_log: data.enable_cold_chain_log !== undefined && data.enable_cold_chain_log !== null ? Boolean(data.enable_cold_chain_log) : true,
+        dosage_sticker_config: data.dosage_sticker_config
+          ? { ...DEFAULT_STICKER_CONFIG, ...(typeof data.dosage_sticker_config === "string" ? JSON.parse(data.dosage_sticker_config) : data.dosage_sticker_config) }
+          : DEFAULT_STICKER_CONFIG,
+        require_operator_pin: Boolean(Number(data.require_operator_pin ?? 0)),
+        operator_pin_auto_submit: data.operator_pin_auto_submit === undefined
+          ? true
+          : Boolean(Number(data.operator_pin_auto_submit)),
+        operator_pin_modules: Array.isArray(data.operator_pin_modules)
+          ? data.operator_pin_modules
+          : ["sale_invoice", "purchase_invoice", "sale_return", "purchase_return",
+             "discount", "credit", "void", "drawer"],
       });
 
       if (data.cube_usage_summary) {
@@ -517,6 +559,14 @@ export default function Setting() {
       fd.append("cube_gemini_api_key", form.cube_gemini_api_key || "");
       fd.append("cube_gemini_model", form.cube_gemini_model || "gemini-3.8-flash");
       fd.append("cube_gemini_daily_limit", String(form.cube_gemini_daily_limit ?? 250));
+      fd.append("enable_dosage_stickers", form.enable_dosage_stickers !== false ? "1" : "0");
+      fd.append("enable_prescription_attachments", form.enable_prescription_attachments !== false ? "1" : "0");
+      fd.append("enable_drug_interaction_warnings", form.enable_drug_interaction_warnings !== false ? "1" : "0");
+      fd.append("enable_cold_chain_log", form.enable_cold_chain_log !== false ? "1" : "0");
+      fd.append("dosage_sticker_config", JSON.stringify(form.dosage_sticker_config || DEFAULT_STICKER_CONFIG));
+      fd.append("require_operator_pin", form.require_operator_pin ? "1" : "0");
+      fd.append("operator_pin_auto_submit", form.operator_pin_auto_submit !== false ? "1" : "0");
+      fd.append("operator_pin_modules", JSON.stringify(form.operator_pin_modules || []));
 
       if (files.length > 0 && files[0].file) {
         fd.append("logo", files[0].file);
@@ -904,6 +954,18 @@ export default function Setting() {
               fetchLicenseStatus={fetchLicenseStatus}
               themeColors={themeColors}
               primaryTextColor={primaryTextColor}
+            />
+          )}
+
+          {activeTab === "pharmacy_clinical" && (
+            <PharmacyClinicalSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+          )}
+
+          {activeTab === "operator-pin" && (
+            <OperatorPinSetting
+              form={form}
+              setForm={setForm}
+              disableInputs={disableInputs}
             />
           )}
 

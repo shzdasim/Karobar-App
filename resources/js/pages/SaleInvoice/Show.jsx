@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { MagnifyingGlassIcon, PrinterIcon, PencilSquareIcon, TrashIcon, PlusIcon, ArrowLeftIcon, ClockIcon, ArrowUturnLeftIcon, BanknotesIcon, ShareIcon } from "@heroicons/react/24/outline";
+import { MagnifyingGlassIcon, PrinterIcon, PencilSquareIcon, TrashIcon, PlusIcon, ArrowLeftIcon, ClockIcon, ArrowUturnLeftIcon, BanknotesIcon, ShareIcon, SparklesIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 // permissions
 import { usePermissions, Guard } from "@/api/usePermissions.js";
@@ -14,6 +14,7 @@ import SaleInvoiceSearch from "@/components/SaleInvoiceSearch.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
+import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -51,6 +52,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [voidModalOpen, setVoidModalOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [regularModalOpen, setRegularModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [challanModalOpen, setChallanModalOpen] = useState(false);
   const [isReversing, setIsReversing] = useState(false);
@@ -638,6 +640,18 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               >
                 <BanknotesIcon className="w-4 h-4" aria-hidden="true" />
                 <span>Receive Payment</span>
+              </button>
+            )}
+            {inv?.status !== "reversed" && inv?.customer_id && (
+              <button
+                type="button"
+                onClick={() => setRegularModalOpen(true)}
+                className={`px-3 py-2 text-[11px] font-bold transition-all duration-200 ${btnSecondary.className}`}
+                style={btnSecondary.style}
+                title="Make this customer a regular — repeat this invoice's items on a cycle"
+              >
+                <SparklesIcon className="w-4 h-4" aria-hidden="true" />
+                <span>Make Regular Customer</span>
               </button>
             )}
             <button
@@ -2148,6 +2162,17 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         partyName={inv?.customer?.name || ""}
         preselectedInvoiceId={id}
         onPaymentSuccess={async () => {
+          const { data } = await axios.get(`/api/sale-invoices/${id}`);
+          setInv(data);
+        }}
+      />
+
+      {/* Make Regular Customer Modal */}
+      <MakeRegularCustomerModal
+        isOpen={regularModalOpen}
+        onClose={() => setRegularModalOpen(false)}
+        invoiceId={id}
+        onSuccess={async () => {
           const { data } = await axios.get(`/api/sale-invoices/${id}`);
           setInv(data);
         }}

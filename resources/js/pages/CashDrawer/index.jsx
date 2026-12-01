@@ -33,6 +33,7 @@ import { GlassCard, GlassSectionHeader, GlassInput } from "@/components";
 import { usePermissions } from "@/api/usePermissions.js";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import { Link } from "react-router-dom";
+import CashDrawerParityBanner from "@/components/CashDrawerParityBanner.jsx";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -1760,6 +1761,11 @@ export default function CashDrawerPage() {
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div className="space-y-6 pb-10">
+      <CashDrawerParityBanner
+        currentSessionId={session?.id ?? null}
+        showAccountsLink
+        onSynced={() => { fetchCurrent(); fetchHistory(1); }}
+      />
       {/* ── Page Header ────────────────────────────────────────────────────── */}
       <GlassSectionHeader
         title="Cash Drawer"

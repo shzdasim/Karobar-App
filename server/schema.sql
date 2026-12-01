@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS customers (
   last_refill_collected_at DATETIME NULL,
   reminder_language VARCHAR(255) NOT NULL DEFAULT 'english',
   regular_notes TEXT NULL,
+  eligible_for_schemes TINYINT(1) NOT NULL DEFAULT 1,
   UNIQUE KEY customers_name_unique (name),
   UNIQUE KEY customers_email_unique (email),
   KEY idx_customers_name (name),
@@ -194,6 +195,9 @@ CREATE TABLE IF NOT EXISTS products (
   avg_price DECIMAL(15,2) NULL,
   margin DECIMAL(15,2) NULL,
   narcotic VARCHAR(255) NOT NULL DEFAULT 'no',
+  drug_schedule VARCHAR(255) NULL DEFAULT 'otc',
+  default_dosage VARCHAR(255) NULL,
+  requires_cold_chain TINYINT(1) NOT NULL DEFAULT 0,
   max_discount INT NULL,
   category_id BIGINT UNSIGNED NOT NULL,
   brand_id BIGINT UNSIGNED NOT NULL,
@@ -323,7 +327,15 @@ CREATE TABLE IF NOT EXISTS settings (
   setup_completed_at DATETIME NULL,
   terms_accepted_at DATETIME NULL,
   privacy_accepted_at DATETIME NULL,
-  legal_accepted_version VARCHAR(255) NULL
+  legal_accepted_version VARCHAR(255) NULL,
+  enable_dosage_stickers TINYINT(1) NOT NULL DEFAULT 1,
+  enable_prescription_attachments TINYINT(1) NOT NULL DEFAULT 1,
+  enable_drug_interaction_warnings TINYINT(1) NOT NULL DEFAULT 1,
+  enable_cold_chain_log TINYINT(1) NOT NULL DEFAULT 1,
+  dosage_sticker_config JSON NULL,
+  require_operator_pin TINYINT(1) NOT NULL DEFAULT 0,
+  operator_pin_auto_submit TINYINT(1) NOT NULL DEFAULT 1,
+  operator_pin_modules JSON NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (
@@ -457,6 +469,11 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   date DATE NOT NULL,
   remarks VARCHAR(255) NULL,
   doctor_name VARCHAR(255) NULL,
+  doctor_id BIGINT UNSIGNED NULL,
+  doctor_pmdc VARCHAR(100) NULL,
+  doctor_hospital VARCHAR(255) NULL,
+  prescription_image_path VARCHAR(255) NULL,
+  prescription_no VARCHAR(255) NULL,
   patient_name VARCHAR(255) NULL,
   discount_percentage DECIMAL(15,2) NULL DEFAULT 0,
   discount_amount DECIMAL(15,2) NULL DEFAULT 0,
@@ -492,7 +509,9 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   KEY idx_sale_inv_cust_type_date (customer_id, invoice_type, date),
   KEY idx_sale_invoices_customer_date (customer_id, date),
   KEY idx_sale_invoices_status_date (status, date),
+  KEY idx_sale_inv_doctor_id (doctor_id),
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_reversed_by_id_fk FOREIGN KEY (reversed_by_id) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -504,6 +523,7 @@ CREATE TABLE IF NOT EXISTS sale_invoice_items (
   pack_size INT NOT NULL,
   batch_number VARCHAR(255) NULL,
   expiry DATE NULL,
+  dosage_instruction VARCHAR(255) NULL,
   current_quantity INT NOT NULL DEFAULT 0,
   quantity INT NOT NULL,
   price DECIMAL(15,2) NOT NULL,
@@ -1571,4 +1591,89 @@ CREATE TABLE IF NOT EXISTS document_histories (
   KEY idx_document_histories_user_id (user_id),
   KEY idx_document_histories_action (action),
   CONSTRAINT fk_document_histories_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Phase A parity: Trade Schemes ----------
+CREATE TABLE IF NOT EXISTS trade_schemes (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  scheme_type VARCHAR(50) NOT NULL DEFAULT 'ratio',
+  target_type VARCHAR(50) NOT NULL DEFAULT 'product',
+  target_id BIGINT UNSIGNED NOT NULL,
+  bonus_type VARCHAR(50) NOT NULL DEFAULT 'pack',
+  customer_id BIGINT UNSIGNED NULL,
+  sale_type VARCHAR(50) NOT NULL DEFAULT 'all',
+  start_date DATE NULL,
+  end_date DATE NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  priority INT NOT NULL DEFAULT 0,
+  notes TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_trade_schemes_active_dates (is_active, start_date, end_date),
+  KEY idx_trade_schemes_target (target_type, target_id),
+  KEY idx_trade_schemes_customer (customer_id),
+  KEY idx_trade_schemes_priority (priority)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS trade_scheme_slabs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  trade_scheme_id BIGINT UNSIGNED NOT NULL,
+  min_qty DECIMAL(15,3) NOT NULL,
+  max_qty DECIMAL(15,3) NULL,
+  bonus_qty DECIMAL(15,3) NOT NULL,
+  bonus_product_id BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_trade_scheme_slabs_scheme (trade_scheme_id, min_qty),
+  CONSTRAINT fk_trade_scheme_slabs_scheme
+    FOREIGN KEY (trade_scheme_id) REFERENCES trade_schemes (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Phase A parity: Doctors ----------
+CREATE TABLE IF NOT EXISTS doctors (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  pmdc_number VARCHAR(100) NULL,
+  hospital_clinic VARCHAR(255) NULL,
+  specialization VARCHAR(191) NULL,
+  phone VARCHAR(60) NULL,
+  address VARCHAR(500) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_doctors_name (name),
+  KEY idx_doctors_pmdc_number (pmdc_number),
+  KEY idx_doctors_hospital_clinic (hospital_clinic),
+  KEY idx_doctors_is_active (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Phase A parity: Operator PINs ----------
+CREATE TABLE IF NOT EXISTS operator_pins (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  owner_type ENUM('user','employee') NOT NULL,
+  owner_id BIGINT UNSIGNED NOT NULL,
+  module VARCHAR(50) NOT NULL DEFAULT 'all',
+  pin_hash VARCHAR(255) NOT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY operator_pins_owner_module_unique (owner_type, owner_id, module),
+  KEY operator_pins_owner_index (owner_type, owner_id),
+  KEY operator_pins_module_index (module)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Phase A parity: Customer regular items (Make Regular Customer) ----------
+CREATE TABLE IF NOT EXISTS customer_regular_items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  customer_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  pack_quantity INT NOT NULL DEFAULT 0,
+  unit_quantity INT NOT NULL DEFAULT 1,
+  dosage_notes VARCHAR(255) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_cri_customer_id (customer_id),
+  KEY idx_cri_product_id (product_id),
+  CONSTRAINT customer_regular_items_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT customer_regular_items_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

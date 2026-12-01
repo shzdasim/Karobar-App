@@ -217,6 +217,24 @@ export default function ClassicSidebar({
             perm: "customer.view",
           },
           {
+            name: "Doctors",
+            path: "/doctors",
+            icon: <UserPlusIcon className="w-5 h-5" />,
+            perm: "doctor.view",
+            quickCreatePath: "/doctors/create",
+            quickCreatePerm: "doctor.create",
+            quickCreateLabel: "Add Doctor",
+          },
+          {
+            name: "Trade Schemes",
+            path: "/trade-schemes",
+            icon: <TagIcon className="w-5 h-5" />,
+            perm: "trade-scheme.view",
+            quickCreatePath: "/trade-schemes/create",
+            quickCreatePerm: "trade-scheme.create",
+            quickCreateLabel: "Add Scheme",
+          },
+          {
             name: "Barcode Studio",
             path: "/barcode-labels",
             icon: <QrCodeIcon className="w-5 h-5" />,
@@ -381,6 +399,12 @@ export default function ClassicSidebar({
           {
             name: "Payment Vouchers",
             path: "/payments",
+            icon: <BanknotesIcon className="w-5 h-5" />,
+            perm: "payment.view",
+          },
+          {
+            name: "Party Credits",
+            path: "/party-credits",
             icon: <BanknotesIcon className="w-5 h-5" />,
             perm: "payment.view",
           },

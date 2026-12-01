@@ -11,10 +11,10 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
-const { authMiddleware, requirePerm, isAdminUser, canUser } = require('../auth');
+const { authMiddleware, requirePerm } = require('../auth');
 const {
   calculateAndValidateSale, canOverrideCredit, canOverrideExpired,
-  resolveAuthorizingUser, vfail, fail, r2,
+  resolveAuthorizingUser, vfail, fail, r2, isAdminUser, canUser,
 } = require('../services/invoiceCalc');
 const {
   toNum, bulkInsert, validateSaleAvailability, applySaleDeltas,
@@ -36,7 +36,7 @@ router.get('/:id/print', async (req, res, next) => {
     const inv = invRows[0];
     const [custRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
     const [itemRows] = await pool.query(
-      `SELECT sii.*, p.name AS product_name, p.product_code FROM sale_invoice_items sii
+      `SELECT sii.*, p.name AS product_name, p.product_code, p.default_dosage FROM sale_invoice_items sii
        LEFT JOIN products p ON p.id = sii.product_id WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [inv.id]);
     const [setRows] = await pool.query('SELECT store_name, phone_number, address, currency_symbol FROM settings WHERE id = 1 LIMIT 1');
     const setting = setRows[0] || {};
@@ -112,7 +112,7 @@ async function loadInvoice(conn, id) {
   const inv = rows[0];
   const [custRows] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
   const [itemRows] = await conn.query(
-    `SELECT sii.*, p.name AS product_name, p.product_code, p.pack_size AS product_pack_size
+    `SELECT sii.*, p.name AS product_name, p.product_code, p.pack_size AS product_pack_size, p.default_dosage
      FROM sale_invoice_items sii LEFT JOIN products p ON p.id = sii.product_id
      WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [id]);
   const items = itemRows.map((it) => ({
@@ -411,10 +411,13 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     const inv = rows[0];
     if (inv.status === 'cancelled') return res.status(403).json({ message: 'Cancelled invoice cannot be edited' });
     const doctor = req.body?.doctor_name !== undefined ? req.body.doctor_name : inv.doctor_name;
+    const doctorId = req.body?.doctor_id !== undefined ? (req.body.doctor_id ? Number(req.body.doctor_id) : null) : inv.doctor_id;
+    const doctorPmdc = req.body?.doctor_pmdc !== undefined ? req.body.doctor_pmdc : inv.doctor_pmdc;
+    const doctorHospital = req.body?.doctor_hospital !== undefined ? req.body.doctor_hospital : inv.doctor_hospital;
     const patient = req.body?.patient_name !== undefined ? req.body.patient_name : inv.patient_name;
-    await pool.query('UPDATE sale_invoices SET doctor_name = ?, patient_name = ? WHERE id = ?',
-      [doctor ?? null, patient ?? null, inv.id]);
-    res.json({ success: true, doctor_name: doctor ?? null, patient_name: patient ?? null });
+    await pool.query('UPDATE sale_invoices SET doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ? WHERE id = ?',
+      [doctor ?? null, doctorId ?? null, doctorPmdc ?? null, doctorHospital ?? null, patient ?? null, inv.id]);
+    res.json({ success: true, doctor_name: doctor ?? null, doctor_id: doctorId ?? null, doctor_pmdc: doctorPmdc ?? null, doctor_hospital: doctorHospital ?? null, patient_name: patient ?? null });
   } catch (e) { next(e); }
 });
 
@@ -512,12 +515,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const posted = 'SI-' + String(nextNum).padStart(6, '0');
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (user_id, customer_id, invoice_type, sale_type, wholesale_type, posted_number,
-           date, due_date, remarks, doctor_name, patient_name, discount_percentage, discount_amount,
+           date, due_date, remarks, doctor_name, doctor_id, doctor_pmdc, doctor_hospital, patient_name, discount_percentage, discount_amount,
            tax_percentage, tax_amount, item_discount, gross_amount, total, total_receive, payment_method, account_id, salesman_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [req.user.id, data.customer_id, data.invoice_type || 'debit', data.sale_type || 'retail',
          data.wholesale_type || 'unit', posted, String(data.date).slice(0, 10), dueDate,
-         data.remarks ?? null, data.doctor_name ?? null, data.patient_name ?? null,
+         data.remarks ?? null, data.doctor_name ?? null,
+         data.doctor_id ? Number(data.doctor_id) : null, data.doctor_pmdc ?? null, data.doctor_hospital ?? null,
+         data.patient_name ?? null,
          data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
          data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
          data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
@@ -627,12 +632,13 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
       await conn.query(
         `UPDATE sale_invoices SET customer_id = ?, invoice_type = ?, sale_type = ?, wholesale_type = ?,
-           posted_number = ?, date = ?, due_date = ?, remarks = ?, doctor_name = ?, patient_name = ?,
+           posted_number = ?, date = ?, due_date = ?, remarks = ?, doctor_name = ?, doctor_id = ?, doctor_pmdc = ?, doctor_hospital = ?, patient_name = ?,
            discount_percentage = ?, discount_amount = ?, tax_percentage = ?, tax_amount = ?, item_discount = ?,
            gross_amount = ?, total = ?, total_receive = ?, payment_method = ? WHERE id = ?`,
         [data.customer_id, newType, data.sale_type || locked.sale_type || 'retail',
          data.wholesale_type || locked.wholesale_type || 'unit', data.posted_number,
          String(data.date).slice(0, 10), dueDate, data.remarks ?? null, data.doctor_name ?? null,
+         data.doctor_id ? Number(data.doctor_id) : null, data.doctor_pmdc ?? null, data.doctor_hospital ?? null,
          data.patient_name ?? null, data.discount_percentage ?? 0, data.discount_amount ?? 0,
          data.tax_percentage ?? 0, data.tax_amount ?? 0, data.item_discount ?? 0,
          data.gross_amount, data.total, submittedReceive,

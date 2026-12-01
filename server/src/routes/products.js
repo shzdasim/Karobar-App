@@ -10,7 +10,7 @@ const router = express.Router();
 router.use(authMiddleware);
 
 const SEARCH_COLS = `p.id, p.name, p.product_code, p.barcode, p.formulation, p.rack,
-  p.storage_location_id, p.narcotic, p.pack_size,
+  p.storage_location_id, p.narcotic, p.drug_schedule, p.default_dosage, p.requires_cold_chain, p.pack_size,
   p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price,
   p.whole_sale_pack_price, p.whole_sale_unit_price, p.quantity, p.margin, p.avg_price,
   p.category_id, p.brand_id, p.supplier_id`;
@@ -393,7 +393,7 @@ router.get('/', requirePerm('product.view'), async (req, res, next) => {
     const total = Number(cnt.n);
     const [rows] = await pool.query(
       `SELECT p.id, p.product_code, p.barcode, p.name, p.formulation, p.rack, p.storage_location_id, p.image,
-              p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size${PRODUCT_EXTRA}
+              p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size, p.drug_schedule, p.default_dosage, p.requires_cold_chain${PRODUCT_EXTRA}
        FROM products p ${PRODUCT_JOINS}${whereSql}
        ORDER BY p.id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset]
@@ -425,10 +425,13 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
     if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
       return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
     }
+    // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
+    if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
+    else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
     const fields = ['product_code', 'name', 'image', 'formulation', 'description', 'pack_size', 'quantity',
       'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
       'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
-      'narcotic', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
+      'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
       'rack', 'storage_location_id', 'barcode'];
     const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
     // Default storage location
@@ -504,10 +507,13 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
     if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
       return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
     }
+    // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
+    if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
+    else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
     const fields = ['product_code', 'name', 'image', 'formulation', 'description', 'pack_size', 'quantity',
       'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
       'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
-      'narcotic', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
+      'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
       'rack', 'storage_location_id', 'barcode'];
     const vals = fields.map((f) => (b[f] === undefined ? existing[0][f] : (b[f] === '' ? null : b[f])));
     if (b.formulation) {

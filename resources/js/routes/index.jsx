@@ -46,6 +46,13 @@ const Categories = registerLazy(() => import("../pages/Categories.jsx"), ["/cate
 const Brands = registerLazy(() => import("../pages/Brands/index.jsx"), ["/brands"]);
 const CreateBrand = registerLazy(() => import("../pages/Brands/Create.jsx"), ["/brands/create"]);
 const EditBrand = registerLazy(() => import("../pages/Brands/Edit.jsx"));
+const Doctors = registerLazy(() => import("../pages/Doctors/index.jsx"), ["/doctors"]);
+const CreateDoctor = registerLazy(() => import("../pages/Doctors/Create.jsx"), ["/doctors/create"]);
+const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"));
+const TradeSchemesIndex = registerLazy(() => import("../pages/TradeSchemes/index.jsx"), ["/trade-schemes"]);
+const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
+const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
+const PartyCreditsPage = registerLazy(() => import("../pages/Payments/PartyCredits.jsx"), ["/party-credits"]);
 const ProductsIndex = registerLazy(() => import("../pages/Products/index.jsx"), ["/products"]);
 const CreateProduct = registerLazy(() => import("../pages/Products/Create.jsx"), ["/products/create"]);
 const EditProduct = registerLazy(() => import("../pages/Products/Edit.jsx"));
@@ -222,6 +229,12 @@ export default function AppRoutes() {
           <Route path="/brands" element={<Brands />} />
           <Route path="/brands/create" element={<CreateBrand />} />
           <Route path="/brands/:id/edit" element={<EditBrand />} />
+          <Route path="/doctors" element={<Doctors />} />
+          <Route path="/doctors/create" element={<CreateDoctor />} />
+          <Route path="/doctors/:id/edit" element={<EditDoctor />} />
+          <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
+          <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
+          <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />
           <Route path="/products/create" element={<CreateProduct />} />
           <Route path="/products/:id/edit" element={<EditProduct />} />
@@ -354,6 +367,7 @@ export default function AppRoutes() {
           <Route path="/accounting" element={<AccountingPage />} />
           <Route path="/hr-payroll" element={<HrPayrollCenter />} />
           <Route path="/payments" element={<PaymentsPage />} />
+          <Route path="/party-credits" element={<PartyCreditsPage />} />
           <Route path="/cash-drawer" element={<CashDrawerPage />} />
           <Route path="/supplier-ledger" element={<SupplierLedgerPage />} />
           <Route path="/customer-ledger" element={<CustomerLedgerPage />} />
