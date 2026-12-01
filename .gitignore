@@ -35,8 +35,6 @@ vendor
 Homestead.json
 Homestead.yaml
 Thumbs.db
-/docs
-/docs/*
 /doc
 /guidelines
 /PROJECT_ARCHITECTURE.md

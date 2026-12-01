@@ -7,6 +7,7 @@ import Topbar from "../components/Topbar.jsx";
 import ProtectedRoute from "../components/ProtectedRoute.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
 import SessionExpiryModal from "../components/SessionExpiryModal.jsx";
+import AppUpdateNotification from "../components/AppUpdateNotification.jsx";
 import { Toaster } from "react-hot-toast";
 
 const SIDEBAR_PIN_STORAGE_KEY = "karobar_sidebar_pinned";
@@ -372,6 +373,7 @@ export default function DashboardLayout({ children }) {
         </main>
 
         <SessionExpiryModal />
+        <AppUpdateNotification />
       </div>
     </div>
   );

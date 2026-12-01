@@ -128,6 +128,10 @@ const PERMISSIONS = [
   "stocktake.finalize",
   "stocktake.update",
   "stocktake.view",
+  "system.view",
+  "server.view",
+  "server.manage",
+  "sqlite-import.manage",
   "storage-location.view",
   "supplier-ledger.create",
   "supplier-ledger.delete",
@@ -223,7 +227,7 @@ async function main() {
     const [l] = await conn.query("SELECT id FROM licenses LIMIT 1");
     if (!l.length) {
       await conn.query(
-        "INSERT INTO licenses (license_key, payload, valid, reason) VALUES ('node-dev-license', '{}', 1, 'Development / Node.js backend')"
+        "INSERT INTO licenses (license_key, payload, valid, reason, status, verified_via) VALUES ('node-dev-license', '{}', 0, 'Development / Node.js backend — not verified', 'pending', 'pending')"
       );
     }
 

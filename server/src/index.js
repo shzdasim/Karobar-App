@@ -45,6 +45,10 @@ app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
 // Routers that define resource-relative paths (/, /:id, /search) are mounted
 // at their resource prefix; routers with full /api paths mount at /api.
 app.use('/api', require('./routes/auth'));
+// App Update (Phase C): mounted immediately after auth and BEFORE the
+// Phase 3 routers — those apply global authMiddleware, which would 401 the
+// public GET /api/system/version route.
+app.use('/api', require('./routes/appUpdate'));
 
 // ---- API routes (Phase 3: accounting, HR, reports, operations) ----
 // Full-path routers mount at /api; resource-relative routers at their prefix.
@@ -79,9 +83,19 @@ app.use('/api/suppliers', require('./routes/suppliers'));
 app.use('/api/trade-schemes', require('./routes/tradeSchemes'));
 app.use('/api/doctors', require('./routes/doctors'));
 app.use('/api/operator-pins', require('./routes/operatorPins'));
+// License (Phase C) BEFORE settings: its real endpoints replace the
+// dev-mode stubs that used to live in settings.js.
+app.use('/api', require('./routes/license'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));
+app.use('/api', require('./routes/userManual'));
+app.use('/api', require('./routes/serverDashboard'));
+app.use('/api', require('./routes/sqliteImport'));
+
+// Print template previews (Phase C, public like the invoice print pages).
+// Mounted BEFORE the SPA fallback below, or app.get('*') would swallow /print/*.
+app.use('/print', require('./routes/printPreviews'));
 
 // API 404 for unmatched /api routes
 app.use('/api', (req, res) => {

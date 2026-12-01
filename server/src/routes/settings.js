@@ -166,24 +166,9 @@ router.post('/setup/complete', async (req, res, next) => {
 });
 
 // --- License ---
-// GET /api/license/status — Node backend runs unlicensed (dev), so report valid.
-router.get('/license/status', async (req, res) => {
-  const [rows] = await pool.query('SELECT * FROM licenses ORDER BY id DESC LIMIT 1');
-  const rec = rows[0];
-  res.json({
-    valid: rec ? !!Number(rec.valid) : true,
-    reason: rec ? (rec.reason || null) : 'Development / Node.js backend',
-    machine_id: 'node-dev',
-    license_key: rec ? '****' : null,
-    expires_at: rec ? rec.expires_at : null,
-  });
-});
-router.post('/license/activate', async (req, res) => {
-  res.json({ valid: true, reason: 'Development / Node.js backend', machine_id: 'node-dev' });
-});
-router.post('/license/deactivate', async (req, res) => {
-  res.json({ valid: true, reason: 'Development / Node.js backend' });
-});
+// Real license endpoints live in routes/license.js (mounted before this
+// router); the old dev-mode stubs that always reported valid were removed
+// in Phase C — a license is only valid when actually verified.
 
 // --- Theme settings ---
 // GET /api/theme-settings/active

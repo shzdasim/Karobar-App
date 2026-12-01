@@ -127,7 +127,11 @@ const EditUser = registerLazy(() => import("../pages/users/Edit.jsx"));
 const RolesIndex = registerLazy(() => import("../pages/roles/index.jsx"), ["/roles"]);
 const CreateRole = registerLazy(() => import("../pages/roles/Create.jsx"), ["/roles/create"]);
 const EditRole = registerLazy(() => import("../pages/roles/Edit.jsx"));
-const ActivateLicense = registerLazy(() => import("../pages/ActivateLicense.jsx"), ["/activate"]);
+const ActivateLicense = registerLazy(() => import("../pages/ActivateLicenseReal.jsx"), ["/activate"]);
+const UserManual = registerLazy(() => import("../pages/UserManual.jsx"), ["/user-manual"]);
+const PrintPreviews = registerLazy(() => import("../pages/PrintPreviews.jsx"), ["/print-previews"]);
+const ServerDashboard = registerLazy(() => import("../pages/ServerDashboard.jsx"), ["/server-dashboard"]);
+const SqliteImportPage = registerLazy(() => import("../pages/SqliteImportPage.jsx"), ["/sqlite-import"]);
 const SetupWizard = registerLazy(() => import("../pages/SetupWizard.jsx"), ["/setup"]);
 const BackgroundTasksPage = registerLazy(() => import("../pages/BackgroundTasks/Index.jsx"), ["/background-tasks"]);
 
@@ -240,6 +244,10 @@ export default function AppRoutes() {
           <Route path="/products/create" element={<CreateProduct />} />
           <Route path="/products/:id/edit" element={<EditProduct />} />
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
+          <Route path="/user-manual" element={<UserManual />} />
+          <Route path="/print-previews" element={<PrintPreviews />} />
+          <Route path="/server-dashboard" element={<ServerDashboard />} />
+          <Route path="/sqlite-import" element={<SqliteImportPage />} />
 
           {/* Purchase Invoices */}
           <Route path="/purchase-invoices" element={<PurchaseInvoicesIndex />} />
