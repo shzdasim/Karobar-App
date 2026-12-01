@@ -1,5 +1,6 @@
 // resources/js/pages/Reports/NearExpiryProductReport.jsx
 import { useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -283,24 +284,14 @@ export default function NearExpiryProductReport() {
               <span className="products-filter-label">
                 <CalendarIcon className="w-3.5 h-3.5 inline mr-1" /> From (Expiry)
               </span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="report-input"
-              />
+              <ModernDatePicker size="h38" value={fromDate} onChange={setFromDate} />
             </label>
 
             <label className="products-filter">
               <span className="products-filter-label">
                 <CalendarIcon className="w-3.5 h-3.5 inline mr-1" /> To (Expiry)
               </span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="report-input"
-              />
+              <ModernDatePicker size="h38" value={toDate} onChange={setToDate} />
             </label>
 
             <div className="products-filter">

@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo } from "react";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
-import { getThemeButtonClasses, getButtonTextColor } from "@/utils/buttonStyles";
+import { getThemeButtonClasses, getButtonTextColor, validateThemeContrast } from "@/utils/buttonStyles";
 import {
   PaintBrushIcon,
   CheckIcon,
@@ -129,17 +129,17 @@ export default function ThemeSetting({ disableInputs }) {
   };
 
   const [themeSettings, setThemeSettings] = useState({
-    name: 'Custom Theme',
-    primary_color: '#3b82f6',
-    primary_hover: '#2563eb',
-    primary_light: 'rgba(59, 130, 246, 0.1)',
-    secondary_color: '#8b5cf6',
-    secondary_hover: '#7c3aed',
-    secondary_light: 'rgba(139, 92, 246, 0.1)',
-    tertiary_color: '#06b6d4',
-    tertiary_hover: '#0891b2',
-    tertiary_light: 'rgba(6, 182, 212, 0.1)',
-    button_style: 'modern',
+    name: 'Apothecary Slate',
+    primary_color: '#0F766E',
+    primary_hover: '#0D645D',
+    primary_light: '#E6F4F2',
+    secondary_color: '#334155',
+    secondary_hover: '#1E293B',
+    secondary_light: '#EEF2F6',
+    tertiary_color: '#0369A1',
+    tertiary_hover: '#075985',
+    tertiary_light: '#E0F2FE',
+    button_style: 'rounded',
   });
   const [saving, setSaving] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
@@ -268,6 +268,11 @@ export default function ThemeSetting({ disableInputs }) {
   };
 
   const handleSaveTheme = async () => {
+    const check = validateThemeContrast(themeSettings.primary_color);
+    if (!check.valid) {
+      toast.error(`Contrast validation failed: ${check.failures[0]}`);
+      return;
+    }
     try {
       setSaving(true);
       console.log('Saving theme settings:', themeSettings);

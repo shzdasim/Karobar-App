@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useMemo } from "react";
+import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import { PlusIcon, XMarkIcon, ClipboardDocumentListIcon } from "@heroicons/react/24/solid";
 import toast from "react-hot-toast";
@@ -620,17 +621,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
               </td>
               <td className={`border p-1 w-1/6 ${isDark ? "border-slate-700" : "border-gray-200"}`}>
                 <label className={`block text-[10px] ${isDark ? "text-slate-400" : "text-gray-600"}`}>Posted Date</label>
-                <input 
-                  type="date" 
-                  aria-label="Posted date"
-                  value={form.posted_date} 
-                  onChange={e=>setForm(prev=>({ ...prev, posted_date: e.target.value }))} 
-                  className={`border rounded w-full p-1 h-7 text-xs ${
-                    isDark 
-                      ? "border-slate-600 bg-slate-700 text-slate-200" 
-                      : "border-gray-300 text-gray-800"
-                  }`} 
-                />
+                <ModernDatePicker size="xs" value={form.posted_date} onChange={(v) => setForm((prev) => ({ ...prev, posted_date: v }))} aria-label="Posted date" />
               </td>
               <td className={`border p-1 ${isDark ? "border-slate-700" : "border-gray-200"}`}>
                 <label className={`block text-[10px] ${isDark ? "text-slate-400" : "text-gray-600"}`}>Note (Reason) *</label>
@@ -723,6 +714,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
                 <td data-label="Expiry" className={`border ${isDark ? "border-slate-600" : "border-gray-200"}`}>
                   <input
                     type="date"
+                    lang="en-GB"
                     aria-label={`Expiry for item ${i + 1}`}
                     value={it.expiry ?? ''}
                     onChange={e=>onItemChange(i,'expiry',e.target.value)}

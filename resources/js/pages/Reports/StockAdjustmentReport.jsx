@@ -1,5 +1,6 @@
 // resources/js/pages/Reports/StockAdjustmentReport.jsx
 import { useEffect, useState, useMemo } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -273,22 +274,12 @@ export default function StockAdjustmentReport() {
           <div className="report-filters report-filters-pair">
             <label className="products-filter">
               <span className="products-filter-label">From Date</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                className="report-input"
-              />
+              <ModernDatePicker size="h38" value={fromDate} onChange={setFromDate} />
             </label>
 
             <label className="products-filter">
               <span className="products-filter-label">To Date</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                className="report-input"
-              />
+              <ModernDatePicker size="h38" value={toDate} onChange={setToDate} />
             </label>
           </div>
         </div>

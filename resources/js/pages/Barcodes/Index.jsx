@@ -1,5 +1,6 @@
 // resources/js/pages/Barcodes/Index.jsx
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -2166,6 +2167,7 @@ export default function BarcodeIndex() {
                                   />
                                   <input
                                     type="date"
+                                    lang="en-GB"
                                     value={item.custom_expiry_date || ""}
                                     onChange={(e) => handleCustomExpiryChange(item.uid, e.target.value)}
                                     className="w-1/2 px-2 py-1 text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500"

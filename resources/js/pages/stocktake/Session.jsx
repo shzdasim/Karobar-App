@@ -1,6 +1,7 @@
 // resources/js/pages/stocktake/Session.jsx
 // The main counting interface for a stocktake session.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -1084,6 +1085,7 @@ export default function StocktakeSession() {
                   </label>
                   <input
                     type="date"
+                    lang="en-GB"
                     value={addExpiryDate}
                     onChange={(e) => setAddExpiryDate(e.target.value)}
                     className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 ${

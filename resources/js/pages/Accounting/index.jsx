@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -579,19 +580,9 @@ export default function AccountingPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Period:</span>
-          <input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="h-9 px-2.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white"
-          />
+          <div className="w-[146px]"><ModernDatePicker size="h9" value={from} onChange={setFrom} /></div>
           <span className="text-xs text-gray-400">to</span>
-          <input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="h-9 px-2.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white"
-          />
+          <div className="w-[146px]"><ModernDatePicker size="h9" value={to} onChange={setTo} /></div>
           <button
             type="button"
             onClick={fetchOverview}
@@ -1253,12 +1244,7 @@ export default function AccountingPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Voucher Date *</label>
-                  <input
-                    type="date"
-                    value={jvDate}
-                    onChange={(e) => setJvDate(e.target.value)}
-                    className="w-full h-9 px-3 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800"
-                  />
+                  <ModernDatePicker size="h9" value={jvDate} onChange={setJvDate} />
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Voucher Type</label>

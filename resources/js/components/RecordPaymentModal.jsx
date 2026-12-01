@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -435,14 +436,7 @@ export default function RecordPaymentModal({
                 >
                   Payment Date *
                 </label>
-                <GlassInput
-                  type="date"
-                  value={paymentDate}
-                  onChange={(e) => setPaymentDate(e.target.value)}
-                  required
-                  disabled={submitting}
-                  className="w-full text-sm h-10"
-                />
+                <ModernDatePicker size="h38" value={paymentDate} onChange={setPaymentDate} disabled={submitting} />
               </div>
 
               <div>
@@ -524,13 +518,7 @@ export default function RecordPaymentModal({
                   <label className={`block text-xs font-semibold mb-1 ${isDark ? "text-slate-300" : "text-gray-700"}`}>
                     Maturity / Cheque Date
                   </label>
-                  <GlassInput
-                    type="date"
-                    value={chequeDate}
-                    onChange={(e) => setChequeDate(e.target.value)}
-                    disabled={submitting}
-                    className="w-full text-xs h-9"
-                  />
+                  <ModernDatePicker size="h38" value={chequeDate} onChange={setChequeDate} disabled={submitting} />
                 </div>
                 <div>
                   <label className={`block text-xs font-semibold mb-1 ${isDark ? "text-slate-300" : "text-gray-700"}`}>

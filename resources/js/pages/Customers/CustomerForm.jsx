@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -941,18 +942,14 @@ export default function CustomerForm({
                   >
                     Next Collection / Refill Date *
                   </label>
-                  <GlassInput
-                    id="customer-next-refill-date"
-                    name="next_refill_date"
-                    type="date"
+                  <ModernDatePicker size="h38"
                     value={form.next_refill_date || ""}
-                    onChange={(e) =>
+                    onChange={(v) =>
                       setForm((p) => ({
                         ...p,
-                        next_refill_date: e.target.value,
+                        next_refill_date: v,
                       }))
                     }
-                    className="w-full h-[38px]"
                   />
                 </div>
 

@@ -1,5 +1,6 @@
 // src/pages/products/ProductForm.jsx
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle, useMemo } from "react";
+import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import Select from "react-select";
 import AsyncSelect from "react-select/async";
@@ -1782,6 +1783,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
                     <GlassInput
                       id="batch-expiry-input"
                       type="date"
+                      lang="en-GB"
                       value={newBatch.expiry_date}
                       onChange={(e) => setNewBatch((p) => ({ ...p, expiry_date: e.target.value }))}
                       className="w-full text-sm bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"

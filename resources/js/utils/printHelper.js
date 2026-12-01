@@ -115,3 +115,14 @@ export function printHtmlViaIframe(html) {
   });
 }
 
+export async function printSlipUrl(urlOrPayload, options = {}) {
+  const isObj = urlOrPayload && typeof urlOrPayload === "object";
+  const url = isObj ? String(urlOrPayload.url || "").trim() : String(urlOrPayload || "").trim();
+  const inlineHtml = isObj
+    ? String(urlOrPayload.html || "").trim()
+    : String(options.html || "").trim();
+  if (inlineHtml) return printHtmlViaIframe(inlineHtml);
+  if (url) return printUrlViaIframe(url);
+  return false;
+}
+

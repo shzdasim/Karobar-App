@@ -15,6 +15,7 @@ const SUPPLIER_FIELDS = ['name', 'address', 'phone', 'credit_limit', 'credit_day
 const crud = makeCrud({
   table: 'suppliers',
   perm: 'supplier',
+  plainWhenUnpaged: true,
   searchCols: ['name', 'phone', 'email'],
   searchSelect: 'id, name, phone, email, address, credit_limit, credit_days, tax_number, tax_status',
   indexSelect: 'suppliers.*',

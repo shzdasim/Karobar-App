@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -405,21 +406,11 @@ export default function TaxReturnReport() {
         <div className="flex flex-wrap items-end gap-2">
           <div>
             <label className="block text-[10px] font-bold uppercase text-gray-400 mb-1">From</label>
-            <input
-              type="date"
-              value={from}
-              onChange={(e) => setFrom(e.target.value)}
-              className="h-9 px-2.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white"
-            />
+            <ModernDatePicker size="h9" value={from} onChange={setFrom} />
           </div>
           <div>
             <label className="block text-[10px] font-bold uppercase text-gray-400 mb-1">To</label>
-            <input
-              type="date"
-              value={to}
-              onChange={(e) => setTo(e.target.value)}
-              className="h-9 px-2.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white"
-            />
+            <ModernDatePicker size="h9" value={to} onChange={setTo} />
           </div>
           <div className="flex flex-wrap items-center gap-1">
             {[

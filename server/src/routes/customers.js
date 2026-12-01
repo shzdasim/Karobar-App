@@ -20,6 +20,7 @@ const crud = makeCrud({
   searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular',
   indexSelect: 'customers.*',
   indexOrder: 'name',
+  searchOrder: "CASE WHEN LOWER(TRIM(name)) LIKE '%walk%in%' THEN 0 ELSE 1 END, name",
   storeFields: CUSTOMER_FIELDS,
   updateFields: CUSTOMER_FIELDS,
   uniqueFields: ['name', 'email'],

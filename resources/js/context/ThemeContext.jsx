@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import axios from 'axios';
-import { getButtonTextColor } from '@/utils/buttonStyles';
+import { getButtonTextColor, deriveBrandVariants } from '@/utils/buttonStyles';
 
 const ThemeCurtainStage = lazy(() =>
   import('@/mascot').then((m) => ({ default: m.ThemeCurtainStage }))
@@ -9,51 +9,61 @@ const ThemeCurtainStage = lazy(() =>
 
 const ThemeContext = createContext(null);
 
-// Dark mode theme presets
+const RADIUS_MAP = {
+  modern: '10px',
+  rounded: '6px',
+  'rounded-sm': '4px',
+  outlined: '6px',
+  soft: '10px',
+  pill: '9999px',
+};
+
+// Theme 1: Apothecary Slate — Dark mode presets (docs/design.md v1.1.2)
 const DARK_THEME = {
-  primary_color: '#3b82f6',
-  primary_hover: '#2563eb',
-  primary_light: '#1e3a5f',
-  secondary_color: '#8b5cf6',
-  secondary_hover: '#7c3aed',
-  secondary_light: '#312e81',
-  tertiary_color: '#06b6d4',
-  tertiary_hover: '#0891b2',
-  tertiary_light: '#164e63',
-  background_color: '#0f172a',
-  surface_color: '#1e293b',
-  text_primary: '#f1f5f9',
-  text_secondary: '#94a3b8',
-  success_color: '#10b981',
-  warning_color: '#f59e0b',
-  danger_color: '#ef4444',
-  border_color: '#334155',
+  primary_color: '#0F766E',
+  primary_hover: '#115E59',
+  primary_light: '#112D2B',
+  secondary_color: '#64748B',
+  secondary_hover: '#94A3B8',
+  secondary_light: '#1E293B',
+  tertiary_color: '#38BDF8',
+  tertiary_hover: '#0284C7',
+  tertiary_light: '#0C2D42',
+  background_color: '#0F161E',
+  surface_color: '#131B24',
+  text_primary: '#F1F5F9',
+  text_secondary: '#CBD5E1',
+  success_color: '#4ADE80',
+  warning_color: '#FBBF24',
+  danger_color: '#F87171',
+  border_color: '#5E7083',
   shadow_color: '#000000',
-  button_style: 'modern',
+  button_style: 'rounded',
   sidebar_template: 'classic',
   topbar_template: 'classic',
 };
 
+// Theme 1: Apothecary Slate — Light mode defaults (docs/design.md v1.1.2)
 const LIGHT_THEME = {
-  primary_color: '#3b82f6',
-  primary_hover: '#2563eb',
-  primary_light: '#dbeafe',
-  secondary_color: '#8b5cf6',
-  secondary_hover: '#7c3aed',
-  secondary_light: '#ede9fe',
-  tertiary_color: '#06b6d4',
-  tertiary_hover: '#0891b2',
-  tertiary_light: '#cffafe',
-  background_color: '#f8fafc',
-  surface_color: '#ffffff',
-  text_primary: '#1e293b',
-  text_secondary: '#64748b',
-  success_color: '#10b981',
-  warning_color: '#f59e0b',
-  danger_color: '#ef4444',
-  border_color: '#e2e8f0',
-  shadow_color: '#1e293b',
-  button_style: 'modern',
+  primary_color: '#0F766E',
+  primary_hover: '#0D645D',
+  primary_light: '#E6F4F2',
+  secondary_color: '#334155',
+  secondary_hover: '#1E293B',
+  secondary_light: '#EEF2F6',
+  tertiary_color: '#0369A1',
+  tertiary_hover: '#075985',
+  tertiary_light: '#E0F2FE',
+  background_color: '#F6F8F9',
+  surface_color: '#FFFFFF',
+  text_primary: '#111827',
+  text_secondary: '#475569',
+  success_color: '#15803D',
+  warning_color: '#92400E',
+  danger_color: '#B91C1C',
+  border_color: '#8291A0',
+  shadow_color: '#0F172A',
+  button_style: 'rounded',
   sidebar_template: 'classic',
   topbar_template: 'classic',
 };
@@ -63,12 +73,16 @@ const CURTAIN_DURATION_MS = 2800;
 
 function applyThemeCssVariables(targetTheme, darkFlag) {
   const root = document.documentElement;
+  const isDark = typeof darkFlag === 'boolean' ? darkFlag : root.classList.contains('dark');
   if (typeof darkFlag === 'boolean') {
     root.classList.toggle('dark', darkFlag);
   }
-  root.style.setProperty('--color-primary', targetTheme.primary_color);
-  root.style.setProperty('--color-primary-hover', targetTheme.primary_hover);
-  root.style.setProperty('--color-primary-light', targetTheme.primary_light);
+  const brand = deriveBrandVariants(targetTheme.primary_color || '#0F766E', isDark);
+
+  // Legacy-compatible CSS variables
+  root.style.setProperty('--color-primary', brand.base);
+  root.style.setProperty('--color-primary-hover', brand.hover);
+  root.style.setProperty('--color-primary-light', brand.soft);
   root.style.setProperty('--color-secondary', targetTheme.secondary_color);
   root.style.setProperty('--color-secondary-hover', targetTheme.secondary_hover);
   root.style.setProperty('--color-secondary-light', targetTheme.secondary_light);
@@ -84,6 +98,23 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   root.style.setProperty('--color-danger', targetTheme.danger_color);
   root.style.setProperty('--color-border', targetTheme.border_color);
   root.style.setProperty('--color-shadow', targetTheme.shadow_color);
+
+  // Canonical Theme 1 tokens (docs/design.md Section 36)
+  root.style.setProperty('--color-brand-primary', brand.base);
+  root.style.setProperty('--color-brand-primary-hover', brand.hover);
+  root.style.setProperty('--color-brand-primary-active', brand.active);
+  root.style.setProperty('--color-brand-primary-soft', brand.soft);
+  root.style.setProperty('--color-brand-primary-ink', brand.surfaceInk);
+  root.style.setProperty('--color-surface-selected', brand.soft);
+  root.style.setProperty('--color-text-link', brand.surfaceInk);
+  root.style.setProperty('--color-border-focus', brand.surfaceInk);
+  root.style.setProperty('--color-border-selected', brand.borderSelected);
+  root.style.setProperty('--btn-primary-bg', brand.base);
+  root.style.setProperty('--btn-primary-hover', brand.hover);
+  root.style.setProperty('--btn-primary-active', brand.active);
+  root.style.setProperty('--btn-primary-ink', brand.ink);
+  root.style.setProperty('--input-focus-ring', brand.focusRing);
+  root.style.setProperty('--btn-radius', RADIUS_MAP[targetTheme.button_style] || '6px');
 }
 
 const THEME_CACHE_KEY = 'karobar_active_theme_v1';
@@ -395,16 +426,7 @@ export function ThemeProvider({ children }) {
     root.style.setProperty('--color-border', theme.border_color);
     root.style.setProperty('--color-shadow', theme.shadow_color);
     
-    // Button style radius
-    const radiusMap = {
-      'modern':     '0.75rem',  // 12px – modern default
-      'rounded':    '0.5rem',   // 8px
-      'rounded-sm': '0.375rem', // 6px
-      'outlined':   '5px',      // Stacked Lift (stored id "outlined")
-      'soft':       '1rem',     // 16px
-      'pill':       '5px',      // Letter Cascade (stored id "pill")
-    };
-    root.style.setProperty('--btn-radius', radiusMap[theme.button_style] || '0.75rem');
+    root.style.setProperty('--btn-radius', RADIUS_MAP[theme.button_style] || '6px');
     
     // Sidebar template
     root.style.setProperty('--sidebar-template', theme.sidebar_template || 'classic');
@@ -427,7 +449,7 @@ export function ThemeProvider({ children }) {
     root.setAttribute('data-btn-style', theme.button_style || 'modern');
     root.style.setProperty(
       '--color-button-text',
-      getButtonTextColor(theme.primary_color || '#3b82f6')
+      getButtonTextColor(theme.primary_color || '#0F766E')
     );
   }, [theme.button_style, theme.primary_color]);
 
@@ -508,16 +530,7 @@ export function ThemeProvider({ children }) {
         }
       });
       
-      // Apply button style radius
-      const radiusMap = {
-        'modern':     '0.75rem',  // 12px – modern default
-        'rounded':    '0.5rem',   // 8px
-        'rounded-sm': '0.375rem', // 6px
-        'outlined':   '0.5rem',   // 8px
-        'soft':       '1rem',     // 16px
-        'pill':       '9999px',   // full pill
-      };
-      root.style.setProperty('--btn-radius', radiusMap[data.button_style] || '0.75rem');
+      applyThemeCssVariables(data);
       
       // Apply sidebar template
       root.style.setProperty('--sidebar-template', data.sidebar_template || 'classic');

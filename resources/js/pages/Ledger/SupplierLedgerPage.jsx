@@ -1,5 +1,6 @@
 // resources/js/pages/Ledger/SupplierLedgerPage.jsx
 import React, { useEffect, useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
@@ -913,21 +914,9 @@ return (
             {/* Date range statement filter */}
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-gray-500 dark:text-gray-400 font-medium">Statement Range:</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => setFromDate(e.target.value)}
-                aria-label="Statement from date"
-                className={`h-8 px-2 text-xs rounded-lg border focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-200" : "border-gray-200 bg-white text-gray-700"}`}
-              />
+              <div className="w-[142px]"><ModernDatePicker size="h8" value={fromDate} onChange={setFromDate} aria-label="Statement from date" /></div>
               <span className="text-gray-400">to</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => setToDate(e.target.value)}
-                aria-label="Statement to date"
-                className={`h-8 px-2 text-xs rounded-lg border focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-200" : "border-gray-200 bg-white text-gray-700"}`}
-              />
+              <div className="w-[142px]"><ModernDatePicker size="h8" value={toDate} onChange={setToDate} aria-label="Statement to date" /></div>
               <button
                 type="button"
                 disabled={!supplierId}

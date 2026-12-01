@@ -1,4 +1,5 @@
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
@@ -1407,14 +1408,7 @@ const handleSelectChange = async (field, value) => {
               {/* Date */}
               <div className="col-span-6 sm:col-span-3 lg:col-span-2">
                 <label className="block text-[9px] font-medium uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-1">Date</label>
-                <input
-                  type="date"
-                  name="date"
-                  value={form.date || ""}
-                  onChange={(e) => setForm({ ...form, date: e.target.value })}
-                  autoComplete="off"
-                  className="w-full h-8 border border-gray-200 dark:border-slate-600 rounded-md px-2 text-[11px] bg-white dark:bg-slate-700 text-gray-900 dark:text-slate-200"
-                />
+                <ModernDatePicker size="h8" value={form.date || ""} onChange={(v) => setForm({ ...form, date: v })} />
               </div>
 
               {/* Customer trigger button */}

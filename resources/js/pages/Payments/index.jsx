@@ -1,6 +1,7 @@
 // resources/js/pages/Payments/index.jsx
 // Dedicated Payment Vouchers register — receipt and disbursement register.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -545,19 +546,9 @@ export default function PaymentsPage() {
         {/* Date range */}
         <div className="flex flex-wrap items-center gap-2">
           <CalendarDaysIcon className={`w-4 h-4 ${isDark ? "text-slate-400" : "text-slate-400"}`} />
-          <input
-            type="date"
-            value={fromDate}
-            onChange={e => setFromDate(e.target.value)}
-            className={`${inputCls} text-xs`}
-          />
+          <div className="w-[146px]"><ModernDatePicker size="h9" value={fromDate} onChange={setFromDate} /></div>
           <span className={`text-xs ${isDark ? "text-slate-500" : "text-slate-400"}`}>to</span>
-          <input
-            type="date"
-            value={toDate}
-            onChange={e => setToDate(e.target.value)}
-            className={`${inputCls} text-xs`}
-          />
+          <div className="w-[146px]"><ModernDatePicker size="h9" value={toDate} onChange={setToDate} /></div>
           {(fromDate || toDate) && (
             <button
               onClick={() => { setFromDate(""); setToDate(""); }}

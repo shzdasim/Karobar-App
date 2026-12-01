@@ -63,13 +63,13 @@ const STAGE_ORDER = [
    'expense_categories', 'accounts', 'employees', 'doctors'],
   ['products', 'customers'],
   ['batches', 'product_suppliers', 'customer_whole_sale_prices'],
-  ['sale_invoices', 'purchase_invoices', 'payments', 'expenses',
+  ['sale_invoices', 'purchase_invoices', 'purchase_orders', 'payments', 'expenses',
    'stock_adjustments', 'stocktake_sessions'],
-  ['sale_invoice_items', 'purchase_invoice_items', 'sale_returns',
-   'purchase_returns', 'payment_allocations', 'stock_adjustment_items',
-   'stocktake_items', 'purchase_orders', 'purchase_order_items'],
+  ['sale_invoice_items', 'purchase_invoice_items', 'purchase_order_items',
+   'sale_returns', 'purchase_returns', 'payment_allocations',
+   'stock_adjustment_items', 'stocktake_items', 'stock_disposals'],
   ['sale_return_items', 'purchase_return_items', 'customer_ledgers',
-   'supplier_ledgers', 'stock_disposals', 'stock_disposal_items'],
+   'supplier_ledgers', 'stock_disposal_items'],
 ];
 function stageFor(table) {
   const t = String(table).toLowerCase();
@@ -77,6 +77,58 @@ function stageFor(table) {
     if (STAGE_ORDER[i].includes(t)) return i + 1;
   }
   return 6;
+}
+
+// Topological sort by actual MySQL FK dependencies (parent before child),
+// using stageFor() + alphabetical order as the tie-breaker.
+function sortJobsByFkDeps(jobs, targetSchema) {
+  const byTarget = new Map();
+  for (const j of jobs) {
+    if (!byTarget.has(j.target)) byTarget.set(j.target, []);
+    byTarget.get(j.target).push(j);
+  }
+  const deps = new Map(); // target -> Set<parentTarget>
+  const inDegree = new Map();
+  for (const t of byTarget.keys()) {
+    deps.set(t, new Set());
+    inDegree.set(t, 0);
+  }
+  for (const t of byTarget.keys()) {
+    const schema = targetSchema[t];
+    if (!schema) continue;
+    for (const col of Object.values(schema.columns)) {
+      const ref = col.refTable && col.refTable.toLowerCase();
+      if (ref && ref !== t && byTarget.has(ref) && !deps.get(ref).has(t)) {
+        deps.get(ref).add(t); // ref must run before t
+        inDegree.set(t, inDegree.get(t) + 1);
+      }
+    }
+  }
+  const cmp = (a, b) => stageFor(a) - stageFor(b) || a.localeCompare(b);
+  const ready = Array.from(byTarget.keys()).filter((t) => inDegree.get(t) === 0).sort(cmp);
+  const orderedTargets = [];
+  while (ready.length) {
+    const cur = ready.shift();
+    orderedTargets.push(cur);
+    for (const child of deps.get(cur)) {
+      inDegree.set(child, inDegree.get(child) - 1);
+      if (inDegree.get(child) === 0) {
+        ready.push(child);
+        ready.sort(cmp);
+      }
+    }
+  }
+  // Append any remaining targets (e.g. mutual cycle) in stage order.
+  for (const t of Array.from(byTarget.keys()).sort(cmp)) {
+    if (!orderedTargets.includes(t)) orderedTargets.push(t);
+  }
+  const sorted = [];
+  for (const t of orderedTargets) {
+    const list = byTarget.get(t);
+    list.sort((a, b) => a.source.localeCompare(b.source));
+    sorted.push(...list);
+  }
+  return sorted;
 }
 
 // Table name synonyms & Abuzar Waseela legacy aliases -> canonical table
@@ -342,6 +394,9 @@ async function sqliteQuery(filePath, sql) {
   // path itself.
   const url = pathToFileURL(filePath);
   url.searchParams.set('mode', 'ro');
+  // Uploaded .sqlite files arrive without -wal/-shm sidecars; WAL-marked DBs
+  // fail with "unable to open database file (14)" unless immutable=1 is set.
+  url.searchParams.set('immutable', '1');
   const uri = url.href;
   const { stdout } = await execFileAsync(
     'sqlite3', ['-json', '-readonly', uri, sql],
@@ -826,6 +881,17 @@ router.post('/settings/sqlite-import/preview-table', requirePerm(PERM), async (r
   } catch (e) { next(e); }
 });
 
+// GET /api/settings/sqlite-import/progress/:token
+router.get('/settings/sqlite-import/progress/:token', requirePerm(PERM), async (req, res, next) => {
+  try {
+    if (!await authorizeImport(req, req.query)) return lockedResponse(res);
+    const session = getSession(req.params.token);
+    if (!session) return res.json({ status: 'done' });
+    if (session.userId !== req.user.id) return res.status(403).json({ message: 'This import session belongs to another user.' });
+    return res.json(session.progress || { status: 'idle' });
+  } catch (e) { next(e); }
+});
+
 // POST /api/settings/sqlite-import/commit
 router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res, next) => {
   try {
@@ -851,7 +917,7 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
     const tableOverrides = options.tables || body.tables || {};
 
     const targetSchema = await loadTargetSchema();
-    // Resolve the enabled tables (stage order: masters first).
+    // Resolve the enabled tables and order by FK dependencies (parents before children).
     const jobs = [];
     for (const src of session.tables) {
       const ov = tableOverrides[src.name] || tableOverrides[src.name.toLowerCase()] || {};
@@ -870,16 +936,53 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
         defaults: ov.defaults || ov.custom_defaults || {},
       });
     }
-    jobs.sort((a, b) => stageFor(a.target) - stageFor(b.target) || a.source.localeCompare(b.source));
-    if (!jobs.length) {
+    const orderedJobs = sortJobsByFkDeps(jobs, targetSchema);
+    if (!orderedJobs.length) {
       return res.status(422).json({ message: 'No tables are enabled for import.' });
     }
 
-    const AUTO_CREATE_MASTERS = new Set(['categories', 'brands', 'suppliers', 'formulations']);
-    const results = [];
-    let totalInserted = 0, totalUpdated = 0, totalSkipped = 0;
+    const totalRowsEstimate = orderedJobs.reduce((acc, j) => {
+      const src = session.tables.find((t) => t.name === j.source);
+      return acc + Math.min(Number(src?.rowCount) || 0, MAX_COMMIT_ROWS_PER_TABLE);
+    }, 0);
+    session.progress = {
+      status: 'running',
+      total_tables: orderedJobs.length,
+      completed_tables: 0,
+      current_table: orderedJobs[0].target,
+      current_table_rows: 0,
+      current_table_processed: 0,
+      total_rows: totalRowsEstimate,
+      processed_rows: 0,
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+      started_at: Date.now(),
+    };
 
-    for (const job of jobs) {
+    const AUTO_CREATE_MASTERS = new Set(['categories', 'brands', 'suppliers', 'formulations']);
+    const idMaps = new Map(); // targetTable -> Map<string(oldId), newId>
+    const getTableIdMap = (tbl) => {
+      let m = idMaps.get(tbl);
+      if (!m) { m = new Map(); idMaps.set(tbl, m); }
+      return m;
+    };
+    const validProtectedIds = new Map(); // protectedTable -> Set<string(id)>
+    const getValidProtectedIds = async (tbl) => {
+      if (validProtectedIds.has(tbl)) return validProtectedIds.get(tbl);
+      const set = new Set();
+      try {
+        const [idRows] = await pool.query(`SELECT id FROM ${tbl}`);
+        for (const r of idRows) set.add(String(r.id));
+      } catch (_) {}
+      validProtectedIds.set(tbl, set);
+      return set;
+    };
+
+    const results = [];
+    let totalInserted = 0, totalUpdated = 0, totalSkipped = 0, totalProcessed = 0;
+
+    for (const job of orderedJobs) {
       const target = targetSchema[job.target];
       const src = session.tables.find((t) => t.name === job.source);
       const { mappings } = buildColumnMappings(src.columns, target);
@@ -898,13 +1001,26 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
       const truncated = allRows.length > MAX_COMMIT_ROWS_PER_TABLE;
       const rows = truncated ? allRows.slice(0, MAX_COMMIT_ROWS_PER_TABLE) : allRows;
 
+      session.progress.current_table = job.target;
+      session.progress.current_table_rows = rows.length;
+      session.progress.current_table_processed = 0;
+
       const result = { source_table: job.source, target_table: job.target, inserted: 0, updated: 0, skipped: 0, errors: [] };
       if (truncated) result.errors.push(`Row cap reached: only the first ${MAX_COMMIT_ROWS_PER_TABLE} rows were imported.`);
-      // Preload the target table's unique-key values so insert-vs-update can
-      // be counted correctly: mysql2 reports affectedRows=1 both for a real
-      // insert AND for an upsert that matched but changed no values (the
-      // ON UPDATE CURRENT_TIMESTAMP columns still bump the row), so
-      // affectedRows alone cannot tell them apart.
+
+      const hasIdCol = Boolean(target.columns.id);
+      const idAutoInc = hasIdCol && target.columns.id.extra === 'auto_increment';
+      const tableIdMap = getTableIdMap(job.target);
+      const existingIds = new Set();
+      if (hasIdCol) {
+        try {
+          const [idRows] = await pool.query(`SELECT id FROM ${job.target}`);
+          for (const r of idRows) existingIds.add(String(r.id));
+        } catch (_) {}
+      }
+
+      // Preload unique-key -> id maps so insert-vs-update and FK idMap
+      // translation work accurately even when a row matches a natural key.
       const uniqueIndexes = [];
       try {
         const [idxRows] = await pool.query(
@@ -916,23 +1032,29 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
         for (const r of idxRows) {
           const cols = String(r.cols || '').split(',').filter(Boolean);
           if (!cols.length) continue;
+          const selectCols = hasIdCol ? `id, ${cols.join(', ')}` : cols.join(', ');
           const [vals] = await pool.query(
-            `SELECT ${cols.join(', ')} FROM ${job.target} WHERE ${cols.map((c) => `${c} IS NOT NULL`).join(' AND ')}`);
-          const set = new Set(vals.map((v) => JSON.stringify(cols.map((c) => String(v[c])))));
-          uniqueIndexes.push({ cols, set });
+            `SELECT ${selectCols} FROM ${job.target} WHERE ${cols.map((c) => `${c} IS NOT NULL`).join(' AND ')}`);
+          const map = new Map();
+          for (const v of vals) {
+            map.set(JSON.stringify(cols.map((c) => String(v[c]))), hasIdCol ? v.id : true);
+          }
+          uniqueIndexes.push({ cols, map });
         }
-      } catch (_) { /* no unique keys: fall back to affectedRows */ }
-      const rowExists = (payload) => {
-        for (const { cols, set } of uniqueIndexes) {
+      } catch (_) { /* no unique keys: fall back to PK / affectedRows */ }
+
+      const findExistingIdByUnique = (payload) => {
+        for (const { cols, map } of uniqueIndexes) {
           if (cols.some((c) => payload[c] === undefined || payload[c] === null)) continue;
-          if (set.has(JSON.stringify(cols.map((c) => String(payload[c]))))) return true;
+          const k = JSON.stringify(cols.map((c) => String(payload[c])));
+          if (map.has(k)) return map.get(k);
         }
-        return false;
+        return null;
       };
-      const rememberRow = (payload) => {
-        for (const { cols, set } of uniqueIndexes) {
+      const rememberRow = (payload, assignedId) => {
+        for (const { cols, map } of uniqueIndexes) {
           if (cols.some((c) => payload[c] === undefined || payload[c] === null)) continue;
-          set.add(JSON.stringify(cols.map((c) => String(payload[c]))));
+          map.set(JSON.stringify(cols.map((c) => String(payload[c]))), hasIdCol ? assignedId : true);
         }
       };
       const nameCache = new Map(); // `${refTable}:${lowerName}` -> id
@@ -954,6 +1076,18 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
       };
 
       await withTx(async (conn) => {
+        let rowIdx = 0;
+        const bumpProgress = () => {
+          rowIdx++;
+          totalProcessed++;
+          if (rowIdx % 200 === 0 || rowIdx === rows.length) {
+            session.progress.current_table_processed = rowIdx;
+            session.progress.processed_rows = totalProcessed;
+            session.progress.inserted = totalInserted + result.inserted;
+            session.progress.updated = totalUpdated + result.updated;
+            session.progress.skipped = totalSkipped + result.skipped;
+          }
+        };
         for (const raw of rows) {
           const payload = {};
           let bad = null;
@@ -983,7 +1117,32 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
             }
             payload[mm.target_column] = val;
           }
-          if (bad) { result.skipped++; if (result.errors.length < 5) result.errors.push(bad); continue; }
+          if (bad) { result.skipped++; if (result.errors.length < 5) result.errors.push(bad); bumpProgress(); continue; }
+
+          const oldId = (hasIdCol && payload.id !== undefined && payload.id !== null) ? payload.id : null;
+
+          // Translate foreign-key columns using idMaps built from parent tables.
+          for (const [colName, colDef] of Object.entries(target.columns)) {
+            if (!colDef.refTable || payload[colName] === undefined || payload[colName] === null) continue;
+            const refTable = colDef.refTable.toLowerCase();
+            const refMap = idMaps.get(refTable);
+            if (refMap && refMap.has(String(payload[colName]))) {
+              payload[colName] = refMap.get(String(payload[colName]));
+            } else if (PROTECTED_TABLES.has(refTable)) {
+              const validSet = await getValidProtectedIds(refTable);
+              if (!validSet.has(String(payload[colName]))) {
+                payload[colName] = colDef.nullable ? null : (refTable === 'users' ? req.user.id : payload[colName]);
+              }
+            } else if (colDef.nullable) {
+              // If an optional FK points to a parent row that doesn't exist in MySQL
+              // (orphan FK in legacy SQLite), null it out instead of failing the row.
+              const validSet = await getValidProtectedIds(refTable);
+              if (!validSet.has(String(payload[colName]))) {
+                payload[colName] = null;
+              }
+            }
+          }
+
           // Required target columns with no value and no default -> skip row.
           const missingRequired = Object.entries(target.columns)
             .filter(([, cd]) => !cd.nullable && cd.default === null && cd.extra !== 'auto_increment'
@@ -992,42 +1151,88 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
           if (missingRequired.length) {
             result.skipped++;
             if (result.errors.length < 5) result.errors.push(`Missing required columns: ${missingRequired.join(', ')}.`);
+            bumpProgress();
             continue;
           }
+
+          // Prevent PK id collisions when merging into a non-empty DB:
+          // - If a natural/unique key matches an existing row, bind to that row's id.
+          // - Else if payload.id is already occupied by a different row, drop id so
+          //   MySQL auto-increments a fresh id and idMap translates child FKs.
+          const matchedUniqueId = findExistingIdByUnique(payload);
+          if (hasIdCol && idAutoInc && payload.id !== undefined && payload.id !== null) {
+            if (matchedUniqueId !== null && matchedUniqueId !== true) {
+              if (conflictPolicy === 'skip') {
+                result.skipped++;
+                if (oldId !== null) tableIdMap.set(String(oldId), matchedUniqueId);
+                bumpProgress();
+                continue;
+              }
+              payload.id = matchedUniqueId;
+            } else if (existingIds.has(String(payload.id))) {
+              delete payload.id;
+            }
+          }
+
           const cols = Object.keys(payload);
-          if (!cols.length) { result.skipped++; continue; }
+          if (!cols.length) { result.skipped++; bumpProgress(); continue; }
+          const quotedCols = cols.map((c) => `\`${c}\``).join(', ');
           try {
             let res;
             if (conflictPolicy === 'skip') {
               [res] = await conn.query(
-                `INSERT IGNORE INTO ${job.target} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+                `INSERT IGNORE INTO \`${job.target}\` (${quotedCols}) VALUES (${cols.map(() => '?').join(', ')})`,
                 cols.map((c) => payload[c]));
-              if (res.affectedRows === 1) result.inserted++; else result.skipped++;
+              if (res.affectedRows === 1) {
+                result.inserted++;
+                const newId = res.insertId || payload.id;
+                if (oldId !== null && newId) tableIdMap.set(String(oldId), newId);
+                if (newId) { existingIds.add(String(newId)); rememberRow(payload, newId); }
+              } else {
+                result.skipped++;
+                if (oldId !== null) {
+                  const exId = (matchedUniqueId !== null && matchedUniqueId !== true)
+                    ? matchedUniqueId
+                    : (payload.id !== undefined && existingIds.has(String(payload.id)) ? payload.id : null);
+                  if (exId !== null) tableIdMap.set(String(oldId), exId);
+                }
+              }
             } else {
-              const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = VALUES(${c})`).join(', ');
-              const existed = rowExists(payload);
+              const updateCols = cols.filter((c) => c !== 'id').map((c) => `\`${c}\` = VALUES(\`${c}\`)`);
+              if (hasIdCol && idAutoInc) updateCols.unshift('`id` = LAST_INSERT_ID(`id`)');
+              const updates = updateCols.join(', ');
+              const existed = matchedUniqueId !== null || (hasIdCol && payload.id !== undefined && existingIds.has(String(payload.id)));
               [res] = await conn.query(
-                `INSERT INTO ${job.target} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})` +
+                `INSERT INTO \`${job.target}\` (${quotedCols}) VALUES (${cols.map(() => '?').join(', ')})` +
                 (updates ? ` ON DUPLICATE KEY UPDATE ${updates}` : ''),
                 cols.map((c) => payload[c]));
-              // affectedRows is unreliable here (1 = insert OR matched-but-
-              // unchanged upsert, 2 = matched-and-changed); the preloaded
-              // unique-key check decides insert vs update.
-              if (existed) result.updated++;
-              else { result.inserted++; rememberRow(payload); }
+              const newId = res.insertId || payload.id;
+              if (oldId !== null && newId) tableIdMap.set(String(oldId), newId);
+              if (existed) {
+                result.updated++;
+              } else {
+                result.inserted++;
+                if (newId) { existingIds.add(String(newId)); rememberRow(payload, newId); }
+              }
             }
           } catch (e) {
             result.skipped++;
             if (result.errors.length < 5) result.errors.push(e.message);
           }
+          bumpProgress();
         }
       });
       totalInserted += result.inserted;
       totalUpdated += result.updated;
       totalSkipped += result.skipped;
+      session.progress.completed_tables++;
+      session.progress.inserted = totalInserted;
+      session.progress.updated = totalUpdated;
+      session.progress.skipped = totalSkipped;
       results.push(result);
     }
 
+    session.progress.status = 'done';
     destroySession(token);
     schemaCache = null;
     return res.json({

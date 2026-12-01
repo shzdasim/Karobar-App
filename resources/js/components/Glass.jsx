@@ -1,9 +1,12 @@
-// Minimal, reusable glass UI primitives for consistency
-export function GlassCard({ className = "", children }) {
+import { Card } from "@/components/ui/Card";
+import { Button } from "@/components/ui/Button";
+
+// Compatibility wrappers delegating to Theme 1 <Card> and <Button> primitives
+export function GlassCard({ className = "", children, ...props }) {
   return (
-    <div className={["g-card", className].join(" ")}>
+    <Card variant="standard" className={["g-card", className].join(" ")} {...props}>
       {children}
-    </div>
+    </Card>
   );
 }
 
@@ -27,11 +30,27 @@ export function GlassInput({ className = "", ...props }) {
 }
 
 export function GlassBtn({ className = "", variant = "ghost", ...props }) {
-  const byVariant = {
-    primary: "g-btn-primary",
-    ghost: "g-btn-ghost",
-    chip: "g-btn-chip",
-  }[variant] || "g-btn-ghost";
+  const mapped =
+    variant === "primary"
+      ? { variant: "primary", size: "md" }
+      : variant === "chip"
+        ? { variant: "secondary", size: "sm" }
+        : { variant: "tertiary", size: "sm" };
 
-  return <button {...props} className={[byVariant, className].join(" ")} />;
+  return (
+    <Button
+      {...mapped}
+      {...props}
+      className={[
+        variant === "primary"
+          ? "g-btn-primary"
+          : variant === "chip"
+            ? "g-btn-chip"
+            : "g-btn-ghost",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    />
+  );
 }

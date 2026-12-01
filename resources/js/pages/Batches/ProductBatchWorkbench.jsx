@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -1271,6 +1272,7 @@ export default function ProductBatchWorkbench() {
                   ref={expiryDateRef}
                   id="wb-expiry-date"
                   type="date"
+                  lang="en-GB"
                   value={batchForm.expiry_date}
                   onChange={(e) =>
                     setBatchForm((prev) => ({ ...prev, expiry_date: e.target.value }))

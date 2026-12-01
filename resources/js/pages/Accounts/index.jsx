@@ -1,6 +1,7 @@
 // resources/js/pages/Accounts/index.jsx
 // Dedicated Financial Accounts dashboard page — bank, wallet & cash balances with statements.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -694,19 +695,9 @@ export default function AccountsPage() {
                   placeholder="All Types"
                 />
               </div>
-              <input
-                type="date"
-                value={txnFrom}
-                onChange={e => setTxnFrom(e.target.value)}
-                className={`text-xs rounded-lg border px-2 py-1.5 focus:outline-none ${isDark ? "bg-slate-800 border-slate-600 text-slate-200" : "bg-white border-slate-300 text-slate-800"}`}
-              />
+              <div className="w-[146px]"><ModernDatePicker size="h9" value={txnFrom} onChange={setTxnFrom} /></div>
               <span className={`text-xs ${isDark ? "text-slate-500" : "text-slate-400"}`}>to</span>
-              <input
-                type="date"
-                value={txnTo}
-                onChange={e => setTxnTo(e.target.value)}
-                className={`text-xs rounded-lg border px-2 py-1.5 focus:outline-none ${isDark ? "bg-slate-800 border-slate-600 text-slate-200" : "bg-white border-slate-300 text-slate-800"}`}
-              />
+              <div className="w-[146px]"><ModernDatePicker size="h9" value={txnTo} onChange={setTxnTo} /></div>
               <button
                 onClick={fetchTransactions}
                 className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400" : "hover:bg-slate-200 text-slate-500"}`}

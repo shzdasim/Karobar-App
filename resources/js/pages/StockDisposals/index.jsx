@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -473,25 +474,25 @@ export default function StockDisposalsIndex() {
 
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
             <CalendarDaysIcon className="w-4 h-4 text-slate-400 shrink-0" />
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => {
-                setFromDate(e.target.value);
-                setPage(1);
-              }}
-              className={`${inputCls} flex-1 h-[38px]`}
-            />
+            <div className="flex-1 min-w-[140px]">
+              <ModernDatePicker size="h38"
+                value={fromDate}
+                onChange={(v) => {
+                  setFromDate(v);
+                  setPage(1);
+                }}
+              />
+            </div>
             <span className="text-xs text-slate-400">to</span>
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => {
-                setToDate(e.target.value);
-                setPage(1);
-              }}
-              className={`${inputCls} flex-1 h-[38px]`}
-            />
+            <div className="flex-1 min-w-[140px]">
+              <ModernDatePicker size="h38"
+                value={toDate}
+                onChange={(v) => {
+                  setToDate(v);
+                  setPage(1);
+                }}
+              />
+            </div>
             {(fromDate || toDate) && (
               <button
                 type="button"

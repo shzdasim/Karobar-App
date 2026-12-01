@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
@@ -244,19 +245,9 @@ export default function NetProfitReport() {
         <div className="flex flex-wrap items-center gap-2">
           <CalendarDaysIcon className="w-4 h-4 sm:w-5 sm:h-5 text-gray-400 shrink-0" />
           <span className="text-xs font-semibold text-gray-700 dark:text-slate-300">Period:</span>
-          <input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white/50 dark:bg-slate-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          <ModernDatePicker size="h38" value={from} onChange={setFrom} />
           <span className="text-xs text-gray-400">to</span>
-          <input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="px-2.5 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white/50 dark:bg-slate-800 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          <ModernDatePicker size="h38" value={to} onChange={setTo} />
           <button
             onClick={fetchReport}
             className={`p-1.5 text-xs theme-btn-tertiary ${btnTertiary.className}`}

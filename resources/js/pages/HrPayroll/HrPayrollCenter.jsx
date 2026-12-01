@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -1078,12 +1079,7 @@ export default function HrPayrollCenter() {
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
                   Attendance Date
                 </label>
-                <input
-                  type="date"
-                  value={attendanceDate}
-                  onChange={(e) => setAttendanceDate(e.target.value)}
-                  className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-mono font-bold"
-                />
+                <ModernDatePicker size="h9" value={attendanceDate} onChange={setAttendanceDate} />
               </div>
 
               <button
@@ -1784,23 +1780,13 @@ export default function HrPayrollCenter() {
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
                   From Date
                 </label>
-                <input
-                  type="date"
-                  value={commFrom}
-                  onChange={(e) => setCommFrom(e.target.value)}
-                  className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-mono"
-                />
+                <ModernDatePicker size="h9" value={commFrom} onChange={setCommFrom} />
               </div>
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
                   To Date
                 </label>
-                <input
-                  type="date"
-                  value={commTo}
-                  onChange={(e) => setCommTo(e.target.value)}
-                  className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-mono"
-                />
+                <ModernDatePicker size="h9" value={commTo} onChange={setCommTo} />
               </div>
               <button
                 type="button"
@@ -2318,12 +2304,7 @@ export default function HrPayrollCenter() {
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Date</label>
-                  <input
-                    type="date"
-                    value={advanceForm.date}
-                    onChange={(e) => setAdvanceForm((p) => ({ ...p, date: e.target.value }))}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-mono"
-                  />
+                  <ModernDatePicker size="h9" value={advanceForm.date} onChange={(v) => setAdvanceForm((p) => ({ ...p, date: v }))} />
                 </div>
               </div>
 
@@ -2633,12 +2614,7 @@ export default function HrPayrollCenter() {
 
               <div>
                 <label className="block font-semibold mb-1">Payment Date</label>
-                <input
-                  type="date"
-                  value={payForm.date}
-                  onChange={(e) => setPayForm((p) => ({ ...p, date: e.target.value }))}
-                  className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-mono"
-                />
+                <ModernDatePicker size="h9" value={payForm.date} onChange={(v) => setPayForm((p) => ({ ...p, date: v }))} />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-700">

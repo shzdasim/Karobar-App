@@ -701,7 +701,7 @@ export default function Topbar({
       >
         <div className="workspace-topbar-row">
           {/* Left: Navigation Toggle + Quick Search (Alt+K) + Product Lookup (Alt+P) */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
             {/* Mobile menu button — visible on < lg */}
             <div className="lg:hidden shrink-0">
               <button
@@ -740,7 +740,7 @@ export default function Topbar({
             >
               <MagnifyingGlassIcon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
               <span className="hidden md:inline font-medium">Search Pages</span>
-              <kbd className="hidden xl:inline-block px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
+              <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
                 Alt+K
               </kbd>
             </button>
@@ -752,10 +752,10 @@ export default function Topbar({
               title="Global Product & Batch Lookup (Alt+P)"
               aria-label="Open product lookup"
               aria-keyshortcuts="Alt+P"
-              className="inline-flex items-center justify-center gap-2 h-9 w-9 xl:w-auto xl:px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 h-9 w-9 2xl:w-auto 2xl:px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <CubeIcon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
-              <span className="hidden xl:inline">Products</span>
+              <span className="hidden 2xl:inline">Products</span>
               <kbd className="hidden 2xl:inline-block px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
                 Alt+P
               </kbd>

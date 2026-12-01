@@ -62,6 +62,7 @@ export default function SqliteImportPage() {
   const [tableSearch, setTableSearch] = useState("");
   const [conflictPolicy, setConflictPolicy] = useState("upsert");
   const [committing, setCommitting] = useState(false);
+  const [commitProgress, setCommitProgress] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [importResult, setImportResult] = useState(null);
 
@@ -341,6 +342,28 @@ export default function SqliteImportPage() {
       return;
     }
     setCommitting(true);
+    setCommitProgress({
+      status: "running",
+      total_tables: enabledTablesList.length,
+      completed_tables: 0,
+      current_table: enabledTablesList[0]?.target_table || "",
+      total_rows: totalRowsToImport,
+      processed_rows: 0,
+      inserted: 0,
+      updated: 0,
+      skipped: 0,
+    });
+    const token = session.session_token;
+    const pollId = setInterval(async () => {
+      try {
+        const { data: prog } = await axios.get(`/api/settings/sqlite-import/progress/${token}`, {
+          headers: swHeaders(),
+        });
+        if (prog && prog.status === "running") setCommitProgress(prog);
+      } catch {
+        /* ignore transient poll errors */
+      }
+    }, 600);
     try {
       const payloadTables = {};
       Object.values(tableConfigs).forEach((tbl) => {
@@ -358,7 +381,7 @@ export default function SqliteImportPage() {
       const { data } = await axios.post(
         "/api/settings/sqlite-import/commit",
         {
-          session_token: session.session_token,
+          session_token: token,
           options: { mode: "merge", conflict_policy: conflictPolicy, tables: payloadTables },
         },
         { headers: swHeaders() }
@@ -375,7 +398,9 @@ export default function SqliteImportPage() {
       }
       toast.error(err?.response?.data?.message || "Database import failed.");
     } finally {
+      clearInterval(pollId);
       setCommitting(false);
+      setCommitProgress(null);
     }
   };
 
@@ -870,6 +895,39 @@ export default function SqliteImportPage() {
                         </li>
                       ))}
                     </ul>
+                    {committing && commitProgress && (
+                      <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/5 p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span>
+                            Importing <span className="font-mono text-indigo-600 dark:text-indigo-300">{commitProgress.current_table || "…"}</span>
+                            {" "}({commitProgress.completed_tables}/{commitProgress.total_tables} tables)
+                          </span>
+                          <span>
+                            {commitProgress.total_rows > 0
+                              ? `${Math.min(100, Math.round((commitProgress.processed_rows / commitProgress.total_rows) * 100))}%`
+                              : "…"}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-gray-200 dark:bg-slate-700 overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-600 dark:bg-indigo-400 transition-all duration-300"
+                            style={{
+                              width: `${commitProgress.total_rows > 0
+                                ? Math.min(100, Math.round((commitProgress.processed_rows / commitProgress.total_rows) * 100))
+                                : 10}%`,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-gray-500 dark:text-slate-400 font-mono">
+                          <span>
+                            {(commitProgress.processed_rows || 0).toLocaleString()} / {(commitProgress.total_rows || 0).toLocaleString()} rows
+                          </span>
+                          <span>
+                            +{(commitProgress.inserted || 0).toLocaleString()} ins · ~{(commitProgress.updated || 0).toLocaleString()} upd · {(commitProgress.skipped || 0).toLocaleString()} skip
+                          </span>
+                        </div>
+                      </div>
+                    )}
                     <div className="flex justify-end gap-2.5">
                       <GlassBtn onClick={() => setConfirmOpen(false)} disabled={committing}>
                         Cancel

@@ -1,4 +1,5 @@
 import { arrangePurchaseInvoiceRows, purchaseInvoiceArrangements } from "../../utils/purchaseInvoiceArrangement";
+import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
 import { Fragment, lazy, Suspense, useState, useEffect, useRef, useMemo } from "react";
@@ -1696,14 +1697,7 @@ const contRect = container.getBoundingClientRect();
             {/* Date - col 2 */}
             <div className="col-span-6 sm:col-span-3 lg:col-span-2">
               <label className="block text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 mb-0.5">Date</label>
-              <input
-                type="date"
-                name="posted_date"
-                value={form.posted_date}
-                onChange={handleChange}
-                className="border border-gray-300 dark:border-slate-600 rounded-md w-full px-1.5 h-7 text-[11px] bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100"
-                {...antiFill}
-              />
+              <ModernDatePicker size="xs" value={form.posted_date} onChange={(v) => setForm((prev) => ({ ...prev, posted_date: v }))} />
             </div>
 
             {/* Supplier - col 3 */}
@@ -1849,13 +1843,7 @@ const contRect = container.getBoundingClientRect();
               {form.invoice_type === "credit" && (
                 <div className="flex items-center gap-1.5">
                   <label className="text-[9px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">Due Date:</label>
-                  <input
-                    type="date"
-                    name="due_date"
-                    value={form.due_date || ""}
-                    onChange={handleChange}
-                    className="h-5 px-1 text-[11px] rounded border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-gray-100 font-mono"
-                  />
+                  <div className="w-[138px]"><ModernDatePicker size="2xs" value={form.due_date || ""} onChange={(v) => setForm((prev) => ({ ...prev, due_date: v }))} /></div>
                 </div>
               )}
             </div>
@@ -2184,6 +2172,7 @@ const contRect = container.getBoundingClientRect();
                   <input
                     ref={(el) => (expiryRefs.current[i] = el)}
                     type="date"
+                    lang="en-GB"
                     value={item.expiry ?? ""}
                     title={item.expiry || undefined}
                     onChange={(e) => handleItemChange(i, "expiry", e.target.value)}

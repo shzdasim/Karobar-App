@@ -9,7 +9,7 @@ const { requirePerm } = require('./auth');
 function makeCrud(cfg) {
   const router = express.Router();
   const {
-    table, perm, searchCols, searchSelect, indexSelect, indexOrder = 'name',
+    table, perm, searchCols, searchSelect, indexSelect, indexOrder = 'name', searchOrder,
     storeFields, updateFields, uniqueFields = [], exportHeaders, exportRow,
     beforeStore, beforeUpdate, showExtra, deleteGuard, searchWhere,
   } = cfg;
@@ -28,7 +28,7 @@ function makeCrud(cfg) {
         sql += ' WHERE ' + like.sql;
         params.push(...like.params);
       }
-      sql += ` ORDER BY ${indexOrder} LIMIT ?`;
+      sql += ` ORDER BY ${searchOrder || indexOrder} LIMIT ?`;
       params.push(limit);
       const [rows] = await pool.query(sql, params);
       res.json(serialize(rows));
@@ -44,10 +44,11 @@ function makeCrud(cfg) {
     } catch (e) { next(e); }
   });
 
-  // GET / — paginated index
+  // GET / — paginated index (or plain array when plainWhenUnpaged && !req.query.page)
   router.get('/', requirePerm(permName('view')), async (req, res, next) => {
     try {
-      const { perPage, page, offset } = pageParams(req, 25, 2000);
+      const wantPlain = Boolean(cfg.plainWhenUnpaged && req.query.page === undefined);
+      const { perPage, page, offset } = pageParams(req, wantPlain ? 10000 : 25, 10000);
       const qName = String(req.query.q_name || req.query.q || '').trim();
       const where = [];
       const params = [];
@@ -60,11 +61,20 @@ function makeCrud(cfg) {
         if (extra) { where.push(extra.sql); params.push(...extra.params); }
       }
       const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
-      const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM ${table}${whereSql}`, params);
-      const total = Number(cnt.n);
       let select = indexSelect;
       let from = table;
       if (cfg.indexJoins) { from += cfg.indexJoins; }
+      if (wantPlain) {
+        const [rows] = await pool.query(
+          `SELECT ${select} FROM ${from}${whereSql} ORDER BY ${indexOrder} LIMIT ?`,
+          [...params, perPage]
+        );
+        let outRows = rows;
+        if (cfg.afterIndex) outRows = await cfg.afterIndex(rows);
+        return res.json(serialize(outRows));
+      }
+      const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM ${table}${whereSql}`, params);
+      const total = Number(cnt.n);
       const [rows] = await pool.query(
         `SELECT ${select} FROM ${from}${whereSql} ORDER BY ${indexOrder} LIMIT ? OFFSET ?`,
         [...params, perPage, offset]

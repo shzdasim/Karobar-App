@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -510,17 +511,17 @@ export default function MissingReports({ type }) {
             {report.dated && <>
               <label className="products-filter">
                 <span className="products-filter-label">From Date</span>
-                <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="report-input" />
+                <ModernDatePicker size="h38" value={from} onChange={setFrom} />
               </label>
               <label className="products-filter">
                 <span className="products-filter-label">To Date</span>
-                <input type="date" value={to} onChange={(event) => setTo(event.target.value)} className="report-input" />
+                <ModernDatePicker size="h38" value={to} onChange={setTo} />
               </label>
             </>}
             {type === "outstanding-aging" && (
               <label className="products-filter">
                 <span className="products-filter-label">As of Date</span>
-                <input type="date" value={asOf} max={today()} onChange={(event) => setAsOf(event.target.value)} className="report-input" />
+                <ModernDatePicker size="h38" value={asOf} onChange={setAsOf} maxDate={today()} />
               </label>
             )}
             {type === "outstanding-aging" && (

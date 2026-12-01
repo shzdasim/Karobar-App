@@ -17,6 +17,7 @@
 // form but ignored until that endpoint is extended (see
 // server/migrations/2026-12-01-narcotics-register.sql).
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -479,11 +480,11 @@ export default function NarcoticsReport() {
         <div className="report-filters">
           <label className="products-filter">
             <span className="products-filter-label">From Date</span>
-            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="report-input" />
+            <ModernDatePicker size="h38" value={from} onChange={setFrom} />
           </label>
           <label className="products-filter">
             <span className="products-filter-label">To Date</span>
-            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="report-input" />
+            <ModernDatePicker size="h38" value={to} onChange={setTo} />
           </label>
 
           <label className="products-filter">

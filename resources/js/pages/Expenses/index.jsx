@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -602,20 +603,8 @@ export default function ExpensesIndex() {
 
           {/* Date Range Inputs */}
           <div className="lg:col-span-3 grid grid-cols-2 gap-1.5">
-            <input
-              type="date"
-              value={filters.from}
-              onChange={(e) => setFilters({ ...filters, from: e.target.value })}
-              aria-label="From date"
-              className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200/80 dark:border-slate-700 bg-white/50 dark:bg-slate-800/50 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <input
-              type="date"
-              value={filters.to}
-              onChange={(e) => setFilters({ ...filters, to: e.target.value })}
-              aria-label="To date"
-              className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-gray-200/80 dark:border-slate-700 bg-white/50 dark:bg-slate-800/50 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            <ModernDatePicker size="h9" value={filters.from} onChange={(v) => setFilters({ ...filters, from: v })} aria-label="From date" />
+            <ModernDatePicker size="h9" value={filters.to} onChange={(v) => setFilters({ ...filters, to: v })} aria-label="To date" />
           </div>
         </div>
 
@@ -952,13 +941,7 @@ export default function ExpensesIndex() {
                   <label className="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1">
                     Date *
                   </label>
-                  <input
-                    type="date"
-                    required
-                    value={form.date}
-                    onChange={(e) => setForm({ ...form, date: e.target.value })}
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-gray-200 dark:border-slate-700 bg-white/70 dark:bg-slate-800/70 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 h-9"
-                  />
+                  <ModernDatePicker size="h9" value={form.date} onChange={(v) => setForm({ ...form, date: v })} />
                 </div>
 
                 {/* Payment Method (React-Select) */}

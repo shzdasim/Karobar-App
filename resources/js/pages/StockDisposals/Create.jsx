@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -573,13 +574,7 @@ export default function CreateStockDisposal() {
               <label className={`block text-xs font-semibold mb-1 ${isDark ? "text-slate-300" : "text-gray-700"}`}>
                 Date *
               </label>
-              <GlassInput
-                type="date"
-                value={form.disposal_date}
-                onChange={(e) => setForm((prev) => ({ ...prev, disposal_date: e.target.value }))}
-                required
-                className="w-full text-xs h-[38px]"
-              />
+              <ModernDatePicker size="h38" value={form.disposal_date} onChange={(v) => setForm((prev) => ({ ...prev, disposal_date: v }))} />
             </div>
 
             <div>
