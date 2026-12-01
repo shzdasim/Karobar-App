@@ -373,6 +373,17 @@ export default function ServerDashboard() {
                   Restores a .sql dump into the database. Your current login session is preserved.
                   Requires your account password to confirm.
                 </p>
+                <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">
+                  Have a .sqlite / .db file instead? This importer only takes .sql dumps. Use{" "}
+                  <button
+                    type="button"
+                    onClick={() => navigate("/sqlite-import")}
+                    className="font-semibold text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 underline"
+                  >
+                    SQLite Data Import
+                  </button>
+                  {" "}— it reads SQLite databases and imports them into MySQL.
+                </p>
                 <div className="mt-3 space-y-2">
                   <input
                     ref={fileInputRef}
