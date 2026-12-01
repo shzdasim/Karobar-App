@@ -1,0 +1,245 @@
+// Settings / license / theme / setup routes — mirrors Laravel SettingController,
+// LicenseController, ThemeSettingController.
+const express = require('express');
+const { pool } = require('../db');
+const { serialize, validationError } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const SETTING_DEFAULTS = {
+  printer_type: 'thermal', thermal_template: 'standard', a4_template: 'standard',
+  share_paper_size: 'a4', share_show_logo: 1, navigation_style: 'sidebar',
+  sale_system: 'retail_wholesale', shop_type: 'pharmacy', currency_code: 'PKR',
+  currency_symbol: 'Rs.', currency_position: 'before', currency_decimal_places: 2,
+  expiry_warning_days: 90, cube_ai_enabled: 1, cube_groq_enabled: 1,
+  cube_groq_model: 'llama-3.3-70b-versatile', cube_groq_daily_limit: 250,
+  cube_gemini_enabled: 1, cube_gemini_model: 'gemini-3.8-flash', cube_gemini_daily_limit: 250,
+};
+
+
+// GET /api/settings
+router.get('/settings', requirePerm('setting.view'), async (req, res, next) => {
+  try {
+    let s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
+    if (!s) {
+      const cols = Object.keys(SETTING_DEFAULTS);
+      await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
+      s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
+    }
+    res.json(serialize(s));
+  } catch (e) { next(e); }
+});
+
+// POST /api/settings (update)
+router.post('/settings', requirePerm('setting.update'), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const allowed = ['store_name', 'logo_path', 'phone_number', 'address', 'license_number', 'note',
+      'printer_type', 'thermal_template', 'navigation_style', 'sale_system', 'a4_template', 'shop_type',
+      'currency_code', 'currency_symbol', 'currency_position', 'currency_decimal_places',
+      'expiry_warning_days', 'smtp_enabled', 'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password',
+      'smtp_encryption', 'smtp_from_address', 'smtp_from_name', 'cube_ai_enabled', 'cube_groq_enabled',
+      'cube_groq_api_key', 'cube_groq_model', 'cube_groq_daily_limit', 'cube_gemini_enabled',
+      'cube_gemini_api_key', 'cube_gemini_model', 'cube_gemini_daily_limit', 'whatsapp_enabled',
+      'whatsapp_provider', 'whatsapp_access_token', 'whatsapp_phone_number_id', 'whatsapp_business_account_id',
+      'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name',
+      'whatsapp_template_language', 'whatsapp_auto_fallback', 'note_en', 'note_ur', 'whatsapp_message_en',
+      'whatsapp_message_ur', 'share_paper_size', 'share_show_logo', 'is_setup_completed',
+      'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version'];
+    const updates = {};
+    for (const k of allowed) {
+      if (b[k] !== undefined) updates[k] = b[k];
+    }
+    if (Object.keys(updates).length) {
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+      await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, Object.values(updates));
+    }
+    const s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
+    res.json(serialize(s));
+  } catch (e) { next(e); }
+});
+
+// GET /api/sale-system
+router.get('/sale-system', async (req, res, next) => {
+  try {
+    const s = (await pool.query('SELECT * FROM settings LIMIT 1'))[0][0] || {};
+    const isSetupCompleted = s.is_setup_completed !== null && s.is_setup_completed !== undefined
+      ? !!Number(s.is_setup_completed)
+      : !!(s.store_name && s.store_name !== 'Karobar App');
+    res.json({
+      store_name: s.store_name || 'Karobar App',
+      logo_url: s.logo_path ? `/storage/${s.logo_path}` : null,
+      sale_system: s.sale_system || 'retail_wholesale',
+      shop_type: s.shop_type || 'pharmacy',
+      currency_code: s.currency_code || 'PKR',
+      currency_symbol: s.currency_symbol || 'Rs.',
+      currency_position: s.currency_position || 'before',
+      currency_decimal_places: Number(s.currency_decimal_places ?? 2),
+      is_setup_completed: isSetupCompleted,
+      setup_completed_at: s.setup_completed_at || null,
+    });
+  } catch (e) { next(e); }
+});
+
+// GET /api/currency
+router.get('/currency', async (req, res, next) => {
+  try {
+    const s = (await pool.query('SELECT * FROM settings LIMIT 1'))[0][0] || {};
+    res.json({
+      currency_code: s.currency_code || 'PKR',
+      currency_symbol: s.currency_symbol || 'Rs.',
+      currency_position: s.currency_position || 'before',
+      currency_decimal_places: Number(s.currency_decimal_places ?? 2),
+    });
+  } catch (e) { next(e); }
+});
+
+// GET /api/setup/state
+router.get('/setup/state', async (req, res, next) => {
+  try {
+    const s = (await pool.query('SELECT * FROM settings LIMIT 1'))[0][0] || {};
+    const done = s.is_setup_completed !== null && s.is_setup_completed !== undefined
+      ? !!Number(s.is_setup_completed)
+      : !!(s.store_name && s.store_name !== 'Karobar App');
+    res.json({ is_setup_completed: done, setup_completed_at: s.setup_completed_at || null, store_name: s.store_name || null });
+  } catch (e) { next(e); }
+});
+
+// POST /api/setup/complete
+router.post('/setup/complete', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const updates = { is_setup_completed: 1, setup_completed_at: new Date() };
+    if (b.store_name) updates.store_name = b.store_name;
+    if (b.terms_accepted_at) updates.terms_accepted_at = b.terms_accepted_at;
+    if (b.privacy_accepted_at) updates.privacy_accepted_at = b.privacy_accepted_at;
+    if (b.legal_accepted_version) updates.legal_accepted_version = b.legal_accepted_version;
+    const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+    await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, Object.values(updates));
+    res.json({ ok: true, is_setup_completed: true });
+  } catch (e) { next(e); }
+});
+
+// --- License ---
+// GET /api/license/status — Node backend runs unlicensed (dev), so report valid.
+router.get('/license/status', async (req, res) => {
+  const [rows] = await pool.query('SELECT * FROM licenses ORDER BY id DESC LIMIT 1');
+  const rec = rows[0];
+  res.json({
+    valid: rec ? !!Number(rec.valid) : true,
+    reason: rec ? (rec.reason || null) : 'Development / Node.js backend',
+    machine_id: 'node-dev',
+    license_key: rec ? '****' : null,
+    expires_at: rec ? rec.expires_at : null,
+  });
+});
+router.post('/license/activate', async (req, res) => {
+  res.json({ valid: true, reason: 'Development / Node.js backend', machine_id: 'node-dev' });
+});
+router.post('/license/deactivate', async (req, res) => {
+  res.json({ valid: true, reason: 'Development / Node.js backend' });
+});
+
+// --- Theme settings ---
+// GET /api/theme-settings/active
+router.get('/theme-settings/active', async (req, res, next) => {
+  try {
+    let t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
+    if (!t) {
+      await pool.query("INSERT INTO theme_settings (name, is_active) VALUES ('Default Theme', 1)");
+      t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
+    }
+    res.json(serialize(t));
+  } catch (e) { next(e); }
+});
+router.put('/theme-settings/active', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const allowed = ['name', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
+      'secondary_light', 'tertiary_color', 'tertiary_hover', 'tertiary_light', 'background_color', 'surface_color',
+      'text_primary', 'text_secondary', 'success_color', 'warning_color', 'danger_color', 'border_color',
+      'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
+    const updates = {};
+    for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    let t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
+    if (!t) {
+      await pool.query("INSERT INTO theme_settings (name, is_active) VALUES ('Default Theme', 1)");
+      t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
+    }
+    if (Object.keys(updates).length) {
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+      await pool.query(`UPDATE theme_settings SET ${sets} WHERE id = ?`, [...Object.values(updates), t.id]);
+    }
+    const fresh = (await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [t.id]))[0][0];
+    res.json(serialize(fresh));
+  } catch (e) { next(e); }
+});
+router.get('/theme-settings', async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM theme_settings ORDER BY id');
+    res.json(serialize(rows));
+  } catch (e) { next(e); }
+});
+router.get('/theme-settings/:id', async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+router.post('/theme-settings', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const name = b.name || 'Theme';
+    const [ins] = await pool.query('INSERT INTO theme_settings (name, is_active) VALUES (?, 0)', [name]);
+    const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [ins.insertId]);
+    res.status(201).json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+router.put('/theme-settings/:id', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const allowed = ['name', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
+      'secondary_light', 'tertiary_color', 'tertiary_hover', 'tertiary_light', 'background_color', 'surface_color',
+      'text_primary', 'text_secondary', 'success_color', 'warning_color', 'danger_color', 'border_color',
+      'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
+    const updates = {};
+    for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    if (Object.keys(updates).length) {
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+      await pool.query(`UPDATE theme_settings SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.id]);
+    }
+    const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+router.put('/theme-settings/:id/activate', async (req, res, next) => {
+  try {
+    await pool.query('UPDATE theme_settings SET is_active = 0');
+    await pool.query('UPDATE theme_settings SET is_active = 1 WHERE id = ?', [req.params.id]);
+    const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+router.delete('/theme-settings/:id', async (req, res, next) => {
+  try {
+    await pool.query('DELETE FROM theme_settings WHERE id = ?', [req.params.id]);
+    res.status(204).send();
+  } catch (e) { next(e); }
+});
+
+// --- SMTP / WhatsApp / Cube test stubs (not wired in Phase 1) ---
+router.post('/settings/test-smtp', async (req, res) => res.json({ ok: false, message: 'SMTP test is not configured in the Node.js backend yet.' }));
+router.post('/settings/test-whatsapp', async (req, res) => res.json({ ok: false, message: 'WhatsApp test is not configured in the Node.js backend yet.' }));
+router.get('/settings/whatsapp-agent/status', async (req, res) => res.json({ running: false }));
+router.post('/settings/whatsapp-agent/start', async (req, res) => res.json({ ok: false, message: 'WhatsApp agent is not available in the Node.js backend yet.' }));
+router.post('/settings/whatsapp-agent/pair-code', async (req, res) => res.json({ ok: false, message: 'WhatsApp agent is not available in the Node.js backend yet.' }));
+router.post('/settings/whatsapp-agent/logout', async (req, res) => res.json({ ok: true }));
+router.post('/settings/whatsapp-agent/stop', async (req, res) => res.json({ ok: true }));
+router.post('/settings/test-cube-ai', async (req, res) => res.json({ ok: false, message: 'Cube AI test is not configured in the Node.js backend yet.' }));
+
+module.exports = router;

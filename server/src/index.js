@@ -1,0 +1,110 @@
+// Karobar-App Phase 1 Node.js backend (Express + MySQL).
+// Serves the same /api/* contract as the Laravel backend for the core modules,
+// and serves the built React frontend (public/build) for SPA routes.
+require('dotenv').config();
+const path = require('path');
+const fs = require('fs');
+const express = require('express');
+const cors = require('cors');
+
+const app = express();
+const PORT = parseInt(process.env.PORT, 10) || 3001;
+
+app.use(cors());
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// ---- API routes (Phase 1) ----
+// Routers that define resource-relative paths (/, /:id, /search) are mounted
+// at their resource prefix; routers with full /api paths mount at /api.
+app.use('/api', require('./routes/auth'));
+app.use('/api/dashboard', require('./routes/dashboard'));
+app.use('/api/products', require('./routes/products'));
+app.use('/api/brands', require('./routes/brands'));
+app.use('/api/categories', require('./routes/categories'));
+app.use('/api/customers', require('./routes/customers'));
+app.use('/api/suppliers', require('./routes/suppliers'));
+app.use('/api', require('./routes/settings'));
+app.use('/api', require('./routes/users'));
+app.use('/api', require('./routes/support'));
+
+// API 404 for unmatched /api routes
+app.use('/api', (req, res) => {
+  res.status(404).json({ message: 'API route not found', path: req.path });
+});
+
+// ---- Frontend: serve the built React app ----
+const publicDir = path.join(__dirname, '..', '..', 'public');
+const buildDir = path.join(publicDir, 'build');
+const manifestPath = path.join(buildDir, 'manifest.json');
+const hasBuild = fs.existsSync(manifestPath);
+
+// Build the SPA shell HTML from the Vite manifest (asset hashes stay correct
+// across rebuilds). Mirrors resources/views/index.blade.php's @vite output.
+function spaHtml() {
+  let cssFile = null;
+  let jsFile = null;
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const cssEntry = manifest['resources/css/app.css'];
+    const jsEntry = manifest['resources/js/app.jsx'];
+    if (cssEntry) cssFile = cssEntry.file;
+    if (jsEntry) jsFile = jsEntry.file;
+  } catch (e) {
+    console.error('[spa] could not read manifest:', e.message);
+  }
+  const cssTag = cssFile ? `    <link rel="stylesheet" href="/build/${cssFile}">\n` : '';
+  const jsTag = jsFile ? `    <script type="module" src="/build/${jsFile}"></script>\n` : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Karobar App</title>
+    <link rel="icon" href="/favicon.ico">
+    <script>
+      try {
+        if (localStorage.getItem('theme_mode') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (_) {}
+    </script>
+    <style>
+      html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+      body { margin: 0; background-color: #f3f6fb; color: #0f172a; font-family: system-ui, -apple-system, sans-serif; }
+      html.dark body { background-color: #0b1220; color: #f1f5f9; }
+      #app { min-height: 100dvh; display: flex; align-items: center; justify-content: center; }
+      .boot-loading { color: #64748b; font-size: 15px; }
+    </style>
+${cssTag}</head>
+<body>
+    <div id="app"><div class="boot-loading">Loading Karobar App&hellip;</div></div>
+${jsTag}</body>
+</html>`;
+}
+
+// Vite assets live under public/build/assets
+app.use('/build', express.static(buildDir, { maxAge: '1y', immutable: true }));
+app.use(express.static(publicDir, { maxAge: '1d' }));
+
+if (hasBuild) {
+  // SPA fallback: serve the generated shell for any non-API route.
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api')) return res.status(404).json({ message: 'API route not found' });
+    res.type('html').send(spaHtml());
+  });
+} else {
+  app.get('/', (req, res) => res.send('Karobar-App Node.js backend (Phase 1). Frontend build not found at public/build.'));
+}
+
+// ---- Error handler ----
+app.use((err, req, res, next) => {
+  console.error('[error]', req.method, req.path, err);
+  const status = err.status || 500;
+  res.status(status).json({ message: err.message || 'Server error' });
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Karobar-App Node.js backend listening on http://0.0.0.0:${PORT}`);
+  console.log(`Frontend build: ${hasBuild ? 'found' : 'NOT FOUND'} at ${buildDir}`);
+});

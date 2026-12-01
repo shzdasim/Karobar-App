@@ -1,0 +1,236 @@
+// Users / roles / permissions routes — mirrors Laravel UserController,
+// RoleController, PermissionController.
+const express = require('express');
+const bcrypt = require('bcryptjs');
+const { pool } = require('../db');
+const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { authMiddleware, requirePerm, loadUserWithAccess, publicUser } = require('../auth');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+// ---- Users ----
+// POST /api/users/bulk-action
+router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, next) => {
+  try {
+    const { action, user_ids } = req.body || {};
+    if (!Array.isArray(user_ids) || !user_ids.length) {
+      return validationError(res, { user_ids: ['The user ids field is required.'] });
+    }
+    if (action === 'activate' || action === 'deactivate') {
+      const status = action === 'activate' ? 'active' : 'inactive';
+      await pool.query(`UPDATE users SET status = ? WHERE id IN (${user_ids.map(() => '?').join(',')})`, [status, ...user_ids]);
+      return res.json({ message: `Users ${action}d`, updated: user_ids.length });
+    }
+    if (action === 'delete') {
+      await pool.query(`DELETE FROM users WHERE id IN (${user_ids.map(() => '?').join(',')}) AND id != ?`, [...user_ids, req.user.id]);
+      return res.json({ message: 'Users deleted' });
+    }
+    return validationError(res, { action: ['The selected action is invalid.'] });
+  } catch (e) { next(e); }
+});
+
+// GET /api/users
+router.get('/users', requirePerm('user.view'), async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const q = String(req.query.q || '').trim();
+    const where = []; const params = [];
+    if (q !== '') { where.push('(u.name LIKE ? OR u.email LIKE ?)'); params.push(`%${q}%`, `%${q}%`); }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM users u${whereSql}`, params);
+    const [rows] = await pool.query(
+      `SELECT u.id, u.name, u.email, u.status, u.email_verified_at, u.created_at, u.updated_at, u.remember_token_expires_at
+       FROM users u${whereSql} ORDER BY u.id DESC LIMIT ? OFFSET ?`, [...params, perPage, offset]);
+    for (const r of rows) {
+      const [roles] = await pool.query(
+        `SELECT r.id, r.name, r.guard_name FROM roles r JOIN model_has_roles m ON m.role_id = r.id
+         WHERE m.model_type = 'App\\Models\\User' AND m.model_id = ?`, [r.id]);
+      r.roles = roles;
+    }
+    res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// POST /api/users
+router.post('/users', requirePerm('user.create'), async (req, res, next) => {
+  try {
+    const { name, email, password, status } = req.body || {};
+    if (!name || !email || !password) {
+      return validationError(res, {
+        ...( !name ? { name: ['The name field is required.'] } : {}),
+        ...( !email ? { email: ['The email field is required.'] } : {}),
+        ...( !password ? { password: ['The password field is required.'] } : {}),
+      });
+    }
+    const [dup] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+    if (dup.length) return validationError(res, { email: ['The email has already been taken.'] });
+    const hash = await bcrypt.hash(String(password), 12);
+    const [ins] = await pool.query(
+      'INSERT INTO users (name, email, password, status) VALUES (?, ?, ?, ?)',
+      [name, email, hash, status || 'active']);
+    const fresh = await loadUserWithAccess(ins.insertId);
+    res.status(201).json(serialize(publicUser(fresh)));
+  } catch (e) { next(e); }
+});
+
+// GET /api/users/:user
+router.get('/users/:user', requirePerm('user.view'), async (req, res, next) => {
+  try {
+    const u = await loadUserWithAccess(req.params.user);
+    if (!u) return res.status(404).json({ message: 'User not found' });
+    res.json(serialize(publicUser(u)));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/users/:user
+router.put('/users/:user', requirePerm('user.update'), async (req, res, next) => {
+  try {
+    const { name, email, password, status } = req.body || {};
+    const [rows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [req.params.user]);
+    if (!rows.length) return res.status(404).json({ message: 'User not found' });
+    const updates = {};
+    if (name !== undefined) updates.name = name;
+    if (email !== undefined) updates.email = email;
+    if (status !== undefined) updates.status = status;
+    if (password) updates.password = await bcrypt.hash(String(password), 12);
+    if (updates.email) {
+      const [dup] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1', [updates.email, req.params.user]);
+      if (dup.length) return validationError(res, { email: ['The email has already been taken.'] });
+    }
+    if (Object.keys(updates).length) {
+      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+      await pool.query(`UPDATE users SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.user]);
+    }
+    const fresh = await loadUserWithAccess(req.params.user);
+    res.json(serialize(publicUser(fresh)));
+  } catch (e) { next(e); }
+});
+
+// DELETE /api/users/:user
+router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next) => {
+  try {
+    if (Number(req.params.user) === Number(req.user.id)) {
+      return res.status(422).json({ message: 'You cannot delete your own account.' });
+    }
+    await pool.query('DELETE FROM users WHERE id = ?', [req.params.user]);
+    res.status(204).send();
+  } catch (e) { next(e); }
+});
+
+// PUT /api/users/:user/roles
+router.put('/users/:user/roles', requirePerm('user.assign.roles'), async (req, res, next) => {
+  try {
+    const roleIds = Array.isArray(req.body?.roles) ? req.body.roles : (Array.isArray(req.body?.role_ids) ? req.body.role_ids : []);
+    await pool.query("DELETE FROM model_has_roles WHERE model_type = 'App\\Models\\User' AND model_id = ?", [req.params.user]);
+    for (const rid of roleIds) {
+      await pool.query("INSERT IGNORE INTO model_has_roles (role_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)", [rid, req.params.user]);
+    }
+    const fresh = await loadUserWithAccess(req.params.user);
+    res.json(serialize(publicUser(fresh)));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/users/:user/permissions
+router.put('/users/:user/permissions', requirePerm('user.assign.permissions'), async (req, res, next) => {
+  try {
+    const permIds = Array.isArray(req.body?.permissions) ? req.body.permissions : (Array.isArray(req.body?.permission_ids) ? req.body.permission_ids : []);
+    await pool.query("DELETE FROM model_has_permissions WHERE model_type = 'App\\Models\\User' AND model_id = ?", [req.params.user]);
+    for (const pid of permIds) {
+      await pool.query("INSERT IGNORE INTO model_has_permissions (permission_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)", [pid, req.params.user]);
+    }
+    const fresh = await loadUserWithAccess(req.params.user);
+    res.json(serialize(publicUser(fresh)));
+  } catch (e) { next(e); }
+});
+
+// ---- Roles ----
+// GET /api/roles
+router.get('/roles', requirePerm('role.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM roles ORDER BY name');
+    for (const r of rows) {
+      const [perms] = await pool.query(
+        'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [r.id]);
+      r.permissions = perms;
+    }
+    res.json(serialize(rows));
+  } catch (e) { next(e); }
+});
+// POST /api/roles
+router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return validationError(res, { name: ['The name field is required.'] });
+    const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' LIMIT 1", [name]);
+    if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
+    const [ins] = await pool.query("INSERT INTO roles (name, guard_name) VALUES (?, 'sanctum')", [name]);
+    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [ins.insertId]);
+    res.status(201).json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+// GET /api/roles/:role
+router.get('/roles/:role', requirePerm('role.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [req.params.role]);
+    if (!rows.length) return res.status(404).json({ message: 'Role not found' });
+    const [perms] = await pool.query(
+      'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [req.params.role]);
+    res.json(serialize({ ...rows[0], permissions: perms }));
+  } catch (e) { next(e); }
+});
+// PUT /api/roles/:role
+router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (name) {
+      const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' AND id != ? LIMIT 1", [name, req.params.role]);
+      if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
+      await pool.query('UPDATE roles SET name = ? WHERE id = ?', [name, req.params.role]);
+    }
+    if (Array.isArray(req.body?.permissions)) {
+      await pool.query('DELETE FROM role_has_permissions WHERE role_id = ?', [req.params.role]);
+      for (const pid of req.body.permissions) {
+        await pool.query('INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)', [pid, req.params.role]);
+      }
+    }
+    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [req.params.role]);
+    if (!rows.length) return res.status(404).json({ message: 'Role not found' });
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+// DELETE /api/roles/:role
+router.delete('/roles/:role', requirePerm('role.delete'), async (req, res, next) => {
+  try {
+    await pool.query('DELETE FROM roles WHERE id = ?', [req.params.role]);
+    res.status(204).send();
+  } catch (e) { next(e); }
+});
+
+// ---- Permissions ----
+// GET /api/permissions
+router.get('/permissions', requirePerm('permission.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query("SELECT * FROM permissions WHERE guard_name = 'sanctum' ORDER BY name");
+    res.json(serialize(rows));
+  } catch (e) { next(e); }
+});
+// POST /api/permissions
+router.post('/permissions', requirePerm('permission.create'), async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return validationError(res, { name: ['The name field is required.'] });
+    const [ins] = await pool.query("INSERT INTO permissions (name, guard_name) VALUES (?, 'sanctum')", [name]);
+    const [rows] = await pool.query('SELECT * FROM permissions WHERE id = ? LIMIT 1', [ins.insertId]);
+    res.status(201).json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+// DELETE /api/permissions/:permission
+router.delete('/permissions/:permission', requirePerm('permission.delete'), async (req, res, next) => {
+  try {
+    await pool.query('DELETE FROM permissions WHERE id = ?', [req.params.permission]);
+    res.status(204).send();
+  } catch (e) { next(e); }
+});
+
+module.exports = router;

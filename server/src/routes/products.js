@@ -1,0 +1,558 @@
+// Products routes — mirrors Laravel ProductController.
+// Speed: prefix LIKE on the indexed products.name, single-query lists with
+// joined relations + indexed subqueries for batch counts/sums.
+const express = require('express');
+const { pool } = require('../db');
+const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
+const { paginate, pageParams, validationError, validateBody, sendCsv, serialize } = require('../helpers');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const SEARCH_COLS = `p.id, p.name, p.product_code, p.barcode, p.formulation, p.rack,
+  p.storage_location_id, p.narcotic, p.pack_size,
+  p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price,
+  p.whole_sale_pack_price, p.whole_sale_unit_price, p.quantity, p.margin, p.avg_price,
+  p.category_id, p.brand_id, p.supplier_id`;
+
+function nestProduct(row) {
+  const p = { ...row };
+  p.brand = row.brand_id ? { id: row.brand_id, name: row.brand_name } : null;
+  p.supplier = row.supplier_id ? { id: row.supplier_id, name: row.supplier_name } : null;
+  p.category = row.category_id ? { id: row.category_id, name: row.category_name } : null;
+  if (row.storage_location_id) {
+    p.storage_location = {
+      id: row.storage_location_id, code: row.sl_code, name: row.sl_name, type: row.sl_type,
+    };
+  } else {
+    p.storage_location = null;
+  }
+  delete p.brand_name; delete p.supplier_name; delete p.category_name;
+  delete p.sl_code; delete p.sl_name; delete p.sl_type;
+  return p;
+}
+
+const PRODUCT_JOINS = `
+  LEFT JOIN brands br ON br.id = p.brand_id
+  LEFT JOIN suppliers s ON s.id = p.supplier_id
+  LEFT JOIN categories c ON c.id = p.category_id
+  LEFT JOIN storage_locations sl ON sl.id = p.storage_location_id`;
+
+const PRODUCT_EXTRA = `,
+  br.name AS brand_name, s.name AS supplier_name, c.name AS category_name,
+  sl.code AS sl_code, sl.name AS sl_name, sl.type AS sl_type,
+  (SELECT COUNT(*) FROM batches b WHERE b.product_id = p.id) AS batches_count,
+  (SELECT COALESCE(SUM(b.quantity), 0) FROM batches b WHERE b.product_id = p.id) AS batches_sum_quantity`;
+
+// GET /api/products/search
+router.get('/search', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const idsRaw = req.query.ids;
+    const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 30, 1000));
+    let sql = `SELECT ${SEARCH_COLS}${PRODUCT_EXTRA} FROM products p ${PRODUCT_JOINS}`;
+    const params = [];
+    if (idsRaw) {
+      const ids = String(idsRaw).split(',').map((x) => parseInt(x, 10)).filter((n) => Number.isInteger(n));
+      if (ids.length) {
+        sql += ` WHERE p.id IN (${ids.map(() => '?').join(',')})`;
+        params.push(...ids);
+        const [rows] = await pool.query(sql, params);
+        return res.json(serialize(rows.map(nestProduct)));
+      }
+    }
+    if (q !== '') {
+      sql += ' WHERE p.name LIKE ?';
+      params.push(q + '%');
+    }
+    sql += ' ORDER BY p.name LIMIT ?';
+    params.push(limit);
+    const [rows] = await pool.query(sql, params);
+    res.json(serialize(rows.map(nestProduct)));
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/by-ids (same as search with ids)
+router.get('/by-ids', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const idsRaw = req.query.ids;
+    if (!idsRaw) return res.json([]);
+    const ids = String(idsRaw).split(',').map((x) => parseInt(x, 10)).filter((n) => Number.isInteger(n));
+    if (!ids.length) return res.json([]);
+    const [rows] = await pool.query(
+      `SELECT ${SEARCH_COLS}${PRODUCT_EXTRA} FROM products p ${PRODUCT_JOINS}
+       WHERE p.id IN (${ids.map(() => '?').join(',')}) ORDER BY p.name`,
+      ids
+    );
+    res.json(serialize(rows.map(nestProduct)));
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/new-code
+router.get('/new-code', requirePerm('product.create'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT product_code FROM products ORDER BY id DESC LIMIT 1');
+    let n = 1;
+    if (rows.length) {
+      const m = /PRD-(\d+)/.exec(rows[0].product_code || '');
+      if (m) n = parseInt(m[1], 10) + 1;
+    }
+    const code = 'PRD-' + String(n).padStart(4, '0');
+    const barcode = 'PRD' + String(Math.floor(Math.random() * 10000000000)).padStart(10, '0');
+    res.json({ product_code: code, barcode });
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/available-quantity
+router.get('/available-quantity', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    return availableQuantity(req, res, req.query.product_id);
+  } catch (e) { next(e); }
+});
+
+async function availableQuantity(req, res, productId) {
+  const batch = String(req.query.batch || '').trim();
+  if (!productId) return res.status(422).json({ message: 'product_id is required' });
+  const [prows] = await pool.query('SELECT id, quantity FROM products WHERE id = ? LIMIT 1', [productId]);
+  if (!prows.length) return res.status(404).json({ message: 'Product not found' });
+  const totalQty = Number(prows[0].quantity || 0);
+  const [batches] = await pool.query('SELECT batch_number, quantity FROM batches WHERE product_id = ?', [productId]);
+  const totalBatched = batches.reduce((a, b) => a + Number(b.quantity || 0), 0);
+  const unbatchedQty = Math.max(0, totalQty - totalBatched);
+  let available = 0;
+  if (batch !== '' && batch !== '__unbatched__') {
+    available = batches.filter((b) => b.batch_number === batch).reduce((a, b) => a + Number(b.quantity || 0), 0);
+  } else {
+    available = batches.length ? unbatchedQty : totalQty;
+  }
+  return res.json({
+    product_id: Number(productId), batch,
+    available_units: available, unbatched_units: unbatchedQty,
+    batched_units: totalBatched, total_units: totalQty,
+  });
+}
+
+// GET /api/products/:product/available-quantity
+router.get('/:product/available-quantity', requirePerm('product.view'), async (req, res, next) => {
+  try { return availableQuantity(req, res, req.params.product); } catch (e) { next(e); }
+});
+
+// GET /api/products/:product/substitutes
+router.get('/:product/substitutes', async (req, res, next) => {
+  try {
+    const user = req.user;
+    if (!user || (!isAdmin(user) && !can(user, 'product.view', 'barcode-pos.view', 'barcode-pos.create', 'sale-invoice.view', 'sale-invoice.create', 'sale-invoice.update'))) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    const [prows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [req.params.product]);
+    if (!prows.length) return res.status(404).json({ message: 'Product not found' });
+    const product = prows[0];
+    const formulation = String(product.formulation || '').trim();
+    const today = new Date().toISOString().slice(0, 10);
+    let matchType = 'formulation';
+    let where = 'p.id != ?';
+    const params = [product.id];
+    if (formulation !== '') {
+      const primary = formulation.replace(/\b\d+(\.\d+)?\s*(mg|ml|mcg|g|iu|%)\b/gi, '').trim();
+      where += ' AND (p.formulation LIKE ?';
+      params.push('%' + formulation + '%');
+      if (primary && primary.length >= 3 && primary.toLowerCase() !== formulation.toLowerCase()) {
+        where += ' OR p.formulation LIKE ?';
+        params.push('%' + primary + '%');
+      }
+      where += ')';
+    } else if (product.category_id) {
+      matchType = 'category';
+      where += ' AND p.category_id = ?';
+      params.push(product.category_id);
+    } else {
+      return res.json({
+        product: { id: product.id, name: product.name, formulation: product.formulation, unit_sale_price: Number(product.unit_sale_price || 0), quantity: Number(product.quantity || 0) },
+        match_type: 'none', substitutes: [],
+      });
+    }
+    const [rows] = await pool.query(
+      `SELECT p.*, br.name AS brand_name, c.name AS category_name, s.name AS supplier_name
+       FROM products p
+       LEFT JOIN brands br ON br.id = p.brand_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN suppliers s ON s.id = p.supplier_id
+       WHERE ${where}
+       ORDER BY (COALESCE(p.quantity, 0) > 0) DESC, p.unit_sale_price ASC LIMIT 25`,
+      params
+    );
+    const subs = [];
+    for (const sub of rows) {
+      const [batches] = await pool.query(
+        `SELECT * FROM batches WHERE product_id = ? AND quantity > 0
+         ORDER BY (expiry_date IS NOT NULL AND expiry_date >= ?) DESC, expiry_date ASC`,
+        [sub.id, today]
+      );
+      const fefo = batches[0] || null;
+      const effPrice = fefo && fefo.unit_sale_price !== null && Number(fefo.unit_sale_price) > 0
+        ? Number(fefo.unit_sale_price) : Number(sub.unit_sale_price || 0);
+      const base = Number(product.unit_sale_price || 0);
+      subs.push({
+        id: sub.id, name: sub.name, product_code: sub.product_code, barcode: sub.barcode,
+        formulation: sub.formulation,
+        is_exact_formulation: formulation !== '' && String(sub.formulation || '').trim().toLowerCase() === formulation.toLowerCase(),
+        rack: sub.rack, pack_size: Number(sub.pack_size || 1), quantity: Number(sub.quantity || 0),
+        unit_sale_price: effPrice, pack_sale_price: Number(sub.pack_sale_price || 0),
+        whole_sale_unit_price: Number(sub.whole_sale_unit_price || 0),
+        whole_sale_pack_price: Number(sub.whole_sale_pack_price || 0),
+        price_diff: Math.round((effPrice - base) * 100) / 100,
+        brand: sub.brand_id ? { id: sub.brand_id, name: sub.brand_name } : null,
+        category: sub.category_id ? { id: sub.category_id, name: sub.category_name } : null,
+        Earliest_expiry: fefo ? fefo.expiry_date : null,
+        fefo_batch: fefo ? { id: fefo.id, batch_number: fefo.batch_number, expiry_date: fefo.expiry_date, quantity: Number(fefo.quantity), unit_sale_price: effPrice } : null,
+      });
+    }
+    res.json({
+      product: { id: product.id, name: product.name, formulation: product.formulation, category_id: product.category_id, unit_sale_price: Number(product.unit_sale_price || 0), quantity: Number(product.quantity || 0) },
+      match_type: matchType, substitutes: subs,
+    });
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/:product/suppliers
+router.get('/:product/suppliers', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT ps.*, s.name AS supplier_name, s.phone AS supplier_phone, s.email AS supplier_email
+       FROM product_suppliers ps JOIN suppliers s ON s.id = ps.supplier_id
+       WHERE ps.product_id = ? ORDER BY ps.is_preferred DESC, ps.id`,
+      [req.params.product]
+    );
+    res.json(serialize(rows.map((r) => ({
+      ...r,
+      supplier: { id: r.supplier_id, name: r.supplier_name, phone: r.supplier_phone, email: r.supplier_email },
+    }))));
+  } catch (e) { next(e); }
+});
+
+// POST /api/products/:product/suppliers
+router.post('/:product/suppliers', requirePerm('product.update'), async (req, res, next) => {
+  try {
+    const productId = Number(req.params.product);
+    const { supplier_id, supplier_sku, last_purchase_price, lead_time_days, min_order_qty, is_preferred, notes } = req.body || {};
+    if (!supplier_id) return validationError(res, { supplier_id: ['The supplier id field is required.'] });
+    const [prows] = await pool.query('SELECT unit_purchase_price FROM products WHERE id = ? LIMIT 1', [productId]);
+    if (!prows.length) return res.status(404).json({ message: 'Product not found' });
+    if (is_preferred) {
+      await pool.query('UPDATE product_suppliers SET is_preferred = 0 WHERE product_id = ? AND supplier_id != ?', [productId, supplier_id]);
+    }
+    await pool.query(
+      `INSERT INTO product_suppliers (product_id, supplier_id, supplier_sku, last_purchase_price, lead_time_days, min_order_qty, is_preferred, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE supplier_sku = VALUES(supplier_sku), last_purchase_price = VALUES(last_purchase_price),
+         lead_time_days = VALUES(lead_time_days), min_order_qty = VALUES(min_order_qty), is_preferred = VALUES(is_preferred), notes = VALUES(notes)`,
+      [productId, supplier_id, supplier_sku || null, last_purchase_price ?? prows[0].unit_purchase_price, lead_time_days ?? null, min_order_qty ?? 1, is_preferred ? 1 : 0, notes || null]
+    );
+    const [rows] = await pool.query(
+      `SELECT ps.*, s.name AS supplier_name, s.phone AS supplier_phone, s.email AS supplier_email
+       FROM product_suppliers ps JOIN suppliers s ON s.id = ps.supplier_id
+       WHERE ps.product_id = ? AND ps.supplier_id = ? LIMIT 1`,
+      [productId, supplier_id]
+    );
+    const r = rows[0];
+    res.status(201).json(serialize({ ...r, supplier: { id: r.supplier_id, name: r.supplier_name, phone: r.supplier_phone, email: r.supplier_email } }));
+  } catch (e) { next(e); }
+});
+
+// DELETE /api/products/:product/suppliers/:supplierId
+router.delete('/:product/suppliers/:supplierId', requirePerm('product.update'), async (req, res, next) => {
+  try {
+    const [prows] = await pool.query('SELECT supplier_id FROM products WHERE id = ? LIMIT 1', [req.params.product]);
+    if (!prows.length) return res.status(404).json({ message: 'Product not found' });
+    if (Number(prows[0].supplier_id) === Number(req.params.supplierId)) {
+      return res.status(422).json({ message: 'Cannot remove the primary supplier. Change the product primary supplier first.' });
+    }
+    await pool.query('DELETE FROM product_suppliers WHERE product_id = ? AND supplier_id = ?', [req.params.product, req.params.supplierId]);
+    res.json({ message: 'Supplier mapping removed' });
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/export (CSV)
+router.get('/export', requirePerm('product.view', 'product.export'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT p.*, c.name AS category_name, br.name AS brand_name, s.name AS supplier_name
+       FROM products p
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN brands br ON br.id = p.brand_id
+       LEFT JOIN suppliers s ON s.id = p.supplier_id
+       ORDER BY p.id`
+    );
+    const file = 'products_' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.csv';
+    sendCsv(res, file,
+      ['product_code', 'name', 'pack_size', 'unit_purchase_price', 'unit_sale_price', 'pack_purchase_price', 'pack_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price', 'avg_price', 'margin', 'quantity', 'category', 'brand', 'supplier', 'barcode', 'narcotic', 'max_discount', 'formulation', 'description', 'rack'],
+      rows.map((p) => [p.product_code, p.name, Number(p.pack_size || 0), p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price, p.whole_sale_pack_price, p.whole_sale_unit_price, p.avg_price, p.margin, Number(p.quantity || 0), p.category_name, p.brand_name, p.supplier_name, p.barcode, p.narcotic || 'no', p.max_discount, p.formulation, p.description, p.rack]));
+  } catch (e) { next(e); }
+});
+
+// PATCH /api/products/bulk-update-meta
+router.patch('/bulk-update-meta', requirePerm('product.update'), async (req, res, next) => {
+  try {
+    const { product_ids, category_id, brand_id, supplier_id } = req.body || {};
+    if (!Array.isArray(product_ids) || !product_ids.length) {
+      return validationError(res, { product_ids: ['The product ids field is required.'] });
+    }
+    const updates = {};
+    if (category_id != null) updates.category_id = category_id;
+    if (brand_id != null) updates.brand_id = brand_id;
+    if (supplier_id != null) updates.supplier_id = supplier_id;
+    if (!Object.keys(updates).length) {
+      return res.status(422).json({ message: 'Provide at least one of category_id, brand_id, supplier_id to update.' });
+    }
+    const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
+    const [r] = await pool.query(
+      `UPDATE products SET ${sets} WHERE id IN (${product_ids.map(() => '?').join(',')})`,
+      [...Object.values(updates), ...product_ids]
+    );
+    res.json({ updated: r.affectedRows, updates, product_ids });
+  } catch (e) { next(e); }
+});
+
+// POST /api/products/bulk-destroy
+router.post('/bulk-destroy', requirePerm('product.delete'), async (req, res, next) => {
+  try {
+    const { product_ids } = req.body || {};
+    if (!Array.isArray(product_ids) || !product_ids.length) {
+      return validationError(res, { product_ids: ['The product ids field is required.'] });
+    }
+    let deleted = 0;
+    const failed = [];
+    for (const id of product_ids) {
+      const [rows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
+      if (!rows.length) { failed.push({ id, name: null, reason: 'Not found' }); continue; }
+      const p = rows[0];
+      if (Number(p.quantity || 0) > 0) { failed.push({ id, name: p.name, reason: 'Has on-hand quantity' }); continue; }
+      const [[b]] = await pool.query('SELECT COUNT(*) AS n FROM batches WHERE product_id = ?', [id]);
+      if (Number(b.n) > 0) { failed.push({ id, name: p.name, reason: 'Has batch records' }); continue; }
+      const refs = await productRefs(id);
+      if (refs) { failed.push({ id, name: p.name, reason: 'Exists in: ' + refs }); continue; }
+      await pool.query('DELETE FROM products WHERE id = ?', [id]);
+      deleted++;
+    }
+    res.json({ deleted, failed });
+  } catch (e) { next(e); }
+});
+
+async function productRefs(productId) {
+  const [pi] = await pool.query(
+    `SELECT pi.posted_number FROM purchase_invoice_items pii JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id WHERE pii.product_id = ? LIMIT 8`, [productId]);
+  const [si] = await pool.query(
+    `SELECT si.posted_number FROM sale_invoice_items sii JOIN sale_invoices si ON si.id = sii.sale_invoice_id WHERE sii.product_id = ? LIMIT 8`, [productId]);
+  const [pr] = await pool.query(
+    `SELECT pr.posted_number FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id = pri.purchase_return_id WHERE pri.product_id = ? LIMIT 8`, [productId]);
+  const [sr] = await pool.query(
+    `SELECT sr.posted_number FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.sale_return_id WHERE sri.product_id = ? LIMIT 8`, [productId]);
+  const parts = [];
+  if (pi.length) parts.push('Purchase Invoices: ' + pi.map((r) => r.posted_number).join(', '));
+  if (si.length) parts.push('Sale Invoices: ' + si.map((r) => r.posted_number).join(', '));
+  if (pr.length) parts.push('Purchase Returns: ' + pr.map((r) => r.posted_number).join(', '));
+  if (sr.length) parts.push('Sale Returns: ' + sr.map((r) => r.posted_number).join(', '));
+  return parts.length ? parts.join(' | ') : null;
+}
+
+// GET /api/products (index, paginated)
+router.get('/', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const search = String(req.query.q || '').trim();
+    const qName = String(req.query.q_name || '').trim();
+    const qBrand = String(req.query.q_brand || '').trim();
+    const qSupplier = String(req.query.q_supplier || '').trim();
+    const qFormulation = String(req.query.q_formulation || '').trim();
+    const qBarcode = String(req.query.q_barcode || '').trim();
+    const qRack = String(req.query.q_rack || '').trim();
+    const lowStock = parseInt(req.query.low_stock, 10) === 1;
+
+    const where = [];
+    const params = [];
+    if (search !== '') {
+      const pat = search + '%';
+      where.push(`(p.name LIKE ? OR p.product_code LIKE ? OR br.name LIKE ? OR s.name LIKE ? OR p.barcode LIKE ? OR p.formulation LIKE ? OR p.rack LIKE ?)`);
+      params.push(pat, pat, pat, pat, pat, '%' + search + '%', pat);
+    }
+    if (qName !== '') { where.push('p.name LIKE ?'); params.push(qName + '%'); }
+    if (qBrand !== '') { where.push('br.name LIKE ?'); params.push(qBrand + '%'); }
+    if (qSupplier !== '') {
+      where.push(`(s.name LIKE ? OR EXISTS (SELECT 1 FROM product_suppliers ps JOIN suppliers sx ON sx.id = ps.supplier_id WHERE ps.product_id = p.id AND sx.name LIKE ?))`);
+      params.push(qSupplier + '%', qSupplier + '%');
+    }
+    if (qFormulation !== '') { where.push('p.formulation LIKE ?'); params.push('%' + qFormulation + '%'); }
+    if (qBarcode !== '') { where.push('p.barcode LIKE ?'); params.push(qBarcode + '%'); }
+    if (qRack !== '') { where.push('p.rack LIKE ?'); params.push(qRack + '%'); }
+    if (lowStock) {
+      where.push(`EXISTS (SELECT 1 FROM purchase_invoice_items pii WHERE pii.product_id = p.id) AND p.quantity IS NOT NULL AND p.quantity < p.pack_size`);
+    }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM products p ${PRODUCT_JOINS}${whereSql}`, params);
+    const total = Number(cnt.n);
+    const [rows] = await pool.query(
+      `SELECT p.id, p.product_code, p.barcode, p.name, p.formulation, p.rack, p.storage_location_id, p.image,
+              p.category_id, p.brand_id, p.supplier_id, p.quantity, p.pack_size${PRODUCT_EXTRA}
+       FROM products p ${PRODUCT_JOINS}${whereSql}
+       ORDER BY p.id DESC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]
+    );
+    res.json(paginate(req, total, rows.map(nestProduct), perPage, page));
+  } catch (e) { next(e); }
+});
+
+// POST /api/products
+router.post('/', requirePerm('product.create'), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const data = validateBody(req, res, {
+      product_code: 'required|string', name: 'required|string', pack_size: 'required|integer',
+      category_id: 'required|integer', brand_id: 'required|integer', supplier_id: 'required|integer',
+      barcode: 'required|string', narcotic: 'required|string',
+    });
+    if (!data) return;
+    // Uniqueness
+    for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
+      const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? LIMIT 1`, [val]);
+      if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });
+    }
+    // FK existence
+    for (const [table, id, label] of [['categories', data.category_id, 'category_id'], ['brands', data.brand_id, 'brand_id'], ['suppliers', data.supplier_id, 'supplier_id']]) {
+      const [r] = await pool.query(`SELECT id FROM ${table} WHERE id = ? LIMIT 1`, [id]);
+      if (!r.length) return validationError(res, { [label]: ['The selected ' + label + ' is invalid.'] });
+    }
+    if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
+      return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
+    }
+    const fields = ['product_code', 'name', 'image', 'formulation', 'description', 'pack_size', 'quantity',
+      'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
+      'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
+      'narcotic', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
+      'rack', 'storage_location_id', 'barcode'];
+    const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
+    // Default storage location
+    if (!vals[fields.indexOf('storage_location_id')]) {
+      const [sl] = await pool.query('SELECT id FROM storage_locations WHERE is_default = 1 LIMIT 1');
+      if (sl.length) vals[fields.indexOf('storage_location_id')] = sl[0].id;
+      else {
+        const [sl2] = await pool.query('SELECT id FROM storage_locations ORDER BY id LIMIT 1');
+        if (sl2.length) vals[fields.indexOf('storage_location_id')] = sl2[0].id;
+      }
+    }
+    // Resolve formulation (create if new)
+    if (b.formulation) {
+      const norm = String(b.formulation).trim().toLowerCase();
+      await pool.query(
+        'INSERT INTO formulations (name, normalized_name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)',
+        [String(b.formulation).trim(), norm]
+      );
+      vals[fields.indexOf('formulation')] = String(b.formulation).trim();
+    }
+    const [ins] = await pool.query(
+      `INSERT INTO products (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`, vals);
+    if (data.supplier_id) {
+      await pool.query(
+        `INSERT INTO product_suppliers (product_id, supplier_id, last_purchase_price, is_preferred)
+         VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE last_purchase_price = VALUES(last_purchase_price), is_preferred = VALUES(is_preferred)`,
+        [ins.insertId, data.supplier_id, b.unit_purchase_price || null]
+      );
+    }
+    const [rows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [ins.insertId]);
+    res.status(201).json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+
+// GET /api/products/:id
+router.get('/:id', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT p.*${PRODUCT_EXTRA} FROM products p ${PRODUCT_JOINS} WHERE p.id = ? LIMIT 1`,
+      [req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ message: 'Product not found' });
+    const product = nestProduct(rows[0]);
+    const [links] = await pool.query(
+      `SELECT ps.*, s.name AS supplier_name, s.phone AS supplier_phone, s.email AS supplier_email
+       FROM product_suppliers ps JOIN suppliers s ON s.id = ps.supplier_id WHERE ps.product_id = ? ORDER BY ps.is_preferred DESC, ps.id`,
+      [req.params.id]
+    );
+    product.product_suppliers = links.map((r) => ({
+      ...r, supplier: { id: r.supplier_id, name: r.supplier_name, phone: r.supplier_phone, email: r.supplier_email },
+    }));
+    res.json(serialize(product));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/products/:id
+router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    const [existing] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
+    if (!existing.length) return res.status(404).json({ message: 'Product not found' });
+    const b = req.body || {};
+    const data = validateBody(req, res, {
+      product_code: 'required|string', name: 'required|string', pack_size: 'required|integer',
+      category_id: 'required|integer', brand_id: 'required|integer', supplier_id: 'required|integer',
+      barcode: 'required|string', narcotic: 'required|string',
+    });
+    if (!data) return;
+    for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
+      const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? AND id != ? LIMIT 1`, [val, id]);
+      if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });
+    }
+    if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
+      return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
+    }
+    const fields = ['product_code', 'name', 'image', 'formulation', 'description', 'pack_size', 'quantity',
+      'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
+      'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
+      'narcotic', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
+      'rack', 'storage_location_id', 'barcode'];
+    const vals = fields.map((f) => (b[f] === undefined ? existing[0][f] : (b[f] === '' ? null : b[f])));
+    if (b.formulation) {
+      const norm = String(b.formulation).trim().toLowerCase();
+      await pool.query(
+        'INSERT INTO formulations (name, normalized_name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)',
+        [String(b.formulation).trim(), norm]
+      );
+      vals[fields.indexOf('formulation')] = String(b.formulation).trim();
+    }
+    const sets = fields.map((f) => `${f} = ?`).join(', ');
+    await pool.query(`UPDATE products SET ${sets} WHERE id = ?`, [...vals, id]);
+    if (data.supplier_id) {
+      await pool.query(
+        `INSERT INTO product_suppliers (product_id, supplier_id, last_purchase_price, is_preferred)
+         VALUES (?, ?, ?, 1) ON DUPLICATE KEY UPDATE last_purchase_price = VALUES(last_purchase_price), is_preferred = VALUES(is_preferred)`,
+        [id, data.supplier_id, b.unit_purchase_price || null]
+      );
+    }
+    const [rows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
+
+// DELETE /api/products/:id
+router.delete('/:id', requirePerm('product.delete'), async (req, res, next) => {
+  try {
+    const id = req.params.id;
+    const [rows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Product not found' });
+    const p = rows[0];
+    if (Number(p.quantity || 0) > 0) {
+      return res.status(422).json({ message: 'Cannot delete: product has on-hand quantity.' });
+    }
+    const [[b]] = await pool.query('SELECT COUNT(*) AS n FROM batches WHERE product_id = ?', [id]);
+    if (Number(b.n) > 0) {
+      return res.status(422).json({ message: 'Cannot delete: product has batch records.' });
+    }
+    const refs = await productRefs(id);
+    if (refs) {
+      return res.status(422).json({ message: 'Product cannot be deleted because it exists in the following documents. ' + refs });
+    }
+    await pool.query('DELETE FROM products WHERE id = ?', [id]);
+    res.json({ message: 'Product deleted' });
+  } catch (e) { next(e); }
+});
+
+module.exports = router;

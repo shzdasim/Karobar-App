@@ -1,0 +1,211 @@
+// Seed Phase 1: Admin role + all permissions + admin user + defaults.
+require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+const bcrypt = require('bcryptjs');
+const { pool } = require('./db');
+
+const PERMISSIONS = [
+  "account.adjust",
+  "account.create",
+  "account.delete",
+  "account.transfer",
+  "account.update",
+  "account.view",
+  "barcode-pos.create",
+  "barcode-pos.view",
+  "barcode.create",
+  "barcode.delete",
+  "barcode.print",
+  "barcode.update",
+  "barcode.view",
+  "batch-expiry.update",
+  "batch-expiry.view",
+  "cash-drawer.close",
+  "cash-drawer.open",
+  "cash-drawer.transaction",
+  "cash-drawer.view",
+  "customer-ledger.create",
+  "customer-ledger.delete",
+  "customer-ledger.update",
+  "customer-ledger.view",
+  "expense.create",
+  "expense.delete",
+  "expense.update",
+  "expense.view",
+  "hr.manage",
+  "hr.view",
+  "invoice.create",
+  "invoice.delete",
+  "invoice.update",
+  "invoice.view",
+  "payment.create",
+  "payment.delete",
+  "payment.update",
+  "payment.view",
+  "permission.create",
+  "permission.delete",
+  "permission.view",
+  "product.create",
+  "product.delete",
+  "product.update",
+  "product.view",
+  "purchase-order.cancel",
+  "purchase-order.create",
+  "purchase-order.delete",
+  "purchase-order.generate",
+  "purchase-order.update",
+  "purchase-order.view",
+  "report.cost-of-sale-detail.export",
+  "report.cost-of-sale-detail.view",
+  "report.cost-of-sale.export",
+  "report.cost-of-sale.view",
+  "report.current-stock.export",
+  "report.current-stock.view",
+  "report.near-expiry-product.export",
+  "report.near-expiry-product.view",
+  "report.net-profit.export",
+  "report.net-profit.view",
+  "report.outstanding-aging.export",
+  "report.outstanding-aging.view",
+  "report.product-comprehensive.export",
+  "report.product-comprehensive.view",
+  "report.purchase-detail.export",
+  "report.purchase-detail.view",
+  "report.purchase-returns.export",
+  "report.purchase-returns.view",
+  "report.purchase-summary.export",
+  "report.purchase-summary.view",
+  "report.reorder.export",
+  "report.reorder.view",
+  "report.sale-detail.edit",
+  "report.sale-detail.export",
+  "report.sale-detail.view",
+  "report.sale-returns.export",
+  "report.sale-returns.view",
+  "report.stock-adjustment.export",
+  "report.stock-adjustment.view",
+  "report.tax-return.export",
+  "report.tax-return.view",
+  "role.create",
+  "role.delete",
+  "role.sync.permissions",
+  "role.update",
+  "role.view",
+  "sale-invoice.credit-override",
+  "sale-invoice.discount-override",
+  "sale-invoice.expired-override",
+  "stock-disposal.create",
+  "stock-disposal.delete",
+  "stock-disposal.dispose",
+  "stock-disposal.restore",
+  "stock-disposal.view",
+  "stocktake.create",
+  "stocktake.delete",
+  "stocktake.finalize",
+  "stocktake.update",
+  "stocktake.view",
+  "storage-location.view",
+  "supplier-ledger.create",
+  "supplier-ledger.delete",
+  "supplier-ledger.update",
+  "supplier-ledger.view",
+  "tax.view",
+  "user-demands.create",
+  "user-demands.delete",
+  "user-demands.update",
+  "user-demands.view",
+  "user.assign.permissions",
+  "user.assign.roles",
+  "user.create",
+  "user.delete",
+  "user.manage",
+  "user.update",
+  "user.view"
+];
+
+async function main() {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    // Roles
+    const [roleRows] = await conn.query(
+      "INSERT INTO roles (name, guard_name) VALUES ('Admin', 'sanctum') ON DUPLICATE KEY UPDATE name = VALUES(name)"
+    );
+    let adminRoleId;
+    if (roleRows.insertId) {
+      adminRoleId = roleRows.insertId;
+    } else {
+      const [r] = await conn.query("SELECT id FROM roles WHERE name = 'Admin' AND guard_name = 'sanctum'");
+      adminRoleId = r[0].id;
+    }
+
+    // Permissions (all 116) + assign to Admin
+    for (const name of PERMISSIONS) {
+      const [pr] = await conn.query(
+        "INSERT INTO permissions (name, guard_name) VALUES (?, 'sanctum') ON DUPLICATE KEY UPDATE name = VALUES(name)",
+        [name]
+      );
+      let permId;
+      if (pr.insertId) {
+        permId = pr.insertId;
+      } else {
+        const [r] = await conn.query("SELECT id FROM permissions WHERE name = ? AND guard_name = 'sanctum'", [name]);
+        permId = r[0].id;
+      }
+      await conn.query(
+        "INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)",
+        [permId, adminRoleId]
+      );
+    }
+
+    // Admin user (bcrypt of "password", cost 12)
+    const hash = await bcrypt.hash('password', 12);
+    const [u] = await conn.query(
+      "INSERT INTO users (name, email, password, status) VALUES ('Admin User', 'admin@example.com', ?, 'active') " +
+      "ON DUPLICATE KEY UPDATE name = VALUES(name), status = VALUES(status)",
+      [hash]
+    );
+    let adminId;
+    if (u.insertId) {
+      adminId = u.insertId;
+    } else {
+      const [r] = await conn.query("SELECT id FROM users WHERE email = 'admin@example.com'");
+      adminId = r[0].id;
+      // Ensure the password is the known bcrypt hash (in case an old hash exists)
+      await conn.query("UPDATE users SET password = ? WHERE id = ?", [hash, adminId]);
+    }
+    await conn.query(
+      "INSERT IGNORE INTO model_has_roles (role_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)",
+      [adminRoleId, adminId]
+    );
+
+    // Default settings row (id 1)
+    await conn.query(
+      "INSERT IGNORE INTO settings (id) VALUES (1)"
+    );
+
+    // Default theme (active)
+    const [t] = await conn.query("SELECT id FROM theme_settings WHERE is_active = 1 LIMIT 1");
+    if (!t.length) {
+      await conn.query("INSERT INTO theme_settings (name, is_active) VALUES ('Default Theme', 1)");
+    }
+
+    // Valid license row so the app shell is not blocked
+    const [l] = await conn.query("SELECT id FROM licenses LIMIT 1");
+    if (!l.length) {
+      await conn.query(
+        "INSERT INTO licenses (license_key, payload, valid, reason) VALUES ('node-dev-license', '{}', 1, 'Development / Node.js backend')"
+      );
+    }
+
+    await conn.commit();
+    console.log('seed done: admin user id=' + adminId + ', role id=' + adminRoleId + ', permissions=' + PERMISSIONS.length);
+  } catch (e) {
+    await conn.rollback();
+    throw e;
+  } finally {
+    conn.release();
+  }
+  await pool.end();
+}
+main().catch((e) => { console.error(e); process.exit(1); });

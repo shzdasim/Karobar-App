@@ -45,3 +45,7 @@ Thumbs.db
 /FIX_LOG.md
 /TEST_REPORT.md
 /SECURITY_REPORT.md
+
+# Node.js backend (Phase 1)
+/server/node_modules
+/server/.env

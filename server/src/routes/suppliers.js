@@ -1,0 +1,83 @@
+// Suppliers routes — mirrors Laravel SupplierController.
+const express = require('express');
+const { pool } = require('../db');
+const { makeCrud } = require('../crud');
+const { todayStr } = require('../helpers');
+const { authMiddleware, requirePerm } = require('../auth');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const SUPPLIER_FIELDS = ['name', 'address', 'phone', 'credit_limit', 'credit_days', 'email',
+  'tax_number', 'tax_status', 'expiry_return_policy', 'expiry_return_months',
+  'expiry_return_days', 'expiry_return_notes'];
+
+const crud = makeCrud({
+  table: 'suppliers',
+  perm: 'supplier',
+  searchCols: ['name', 'phone', 'email'],
+  searchSelect: 'id, name, phone, email, address, credit_limit, credit_days, tax_number, tax_status',
+  indexSelect: 'suppliers.*',
+  indexOrder: 'name',
+  storeFields: SUPPLIER_FIELDS,
+  updateFields: SUPPLIER_FIELDS,
+  uniqueFields: ['name'],
+  exportHeaders: ['name', 'address', 'phone', 'email', 'credit_limit', 'credit_days', 'tax_number', 'tax_status'],
+  exportRow: (s) => [s.name, s.address, s.phone, s.email, s.credit_limit, s.credit_days, s.tax_number, s.tax_status],
+  beforeStore: async (b, data) => {
+    if (!data.name) return false;
+    return data;
+  },
+  deleteGuard: async (supplier) => {
+    const [[c]] = await pool.query('SELECT COUNT(*) AS n FROM purchase_invoices WHERE supplier_id = ?', [supplier.id]);
+    if (Number(c.n) > 0) return 'Cannot delete: supplier has purchase invoices.';
+    return null;
+  },
+});
+
+// GET /api/suppliers/:supplier/credit-summary
+router.get('/:supplier/credit-summary', requirePerm('supplier.view'), async (req, res, next) => {
+  try {
+    const id = req.params.supplier;
+    const [rows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Supplier not found' });
+    const s = rows[0];
+    const [[bal]] = await pool.query(
+      `SELECT COALESCE(SUM(total_amount - total_paid), 0) AS net FROM purchase_invoices
+       WHERE supplier_id = ? AND (status IS NULL OR status != 'reversed')`, [id]);
+    const netBalance = Math.round(Number(bal.net) * 100) / 100;
+    const creditLimit = s.credit_limit !== null && s.credit_limit !== undefined ? Number(s.credit_limit) : null;
+    const availableCredit = creditLimit !== null ? Math.max(0, Math.round((creditLimit - netBalance) * 100) / 100) : null;
+    const today = todayStr();
+    const [open] = await pool.query(
+      `SELECT id, posted_number, posted_date, due_date, total_amount, total_paid, (total_amount - total_paid) AS due
+       FROM purchase_invoices
+       WHERE supplier_id = ? AND invoice_type = 'credit' AND (status IS NULL OR status != 'reversed')
+         AND (total_amount - total_paid) > 0 ORDER BY posted_date`,
+      [id]
+    );
+    let totalOverdue = 0, overdueCount = 0, oldestDue = null;
+    for (const inv of open) {
+      const dueDate = String(inv.due_date || inv.posted_date || '').slice(0, 10);
+      if (dueDate && dueDate < today) {
+        totalOverdue += Number(inv.due);
+        overdueCount++;
+        if (!oldestDue || dueDate < oldestDue) oldestDue = dueDate;
+      }
+    }
+    res.json({
+      supplier_id: s.id, name: s.name, phone: s.phone,
+      credit_status: s.credit_status || 'active',
+      credit_limit: creditLimit, credit_days: s.credit_days ?? 30,
+      net_balance: netBalance, current_balance: netBalance,
+      available_credit: availableCredit,
+      is_limit_exceeded: creditLimit !== null && creditLimit > 0 && netBalance > creditLimit,
+      total_outstanding: netBalance,
+      total_overdue: Math.round(totalOverdue * 100) / 100,
+      overdue_invoices_count: overdueCount, oldest_due_date: oldestDue,
+    });
+  } catch (e) { next(e); }
+});
+
+router.use(crud);
+module.exports = router;
