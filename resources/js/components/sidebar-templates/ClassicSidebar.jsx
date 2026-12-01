@@ -19,6 +19,7 @@ import {
   ClipboardDocumentCheckIcon,
   ArrowsRightLeftIcon,
   BanknotesIcon,
+  BeakerIcon,
   ChartBarIcon,
   Cog6ToothIcon,
   UserGroupIcon,
