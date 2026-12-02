@@ -952,9 +952,10 @@ router.get('/sale-returns', requirePerm('sale-return.view'), async (req, res, ne
       params.push(`%${String(req.query.customer).trim()}%`);
     }
     const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const paging = req.query.per_page ? pageParams(req, 25, 200) : null;
     const [rows] = await pool.query(
-      `SELECT sale_returns.* FROM sale_returns ${clause} ORDER BY id DESC ${req.query.per_page ? '' : 'LIMIT 500'}`,
-      params);
+      `SELECT sale_returns.* FROM sale_returns ${clause} ORDER BY id DESC ${paging ? 'LIMIT ? OFFSET ?' : 'LIMIT 500'}`,
+      paging ? [...params, paging.perPage, paging.offset] : params);
     const custIds = [...new Set(rows.map((r) => Number(r.customer_id)))];
     const invIds = [...new Set(rows.map((r) => Number(r.sale_invoice_id)).filter(Boolean))];
     const custById = new Map();
@@ -972,11 +973,9 @@ router.get('/sale-returns', requirePerm('sale-return.view'), async (req, res, ne
       customer: custById.get(Number(r.customer_id)) || null,
       sale_invoice: r.sale_invoice_id ? (invById.get(Number(r.sale_invoice_id)) || null) : null,
     }));
-    if (req.query.per_page) {
-      const { perPage, page, offset } = pageParams(req, 25, 200);
+    if (paging) {
       const [[countRow]] = await pool.query(`SELECT COUNT(*) AS n FROM sale_returns ${clause}`, params);
-      return res.json(paginate(req, Number(countRow.n),
-        data.slice(offset, offset + perPage), perPage, page));
+      return res.json(paginate(req, Number(countRow.n), data, paging.perPage, paging.offset ? Math.floor(paging.offset / paging.perPage) + 1 : 1));
     }
     res.json(serialize(data));
   } catch (e) { next(e); }
@@ -1139,9 +1138,10 @@ router.get('/purchase-returns', requirePerm('purchase-return.view'), async (req,
       params.push(`%${String(req.query.supplier).trim()}%`);
     }
     const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const paging = req.query.per_page ? pageParams(req, 25, 200) : null;
     const [rows] = await pool.query(
-      `SELECT purchase_returns.* FROM purchase_returns ${clause} ORDER BY id DESC ${req.query.per_page ? '' : 'LIMIT 500'}`,
-      params);
+      `SELECT purchase_returns.* FROM purchase_returns ${clause} ORDER BY id DESC ${paging ? 'LIMIT ? OFFSET ?' : 'LIMIT 500'}`,
+      paging ? [...params, paging.perPage, paging.offset] : params);
     const supIds = [...new Set(rows.map((r) => Number(r.supplier_id)))];
     const invIds = [...new Set(rows.map((r) => Number(r.purchase_invoice_id)).filter(Boolean))];
     const supById = new Map();
@@ -1159,11 +1159,9 @@ router.get('/purchase-returns', requirePerm('purchase-return.view'), async (req,
       supplier: supById.get(Number(r.supplier_id)) || null,
       purchase_invoice: r.purchase_invoice_id ? (invById.get(Number(r.purchase_invoice_id)) || null) : null,
     }));
-    if (req.query.per_page) {
-      const { perPage, page, offset } = pageParams(req, 25, 200);
+    if (paging) {
       const [[countRow]] = await pool.query(`SELECT COUNT(*) AS n FROM purchase_returns ${clause}`, params);
-      return res.json(paginate(req, Number(countRow.n),
-        data.slice(offset, offset + perPage), perPage, page));
+      return res.json(paginate(req, Number(countRow.n), data, paging.perPage, paging.page));
     }
     res.json(serialize(data));
   } catch (e) { next(e); }

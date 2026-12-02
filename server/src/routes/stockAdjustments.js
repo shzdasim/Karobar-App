@@ -9,6 +9,7 @@ const { paginate, pageParams, validationError, serialize } = require('../helpers
 const { authMiddleware, requirePerm } = require('../auth');
 const { bulkUpdate, bulkInsert } = require('../services/stock');
 const { r2 } = require('../services/invoiceCalc');
+const { createSystemExpenseTx, deleteSystemExpenseByRefTx } = require('../services/expenseHelper');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -272,6 +273,20 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
         }
       }
       await conn.query('UPDATE stock_adjustments SET total_worth = ? WHERE id = ?', [r2(totalWorth), adjId]);
+      const netLoss = r2(itemRows.reduce((s, r) => s + (r.diff_qty < 0 ? Number(r.worth_adjusted || 0) : 0), 0));
+      if (netLoss > 0) {
+        await createSystemExpenseTx(conn, {
+          categoryName: 'Stock Write-Off / Shrinkage',
+          categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
+          amount: netLoss,
+          date: postedDate,
+          paymentMethod: 'other',
+          referenceNumber: postedNumber,
+          description: `Stock Adjustment Shrinkage ${postedNumber}${note ? ` — ${note}` : ''}`,
+          userId: req.user?.id ?? null,
+          withdrawAccount: false,
+        });
+      }
       const created = await loadAdjustment(conn, adjId);
       // Laravel store() returns show() (200), not 201.
       return { status: 200, body: serialize(created) };
@@ -329,6 +344,7 @@ router.delete('/:id', requirePerm('stock-adjustment.delete'), async (req, res, n
           id: p.id, quantity: Number(p.quantity || 0) + (productDeltas.get(Number(p.id)) || 0),
         })));
       }
+      await deleteSystemExpenseByRefTx(conn, locked.posted_number, req.user?.id ?? null);
       await conn.query('DELETE FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [id]);
       await conn.query('DELETE FROM stock_adjustments WHERE id = ?', [id]);
       for (const pid of touchedProducts) {

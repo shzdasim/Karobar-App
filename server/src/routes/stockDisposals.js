@@ -13,6 +13,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
 
 const router = express.Router();
@@ -441,7 +442,23 @@ router.post('/stock-disposals/:id/dispose', requirePerm('stock-disposal.dispose'
           [`[Stock Disposal ${disposal.disposal_number} - ${causeLabel} via ${methodLabel}] ${(notes || '')}`.trim(),
            disposal.stock_adjustment_id]);
       }
-      // P&L write-off expense skipped: no expenses table in the Node DB yet.
+      const shouldRecordExpense = data.record_expense !== undefined ? !!data.record_expense : !!disposal.record_expense;
+      const writeOffAmount = r2(disposal.total_cost_value || 0);
+      if (shouldRecordExpense && writeOffAmount > 0) {
+        const causeLabel = CAUSES[disposal.cause] || disposal.cause;
+        const methodLabel = METHODS[method] || method;
+        await createSystemExpenseTx(conn, {
+          categoryName: 'Stock Write-Off / Shrinkage',
+          categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
+          amount: writeOffAmount,
+          date: todayStr(),
+          paymentMethod: 'other',
+          referenceNumber: disposal.disposal_number,
+          description: `Stock Disposal ${disposal.disposal_number} (${causeLabel} via ${methodLabel})`,
+          userId: req.user.id,
+          withdrawAccount: false,
+        });
+      }
     });
     const updated = await loadDisposal(pool, disposal.id);
     res.json({

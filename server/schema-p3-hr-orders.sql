@@ -160,3 +160,17 @@ CREATE TABLE IF NOT EXISTS payroll_items (
   CONSTRAINT payroll_items_payroll_run_id_fk FOREIGN KEY (payroll_run_id) REFERENCES payroll_runs (id) ON DELETE CASCADE,
   CONSTRAINT payroll_items_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ---------- Supplier Product Positions ----------
+CREATE TABLE IF NOT EXISTS supplier_product_positions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  supplier_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  position INT NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_supplier_product_pos (supplier_id, product_id),
+  KEY idx_spp_supplier_pos (supplier_id, position)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

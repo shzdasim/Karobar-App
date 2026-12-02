@@ -10,6 +10,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
+const { linkExpenseToOpenDrawerTx } = require('../services/expenseHelper');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -97,7 +98,12 @@ async function loadExpense(conn, id) {
   } else {
     expense.user = null;
   }
-  expense.drawer_session = null; // cash-drawer module not ported
+  if (expense.cash_drawer_session_id) {
+    const [[sess]] = await conn.query('SELECT id, user_id, opened_at, status FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [expense.cash_drawer_session_id]);
+    expense.drawer_session = sess ? serialize(sess) : null;
+  } else {
+    expense.drawer_session = null;
+  }
   return expense;
 }
 
@@ -128,6 +134,13 @@ async function createExpenseTx(conn, data, userId) {
     await withdraw(conn, account, amount, 'App\\Models\\Expense', ins.insertId,
       `Expense: ${category.name} - ${expenseNumber}${data.payee ? ` (${data.payee})` : ''}`, userId);
   }
+  await linkExpenseToOpenDrawerTx(conn, {
+    expenseId: ins.insertId,
+    amount,
+    paymentMethod,
+    notes: `${category.name} - ${expenseNumber}${data.payee ? ` (${data.payee})` : ''}`,
+    userId,
+  });
   return ins.insertId;
 }
 

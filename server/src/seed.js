@@ -123,6 +123,7 @@ const PERMISSIONS = [
   "stock-disposal.dispose",
   "stock-disposal.restore",
   "stock-disposal.view",
+  "system.view",
   "stocktake.create",
   "stocktake.delete",
   "stocktake.finalize",

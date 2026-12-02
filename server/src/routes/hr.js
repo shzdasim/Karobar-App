@@ -16,6 +16,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
+const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { vfail } = require('../services/invoiceCalc');
 
 const router = express.Router();
@@ -1047,12 +1048,28 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
           await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newAdvBalance, employee.id]);
         }
       }
-      // 2. NOTE: Laravel records an operating Expense here (ExpenseService) —
-      // skipped: no `expenses`/`accounts` tables in this DB. expense_id stays NULL.
+      // 2. Record operating Expense & treasury withdrawal.
+      const netSalary = r2(item.net_salary);
+      let expenseId = null;
+      if (netSalary > 0) {
+        expenseId = await createSystemExpenseTx(conn, {
+          categoryName: 'Staff Salaries & Payroll',
+          categoryDescription: 'Employee payroll & salary payouts',
+          amount: netSalary,
+          date: paymentDate,
+          paymentMethod,
+          accountId,
+          referenceNumber: run?.run_number ?? null,
+          payee: employee.name,
+          description: `Payroll (${run?.period_month || paymentDate.slice(0, 7)}) — ${employee.name}`,
+          userId: req.user?.id ?? null,
+          withdrawAccount: true,
+        });
+      }
       await conn.query(
         `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
-           expense_id = NULL, paid_at = ? WHERE id = ?`,
-        [paymentMethod, accountId, nowDateTime(), id]);
+           expense_id = ?, paid_at = ? WHERE id = ?`,
+        [paymentMethod, accountId, expenseId, nowDateTime(), id]);
       await recalculateRunTotals(conn, item.payroll_run_id);
       const [fresh] = await conn.query('SELECT * FROM payroll_items WHERE id = ? LIMIT 1', [id]);
       const out = fresh[0];
@@ -1060,8 +1077,18 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
       out.employee = freshEmp[0] || null;
       const [freshRun] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
       out.payroll_run = freshRun[0] || null;
-      out.account = null;
-      out.expense = null;
+      if (out.account_id) {
+        const [freshAcc] = await conn.query('SELECT id, name, type, current_balance FROM accounts WHERE id = ? LIMIT 1', [out.account_id]);
+        out.account = freshAcc[0] || null;
+      } else {
+        out.account = null;
+      }
+      if (expenseId) {
+        const [freshExp] = await conn.query('SELECT id, expense_number, amount, date FROM expenses WHERE id = ? LIMIT 1', [expenseId]);
+        out.expense = freshExp[0] || null;
+      } else {
+        out.expense = null;
+      }
       return out;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });

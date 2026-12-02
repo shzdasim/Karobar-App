@@ -4,6 +4,7 @@ const { pool } = require('../db');
 const { makeCrud } = require('../crud');
 const { serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -85,26 +86,70 @@ router.get('/:customer/credit-summary', requirePerm('customer.view'), async (req
   } catch (e) { next(e); }
 });
 
-// Refill reminder stubs (WhatsApp not wired in Phase 1) — return a clear shape.
+// Refill reminders (WhatsApp agent + Cloud API fallback).
+function buildRefillMessage(c, storeName) {
+  const name = c.name || 'Customer';
+  const due = c.next_refill_date ? String(c.next_refill_date).slice(0, 10) : 'soon';
+  return `Hello ${name}, this is a friendly reminder from ${storeName || 'Karobar App'} that your medication refill is due on ${due}. Please reply or visit us to reorder.`;
+}
+
 router.get('/:customer/refill-reminder-preview', requirePerm('customer.view'), async (req, res, next) => {
   try {
     const [rows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [req.params.customer]);
     if (!rows.length) return res.status(404).json({ message: 'Customer not found' });
-    res.json({ customer: serialize(rows[0]), message: 'Refill reminders are not configured in the Node.js backend yet.' });
+    const [setRows] = await pool.query('SELECT store_name FROM settings WHERE id = 1 LIMIT 1');
+    const storeName = setRows[0]?.store_name || 'Karobar App';
+    const message = buildRefillMessage(rows[0], storeName);
+    res.json({ customer: serialize(rows[0]), message });
   } catch (e) { next(e); }
 });
-router.post('/:customer/send-refill-reminder', requirePerm('customer.update'), async (req, res) => {
-  res.json({ message: 'Refill reminder sending is not configured in the Node.js backend yet.', sent: false });
+router.post('/:customer/send-refill-reminder', requirePerm('customer.update'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [req.params.customer]);
+    if (!rows.length) return res.status(404).json({ message: 'Customer not found' });
+    const c = rows[0];
+    if (!c.phone) return res.status(422).json({ message: 'Customer has no phone number.', sent: false });
+    const [setRows] = await pool.query('SELECT store_name FROM settings WHERE id = 1 LIMIT 1');
+    const storeName = setRows[0]?.store_name || 'Karobar App';
+    const msg = req.body?.message ? String(req.body.message) : buildRefillMessage(c, storeName);
+    const result = await sendWhatsAppMessage({ phone: c.phone, message: msg });
+    res.json({ ...result, sent: !!result.ok });
+  } catch (e) { next(e); }
 });
 router.post('/:customer/advance-refill-cycle', requirePerm('customer.update'), async (req, res, next) => {
   try {
     const [rows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [req.params.customer]);
     if (!rows.length) return res.status(404).json({ message: 'Customer not found' });
-    res.json({ message: 'Refill cycle advance is not configured in the Node.js backend yet.' });
+    const c = rows[0];
+    const days = Math.max(1, Number(req.body?.days || c.refill_interval_days || 30));
+    const base = c.next_refill_date ? new Date(String(c.next_refill_date).slice(0, 10) + 'T00:00:00') : new Date();
+    base.setDate(base.getDate() + days);
+    const nextIso = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+    try {
+      await pool.query('UPDATE customers SET next_refill_date = ? WHERE id = ?', [nextIso, c.id]);
+    } catch { /* column may not exist on legacy schema */ }
+    const [fresh] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [c.id]);
+    res.json({ message: `Refill cycle advanced to ${nextIso}.`, next_refill_date: nextIso, customer: serialize(fresh[0] || c) });
   } catch (e) { next(e); }
 });
-router.post('/send-bulk-refill-reminders', requirePerm('customer.update'), async (req, res) => {
-  res.json({ message: 'Bulk refill reminders are not configured in the Node.js backend yet.', sent: 0 });
+router.post('/send-bulk-refill-reminders', requirePerm('customer.update'), async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.customer_ids) ? req.body.customer_ids.map(Number).filter(Boolean) : [];
+    if (!ids.length) return res.json({ message: 'No customers selected.', sent: 0, failed: 0 });
+    const [rows] = await pool.query(`SELECT * FROM customers WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    const [setRows] = await pool.query('SELECT store_name FROM settings WHERE id = 1 LIMIT 1');
+    const storeName = setRows[0]?.store_name || 'Karobar App';
+    let sent = 0;
+    let failed = 0;
+    for (const c of rows) {
+      if (!c.phone) { failed++; continue; }
+      try {
+        const r = await sendWhatsAppMessage({ phone: c.phone, message: buildRefillMessage(c, storeName) });
+        if (r.ok) sent++; else failed++;
+      } catch { failed++; }
+    }
+    res.json({ message: `Refill reminders processed: ${sent} sent, ${failed} failed.`, sent, failed });
+  } catch (e) { next(e); }
 });
 
 router.use(crud);

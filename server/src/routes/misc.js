@@ -12,6 +12,9 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { sendMail } = require('../services/mailer');
+const { sendWhatsAppMessage } = require('../services/whatsappAgent');
+const { askCube, executeCubeTask } = require('../services/cubeAi');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -403,43 +406,52 @@ ${rows ? `<table>${rows}</table>` : '<p>No further details recorded for this doc
   } catch (e) { next(e); }
 });
 
-// POST /api/share/email — no mailer wired in this Node backend.
+// POST /api/share/email
 router.post('/share/email', async (req, res, next) => {
   try {
     const errors = validateShareParams(req.body || {}, { requireEmail: true, requireMessage: true });
     if (Object.keys(errors).length) return validationError(res, errors);
     if (!(await assertShareDocExists(req.body.type, req.body))) return res.status(404).json({ message: 'Not found' });
+    const subject = String(req.body.subject || `${req.body.type} #${req.body.id || ''}`).trim();
+    const message = String(req.body.message || '');
+    await sendMail({
+      to: String(req.body.email).trim(),
+      subject,
+      text: message,
+    });
     res.json({
-      status: 'not_configured',
-      ok: false,
-      message: 'Email sending is not configured in the Node.js backend yet.',
-      delivery_mode: 'not_configured',
+      status: 'sent',
+      ok: true,
+      message: 'Email sent successfully.',
+      delivery_mode: 'smtp',
       filename: `${req.body.type}-${req.body.id || 'document'}.pdf`,
     });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status === 422) {
+      return res.status(422).json({ status: 'not_configured', ok: false, message: e.message });
+    }
+    next(e);
+  }
 });
 
-// POST /api/share/whatsapp — no WhatsApp API wired in this Node backend.
+// POST /api/share/whatsapp
 router.post('/share/whatsapp', async (req, res, next) => {
   try {
     const errors = validateShareParams(req.body || {}, { requireMessage: true, requirePhone: true });
     if (Object.keys(errors).length) return validationError(res, errors);
     if (!(await assertShareDocExists(req.body.type, req.body))) return res.status(404).json({ message: 'Not found' });
-    const phone = String(req.body.phone || '').replace(/\D/g, '');
-    const normalized = phone.startsWith('92') ? phone : (phone.startsWith('0') ? `92${phone.slice(1)}` : phone);
-    res.json({
-      status: 'not_configured',
-      ok: false,
-      message: 'WhatsApp sending is not configured in the Node.js backend yet.',
-      normalized_phone: normalized,
-      wa_me_url: normalized
-        ? `https://wa.me/${normalized}?text=${encodeURIComponent(String(req.body.message))}`
-        : `https://wa.me/?text=${encodeURIComponent(String(req.body.message))}`,
+    const result = await sendWhatsAppMessage({
+      phone: req.body.phone,
+      message: String(req.body.message),
     });
-  } catch (e) { next(e); }
+    res.json(result);
+  } catch (e) {
+    if (e.status === 422) return res.status(422).json({ status: 'error', ok: false, message: e.message });
+    next(e);
+  }
 });
 
-// ---------- Cube assistant — no AI service wired in this Node backend ----------
+// ---------- Cube assistant ----------
 // POST /api/cube/ask
 router.post('/cube/ask', async (req, res, next) => {
   try {
@@ -453,14 +465,12 @@ router.post('/cube/ask', async (req, res, next) => {
       if (body[f] !== undefined) errors[f] = [`The ${f} field is prohibited.`];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
-    res.json({
-      status: 'not_configured',
-      ok: false,
-      message: 'Cube AI is not configured in the Node.js backend yet.',
-      answer: null,
-      language: body.language || 'en',
-    });
-  } catch (e) { next(e); }
+    const out = await askCube(body, req.user);
+    res.json(out);
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ ok: false, status: 'error', message: e.message });
+    next(e);
+  }
 });
 
 // POST /api/cube/execute-task
@@ -475,13 +485,8 @@ router.post('/cube/execute-task', async (req, res, next) => {
       errors.batch_size = ['The batch size must be between 1 and 30.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
-    res.json({
-      status: 'not_configured',
-      ok: false,
-      message: 'Cube AI task execution is not configured in the Node.js backend yet.',
-      executed: false,
-      task_type: body.task_type,
-    });
+    const out = await executeCubeTask(req.user, body);
+    res.status(out.status === 'forbidden' ? 403 : 200).json(out);
   } catch (e) { next(e); }
 });
 

@@ -4,6 +4,9 @@ const express = require('express');
 const { pool } = require('../db');
 const { serialize, validationError } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { testSmtp } = require('../services/mailer');
+const { testCubeAi } = require('../services/cubeAi');
+const whatsappAgent = require('../services/whatsappAgent');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -334,14 +337,59 @@ router.delete('/theme-settings/:id', requirePerm('setting.update'), async (req, 
   } catch (e) { next(e); }
 });
 
-// --- SMTP / WhatsApp / Cube test stubs (not wired in Phase 1) ---
-router.post('/settings/test-smtp', async (req, res) => res.json({ ok: false, message: 'SMTP test is not configured in the Node.js backend yet.' }));
-router.post('/settings/test-whatsapp', async (req, res) => res.json({ ok: false, message: 'WhatsApp test is not configured in the Node.js backend yet.' }));
-router.get('/settings/whatsapp-agent/status', async (req, res) => res.json({ running: false }));
-router.post('/settings/whatsapp-agent/start', async (req, res) => res.json({ ok: false, message: 'WhatsApp agent is not available in the Node.js backend yet.' }));
-router.post('/settings/whatsapp-agent/pair-code', async (req, res) => res.json({ ok: false, message: 'WhatsApp agent is not available in the Node.js backend yet.' }));
-router.post('/settings/whatsapp-agent/logout', async (req, res) => res.json({ ok: true }));
-router.post('/settings/whatsapp-agent/stop', async (req, res) => res.json({ ok: true }));
-router.post('/settings/test-cube-ai', async (req, res) => res.json({ ok: false, message: 'Cube AI test is not configured in the Node.js backend yet.' }));
+// --- SMTP / WhatsApp / Cube tests & agent ---
+router.post('/settings/test-smtp', requirePerm('setting.update'), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const result = await testSmtp(b, b.test_email || b.to || null);
+    res.json(result);
+  } catch (e) {
+    if (e.status === 422 || e.code) return res.status(422).json({ ok: false, message: e.message });
+    next(e);
+  }
+});
+router.post('/settings/test-whatsapp', requirePerm('setting.update'), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    if (b.phone) {
+      const r = await whatsappAgent.sendWhatsAppMessage({
+        phone: b.phone,
+        message: b.message || 'Karobar App WhatsApp test message.',
+      });
+      return res.json(r);
+    }
+    const status = await whatsappAgent.getStatus();
+    res.json({ ok: status.running && !!status.connected, ...status });
+  } catch (e) {
+    if (e.status === 422) return res.status(422).json({ ok: false, message: e.message });
+    next(e);
+  }
+});
+router.get('/settings/whatsapp-agent/status', requirePerm('setting.view'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.getStatus()); } catch (e) { next(e); }
+});
+router.post('/settings/whatsapp-agent/start', requirePerm('setting.update'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.startAgent()); } catch (e) { next(e); }
+});
+router.post('/settings/whatsapp-agent/pair-code', requirePerm('setting.update'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.requestPairCode(req.body?.phone)); } catch (e) {
+    if (e.status === 422) return res.status(422).json({ ok: false, message: e.message });
+    next(e);
+  }
+});
+router.post('/settings/whatsapp-agent/logout', requirePerm('setting.update'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.logoutAgent()); } catch (e) { next(e); }
+});
+router.post('/settings/whatsapp-agent/stop', requirePerm('setting.update'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.stopAgent()); } catch (e) { next(e); }
+});
+router.post('/settings/test-cube-ai', requirePerm('setting.update'), async (req, res, next) => {
+  try {
+    res.json(await testCubeAi(req.body || {}));
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ ok: false, message: e.message });
+    next(e);
+  }
+});
 
 module.exports = router;

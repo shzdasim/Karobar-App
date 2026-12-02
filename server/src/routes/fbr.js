@@ -78,6 +78,7 @@ function effectiveConfig(settings, overrides = {}) {
     // NOTE: the bearer token value is used only for presence checks here.
     // It is never returned in a response and never written to a log.
     hasToken: str(merged.fbr_bearer_token, '') !== '',
+    bearerToken: str(merged.fbr_bearer_token, ''),
     posId: str(merged.fbr_pos_id, ''),
     sellerNtn: str(merged.fbr_seller_ntn, ''),
     sellerStrn: str(merged.fbr_seller_strn, ''),
@@ -224,10 +225,30 @@ router.get('/fbr/status-summary', requirePerm('fbr.view'), async (req, res, next
   } catch (e) { next(e); }
 });
 
-// POST /api/fbr/test-connection — mirrors .NET TestConnection, except it
-// NEVER performs a live HTTP call (no credentials exist in this phase).
-// It validates the settings shape + endpoint URL and reports whether the
-// configuration is complete enough to attempt a call later.
+async function postToFbrGateway(cfg, endpoint, payload) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.bearerToken) headers.Authorization = `Bearer ${cfg.bearerToken}`;
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    const text = await resp.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = { raw: text }; }
+    return { ok: resp.ok, status: resp.status, data };
+  } catch (e) {
+    return { ok: false, status: 0, error: e.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// POST /api/fbr/test-connection
 router.post('/fbr/test-connection', requirePerm('fbr.view', 'fbr.sync'), async (req, res, next) => {
   try {
     const body = req.body || {};
@@ -284,14 +305,33 @@ router.post('/fbr/test-connection', requirePerm('fbr.view', 'fbr.sync'), async (
       });
     }
 
-    // Production shape is complete, but without a live call the token
-    // cannot be verified — say so instead of claiming success.
-    return res.status(422).json({
-      ok: false, status: 'pending_configuration', endpoint,
-      fbr_environment: cfg.environment, fbr_mode: cfg.mode,
+    // Live gateway verification call.
+    const live = await postToFbrGateway(cfg, endpoint, {
+      InvoiceNumber: '',
+      POSID: cfg.posId || undefined,
+      USIN: 'TEST-CONNECTION',
+      DateTime: new Date().toISOString().slice(0, 19).replace('T', ' '),
+      TotalBillAmount: 0,
+      TotalQuantity: 0,
+      TotalSaleValue: 0,
+      TotalTaxCharged: 0,
+      PaymentMode: 1,
+      InvoiceType: 1,
+      Items: [],
+    });
+    return res.status(live.ok ? 200 : 422).json({
+      ok: live.ok,
+      status: live.ok ? 'connected' : 'gateway_error',
+      endpoint,
+      fbr_environment: cfg.environment,
+      fbr_mode: cfg.mode,
       has_fbr_bearer_token: cfg.hasToken,
-      live_call_made: false,
-      message: 'FBR production configuration looks complete, but no live verification was performed in this phase (no live FBR call is made). Save the settings and verify the Bearer Token against the FBR gateway once live calls are enabled.',
+      live_call_made: true,
+      http_status: live.status,
+      response: live.data || null,
+      message: live.ok
+        ? 'FBR gateway connection succeeded.'
+        : `FBR gateway returned ${live.status || 'connection error'}${live.error ? `: ${live.error}` : ''}.`,
     });
   } catch (e) { next(e); }
 });
@@ -329,13 +369,45 @@ async function syncDocument(req, res, next, documentType, table) {
         ...(documentType === 'sale_invoice' ? { invoice: serialize(doc) } : { sale_return: serialize(doc) }),
       });
     }
-    // Config complete but this phase still makes no live calls: queue it
-    // as pending-configuration rather than pretending it synced.
-    const message = 'FBR configuration is present, but live FBR calls are not enabled in this phase. Document queued for sync — no live call was made.';
-    const entry = await queueDocument(documentType, id, payload, message);
-    return res.status(202).json({
-      ok: false, status: 'queued', live_call_made: false,
-      message, queue: serialize(entry),
+    const endpoint = resolveEndpointUrl(cfg);
+    const urlError = validateEndpointUrl(endpoint, cfg.mode);
+    if (urlError) {
+      const entry = await queueDocument(documentType, id, payload, urlError);
+      return res.status(422).json({
+        ok: false, status: 'invalid_url', live_call_made: false,
+        message: urlError, queue: serialize(entry),
+      });
+    }
+    const live = await postToFbrGateway(cfg, endpoint, {
+      ...payload,
+      POSID: cfg.posId || undefined,
+      SellerNTNCNIC: cfg.sellerNtn || undefined,
+      SellerProvince: cfg.sellerProvince || undefined,
+      ScenarioId: cfg.scenarioId || undefined,
+    });
+    if (live.ok) {
+      await pool.query(
+        `INSERT INTO fbr_sync_queue (document_type, document_id, status, attempts, last_error, payload)
+         VALUES (?, ?, 'synced', 1, NULL, ?)
+         ON DUPLICATE KEY UPDATE status = 'synced', attempts = attempts + 1, last_error = NULL, payload = VALUES(payload), updated_at = NOW()`,
+        [documentType, id, JSON.stringify(payload)]
+      );
+      const [qRows] = await pool.query('SELECT * FROM fbr_sync_queue WHERE document_type = ? AND document_id = ? LIMIT 1', [documentType, id]);
+      return res.json({
+        ok: true, status: 'synced', live_call_made: true,
+        message: 'Document synced with FBR gateway.',
+        queue: serialize(qRows[0] || null),
+        response: live.data || null,
+        ...(documentType === 'sale_invoice' ? { invoice: serialize(doc) } : { sale_return: serialize(doc) }),
+      });
+    }
+    const errMsg = live.error || `FBR gateway HTTP ${live.status}`;
+    const entry = await queueDocument(documentType, id, payload, errMsg);
+    return res.status(502).json({
+      ok: false, status: 'failed', live_call_made: true,
+      message: `FBR sync failed (${errMsg}). Document queued for retry.`,
+      queue: serialize(entry),
+      response: live.data || null,
       ...(documentType === 'sale_invoice' ? { invoice: serialize(doc) } : { sale_return: serialize(doc) }),
     });
   } catch (e) { next(e); }
@@ -364,25 +436,47 @@ router.post('/fbr/retry-queue', requirePerm('fbr.sync'), async (req, res, next) 
       );
     } catch (_) { rows = []; }
     const processed = rows.length;
+    let synced = 0;
+    let failed = 0;
+    let stillQueued = 0;
+    let liveCallMade = false;
     if (processed) {
-      const note = gaps.length
-        ? `FBR is not configured (${gaps.join('; ')}). Left queued for retry — no live call was made.`
-        : 'Live FBR calls are not enabled in this phase. Left queued for retry — no live call was made.';
-      const ids = rows.map((r) => r.id);
-      await pool.query(
-        `UPDATE fbr_sync_queue SET attempts = attempts + 1, last_error = ?, updated_at = NOW() WHERE id IN (${ids.map(() => '?').join(',')})`,
-        [note, ...ids]
-      );
+      if (gaps.length) {
+        stillQueued = processed;
+        const note = `FBR is not configured (${gaps.join('; ')}). Left queued for retry — no live call was made.`;
+        const ids = rows.map((r) => r.id);
+        await pool.query(
+          `UPDATE fbr_sync_queue SET attempts = attempts + 1, last_error = ?, updated_at = NOW() WHERE id IN (${ids.map(() => '?').join(',')})`,
+          [note, ...ids]
+        );
+      } else {
+        const endpoint = resolveEndpointUrl(cfg);
+        liveCallMade = true;
+        for (const r of rows) {
+          let payload = {};
+          try { payload = typeof r.payload === 'string' ? JSON.parse(r.payload) : (r.payload || {}); } catch {}
+          const live = await postToFbrGateway(cfg, endpoint, { ...payload, POSID: cfg.posId || undefined });
+          if (live.ok) {
+            synced++;
+            await pool.query("UPDATE fbr_sync_queue SET status = 'synced', attempts = attempts + 1, last_error = NULL, updated_at = NOW() WHERE id = ?", [r.id]);
+          } else {
+            failed++;
+            const errMsg = live.error || `FBR gateway HTTP ${live.status}`;
+            await pool.query("UPDATE fbr_sync_queue SET status = 'failed', attempts = attempts + 1, last_error = ?, updated_at = NOW() WHERE id = ?", [errMsg, r.id]);
+          }
+        }
+      }
     }
     const counts = await queueCounts();
     return res.json({
-      ok: true, status: gaps.length ? 'pending_configuration' : 'queued',
+      ok: true,
+      status: gaps.length ? 'pending_configuration' : (failed > 0 ? 'partial' : 'completed'),
       configured: gaps.length === 0,
       missing: gaps,
-      live_call_made: false,
-      summary: { processed, synced: 0, failed: 0, still_queued: processed },
+      live_call_made: liveCallMade,
+      summary: { processed, synced, failed, still_queued: stillQueued },
       counts,
-      message: `Processed ${processed} queued document(s): 0 synced, 0 failed — ${processed} remain queued (FBR is not configured; no live call was made).`,
+      message: `Processed ${processed} queued document(s): ${synced} synced, ${failed} failed, ${stillQueued} queued.`,
     });
   } catch (e) { next(e); }
 });
