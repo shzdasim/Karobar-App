@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import axios from "axios";
+import { useAuth } from "@/context/AuthContext.jsx";
 import { useLicense } from "@/context/LicenseContext.jsx";
 import { getLastVisitedPath } from "@/utils/lastVisitedPage.js";
 
@@ -32,6 +33,7 @@ const STATUS_META = {
 export default function ActivateLicenseReal() {
   const nav = useNavigate();
   const { refresh } = useLicense();
+  const { logout } = useAuth();
 
   const [key, setKey] = useState("");
   const [password, setPassword] = useState("");
@@ -196,7 +198,17 @@ export default function ActivateLicenseReal() {
           <button type="button" className="theme-btn theme-btn-tertiary px-4 py-2" onClick={loadStatus} disabled={busy}>
             Refresh Status
           </button>
-          <Link to="/" className="ml-auto text-sm underline text-blue-600 dark:text-blue-400">Back to Home</Link>
+          {status?.valid ? (
+            <Link to="/" className="ml-auto text-sm underline text-blue-600 dark:text-blue-400">Back to Home</Link>
+          ) : (
+            <button
+              type="button"
+              onClick={async () => { await logout?.(); nav("/login", { replace: true }); }}
+              className="ml-auto text-sm underline text-gray-600 dark:text-slate-400"
+            >
+              Sign out
+            </button>
+          )}
         </div>
       </form>
 

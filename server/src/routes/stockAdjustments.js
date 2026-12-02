@@ -202,6 +202,12 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
             previous_qty: previous, actual_qty: actual, diff_qty: diff,
             unit_purchase_price: unitCost, worth_adjusted: worth,
           });
+          if (!batch && (!row.expiry || String(row.expiry).trim() === '')) {
+            const e = new Error('Validation failed');
+            e.status = 422;
+            e.body = { message: 'The given data was invalid.', errors: { items: ['Expiry date is required when creating a new batch.'] } };
+            throw e;
+          }
           batchSetQty.set(key, { batch, quantity: actual, expiry: row.expiry ? String(row.expiry).slice(0, 10) : null });
         } else {
           previous = Number(product.quantity ?? 0);

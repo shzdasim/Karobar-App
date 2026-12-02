@@ -62,7 +62,9 @@ function collectDocs(dir, base) {
 // Titles are read from the first "# " heading, falling back to the filename.
 router.get('/docs', (req, res, next) => {
   try {
-    const docs = collectDocs(DOCS_ROOT, DOCS_ROOT).map((rel) => {
+    const docs = collectDocs(DOCS_ROOT, DOCS_ROOT)
+      .filter((rel) => LANGS.some((prefix) => rel.startsWith(`${prefix}/`)))
+      .map((rel) => {
       let title = rel.split('/').pop().replace(/\.md$/i, '');
       try {
         const head = fs.readFileSync(path.join(DOCS_ROOT, rel), 'utf8').slice(0, 4096);

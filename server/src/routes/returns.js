@@ -209,8 +209,12 @@ async function remainingEntitlement(conn, kind, invoice, excludeId) {
      WHERE h.${link} = ? ${excludeId ? 'AND h.id != ?' : ''}`,
     excludeId ? [invoice.id, excludeId] : [invoice.id]);
   for (const line of returned) {
-    const key = entKey(line.product_id, line.batch, line.expiry);
-    if (Object.prototype.hasOwnProperty.call(original, key) || String(line.batch || '').trim() !== '' || String(line.expiry || '').trim() !== '') {
+    let key = entKey(line.product_id, line.batch, line.expiry);
+    if (!Object.prototype.hasOwnProperty.call(original, key) && String(line.batch || '').trim() !== '') {
+      const noExpKey = entKey(line.product_id, line.batch, '');
+      if (Object.prototype.hasOwnProperty.call(original, noExpKey)) key = noExpKey;
+    }
+    if (Object.prototype.hasOwnProperty.call(original, key) || String(line.batch || '').trim() !== '' || normDate(line.expiry) !== '') {
       original[key] = (original[key] || 0) - Number(line.quantity);
     } else {
       let remToDeduct = Number(line.quantity);
@@ -265,9 +269,14 @@ async function validateEntitlement(conn, kind, data, existing) {
       }
       continue;
     }
-    const available = Math.max(0, remaining[key] || 0);
-    requested[key] = (requested[key] || 0) + qty;
-    if (!Object.prototype.hasOwnProperty.call(remaining, key) || requested[key] > available || requestedByProduct[pid] > productAvailable) {
+    let matchKey = key;
+    if (!Object.prototype.hasOwnProperty.call(remaining, matchKey) && batchVal !== '' && expiryVal !== '') {
+      const noExpKey = entKey(pid, batchVal, '');
+      if (Object.prototype.hasOwnProperty.call(remaining, noExpKey)) matchKey = noExpKey;
+    }
+    const available = Math.max(0, remaining[matchKey] || 0);
+    requested[matchKey] = (requested[matchKey] || 0) + qty;
+    if (!Object.prototype.hasOwnProperty.call(remaining, matchKey) || requested[matchKey] > available || requestedByProduct[pid] > productAvailable) {
       vfail({ [`items.${index}.${field}`]: [`Only ${available} units remain available to return for this product/batch on the selected invoice.`] });
     }
   }

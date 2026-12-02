@@ -517,10 +517,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // Double-submit guard: if identical invoice (same user, customer, total, item signature) was created within 5s, return it
       const [recentRows] = await conn.query(
         `SELECT id, posted_number FROM sale_invoices
-         WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND ABS(total - ?) < 0.01
+         WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND date = ? AND ABS(total - ?) < 0.01
            AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND)
          ORDER BY id DESC LIMIT 5`,
-        [req.user.id, Number(data.customer_id || 0), Number(data.total || 0)]
+        [req.user.id, Number(data.customer_id || 0), String(data.date).slice(0, 10), Number(data.total || 0)]
       );
       if (recentRows.length) {
         const reqSig = calc.items.map((i) => `${i.product_id}:${i.quantity}:${i.bonus}`).sort().join('|');
@@ -557,6 +557,19 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
          data.salesman_id ? Number(data.salesman_id) : null]);
       const invoiceId = ins.insertId;
       const costs = await productCosts(conn, calc.items);
+      for (const it of calc.items) {
+        if (it.batch_number && !it.expiry && !it.expiry_date) {
+          const [bRows] = await conn.query(
+            'SELECT expiry_date FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id LIMIT 1',
+            [it.product_id, it.batch_number]
+          );
+          if (bRows.length && bRows[0].expiry_date) {
+            it.expiry = bRows[0].expiry_date instanceof Date
+              ? bRows[0].expiry_date.toISOString().slice(0, 10)
+              : String(bRows[0].expiry_date).slice(0, 10);
+          }
+        }
+      }
       await bulkInsert(conn, 'sale_invoice_items',
         calc.items.map((it) => itemRow(invoiceId, it, costs.get(Number(it.product_id)) ?? null)), SALE_ITEM_FIELDS);
       await applySaleDeltas(conn, calc.items.map((it) => ({

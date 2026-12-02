@@ -366,10 +366,7 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
         } else {
           const [[sumRow]] = await conn.query(
             'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [item.product_id]);
-          const hasBatchedItem = items.some((it) => Number(it.product_id) === Number(item.product_id) && it.batch_number);
-          liveSystemQty = hasBatchedItem
-            ? Math.max(0, Number(product.quantity || 0) - Number(sumRow.s))
-            : Number(product.quantity || 0);
+          liveSystemQty = Math.max(0, Number(product.quantity || 0) - Number(sumRow.s || 0));
         }
         const countedQty = Number(item.counted_qty ?? liveSystemQty);
         const liveVariance = r3(countedQty - liveSystemQty);
@@ -565,7 +562,9 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
         systemQty = bRows.length ? Number(bRows[0].quantity || 0) : 0;
         if (!expiry && bRows.length) expiry = bRows[0].expiry_date ? String(bRows[0].expiry_date).slice(0, 10) : null;
       } else {
-        systemQty = Number(product.quantity || 0);
+        const [[sumRow]] = await conn.query(
+          'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [product.id]);
+        systemQty = Math.max(0, Number(product.quantity || 0) - Number(sumRow.s || 0));
       }
       const [ins] = await conn.query(
         `INSERT INTO stocktake_items

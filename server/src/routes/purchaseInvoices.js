@@ -320,6 +320,7 @@ router.get('/search', requirePerm('purchase-invoice.view'), async (req, res, nex
 router.get('/', requirePerm('purchase-invoice.view'), async (req, res, next) => {
   try {
     const qSupplierId = req.query.supplier_id;
+    const qPoId = req.query.purchase_order_id;
     const qPosted = String(req.query.posted || '').trim();
     const qSupplier = String(req.query.supplier || '').trim();
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
@@ -329,6 +330,7 @@ router.get('/', requirePerm('purchase-invoice.view'), async (req, res, next) => 
     const params = [];
     if (qPosted !== '') { where.push('pi.posted_number LIKE ?'); params.push(`%${qPosted}%`); }
     if (qSupplierId) { where.push('pi.supplier_id = ?'); params.push(qSupplierId); }
+    if (qPoId) { where.push('pi.purchase_order_id = ?'); params.push(qPoId); }
     if (qSupplier !== '') {
       where.push('EXISTS (SELECT 1 FROM suppliers s WHERE s.id = pi.supplier_id AND s.name LIKE ?)');
       params.push(`%${qSupplier}%`);

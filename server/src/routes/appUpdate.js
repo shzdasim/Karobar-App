@@ -208,8 +208,17 @@ router.get('/system/check-update', authMiddleware, requirePerm('system.view'), a
         message: `Could not check for updates: ${remote.error} Please check the internet connection and try again.`,
       });
     }
-    const updateAvailable = Boolean(local.commit_sha)
-      && local.commit_sha.toLowerCase() !== remote.commit_sha.toLowerCase();
+    let updateAvailable = false;
+    if (local.commit_sha && local.commit_sha.toLowerCase() !== remote.commit_sha.toLowerCase()) {
+      let isAncestor = false;
+      try {
+        await execFileAsync('git', ['-C', APP_ROOT, 'merge-base', '--is-ancestor', remote.commit_sha, local.commit_sha]);
+        isAncestor = true;
+      } catch {
+        isAncestor = false;
+      }
+      updateAvailable = !isAncestor;
+    }
     return res.json({
       ...base,
       ok: true,

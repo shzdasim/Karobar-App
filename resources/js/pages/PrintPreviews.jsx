@@ -170,7 +170,7 @@ export default function PrintPreviews() {
           <iframe
             key={selected.url}
             src={selected.url}
-            sandbox="allow-same-origin"
+            sandbox="allow-same-origin allow-scripts"
             className="border-0 w-full"
             style={{ minHeight: "640px" }}
             title={`${selected.label} preview`}

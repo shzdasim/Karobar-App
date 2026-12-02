@@ -64,6 +64,9 @@ export function CurrencyProvider({ children }) {
 
   const fetchCurrency = useCallback(async () => {
     try {
+      if (typeof window !== "undefined" && !localStorage.getItem("token")) {
+        return;
+      }
       // Shares the in-flight deduplicated /api/sale-system request with SaleSystemProvider
       const { data } = await axios.get("/api/sale-system");
       if (!mountedRef.current) return;

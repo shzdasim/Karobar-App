@@ -156,7 +156,12 @@ router.get('/setup/state', async (req, res, next) => {
     const done = s.is_setup_completed !== null && s.is_setup_completed !== undefined
       ? !!Number(s.is_setup_completed)
       : !!(s.store_name && s.store_name !== 'Karobar App');
-    res.json({ is_setup_completed: done, setup_completed_at: s.setup_completed_at || null, store_name: s.store_name || null });
+    res.json({
+      is_setup_completed: done,
+      setup_completed_at: s.setup_completed_at || null,
+      store_name: s.store_name || null,
+      setting: serialize(s),
+    });
   } catch (e) { next(e); }
 });
 
@@ -241,12 +246,14 @@ router.put('/theme-settings/active', async (req, res, next) => {
 });
 router.get('/theme-settings', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     const [rows] = await pool.query('SELECT * FROM theme_settings ORDER BY id');
     res.json(serialize(rows));
   } catch (e) { next(e); }
 });
 router.get('/theme-settings/:id', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
     res.json(serialize(rows[0]));
@@ -254,6 +261,7 @@ router.get('/theme-settings/:id', async (req, res, next) => {
 });
 router.post('/theme-settings', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     const b = req.body || {};
     const name = b.name || 'Theme';
     const [ins] = await pool.query('INSERT INTO theme_settings (name, is_active) VALUES (?, 0)', [name]);
@@ -263,6 +271,7 @@ router.post('/theme-settings', async (req, res, next) => {
 });
 router.put('/theme-settings/:id', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     const b = req.body || {};
     const allowed = ['name', 'theme_key', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
       'secondary_light', 'tertiary_color', 'tertiary_hover', 'tertiary_light', 'background_color', 'surface_color',
@@ -290,6 +299,7 @@ router.put('/theme-settings/:id', async (req, res, next) => {
 });
 router.put('/theme-settings/:id/activate', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     await pool.query('UPDATE theme_settings SET is_active = 0');
     await pool.query('UPDATE theme_settings SET is_active = 1 WHERE id = ?', [req.params.id]);
     const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
