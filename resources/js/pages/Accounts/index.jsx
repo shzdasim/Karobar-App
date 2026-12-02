@@ -695,9 +695,9 @@ export default function AccountsPage() {
                   placeholder="All Types"
                 />
               </div>
-              <div className="w-[146px]"><ModernDatePicker size="h9" value={txnFrom} onChange={setTxnFrom} /></div>
+              <ModernDatePicker value={txnFrom} onChange={setTxnFrom} />
               <span className={`text-xs ${isDark ? "text-slate-500" : "text-slate-400"}`}>to</span>
-              <div className="w-[146px]"><ModernDatePicker size="h9" value={txnTo} onChange={setTxnTo} /></div>
+              <ModernDatePicker value={txnTo} onChange={setTxnTo} />
               <button
                 onClick={fetchTransactions}
                 className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400" : "hover:bg-slate-200 text-slate-500"}`}

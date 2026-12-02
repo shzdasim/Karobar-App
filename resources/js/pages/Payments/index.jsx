@@ -546,9 +546,9 @@ export default function PaymentsPage() {
         {/* Date range */}
         <div className="flex flex-wrap items-center gap-2">
           <CalendarDaysIcon className={`w-4 h-4 ${isDark ? "text-slate-400" : "text-slate-400"}`} />
-          <div className="w-[146px]"><ModernDatePicker size="h9" value={fromDate} onChange={setFromDate} /></div>
+          <ModernDatePicker value={fromDate} onChange={setFromDate} />
           <span className={`text-xs ${isDark ? "text-slate-500" : "text-slate-400"}`}>to</span>
-          <div className="w-[146px]"><ModernDatePicker size="h9" value={toDate} onChange={setToDate} /></div>
+          <ModernDatePicker value={toDate} onChange={setToDate} />
           {(fromDate || toDate) && (
             <button
               onClick={() => { setFromDate(""); setToDate(""); }}

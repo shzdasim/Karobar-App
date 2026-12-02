@@ -230,15 +230,15 @@ export default function PaymentAccountSelector({
   };
 
   return (
-    <div className={layout === "inline" ? "flex items-center gap-2.5 flex-wrap" : "space-y-1.5"}>
+    <div className={layout === "inline" ? "flex items-center gap-2 flex-wrap lg:flex-nowrap" : "space-y-1.5"}>
       {layout === "inline" ? (
         // INLINE SINGLE-ROW LAYOUT WITH TITLE NEXT TO FIELD (FOR COMPACT PURCHASE INVOICE FOOTER)
         <>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <label className={`text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap ${isDark ? "text-slate-400" : "text-gray-500"}`}>
               Method
             </label>
-            <div className="w-28">
+            <div className="w-24">
               <Select
                 options={PAYMENT_METHOD_OPTIONS}
                 value={
@@ -255,11 +255,11 @@ export default function PaymentAccountSelector({
           </div>
 
           {matchingAccounts.length > 1 && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <label className={`text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap ${isDark ? "text-slate-400" : "text-gray-500"}`}>
-                Account
+                Acct
               </label>
-              <div className="w-32">
+              <div className="w-28">
                 <Select
                   options={accountOptions}
                   value={accountOptions.find((o) => o.value === selectedAccount?.id) || null}
@@ -275,36 +275,32 @@ export default function PaymentAccountSelector({
           )}
 
           {showBalance && selectedAccount && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <label className={`text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap ${isDark ? "text-slate-400" : "text-gray-500"}`}>
-                Balance
-              </label>
-              <div
-                className={`h-7 flex items-center gap-1.5 px-2 rounded-md text-[11px] border transition-colors ${
-                  isDark ? "bg-slate-800/60 border-slate-700/60" : "bg-blue-50/60 border-blue-100"
-                }`}
+            <div
+              className={`h-7 flex items-center gap-1 px-2 rounded-[6px] text-[11px] border shrink-0 transition-colors ${
+                isDark ? "bg-slate-800/60 border-slate-700/60" : "bg-slate-50 border-slate-200"
+              }`}
+              title={`${selectedAccount.name}: ${formatCurrency(selectedAccount.current_balance)}`}
+            >
+              <AccountIcon
+                icon={selectedAccount.icon}
+                code={selectedAccount.code || selectedAccount.name}
+                type={selectedAccount.type}
+                className="w-3.5 h-3.5 rounded shrink-0"
+              />
+              <span className="truncate max-w-[72px] font-medium text-slate-700 dark:text-slate-300">
+                {selectedAccount.name}
+              </span>
+              <span className="font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                {formatCurrency(selectedAccount.current_balance)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAccountsModalOpen(true)}
+                title="View all accounts register"
+                className="text-slate-400 hover:text-teal-600 transition-colors shrink-0"
               >
-                <AccountIcon
-                  icon={selectedAccount.icon}
-                  code={selectedAccount.code || selectedAccount.name}
-                  type={selectedAccount.type}
-                  className="w-3.5 h-3.5 rounded shrink-0"
-                />
-                <span className="truncate max-w-[90px] font-medium text-slate-700 dark:text-slate-300">
-                  {selectedAccount.name}
-                </span>
-                <span className="font-extrabold font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
-                  {formatCurrency(selectedAccount.current_balance)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAccountsModalOpen(true)}
-                  title="View all accounts register"
-                  className="text-slate-400 hover:text-blue-500 transition-colors shrink-0"
-                >
-                  <ArrowTopRightOnSquareIcon className="w-3 h-3" />
-                </button>
-              </div>
+                <ArrowTopRightOnSquareIcon className="w-3 h-3" />
+              </button>
             </div>
           )}
         </>

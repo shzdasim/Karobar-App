@@ -1577,7 +1577,7 @@ const contRect = container.getBoundingClientRect();
 
   return (
     <form
-      className="purchase-entry flex flex-col h-auto lg:h-[calc(100dvh-130px)]"
+      className="purchase-entry flex flex-col h-auto lg:h-[calc(100dvh-84px)]"
       autoComplete="off" // disable browser suggestions globally
     >
       <InvoiceErrorSummary errors={invoiceErrors} />
@@ -1843,7 +1843,7 @@ const contRect = container.getBoundingClientRect();
               {form.invoice_type === "credit" && (
                 <div className="flex items-center gap-1.5">
                   <label className="text-[9px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">Due Date:</label>
-                  <div className="w-[138px]"><ModernDatePicker size="2xs" value={form.due_date || ""} onChange={(v) => setForm((prev) => ({ ...prev, due_date: v }))} /></div>
+                  <ModernDatePicker size="h6" value={form.due_date || ""} onChange={(v) => setForm((prev) => ({ ...prev, due_date: v }))} />
                 </div>
               )}
             </div>
@@ -2432,14 +2432,14 @@ const contRect = container.getBoundingClientRect();
         </table>
       </div>
 
-      {/* ================= COMPACT 2-ROW FOOTER SECTION (TITLES NEXT TO FIELDS) ================= */}
-      <div className="purchase-entry-footer lg:sticky lg:bottom-0 z-10 border-t shadow-[0_-4px_16px_-6px_rgba(0,0,0,0.18)]" autoComplete="off">
+      {/* ================= COMPACT 2-ROW FOOTER SECTION ================= */}
+      <div className="purchase-entry-footer mt-auto lg:sticky lg:bottom-0 z-10 border-t shadow-[0_-2px_10px_-4px_rgba(0,0,0,0.12)]" autoComplete="off">
         <div className="px-3 py-1.5 space-y-1">
-          {/* ---- Row 1: Adjustments (Disc / Tax) + Computed Totals ---- */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex items-center gap-3 flex-wrap">
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Disc %</label>
+          {/* ---- Row 1: Adjustments (left) + Summary Totals (right) ---- */}
+          <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Disc %</label>
                 <input
                   ref={discountPercentageRef}
                   type="text"
@@ -2454,12 +2454,12 @@ const contRect = container.getBoundingClientRect();
                       taxPercentageRef.current?.focus();
                     }
                   }}
-                  className="border border-gray-300 dark:border-slate-600 rounded-md w-14 px-1.5 h-7 text-xs text-right bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-1 focus:ring-blue-400/40"
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-12 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
                 />
               </div>
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Discount</label>
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Disc</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -2467,12 +2467,12 @@ const contRect = container.getBoundingClientRect();
                   name="discount_amount"
                   value={form.discount_amount ?? ""}
                   onChange={handleChange}
-                  className="border border-gray-300 dark:border-slate-600 rounded-md w-20 px-1.5 h-7 text-xs text-right bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-1 focus:ring-blue-400/40"
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
                 />
               </div>
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Tax %</label>
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Tax %</label>
                 <input
                   ref={taxPercentageRef}
                   type="text"
@@ -2487,12 +2487,12 @@ const contRect = container.getBoundingClientRect();
                       saveButtonRef.current?.focus();
                     }
                   }}
-                  className="border border-gray-300 dark:border-slate-600 rounded-md w-14 px-1.5 h-7 text-xs text-right bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-1 focus:ring-blue-400/40"
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-12 px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
                 />
               </div>
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Tax</label>
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Tax</label>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -2500,45 +2500,35 @@ const contRect = container.getBoundingClientRect();
                   name="tax_amount"
                   value={form.tax_amount ?? ""}
                   onChange={handleChange}
-                  className="border border-gray-300 dark:border-slate-600 rounded-md w-20 px-1.5 h-7 text-xs text-right bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-1 focus:ring-blue-400/40"
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
                   {...antiFill}
                 />
               </div>
             </div>
 
-            <div className="flex items-center gap-3 flex-wrap ml-auto">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Items Total</span>
-                <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono text-gray-900 dark:text-gray-100">
+            <div className="flex items-center gap-2 flex-wrap ml-auto">
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Items</span>
+                <span className="purchase-readonly-field h-7 inline-flex items-center px-2 rounded-[6px] text-xs font-medium font-mono tabular-nums text-[var(--color-text-primary)]">
                   {to2(form.rows_total || 0).toFixed(2)}
-                </div>
+                </span>
               </div>
               {Number(form.discount_amount || 0) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                    Disc {form.discount_percentage ? `(${to2(form.discount_percentage)}%)` : ""}
-                  </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono !text-red-500 dark:!text-red-400">
-                    −{to2(form.discount_amount || 0).toFixed(2)}
-                  </div>
-                </div>
+                <span className="h-7 inline-flex items-center px-2 rounded-[6px] text-[11px] font-mono tabular-nums bg-[var(--color-danger-bg)] text-[var(--color-danger-fg)]">
+                  −{to2(form.discount_amount || 0).toFixed(2)}
+                </span>
               )}
               {Number(form.tax_amount || 0) > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">
-                    Tax {form.tax_percentage ? `(${to2(form.tax_percentage)}%)` : ""}
-                  </span>
-                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-medium font-mono text-gray-900 dark:text-gray-100">
-                    +{to2(form.tax_amount || 0).toFixed(2)}
-                  </div>
-                </div>
+                <span className="h-7 inline-flex items-center px-2 rounded-[6px] text-[11px] font-mono tabular-nums bg-[var(--color-info-bg)] text-[var(--color-info-fg)]">
+                  +{to2(form.tax_amount || 0).toFixed(2)}
+                </span>
               )}
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-bold uppercase tracking-wide whitespace-nowrap" style={{ color: themeColors.primary }}>
-                  Total Amount
+                  Total
                 </span>
                 <div
-                  className="h-7 flex items-center px-2.5 rounded-md text-xs font-bold font-mono border"
+                  className="h-7 flex items-center px-2.5 rounded-[6px] text-xs font-bold font-mono tabular-nums border"
                   style={{
                     background: `${themeColors.primary}14`,
                     color: themeColors.primary,
@@ -2551,9 +2541,9 @@ const contRect = container.getBoundingClientRect();
             </div>
           </div>
 
-          {/* ---- Row 2: Payment Method & Account + Total Paid + Remaining + Save ---- */}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-0.5 border-t border-gray-100 dark:border-slate-700/60">
-            <div className="flex items-center gap-3 flex-wrap">
+          {/* ---- Row 2: Payment Account (left) + Paid / Remaining / Save (right) ---- */}
+          <div className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1 pt-1 border-t border-[var(--color-border-subtle)]">
+            <div className="flex items-center gap-2 flex-wrap min-w-0">
               <PaymentAccountSelector
                 paymentMethod={form.payment_method || "cash"}
                 accountId={form.account_id || null}
@@ -2567,57 +2557,51 @@ const contRect = container.getBoundingClientRect();
                 layout="inline"
                 showBalance={true}
               />
+            </div>
 
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Total Paid</label>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    name="total_paid"
-                    value={form.total_paid ?? ""}
-                    onChange={(e) => {
-                      const v = sanitizeNumberInput(e.target.value, true);
-                      setPaidTouched(true);
-                      setForm((prev) => ({ ...prev, total_paid: v }));
-                    }}
-                    onBlur={() => {
-                      setForm((prev) => {
-                        const normalized = prev.total_paid === "" ? "" : to2(prev.total_paid).toFixed(2);
-                        const amt = prev.total_amount === "" || prev.total_amount == null ? "" : to2(prev.total_amount).toFixed(2);
-                        if (prev.invoice_type !== "credit" && normalized !== "" && normalized === amt) {
-                          setPaidTouched(false);
-                        }
-                        return { ...prev, total_paid: normalized };
-                      });
-                    }}
-                    className="border border-gray-300 dark:border-slate-600 rounded-md w-24 px-1.5 h-7 text-xs text-right font-mono bg-white dark:bg-slate-700 text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-1 focus:ring-blue-400/40"
-                    {...antiFill}
-                  />
-                  <button
-                    type="button"
-                    title="Relink paid to total"
-                    onClick={() => {
-                      setPaidTouched(false);
-                      setForm((prev) => ({ ...prev, total_paid: prev.total_amount ?? "" }));
-                    }}
-                    className="h-7 px-1.5 text-[10px] rounded-md transition-all duration-200 shrink-0 flex items-center justify-center"
-                    style={{
-                      background: isDark ? 'rgba(71, 85, 105, 0.6)' : 'rgba(255, 255, 255, 0.8)',
-                      backdropFilter: 'blur(4px)',
-                      border: '1px solid rgba(255, 255, 255, 0.2)',
-                      color: isDark ? '#94a3b8' : '#64748b'
-                    }}
-                  >
-                    <LinkIcon className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+            <div className="flex items-center gap-1.5 flex-wrap lg:flex-nowrap ml-auto">
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Paid</label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  name="total_paid"
+                  value={form.total_paid ?? ""}
+                  onChange={(e) => {
+                    const v = sanitizeNumberInput(e.target.value, true);
+                    setPaidTouched(true);
+                    setForm((prev) => ({ ...prev, total_paid: v }));
+                  }}
+                  onBlur={() => {
+                    setForm((prev) => {
+                      const normalized = prev.total_paid === "" ? "" : to2(prev.total_paid).toFixed(2);
+                      const amt = prev.total_amount === "" || prev.total_amount == null ? "" : to2(prev.total_amount).toFixed(2);
+                      if (prev.invoice_type !== "credit" && normalized !== "" && normalized === amt) {
+                        setPaidTouched(false);
+                      }
+                      return { ...prev, total_paid: normalized };
+                    });
+                  }}
+                  className="border border-[var(--color-border-default)] rounded-[6px] w-[76px] px-1.5 h-7 text-xs text-right font-mono tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden focus:border-[var(--color-border-focus)]"
+                  {...antiFill}
+                />
+                <button
+                  type="button"
+                  title="Relink paid to total"
+                  onClick={() => {
+                    setPaidTouched(false);
+                    setForm((prev) => ({ ...prev, total_paid: prev.total_amount ?? "" }));
+                  }}
+                  className="h-7 w-7 rounded-[6px] border border-[var(--color-border-default)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-hover)] shrink-0 flex items-center justify-center"
+                >
+                  <LinkIcon className="w-3.5 h-3.5" />
+                </button>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <label className="text-[10px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400 whitespace-nowrap">Remaining</label>
-                <div className={`purchase-readonly-field h-7 min-w-[84px] flex items-center justify-end px-2 rounded-md text-xs font-bold font-mono ${
+              <div className="flex items-center gap-1">
+                <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">Rem</label>
+                <div className={`purchase-readonly-field h-7 min-w-[68px] flex items-center justify-end px-2 rounded-[6px] text-xs font-bold font-mono tabular-nums ${
                   Math.max(0, to2((form.total_amount || 0) - (form.total_paid || 0))) > 0
                     ? "!text-amber-600 dark:!text-amber-400"
                     : "!text-emerald-600 dark:!text-emerald-400"
@@ -2627,27 +2611,27 @@ const contRect = container.getBoundingClientRect();
               </div>
 
               {form.invoice_type === "credit" && to2((form.total_paid || 0) - (form.total_amount || 0)) > 0 && (
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1">
                   <label className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                    Ledger Credit
+                    Credit
                   </label>
-                  <div className="purchase-readonly-field h-7 min-w-[84px] flex items-center justify-end px-2 rounded-md text-xs font-bold font-mono !text-emerald-600 dark:!text-emerald-400">
+                  <div className="purchase-readonly-field h-7 min-w-[68px] flex items-center justify-end px-2 rounded-[6px] text-xs font-bold font-mono tabular-nums !text-emerald-600 dark:!text-emerald-400">
                     +{to2((form.total_paid || 0) - (form.total_amount || 0)).toFixed(2)}
                   </div>
                 </div>
               )}
-            </div>
 
-            <button
-              ref={saveButtonRef}
-              disabled={saving}
-              type="button"
-              onClick={handleSubmit}
-              className={`h-7 px-5 rounded-md text-xs font-bold tracking-wide transition-all duration-200 shrink-0 ml-auto ${btnPrimary.className}`}
-              style={btnPrimary.style}
-            >
-              {saving ? "Saving…" : invoiceId ? "Update Invoice" : "Save Purchase Invoice"}
-            </button>
+              <button
+                ref={saveButtonRef}
+                disabled={saving}
+                type="button"
+                onClick={handleSubmit}
+                className={`h-8 px-3.5 rounded-[6px] text-xs font-semibold tracking-wide transition-all duration-150 shrink-0 whitespace-nowrap ${btnPrimary.className}`}
+                style={btnPrimary.style}
+              >
+                {saving ? "Saving…" : invoiceId ? "Update Invoice" : "Save Purchase Invoice"}
+              </button>
+            </div>
           </div>
         </div>
       </div>

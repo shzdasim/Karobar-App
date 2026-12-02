@@ -602,22 +602,6 @@ export default function ClassicSidebar({
             perm: "backup.view",
           },
           {
-            name: "User Manual",
-            path: "/user-manual",
-            icon: <BookOpenIcon className="w-5 h-5" />,
-          },
-          {
-            name: "Print Previews",
-            path: "/print-previews",
-            icon: <PrinterIcon className="w-5 h-5" />,
-          },
-          {
-            name: "Server Dashboard",
-            path: "/server-dashboard",
-            icon: <ServerIcon className="w-5 h-5" />,
-            perm: "server.view",
-          },
-          {
             name: "SQLite Data Import",
             path: "/sqlite-import",
             icon: <ArrowUpTrayIcon className="w-5 h-5" />,

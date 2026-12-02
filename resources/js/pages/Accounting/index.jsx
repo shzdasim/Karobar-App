@@ -580,9 +580,9 @@ export default function AccountingPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Period:</span>
-          <div className="w-[146px]"><ModernDatePicker size="h9" value={from} onChange={setFrom} /></div>
+          <ModernDatePicker size="h9" value={from} onChange={setFrom} />
           <span className="text-xs text-gray-400">to</span>
-          <div className="w-[146px]"><ModernDatePicker size="h9" value={to} onChange={setTo} /></div>
+          <ModernDatePicker size="h9" value={to} onChange={setTo} />
           <button
             type="button"
             onClick={fetchOverview}

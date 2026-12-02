@@ -25,6 +25,8 @@ import {
   ShareIcon,
   KeyIcon,
   BeakerIcon,
+  ServerStackIcon,
+  BookOpenIcon,
 } from "@heroicons/react/24/solid";
 
 // Setting Components
@@ -32,6 +34,9 @@ import GeneralSetting from "@/components/settings/GeneralSetting.jsx";
 import SaleSystemSetting from "@/components/settings/SaleSystemSetting.jsx";
 import ThemeSetting from "@/components/settings/ThemeSetting.jsx";
 import PrinterSetting from "@/components/settings/PrinterSetting.jsx";
+import PrintPreviews from "@/pages/PrintPreviews.jsx";
+import ServerDashboard from "@/pages/ServerDashboard.jsx";
+import UserManual from "@/pages/UserManual.jsx";
 import DocumentSharingSetting, {
   DEFAULT_CLOSING_NOTE_EN,
   DEFAULT_CLOSING_NOTE_UR,
@@ -130,6 +135,18 @@ const SETTING_GROUPS = [
         subtitle: "Activation & machine binding",
         icon: DocumentTextIcon,
       },
+      {
+        id: "server-dashboard",
+        label: "Server Dashboard",
+        subtitle: "Diagnostics, sessions & DB backup",
+        icon: ServerStackIcon,
+      },
+      {
+        id: "user-manual",
+        label: "User Manual & Training",
+        subtitle: "In-app documentation & guides",
+        icon: BookOpenIcon,
+      },
     ],
   },
 ];
@@ -149,6 +166,9 @@ function resolveHashDestination(rawHash) {
   }
   if (hash === "sharing" || hash === "pdf") {
     return { tab: "sharing", subTab: "pdf_design" };
+  }
+  if (hash === "print-previews") {
+    return { tab: "printer", subTab: "pdf_design" };
   }
   if (ALL_TABS.some((t) => t.id === hash)) {
     return { tab: hash, subTab: "pdf_design" };
@@ -981,15 +1001,18 @@ export default function Setting() {
           )}
 
           {activeTab === "printer" && (
-            <PrinterSetting
-              form={form}
-              handleChange={handleChange}
-              disableInputs={disableInputs}
-              saving={saving}
-              handleSave={handleSave}
-              themeColors={themeColors}
-              emeraldTextColor={emeraldTextColor}
-            />
+            <div className="space-y-4">
+              <PrinterSetting
+                form={form}
+                handleChange={handleChange}
+                disableInputs={disableInputs}
+                saving={saving}
+                handleSave={handleSave}
+                themeColors={themeColors}
+                emeraldTextColor={emeraldTextColor}
+              />
+              <PrintPreviews />
+            </div>
           )}
 
           {activeTab === "cube" && (
@@ -1028,8 +1051,12 @@ export default function Setting() {
             <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
           )}
 
+          {activeTab === "server-dashboard" && <ServerDashboard />}
+
+          {activeTab === "user-manual" && <UserManual />}
+
           {/* Bottom Save Bar */}
-          {activeTab !== "license" && (
+          {!["license", "server-dashboard", "user-manual"].includes(activeTab) && (
             <div className="settings-panel">
               <div className="settings-body">
                 <div className="settings-actions settings-actions-between">

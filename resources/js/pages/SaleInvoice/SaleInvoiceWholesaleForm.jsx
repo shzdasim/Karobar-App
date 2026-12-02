@@ -2393,11 +2393,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                         <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider">
                           Due Date:
                         </label>
-                        <div className="w-[138px]"><ModernDatePicker
-                          size="2xs"
+                        <ModernDatePicker
+                          size="h6"
                           value={form.due_date || ""}
                           onChange={(v) => handleHeaderChange({ target: { name: "due_date", value: v } })}
-                        /></div>
+                        />
                       </div>
                     )}
                   </div>

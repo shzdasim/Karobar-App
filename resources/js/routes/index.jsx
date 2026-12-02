@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from "react";
-import { Routes, Route } from "react-router-dom";
+import { Routes, Route, Navigate } from "react-router-dom";
 
 import DashboardLayout from "../layouts/DashboardLayout.jsx";
 import ProtectedRoute from "../components/ProtectedRoute.jsx";
@@ -244,9 +244,9 @@ export default function AppRoutes() {
           <Route path="/products/create" element={<CreateProduct />} />
           <Route path="/products/:id/edit" element={<EditProduct />} />
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
-          <Route path="/user-manual" element={<UserManual />} />
-          <Route path="/print-previews" element={<PrintPreviews />} />
-          <Route path="/server-dashboard" element={<ServerDashboard />} />
+          <Route path="/user-manual" element={<Navigate to="/settings#user-manual" replace />} />
+          <Route path="/print-previews" element={<Navigate to="/settings#printer" replace />} />
+          <Route path="/server-dashboard" element={<Navigate to="/settings#server-dashboard" replace />} />
           <Route path="/sqlite-import" element={<SqliteImportPage />} />
 
           {/* Purchase Invoices */}

@@ -160,6 +160,7 @@ if (hasBuild) {
   // SPA fallback: serve the generated shell for any non-API route.
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api')) return res.status(404).json({ message: 'API route not found' });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.type('html').send(spaHtml());
   });
 } else {

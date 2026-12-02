@@ -175,8 +175,9 @@ function formatDisplay(date) {
  * via React.cloneElement.
  */
 const SIZE_CLASS_MAP = {
-  "2xs": "modern-datepicker-input-2xs",
+  h6: "modern-datepicker-input-h6",
   xs: "modern-datepicker-input-xs",
+  h7: "modern-datepicker-input-xs",
   sm: "modern-datepicker-input-sm",
   h8: "modern-datepicker-input-h8",
   md: "modern-datepicker-input-md",
@@ -201,7 +202,7 @@ const DatePickerInput = React.forwardRef(
           placeholder={placeholder}
           className={`modern-datepicker-input ${sizeCls}`}
         />
-        <CalendarDaysIcon className="absolute left-2.5 w-3.5 h-3.5 text-[var(--color-text-tertiary)] pointer-events-none" />
+        <CalendarDaysIcon className="absolute left-2.5 w-4 h-4 text-[var(--color-text-tertiary)] pointer-events-none" />
       </div>
     );
   }
