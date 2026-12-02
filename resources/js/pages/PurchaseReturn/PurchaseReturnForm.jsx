@@ -473,7 +473,7 @@ export default function PurchaseReturnForm({ returnId, initialData, onSuccess })
             };
 
             if (normalized.supplier_id) {
-              await fetchInvoices(normalized.supplier_id);
+              await fetchPurchaseInvoices(normalized.supplier_id);
               try {
                 const sRes = await axios.get(`/api/suppliers/${normalized.supplier_id}`);
                 setSelectedSupplierObj(sRes.data || null);
@@ -1962,7 +1962,7 @@ const handleSelectChange = async (field, value) => {
                     >
                       <ProductSearchInput
                         value={
-                          products.find((p) => eqId(p.id, item.product_id)) ||
+                          products.find((p) => eqPid(p.id, item.product_id)) ||
                           item.product ||
                           (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)
                         }
