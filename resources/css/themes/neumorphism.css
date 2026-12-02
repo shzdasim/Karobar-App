@@ -1,0 +1,889 @@
+/* ============================================================================
+   THEME 2: NEUMORPHISM UI (Themesberg-inspired Soft UI)
+   Scoped strictly to html[data-theme="neumorphism"] so Theme 1 stays locked.
+   ========================================================================== */
+
+html[data-theme="neumorphism"] {
+  --neu-bg: #E6E7EE;
+  --neu-surface: #E6E7EE;
+  --neu-surface-elevated: #ECEEF4;
+  --neu-surface-soft: #DFE1EA;
+  --neu-surface-hover: #DCE0EA;
+  --neu-border: #D1D9E6;
+  --neu-border-strong: #B8C2D1;
+  --neu-shadow-out: 6px 6px 12px #B8B9BE, -6px -6px 12px #FFFFFF;
+  --neu-shadow-sm: 3px 3px 6px #B8B9BE, -3px -3px 6px #FFFFFF;
+  --neu-shadow-xs: 2px 2px 4px #B8B9BE, -2px -2px 4px #FFFFFF;
+  --neu-shadow-in: inset 2px 2px 5px #B8B9BE, inset -3px -3px 7px #FFFFFF;
+  --neu-shadow-in-lg: inset 4px 4px 8px #B8B9BE, inset -4px -4px 8px #FFFFFF;
+  --neu-radius-sm: 0.55rem;
+  --neu-radius-md: 0.75rem;
+  --neu-radius-lg: 1rem;
+
+  /* Override canonical tokens under Neumorphism */
+  --color-bg-app: #E6E7EE;
+  --color-bg-primary: #E6E7EE;
+  --color-bg-secondary: #E6E7EE;
+  --color-bg-tertiary: #DFE1EA;
+  --color-surface: #E6E7EE;
+  --color-surface-elevated: #ECEEF4;
+  --color-surface-hover: #DCE0EA;
+  --color-surface-active: #D5D9E4;
+  --color-surface-selected: #DCE4F7;
+  --color-surface-disabled: #DDE0E8;
+
+  --color-text-primary: #31344B;
+  --color-text-secondary: #4A5073;
+  --color-text-tertiary: #5B6284;
+  --color-text-muted: #667085;
+  --color-text-placeholder: #727B90;
+  --color-text-disabled: #98A2B3;
+  --color-text-link: #2D4CC8;
+
+  --color-border-default: #D1D9E6;
+  --color-border-subtle: #D1D9E6;
+  --color-border-strong: #B8C2D1;
+  --color-border-focus: #2D4CC8;
+  --color-border-selected: #2D4CC8;
+
+  --color-brand-primary: #2D4CC8;
+  --color-brand-primary-hover: #233CA0;
+  --color-brand-primary-active: #1B2F80;
+  --color-brand-primary-soft: #DCE4F7;
+  --color-brand-primary-ink: #2D4CC8;
+
+  --color-success-fg: #18634B;
+  --color-success-bg: #DCEEE7;
+  --color-success-border: #A6D8C5;
+  --color-success-solid: #18634B;
+  --color-warning-fg: #8A5A00;
+  --color-warning-bg: #F6ECD6;
+  --color-warning-border: #E8C97E;
+  --color-warning-solid: #B47B00;
+  --color-danger-fg: #A91E2C;
+  --color-danger-bg: #F5E0E2;
+  --color-danger-border: #E4A8AF;
+  --color-danger-solid: #A91E2C;
+  --color-info-fg: #0948B3;
+  --color-info-bg: #DCE7F9;
+  --color-info-border: #A7C4F2;
+  --color-info-solid: #0948B3;
+
+  --btn-primary-bg: var(--color-brand-primary);
+  --btn-primary-hover: var(--color-brand-primary-hover);
+  --btn-primary-active: var(--color-brand-primary-active);
+  --btn-primary-ink: #FFFFFF;
+  --btn-secondary-bg: var(--neu-surface);
+  --btn-secondary-border: var(--neu-border);
+  --btn-secondary-hover: var(--neu-surface-hover);
+  --btn-tertiary-fg: var(--color-text-secondary);
+  --btn-tertiary-hover: var(--neu-surface-hover);
+
+  --input-bg: var(--neu-surface);
+  --input-border: var(--neu-border);
+  --input-focus-ring: rgba(45, 76, 200, 0.22);
+
+  --shadow-none: none;
+  --shadow-subtle: var(--neu-shadow-sm);
+  --shadow-elevated: var(--neu-shadow-out);
+
+  --workspace-canvas: #E6E7EE;
+  --workspace-surface: #E6E7EE;
+  --workspace-reading-fill: #E6E7EE;
+  --workspace-border: #D1D9E6;
+  --workspace-ink: #31344B;
+  --workspace-muted: #5B6284;
+  --workspace-accent: #2D4CC8;
+  --workspace-edge: rgba(255, 255, 255, 0.85);
+}
+
+html[data-theme="neumorphism"].dark {
+  --neu-bg: #1E222B;
+  --neu-surface: #232833;
+  --neu-surface-elevated: #282E3B;
+  --neu-surface-soft: #1A1E26;
+  --neu-surface-hover: #2C3240;
+  --neu-border: #2F3646;
+  --neu-border-strong: #3E475C;
+  --neu-shadow-out: 6px 6px 12px #14171E, -6px -6px 12px #2D3341;
+  --neu-shadow-sm: 3px 3px 6px #14171E, -3px -3px 6px #2D3341;
+  --neu-shadow-xs: 2px 2px 4px #14171E, -2px -2px 4px #2D3341;
+  --neu-shadow-in: inset 2px 2px 5px #14171E, inset -3px -3px 7px #2D3341;
+  --neu-shadow-in-lg: inset 4px 4px 8px #14171E, inset -4px -4px 8px #2D3341;
+
+  --color-bg-app: #1E222B;
+  --color-bg-primary: #1E222B;
+  --color-bg-secondary: #232833;
+  --color-bg-tertiary: #1A1E26;
+  --color-surface: #232833;
+  --color-surface-elevated: #282E3B;
+  --color-surface-hover: #2C3240;
+  --color-surface-active: #323949;
+  --color-surface-selected: #1E294A;
+  --color-surface-disabled: #1C2029;
+
+  --color-text-primary: #E6E9F0;
+  --color-text-secondary: #A6B0C3;
+  --color-text-tertiary: #8E99AD;
+  --color-text-muted: #7E889B;
+  --color-text-placeholder: #737D91;
+  --color-text-disabled: #555E70;
+  --color-text-link: #7B96FF;
+
+  --color-border-default: #2F3646;
+  --color-border-subtle: #2F3646;
+  --color-border-strong: #3E475C;
+  --color-border-focus: #5B7CFA;
+  --color-border-selected: #5B7CFA;
+
+  --color-brand-primary: #5B7CFA;
+  --color-brand-primary-hover: #4A6CF7;
+  --color-brand-primary-active: #3B5BDB;
+  --color-brand-primary-soft: #1E294A;
+  --color-brand-primary-ink: #7B96FF;
+
+  --input-focus-ring: rgba(91, 124, 250, 0.28);
+
+  --workspace-canvas: #1E222B;
+  --workspace-surface: #232833;
+  --workspace-reading-fill: #232833;
+  --workspace-border: #2F3646;
+  --workspace-ink: #E6E9F0;
+  --workspace-muted: #A6B0C3;
+  --workspace-accent: #5B7CFA;
+  --workspace-edge: rgba(255, 255, 255, 0.08);
+}
+
+/* ---------- 1. Global Canvas ---------- */
+html[data-theme="neumorphism"],
+html[data-theme="neumorphism"] body,
+html[data-theme="neumorphism"] #app,
+html[data-theme="neumorphism"] .workspace-shell {
+  background-color: var(--neu-bg);
+  color: var(--color-text-primary);
+}
+
+/* ---------- 2. Cards, Panels & Settings Blocks ---------- */
+html[data-theme="neumorphism"] :is(
+  .ui-card,
+  .g-card,
+  .settings-block,
+  .dashboard-panel,
+  .products-panel,
+  .product-form-panel
+) {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-out);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+html[data-theme="neumorphism"] .ui-card-elevated {
+  background-color: var(--neu-surface-elevated);
+  box-shadow: var(--neu-shadow-out);
+}
+
+html[data-theme="neumorphism"] .ui-card-interactive:hover {
+  box-shadow: var(--neu-shadow-out);
+  transform: translateY(-1px);
+}
+
+html[data-theme="neumorphism"] .settings-block-icon {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-in);
+  color: var(--color-brand-primary-ink);
+}
+
+html[data-theme="neumorphism"] .settings-choice-button {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-sm);
+  transition: box-shadow 180ms ease, transform 160ms ease, border-color 160ms ease;
+}
+
+html[data-theme="neumorphism"] .settings-choice-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--neu-shadow-out);
+}
+
+html[data-theme="neumorphism"] .settings-choice-button.is-active {
+  box-shadow: var(--neu-shadow-in);
+  border-color: var(--color-brand-primary);
+}
+
+/* ---------- 3. Navigation: Sidebar & Topbar ---------- */
+html[data-theme="neumorphism"] .workspace-sidebar {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-out);
+}
+
+html[data-theme="neumorphism"] .workspace-topbar {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-out);
+}
+
+html[data-theme="neumorphism"] .workspace-brand-mark {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-sm);
+  color: var(--color-brand-primary-ink);
+}
+
+html[data-theme="neumorphism"] .workspace-nav-item {
+  border-radius: var(--neu-radius-sm);
+  transition: box-shadow 180ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+html[data-theme="neumorphism"] .workspace-nav-row:hover .workspace-nav-item:not(.workspace-nav-item-active) {
+  background: var(--neu-surface);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+html[data-theme="neumorphism"] #app .workspace-sidebar .workspace-nav-item-active,
+html[data-theme="neumorphism"] .workspace-nav-item-active {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-in);
+  color: var(--color-brand-primary-ink);
+}
+
+html[data-theme="neumorphism"] .workspace-collapse:hover {
+  background: var(--neu-surface);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+/* ---------- 4. Buttons (Themesberg Neumorphism UI — Overrides Theme 1 Gradients) ---------- */
+html[data-theme="neumorphism"] :is(
+  .ui-btn,
+  .ui-btn-xs,
+  .ui-btn-sm,
+  .ui-btn-md,
+  .ui-btn-lg,
+  .ui-btn-pos,
+  .g-btn-base,
+  .g-btn-ghost,
+  .g-btn-primary,
+  .g-btn-secondary,
+  .g-btn-chip,
+  .theme-btn-primary,
+  .theme-btn-secondary,
+  .theme-btn-tertiary,
+  .theme-btn-danger,
+  .theme-btn-success,
+  .products-action,
+  .products-action-primary,
+  .products-action-danger,
+  .products-action-success,
+  .purchase-order-action,
+  .purchase-order-action-primary,
+  .purchase-order-action-danger,
+  .activity-primary-button,
+  .activity-secondary-button,
+  .product-modal-save,
+  .product-modal-cancel
+) {
+  background-image: none !important;
+  border-radius: var(--btn-radius, 0.55rem);
+  transition: box-shadow 160ms ease, transform 140ms ease, background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn-secondary,
+  .g-btn-base,
+  .g-btn-ghost,
+  .g-btn-secondary,
+  .theme-btn-secondary,
+  .g-btn-chip,
+  .products-action:not(.products-action-primary):not(.products-action-danger):not(.products-action-success),
+  .purchase-order-action:not(.purchase-order-action-primary):not(.purchase-order-action-danger),
+  .activity-secondary-button,
+  .product-modal-cancel
+) {
+  background-color: var(--neu-surface);
+  color: var(--color-text-primary);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn-secondary,
+  .g-btn-ghost,
+  .g-btn-secondary,
+  .theme-btn-secondary,
+  .g-btn-chip,
+  .products-action:not(.products-action-primary):not(.products-action-danger):not(.products-action-success),
+  .purchase-order-action:not(.purchase-order-action-primary):not(.purchase-order-action-danger),
+  .activity-secondary-button,
+  .product-modal-cancel
+):hover:not(:disabled) {
+  background-color: var(--neu-surface);
+  box-shadow: var(--neu-shadow-in);
+  transform: translateY(0);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn,
+  .g-btn-base,
+  .g-btn-ghost,
+  .g-btn-secondary,
+  .theme-btn-secondary,
+  .g-btn-chip,
+  .products-action,
+  .purchase-order-action
+):active:not(:disabled),
+html[data-theme="neumorphism"] .ui-btn[aria-pressed="true"] {
+  box-shadow: var(--neu-shadow-in);
+  transform: translateY(0);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn-primary,
+  .g-btn-primary,
+  .theme-btn-primary,
+  .products-action-primary,
+  .purchase-order-action-primary,
+  .activity-primary-button,
+  .product-modal-save
+) {
+  background-color: var(--color-primary, var(--color-brand-primary));
+  color: var(--color-button-text, #FFFFFF);
+  border: 1px solid color-mix(in srgb, var(--color-primary, var(--color-brand-primary)) 80%, #000);
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn-primary,
+  .g-btn-primary,
+  .theme-btn-primary,
+  .products-action-primary,
+  .purchase-order-action-primary,
+  .activity-primary-button,
+  .product-modal-save
+):hover:not(:disabled) {
+  background-color: var(--color-primary-hover, var(--color-brand-primary-hover));
+  box-shadow: var(--neu-shadow-out);
+  transform: translateY(-1px);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn-primary,
+  .g-btn-primary,
+  .theme-btn-primary,
+  .products-action-primary,
+  .purchase-order-action-primary,
+  .activity-primary-button,
+  .product-modal-save
+):active:not(:disabled) {
+  background-color: var(--color-primary-hover, var(--color-brand-primary-active));
+  box-shadow: inset 2px 2px 6px rgba(0, 0, 0, 0.35), inset -2px -2px 5px rgba(255, 255, 255, 0.18);
+  transform: translateY(0);
+}
+
+html[data-theme="neumorphism"] :is(
+  .theme-btn-danger,
+  .products-action-danger,
+  .purchase-order-action-danger,
+  .ui-btn-action.ui-emphasis-solid.ui-intent-danger
+) {
+  background-color: var(--color-danger, var(--color-danger-solid));
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] :is(
+  .theme-btn-success,
+  .products-action-success,
+  .ui-btn-action.ui-emphasis-solid.ui-intent-success
+) {
+  background-color: var(--color-success, var(--color-success-solid));
+  color: #FFFFFF;
+  border: 1px solid transparent;
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] .ui-btn-tertiary,
+html[data-theme="neumorphism"] .ui-btn-action:not(.ui-emphasis-solid) {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-theme="neumorphism"] .ui-btn-tertiary:hover:not(:disabled),
+html[data-theme="neumorphism"] .ui-btn-action:not(.ui-emphasis-solid):hover:not(:disabled) {
+  background-color: var(--neu-surface);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+html[data-theme="neumorphism"] :is(
+  .ui-btn,
+  .g-btn-base,
+  .theme-btn-primary,
+  .theme-btn-secondary
+):focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+/* ---------- 5. Forms, Inputs, Selects & Date Pickers ---------- */
+html[data-theme="neumorphism"] :is(
+  .g-input,
+  input[type="text"],
+  input[type="number"],
+  input[type="email"],
+  input[type="password"],
+  input[type="search"],
+  input[type="date"],
+  input[type="time"],
+  input[type="tel"],
+  input[type="url"],
+  textarea,
+  select
+):not([type="checkbox"]):not([type="radio"]):not([type="color"]):not(.no-neu-input) {
+  background-color: var(--neu-surface);
+  color: var(--color-text-primary);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-sm);
+  box-shadow: var(--neu-shadow-in);
+  transition: box-shadow 160ms ease, border-color 160ms ease;
+}
+
+html[data-theme="neumorphism"] :is(
+  .g-input,
+  input[type="text"],
+  input[type="number"],
+  input[type="email"],
+  input[type="password"],
+  input[type="search"],
+  input[type="date"],
+  input[type="time"],
+  input[type="tel"],
+  input[type="url"],
+  textarea,
+  select
+):not([type="checkbox"]):not([type="radio"]):not([type="color"]):focus {
+  border-color: var(--color-border-focus);
+  box-shadow: var(--neu-shadow-in), 0 0 0 3px var(--input-focus-ring);
+  outline: none;
+}
+
+html[data-theme="neumorphism"] :is(
+  .g-input,
+  input,
+  textarea,
+  select
+):disabled {
+  background-color: var(--color-surface-disabled);
+  color: var(--color-text-disabled);
+  box-shadow: none;
+  opacity: 0.85;
+}
+
+/* Checkboxes & Radios */
+html[data-theme="neumorphism"] input[type="checkbox"],
+html[data-theme="neumorphism"] input[type="radio"] {
+  accent-color: var(--color-brand-primary);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+/* React-Select */
+html[data-theme="neumorphism"] .react-select__control {
+  background-color: var(--neu-surface) !important;
+  border-color: var(--neu-border) !important;
+  border-radius: var(--neu-radius-sm) !important;
+  box-shadow: var(--neu-shadow-in) !important;
+  color: var(--color-text-primary) !important;
+}
+
+html[data-theme="neumorphism"] .react-select__control--is-focused {
+  border-color: var(--color-border-focus) !important;
+  box-shadow: var(--neu-shadow-in), 0 0 0 3px var(--input-focus-ring) !important;
+}
+
+html[data-theme="neumorphism"] .react-select__menu {
+  background-color: var(--neu-surface-elevated) !important;
+  border: 1px solid var(--neu-border) !important;
+  border-radius: var(--neu-radius-md) !important;
+  box-shadow: var(--neu-shadow-out) !important;
+}
+
+html[data-theme="neumorphism"] .react-select__option--is-focused {
+  background-color: var(--neu-surface-hover) !important;
+}
+
+html[data-theme="neumorphism"] .react-select__option--is-selected {
+  background-color: var(--color-brand-primary) !important;
+  color: #FFFFFF !important;
+}
+
+/* Datepicker Popover */
+html[data-theme="neumorphism"] .react-datepicker {
+  background-color: var(--neu-surface-elevated);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-out);
+  color: var(--color-text-primary);
+}
+
+html[data-theme="neumorphism"] .react-datepicker__header {
+  background-color: var(--neu-surface);
+  border-bottom: 1px solid var(--neu-border);
+}
+
+html[data-theme="neumorphism"] .react-datepicker__day--selected,
+html[data-theme="neumorphism"] .react-datepicker__day--keyboard-selected {
+  background-color: var(--color-brand-primary);
+  color: #FFFFFF;
+  border-radius: var(--neu-radius-sm);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+/* ---------- 6. Tables & Data Grids ---------- */
+html[data-theme="neumorphism"] table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+html[data-theme="neumorphism"] table thead th {
+  background-color: var(--neu-surface-soft);
+  color: var(--color-text-primary);
+  border-bottom: 1px solid var(--neu-border-strong);
+  font-weight: 700;
+}
+
+html[data-theme="neumorphism"] table tbody tr {
+  background-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+html[data-theme="neumorphism"] table tbody tr:hover {
+  background-color: var(--neu-surface-hover);
+}
+
+html[data-theme="neumorphism"] table tbody td {
+  border-bottom: 1px solid var(--neu-border);
+}
+
+/* ---------- 7. Modals, Dialogs & Dropdowns ---------- */
+html[data-theme="neumorphism"] [role="dialog"] > div,
+html[data-theme="neumorphism"] .g-modal,
+html[data-theme="neumorphism"] .modal-content {
+  background-color: var(--neu-surface-elevated);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-lg);
+  box-shadow: var(--neu-shadow-out);
+}
+
+/* ---------- 8. Tabs, Badges & Alerts ---------- */
+html[data-theme="neumorphism"] [role="tablist"] {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  border-radius: var(--neu-radius-md);
+  box-shadow: var(--neu-shadow-in);
+  padding: 4px;
+}
+
+html[data-theme="neumorphism"] [role="tab"][aria-selected="true"] {
+  background-color: var(--neu-surface-elevated);
+  color: var(--color-brand-primary-ink);
+  border-radius: var(--neu-radius-sm);
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] .settings-nav-item {
+  border-radius: var(--neu-radius-sm);
+  transition: box-shadow 160ms ease, background-color 160ms ease;
+}
+
+html[data-theme="neumorphism"] .settings-nav-item:hover:not(.is-active) {
+  background-color: var(--neu-surface);
+  box-shadow: var(--neu-shadow-xs);
+}
+
+html[data-theme="neumorphism"] .settings-nav-item.is-active {
+  background-color: var(--neu-surface);
+  box-shadow: var(--neu-shadow-in);
+  color: var(--color-brand-primary-ink);
+}
+
+/* ---------- 9. Theme 2 Button Style Variants (Overrides Theme 1 data-btn-style & pseudo-elements) ---------- */
+html[data-theme="neumorphism"] body :is(
+  .btn-glass, .btn-neu, .btn-slide, .btn-cascade, .btn-lift,
+  .theme-btn-primary, .theme-btn-secondary, .theme-btn-tertiary, .theme-btn-danger, .theme-btn-success,
+  .g-btn-primary, .g-btn-secondary, .g-btn-tertiary, .g-btn-ghost, .g-btn-chip,
+  .products-action, .products-action-primary, .products-action-danger, .products-action-success,
+  .purchase-order-action, .purchase-order-action-primary, .purchase-order-action-danger,
+  .activity-primary-button, .activity-secondary-button, .product-modal-save, .product-modal-cancel
+)::before,
+html[data-theme="neumorphism"] body :is(
+  .btn-glass, .btn-neu, .btn-slide, .btn-cascade, .btn-lift,
+  .theme-btn-primary, .theme-btn-secondary, .theme-btn-tertiary, .theme-btn-danger, .theme-btn-success,
+  .g-btn-primary, .g-btn-secondary, .g-btn-tertiary, .g-btn-ghost, .g-btn-chip,
+  .products-action, .products-action-primary, .products-action-danger, .products-action-success,
+  .purchase-order-action, .purchase-order-action-primary, .purchase-order-action-danger,
+  .activity-primary-button, .activity-secondary-button, .product-modal-save, .product-modal-cancel
+)::after {
+  display: none !important;
+  content: none !important;
+  animation: none !important;
+}
+
+/* Soft Extruded (default: rounded) */
+html[data-theme="neumorphism"][data-btn-style="rounded"] body :is(
+  .ui-btn, .g-btn-base, .g-btn-ghost, .g-btn-primary, .g-btn-secondary,
+  .theme-btn-primary, .theme-btn-secondary, .theme-btn-danger, .theme-btn-success,
+  .products-action, .products-action-primary, .products-action-danger, .products-action-success,
+  .purchase-order-action, .purchase-order-action-primary, .purchase-order-action-danger,
+  .activity-primary-button, .activity-secondary-button, .product-modal-save, .product-modal-cancel
+) {
+  border-radius: 0.55rem !important;
+  box-shadow: var(--neu-shadow-sm) !important;
+}
+
+/* Deep Emboss (modern) */
+html[data-theme="neumorphism"][data-btn-style="modern"] body :is(
+  .ui-btn, .g-btn-base, .g-btn-ghost, .g-btn-primary, .g-btn-secondary,
+  .theme-btn-primary, .theme-btn-secondary, .theme-btn-danger, .theme-btn-success,
+  .products-action, .products-action-primary, .products-action-danger, .products-action-success,
+  .purchase-order-action, .purchase-order-action-primary, .purchase-order-action-danger,
+  .activity-primary-button, .activity-secondary-button, .product-modal-save, .product-modal-cancel
+) {
+  border-radius: 0.85rem !important;
+  box-shadow: var(--neu-shadow-out) !important;
+}
+
+/* Pill Raised (pill) */
+html[data-theme="neumorphism"][data-btn-style="pill"] body :is(
+  .ui-btn, .g-btn-base, .g-btn-ghost, .g-btn-primary, .g-btn-secondary,
+  .theme-btn-primary, .theme-btn-secondary, .theme-btn-danger, .theme-btn-success,
+  .products-action, .products-action-primary, .products-action-danger, .products-action-success,
+  .purchase-order-action, .purchase-order-action-primary, .purchase-order-action-danger,
+  .activity-primary-button, .activity-secondary-button, .product-modal-save, .product-modal-cancel
+) {
+  border-radius: 9999px !important;
+  box-shadow: var(--neu-shadow-sm) !important;
+}
+
+/* Soft / Recessed Press (soft) */
+html[data-theme="neumorphism"][data-btn-style="soft"] body :is(
+  .ui-btn-primary, .g-btn-primary, .theme-btn-primary, .products-action-primary,
+  .purchase-order-action-primary, .activity-primary-button, .product-modal-save
+) {
+  background-color: var(--color-brand-primary-soft) !important;
+  color: var(--color-brand-primary-ink) !important;
+  border: 1px solid var(--neu-border) !important;
+  border-radius: 0.65rem !important;
+  box-shadow: var(--neu-shadow-sm) !important;
+}
+html[data-theme="neumorphism"][data-btn-style="soft"] body :is(
+  .ui-btn-secondary, .g-btn-ghost, .g-btn-secondary, .theme-btn-secondary,
+  .products-action:not(.products-action-primary):not(.products-action-danger):not(.products-action-success),
+  .purchase-order-action:not(.purchase-order-action-primary):not(.purchase-order-action-danger),
+  .activity-secondary-button, .product-modal-cancel
+) {
+  border-radius: 0.65rem !important;
+  box-shadow: var(--neu-shadow-in) !important;
+}
+html[data-theme="neumorphism"][data-btn-style="soft"] body :is(
+  .ui-btn-secondary, .g-btn-ghost, .g-btn-secondary, .theme-btn-secondary,
+  .products-action:not(.products-action-primary):not(.products-action-danger):not(.products-action-success),
+  .purchase-order-action:not(.purchase-order-action-primary):not(.purchase-order-action-danger),
+  .activity-secondary-button, .product-modal-cancel
+):hover:not(:disabled) {
+  box-shadow: var(--neu-shadow-sm) !important;
+}
+
+/* Outline Soft (outlined) */
+html[data-theme="neumorphism"][data-btn-style="outlined"] body :is(
+  .ui-btn-primary, .g-btn-primary, .theme-btn-primary, .products-action-primary,
+  .purchase-order-action-primary, .activity-primary-button, .product-modal-save
+):not([data-btn-preview]) {
+  background-color: transparent !important;
+  color: var(--color-brand-primary-ink) !important;
+  border: 1.5px solid var(--color-brand-primary) !important;
+  border-radius: 0.55rem !important;
+  box-shadow: var(--neu-shadow-sm) !important;
+}
+html[data-theme="neumorphism"][data-btn-style="outlined"] body :is(
+  .ui-btn-primary, .g-btn-primary, .theme-btn-primary, .products-action-primary,
+  .purchase-order-action-primary, .activity-primary-button, .product-modal-save
+):not([data-btn-preview]):hover:not(:disabled) {
+  background-color: var(--color-brand-primary) !important;
+  color: #FFFFFF !important;
+}
+
+/* ---------- 10. Domain Page & Component Coverage ---------- */
+/* Login & Auth Pages */
+html[data-theme="neumorphism"] .login-page {
+  background: var(--neu-bg);
+}
+html[data-theme="neumorphism"] .login-card {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-out);
+}
+html[data-theme="neumorphism"] .login-icon-well,
+html[data-theme="neumorphism"] .login-logo-fallback {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-in);
+}
+html[data-theme="neumorphism"] .login-page .login-input {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-in);
+  color: var(--color-text-primary);
+}
+html[data-theme="neumorphism"] .login-submit {
+  background: var(--color-brand-primary);
+  color: #FFFFFF;
+  box-shadow: var(--neu-shadow-sm);
+}
+
+/* Activity / Notification Center */
+html[data-theme="neumorphism"] .activity-center {
+  background: var(--neu-surface);
+  border-left: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-out);
+}
+html[data-theme="neumorphism"] .activity-card,
+html[data-theme="neumorphism"] .activity-demand-card {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-sm);
+}
+html[data-theme="neumorphism"] .activity-tabs {
+  background: var(--neu-surface);
+  box-shadow: var(--neu-shadow-in);
+  border: 1px solid var(--neu-border);
+}
+html[data-theme="neumorphism"] .activity-tab-active {
+  background: var(--neu-surface-elevated);
+  box-shadow: var(--neu-shadow-xs);
+  color: var(--color-brand-primary-ink);
+}
+html[data-theme="neumorphism"] .activity-icon-button,
+html[data-theme="neumorphism"] .activity-secondary-button {
+  background: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-xs);
+}
+html[data-theme="neumorphism"] .activity-primary-button {
+  background: var(--color-brand-primary);
+  box-shadow: var(--neu-shadow-sm);
+}
+
+/* Dashboard, Products, Directory, Purchases, Ledgers, Reports */
+html[data-theme="neumorphism"] :is(
+  .dashboard-kpi,
+  .directory-panel,
+  .directory-form,
+  .purchase-entry,
+  .purchase-entry-header,
+  .purchase-entry-items,
+  .purchase-entry-details,
+  .purchase-entry-footer,
+  .purchase-order-catalog,
+  .purchase-order-filters,
+  .purchase-show,
+  .purchase-show-header,
+  .purchase-show-items,
+  .purchase-show-details,
+  .purchase-show-footer,
+  .ledger-table-panel,
+  .ledger-stat,
+  .ledger-modal,
+  .report-filters,
+  .report-kpi,
+  .report-invoice,
+  .invoice-error-summary
+) {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-out);
+  border-radius: var(--neu-radius-md);
+}
+
+html[data-theme="neumorphism"] :is(
+  .dashboard-overview-icon,
+  .directory-form-icon,
+  .purchase-entry-icon,
+  .purchase-show-icon,
+  .report-kpi-icon
+) {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-in);
+  color: var(--color-brand-primary-ink);
+}
+
+html[data-theme="neumorphism"] :is(
+  .dashboard-refresh,
+  .products-action,
+  .purchase-order-action,
+  .purchase-entry-type-button,
+  .ledger-page-button,
+  .ledger-row-action,
+  .report-icon-btn
+) {
+  background-color: var(--neu-surface);
+  border: 1px solid var(--neu-border);
+  box-shadow: var(--neu-shadow-sm);
+  color: var(--color-text-primary);
+}
+
+html[data-theme="neumorphism"] :is(
+  .products-action,
+  .purchase-order-action,
+  .ledger-page-button,
+  .report-icon-btn
+):active:not(:disabled) {
+  box-shadow: var(--neu-shadow-in);
+}
+
+/* ---------- 11. Page-Wide Tailwind Surface, Border & Shadow Mapping ---------- */
+html[data-theme="neumorphism"] .bg-white:not(.no-neu-surface),
+html[data-theme="neumorphism"] .bg-gray-50:not(.no-neu-surface),
+html[data-theme="neumorphism"] .bg-slate-50:not(.no-neu-surface) {
+  background-color: var(--neu-surface);
+}
+
+html[data-theme="neumorphism"] .bg-gray-100:not(.no-neu-surface),
+html[data-theme="neumorphism"] .bg-slate-100:not(.no-neu-surface) {
+  background-color: var(--neu-surface-soft);
+}
+
+html[data-theme="neumorphism"] :is(
+  .border-gray-200,
+  .border-slate-200,
+  .border-gray-300,
+  .border-slate-300,
+  .border-gray-100,
+  .border-slate-100
+) {
+  border-color: var(--neu-border);
+}
+
+html[data-theme="neumorphism"] :is(.shadow-xs, .shadow-sm) {
+  box-shadow: var(--neu-shadow-sm);
+}
+
+html[data-theme="neumorphism"] :is(.shadow, .shadow-md, .shadow-lg, .shadow-xl) {
+  box-shadow: var(--neu-shadow-out);
+}
+
+html[data-theme="neumorphism"] :is(.text-gray-900, .text-slate-900, .text-gray-800, .text-slate-800) {
+  color: var(--color-text-primary);
+}
+
+html[data-theme="neumorphism"] :is(.text-gray-600, .text-slate-600, .text-gray-500, .text-slate-500) {
+  color: var(--color-text-secondary);
+}

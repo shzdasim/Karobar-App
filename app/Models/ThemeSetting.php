@@ -11,6 +11,7 @@ class ThemeSetting extends Model
 
     protected $fillable = [
         'name',
+        'theme_key',
         'primary_color',
         'primary_hover',
         'primary_light',

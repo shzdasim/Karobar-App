@@ -246,6 +246,10 @@ export function getThemeButtonClasses(buttonStyle = 'modern', themeColors = {}, 
   const successHover = themeColors.successHover || themeColors.emeraldHover || '#166534';
   const successText = getButtonTextColor(success);
 
+  const isNeumorphism =
+    typeof document !== 'undefined' &&
+    document.documentElement?.getAttribute('data-theme') === 'neumorphism';
+
   const styleClassMap = {
     modern: 'btn-glass font-semibold',
     rounded: 'btn-neu font-medium',
@@ -254,7 +258,9 @@ export function getThemeButtonClasses(buttonStyle = 'modern', themeColors = {}, 
     pill: 'btn-cascade font-bold',
     outlined: 'btn-lift font-medium',
   };
-  const activeStyleClass = styleClassMap[style] || 'btn-glass font-semibold';
+  const activeStyleClass = isNeumorphism
+    ? 'font-semibold'
+    : (styleClassMap[style] || 'btn-glass font-semibold');
 
   const makeRoleVariant = (roleClass, color, hoverColor, inkColor) => ({
     className: `${radiusClass} ${roleClass} ${activeStyleClass}`,

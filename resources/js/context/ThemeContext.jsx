@@ -18,8 +18,9 @@ const RADIUS_MAP = {
   pill: '9999px',
 };
 
-// Theme 1: Apothecary Slate — Dark mode presets (docs/design.md v1.1.2)
+// Theme 1: Apothecary Slate — Dark mode presets (docs/design.md v1.1.2) [LOCKED]
 const DARK_THEME = {
+  theme_key: 'apothecary-slate',
   primary_color: '#0F766E',
   primary_hover: '#115E59',
   primary_light: '#112D2B',
@@ -43,8 +44,9 @@ const DARK_THEME = {
   topbar_template: 'classic',
 };
 
-// Theme 1: Apothecary Slate — Light mode defaults (docs/design.md v1.1.2)
+// Theme 1: Apothecary Slate — Light mode defaults (docs/design.md v1.1.2) [LOCKED]
 const LIGHT_THEME = {
+  theme_key: 'apothecary-slate',
   primary_color: '#0F766E',
   primary_hover: '#0D645D',
   primary_light: '#E6F4F2',
@@ -68,6 +70,70 @@ const LIGHT_THEME = {
   topbar_template: 'classic',
 };
 
+// Theme 2: Neumorphism UI (Themesberg) — Light mode defaults
+export const NEUMORPHISM_LIGHT = {
+  theme_key: 'neumorphism',
+  name: 'Neumorphism UI',
+  primary_color: '#2D4CC8',
+  primary_hover: '#233CA0',
+  primary_light: '#E0E5F7',
+  secondary_color: '#31344B',
+  secondary_hover: '#222436',
+  secondary_light: '#DFE1EA',
+  tertiary_color: '#0948B3',
+  tertiary_hover: '#07388C',
+  tertiary_light: '#DCE7F9',
+  background_color: '#E6E7EE',
+  surface_color: '#E6E7EE',
+  text_primary: '#31344B',
+  text_secondary: '#4A5073',
+  success_color: '#18634B',
+  warning_color: '#9A6B00',
+  danger_color: '#A91E2C',
+  border_color: '#D1D9E6',
+  shadow_color: '#B8B9BE',
+  button_style: 'rounded',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
+// Theme 2: Neumorphism UI (Themesberg) — Dark mode defaults
+export const NEUMORPHISM_DARK = {
+  theme_key: 'neumorphism',
+  name: 'Neumorphism UI',
+  primary_color: '#5B7CFA',
+  primary_hover: '#4A6CF7',
+  primary_light: '#1E294A',
+  secondary_color: '#94A3B8',
+  secondary_hover: '#CBD5E1',
+  secondary_light: '#2A303E',
+  tertiary_color: '#38BDF8',
+  tertiary_hover: '#0284C7',
+  tertiary_light: '#162C3D',
+  background_color: '#1E222B',
+  surface_color: '#232833',
+  text_primary: '#E6E9F0',
+  text_secondary: '#A6B0C3',
+  success_color: '#34D399',
+  warning_color: '#FBBF24',
+  danger_color: '#F87171',
+  border_color: '#2F3646',
+  shadow_color: '#14171E',
+  button_style: 'rounded',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
+export const APOTHECARY_LIGHT = LIGHT_THEME;
+export const APOTHECARY_DARK = DARK_THEME;
+
+export function getThemePresetDefaults(themeKey, isDark) {
+  if (themeKey === 'neumorphism') {
+    return isDark ? NEUMORPHISM_DARK : NEUMORPHISM_LIGHT;
+  }
+  return isDark ? DARK_THEME : LIGHT_THEME;
+}
+
 const DEFAULT_THEME = LIGHT_THEME;
 const CURTAIN_DURATION_MS = 2800;
 
@@ -77,7 +143,9 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   if (typeof darkFlag === 'boolean') {
     root.classList.toggle('dark', darkFlag);
   }
-  const brand = deriveBrandVariants(targetTheme.primary_color || '#0F766E', isDark);
+  const themeKey = targetTheme.theme_key || 'apothecary-slate';
+  root.setAttribute('data-theme', themeKey);
+  const brand = deriveBrandVariants(targetTheme.primary_color || (themeKey === 'neumorphism' ? '#2D4CC8' : '#0F766E'), isDark);
 
   // Legacy-compatible CSS variables
   root.style.setProperty('--color-primary', brand.base);
@@ -127,7 +195,7 @@ export function ThemeProvider({ children }) {
         if (cached) {
           const parsed = JSON.parse(cached);
           const isDarkSaved = localStorage.getItem('theme_mode') === 'dark';
-          const base = isDarkSaved ? DARK_THEME : DEFAULT_THEME;
+          const base = getThemePresetDefaults(parsed.theme_key || 'apothecary-slate', isDarkSaved);
           return { ...base, ...parsed };
         }
       } catch {
@@ -178,9 +246,11 @@ export function ThemeProvider({ children }) {
 
     const newIsDark = !isDark;
     const direction = newIsDark ? 'to-dark' : 'to-light';
-    const basePreset = newIsDark ? DARK_THEME : LIGHT_THEME;
+    const themeKey = theme.theme_key || 'apothecary-slate';
+    const basePreset = getThemePresetDefaults(themeKey, newIsDark);
     const newTheme = {
       ...basePreset,
+      theme_key: themeKey,
       primary_color: theme.primary_color || basePreset.primary_color,
       primary_hover: theme.primary_hover || basePreset.primary_hover,
       secondary_color: theme.secondary_color || basePreset.secondary_color,
@@ -301,13 +371,14 @@ export function ThemeProvider({ children }) {
   // Load saved theme mode from localStorage on mount
   useEffect(() => {
     const savedMode = localStorage.getItem('theme_mode');
-    if (savedMode === 'dark') {
-      setIsDark(true);
-      setTheme(DARK_THEME);
-      applyThemeCssVariables(DARK_THEME, true);
-    } else {
-      applyThemeCssVariables(LIGHT_THEME, false);
-    }
+    const initialDark = savedMode === 'dark';
+    setIsDark(initialDark);
+    const initialTheme = {
+      ...getThemePresetDefaults(theme.theme_key || 'apothecary-slate', initialDark),
+      ...theme,
+    };
+    setTheme(initialTheme);
+    applyThemeCssVariables(initialTheme, initialDark);
   }, []);
 
   // Sync dark class with Tailwind when isDark changes
@@ -319,15 +390,33 @@ export function ThemeProvider({ children }) {
     }
   }, [isDark]);
 
-  // Fetch active theme from server
+function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
+  if (data?.theme_key === 'neumorphism' || data?.theme_key === 'apothecary-slate') {
+    return data.theme_key;
+  }
+  if (typeof data?.name === 'string' && data.name.toLowerCase().includes('neumorphism')) {
+    return 'neumorphism';
+  }
+  return fallbackKey;
+}
+
+// Fetch active theme from server
   const fetchTheme = useCallback(async () => {
     try {
       const { data } = await axios.get('/api/theme-settings/active');
       
       if (data) {
         const savedDark = localStorage.getItem('theme_mode') === 'dark';
-        const modeBase = savedDark ? DARK_THEME : DEFAULT_THEME;
+        let cachedKey = 'apothecary-slate';
+        try {
+          const cachedRaw = localStorage.getItem(THEME_CACHE_KEY);
+          if (cachedRaw) cachedKey = JSON.parse(cachedRaw)?.theme_key || cachedKey;
+        } catch { /* ignore */ }
+        const themeKey = resolveThemeKey(data, cachedKey);
+        const modeBase = getThemePresetDefaults(themeKey, savedDark);
         const resolvedTheme = {
+          theme_key: themeKey,
+          name: data.name || modeBase.name || 'Apothecary Slate',
           primary_color: data.primary_color || modeBase.primary_color,
           primary_hover: data.primary_hover || modeBase.primary_hover,
           primary_light: savedDark ? modeBase.primary_light : (data.primary_light || modeBase.primary_light),
@@ -337,22 +426,25 @@ export function ThemeProvider({ children }) {
           tertiary_color: data.tertiary_color || modeBase.tertiary_color,
           tertiary_hover: data.tertiary_hover || modeBase.tertiary_hover,
           tertiary_light: savedDark ? modeBase.tertiary_light : (data.tertiary_light || modeBase.tertiary_light),
-          background_color: savedDark ? DARK_THEME.background_color : (data.background_color || DEFAULT_THEME.background_color),
-          surface_color: savedDark ? DARK_THEME.surface_color : (data.surface_color || DEFAULT_THEME.surface_color),
-          text_primary: savedDark ? DARK_THEME.text_primary : (data.text_primary || DEFAULT_THEME.text_primary),
-          text_secondary: savedDark ? DARK_THEME.text_secondary : (data.text_secondary || DEFAULT_THEME.text_secondary),
+          background_color: modeBase.background_color,
+          surface_color: modeBase.surface_color,
+          text_primary: modeBase.text_primary,
+          text_secondary: modeBase.text_secondary,
           success_color: data.success_color || modeBase.success_color,
           warning_color: data.warning_color || modeBase.warning_color,
           danger_color: data.danger_color || modeBase.danger_color,
-          border_color: savedDark ? DARK_THEME.border_color : (data.border_color || DEFAULT_THEME.border_color),
-          shadow_color: savedDark ? DARK_THEME.shadow_color : (data.shadow_color || DEFAULT_THEME.shadow_color),
+          border_color: modeBase.border_color,
+          shadow_color: modeBase.shadow_color,
           button_style: data.button_style || modeBase.button_style,
           sidebar_template: data.sidebar_template || modeBase.sidebar_template,
           topbar_template: data.topbar_template || modeBase.topbar_template,
         };
         setTheme(resolvedTheme);
+        applyThemeCssVariables(resolvedTheme, savedDark);
         try {
           localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
+            theme_key: resolvedTheme.theme_key,
+            name: resolvedTheme.name,
             primary_color: resolvedTheme.primary_color,
             primary_hover: resolvedTheme.primary_hover,
             secondary_color: resolvedTheme.secondary_color,
@@ -446,12 +538,13 @@ export function ThemeProvider({ children }) {
   // the style picked in Settings → Theme.
   useEffect(() => {
     const root = document.documentElement;
+    root.setAttribute('data-theme', theme.theme_key || 'apothecary-slate');
     root.setAttribute('data-btn-style', theme.button_style || 'modern');
     root.style.setProperty(
       '--color-button-text',
       getButtonTextColor(theme.primary_color || '#0F766E')
     );
-  }, [theme.button_style, theme.primary_color]);
+  }, [theme.theme_key, theme.button_style, theme.primary_color]);
 
   // Update theme
   const updateTheme = useCallback(async (updates) => {
@@ -476,79 +569,97 @@ export function ThemeProvider({ children }) {
   // Save theme to server - updates the active theme
   const saveTheme = useCallback(async (themeData) => {
     try {
-      // Immediately update local state for instant feedback
+      // Immediately update local state & cache for instant feedback
+      const nextKey = resolveThemeKey(themeData, theme.theme_key || 'apothecary-slate');
       const updatedTheme = {
         ...theme,
         ...themeData,
+        theme_key: nextKey,
       };
       setTheme(updatedTheme);
       
       // Apply CSS variables immediately
       const root = document.documentElement;
-      Object.entries(themeData).forEach(([key, value]) => {
-        const cssVar = `--color-${key.replace(/_/g, '-')}`;
-        root.style.setProperty(cssVar, value);
-      });
-      
-      console.log('Saving theme to server:', themeData);
+      root.setAttribute('data-theme', nextKey);
+      applyThemeCssVariables(updatedTheme, isDark);
+      try {
+        localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
+          theme_key: nextKey,
+          name: updatedTheme.name,
+          primary_color: updatedTheme.primary_color,
+          primary_hover: updatedTheme.primary_hover,
+          secondary_color: updatedTheme.secondary_color,
+          secondary_hover: updatedTheme.secondary_hover,
+          tertiary_color: updatedTheme.tertiary_color,
+          tertiary_hover: updatedTheme.tertiary_hover,
+          button_style: updatedTheme.button_style,
+          sidebar_template: updatedTheme.sidebar_template,
+          topbar_template: updatedTheme.topbar_template,
+        }));
+      } catch {
+        /* ignore */
+      }
       
       // Save to server and use the response directly (no refetch to avoid race conditions)
-      const { data } = await axios.put('/api/theme-settings/active', themeData);
-      console.log('Theme saved successfully:', data);
+      let data;
+      try {
+        ({ data } = await axios.put('/api/theme-settings/active', { ...themeData, theme_key: nextKey }));
+      } catch (firstErr) {
+        // Fallback if an older backend rejects theme_key before migration
+        const { theme_key: _omit, ...legacyPayload } = themeData;
+        ({ data } = await axios.put('/api/theme-settings/active', legacyPayload));
+      }
       
-      // Update with fresh data from server
-      setTheme(data);
-      
-      // Apply all CSS variables from server response
-      const cssVars = {
-        primary_color: data.primary_color,
-        primary_hover: data.primary_hover,
-        primary_light: data.primary_light,
-        secondary_color: data.secondary_color,
-        secondary_hover: data.secondary_hover,
-        secondary_light: data.secondary_light,
-        tertiary_color: data.tertiary_color,
-        tertiary_hover: data.tertiary_hover,
-        tertiary_light: data.tertiary_light,
-        background_color: data.background_color,
-        surface_color: data.surface_color,
-        text_primary: data.text_primary,
-        text_secondary: data.text_secondary,
-        success_color: data.success_color,
-        warning_color: data.warning_color,
-        danger_color: data.danger_color,
-        border_color: data.border_color,
-        shadow_color: data.shadow_color,
-        button_style: data.button_style,
-        sidebar_template: data.sidebar_template,
-        topbar_template: data.topbar_template,
+      const savedKey = resolveThemeKey(data, nextKey);
+      const modeBase = getThemePresetDefaults(savedKey, isDark);
+      const merged = {
+        ...modeBase,
+        ...data,
+        theme_key: savedKey,
+        background_color: modeBase.background_color,
+        surface_color: modeBase.surface_color,
+        text_primary: modeBase.text_primary,
+        text_secondary: modeBase.text_secondary,
+        border_color: modeBase.border_color,
+        shadow_color: modeBase.shadow_color,
       };
-      Object.entries(cssVars).forEach(([key, value]) => {
-        if (value) {
-          const cssVar = `--color-${key.replace(/_/g, '-')}`;
-          root.style.setProperty(cssVar, value);
-        }
-      });
+      setTheme(merged);
+      applyThemeCssVariables(merged, isDark);
+      try {
+        localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
+          theme_key: merged.theme_key,
+          name: merged.name,
+          primary_color: merged.primary_color,
+          primary_hover: merged.primary_hover,
+          secondary_color: merged.secondary_color,
+          secondary_hover: merged.secondary_hover,
+          tertiary_color: merged.tertiary_color,
+          tertiary_hover: merged.tertiary_hover,
+          button_style: merged.button_style,
+          sidebar_template: merged.sidebar_template,
+          topbar_template: merged.topbar_template,
+        }));
+      } catch {
+        /* ignore */
+      }
       
-      applyThemeCssVariables(data);
+      // Apply sidebar & topbar templates and button style
+      root.style.setProperty('--sidebar-template', merged.sidebar_template || 'classic');
+      root.style.setProperty('--topbar-template', merged.topbar_template || 'classic');
+      root.setAttribute('data-btn-style', merged.button_style || 'rounded');
+      root.setAttribute('data-theme', merged.theme_key || 'apothecary-slate');
       
-      // Apply sidebar template
-      root.style.setProperty('--sidebar-template', data.sidebar_template || 'classic');
+      // Dispatch event with merged theme (preserving resolved theme_key)
+      window.dispatchEvent(new CustomEvent('themeChanged', { detail: { theme: merged } }));
       
-      // Apply topbar template
-      root.style.setProperty('--topbar-template', data.topbar_template || 'classic');
-      
-      // Dispatch event for other components
-      window.dispatchEvent(new CustomEvent('themeChanged', { detail: { theme: data } }));
-      
-      return data;
+      return merged;
     } catch (err) {
       console.error('Failed to save theme:', err.response || err);
       // Revert to saved theme on error - fetch fresh data
       fetchTheme();
       throw err;
     }
-  }, [fetchTheme]);
+  }, [fetchTheme, theme, isDark]);
 
   // Activate a specific theme
   const activateTheme = useCallback(async (id) => {

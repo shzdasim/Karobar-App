@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\ThemeSetting;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
@@ -47,6 +48,7 @@ class ThemeSettingController extends Controller
         
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
+            'theme_key' => ['nullable', 'string', 'in:apothecary-slate,neumorphism'],
             'primary_color' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_hover' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_light' => ['nullable', 'string'],
@@ -92,6 +94,7 @@ class ThemeSettingController extends Controller
         
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'theme_key' => ['nullable', 'string', 'in:apothecary-slate,neumorphism'],
             'primary_color' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_hover' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_light' => ['nullable', 'string'],
@@ -115,6 +118,10 @@ class ThemeSettingController extends Controller
             'topbar_template' => ['nullable', 'string', 'in:classic,mini,modern,floating,glass,gradient,minimal,cyber,aurora,nebula,elegant,vibrant'],
         ]);
 
+        if (isset($validated['theme_key']) && !Schema::hasColumn('theme_settings', 'theme_key')) {
+            unset($validated['theme_key']);
+        }
+
         $activeTheme->update($validated);
         
         return response()->json($activeTheme->fresh());
@@ -128,6 +135,7 @@ class ThemeSettingController extends Controller
         
         $validated = $request->validate([
             'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'theme_key' => ['nullable', 'string', 'in:apothecary-slate,neumorphism'],
             'primary_color' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_hover' => ['nullable', 'string', 'regex:/^#[0-9A-Fa-f]{6}$/'],
             'primary_light' => ['nullable', 'string'],

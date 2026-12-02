@@ -372,6 +372,7 @@ CREATE TABLE IF NOT EXISTS licenses (
 CREATE TABLE IF NOT EXISTS theme_settings (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(255) NOT NULL DEFAULT 'Default Theme',
+  theme_key VARCHAR(64) NOT NULL DEFAULT 'apothecary-slate',
   primary_color VARCHAR(255) NOT NULL DEFAULT '#3b82f6',
   primary_hover VARCHAR(255) NOT NULL DEFAULT '#2563eb',
   primary_light VARCHAR(255) NOT NULL DEFAULT '#dbeafe',

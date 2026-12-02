@@ -1,7 +1,7 @@
 // resources/js/components/settings/ThemeSetting.jsx
 import { useState, useEffect, useMemo } from "react";
 import toast from "react-hot-toast";
-import { useTheme } from "@/context/ThemeContext";
+import { useTheme, getThemePresetDefaults } from "@/context/ThemeContext";
 import { getThemeButtonClasses, getButtonTextColor, validateThemeContrast } from "@/utils/buttonStyles";
 import {
   PaintBrushIcon,
@@ -9,13 +9,14 @@ import {
   Cog6ToothIcon,
   Square2StackIcon,
   SparklesIcon,
+  SwatchIcon,
 } from "@heroicons/react/24/solid";
 import {
   GuideBotAvatar,
   useBottomMascotEnabledState,
 } from "@/components/GuideBotTrigger.jsx";
 
-// Button style options
+// Theme 1 (Apothecary Slate) button style options [LOCKED]
 const BUTTON_STYLES = [
   {
     id: 'modern',
@@ -56,6 +57,45 @@ const BUTTON_STYLES = [
     description: 'Lifts with a layered colour trail',
     className: 'rounded-[5px]',
     variant: 'lift'
+  },
+];
+
+// Theme 2 (Neumorphism UI) button style options
+const NEU_BUTTON_STYLES = [
+  {
+    id: 'rounded',
+    name: 'Soft Extruded',
+    description: 'Raised dual-shadow surface, depresses on click',
+    radius: '0.55rem',
+    previewMode: 'extruded',
+  },
+  {
+    id: 'modern',
+    name: 'Deep Emboss',
+    description: 'Deeper soft-UI elevation with rounded corners',
+    radius: '0.85rem',
+    previewMode: 'deep',
+  },
+  {
+    id: 'pill',
+    name: 'Pill Raised',
+    description: 'Full pill capsule with tactile soft shadow',
+    radius: '9999px',
+    previewMode: 'pill',
+  },
+  {
+    id: 'soft',
+    name: 'Recessed Press',
+    description: 'Soft inset groove that lifts on hover',
+    radius: '0.65rem',
+    previewMode: 'inset',
+  },
+  {
+    id: 'outlined',
+    name: 'Outline Soft',
+    description: 'Crisp hairline border with subtle outer glow',
+    radius: '0.55rem',
+    previewMode: 'outlined',
   },
 ];
 
@@ -130,6 +170,7 @@ export default function ThemeSetting({ disableInputs }) {
 
   const [themeSettings, setThemeSettings] = useState({
     name: 'Apothecary Slate',
+    theme_key: 'apothecary-slate',
     primary_color: '#0F766E',
     primary_hover: '#0D645D',
     primary_light: '#E6F4F2',
@@ -151,6 +192,7 @@ export default function ThemeSetting({ disableInputs }) {
     if (theme && theme.primary_color) {
       setThemeSettings({
         name: theme.name || 'Custom Theme',
+        theme_key: theme.theme_key || 'apothecary-slate',
         primary_color: theme.primary_color,
         primary_hover: theme.primary_hover,
         primary_light: theme.primary_light,
@@ -207,6 +249,41 @@ export default function ThemeSetting({ disableInputs }) {
     setActivePreset(null);
   };
 
+  const handleSelectAppTheme = async (themeKey) => {
+    if (disableInputs) {
+      toast.error("You don't have permission to update settings.");
+      return;
+    }
+    if (themeSettings.theme_key === themeKey) return;
+
+    const defaults = getThemePresetDefaults(themeKey, isDark);
+    const nextSettings = {
+      ...defaults,
+      theme_key: themeKey,
+      name: themeKey === 'neumorphism' ? 'Neumorphism UI' : 'Apothecary Slate',
+      sidebar_template: theme?.sidebar_template || defaults.sidebar_template,
+      topbar_template: theme?.topbar_template || defaults.topbar_template,
+    };
+
+    setThemeSettings(nextSettings);
+    setActivePreset(null);
+
+    try {
+      setSaving(true);
+      await saveTheme(nextSettings);
+      setHasChanges(false);
+      toast.success(
+        themeKey === 'neumorphism'
+          ? 'Switched to Theme 2: Neumorphism UI'
+          : 'Switched to Theme 1: Apothecary Slate'
+      );
+    } catch (err) {
+      toast.error('Failed to switch theme: ' + (err.message || 'Unknown error'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleButtonStyleChange = async (style) => {
     if (disableInputs) {
       toast.error("You don't have permission to update settings.");
@@ -223,7 +300,8 @@ export default function ThemeSetting({ disableInputs }) {
     try {
       setSaving(true);
       await saveTheme(updatedSettings);
-      toast.success(`Button style: ${BUTTON_STYLES.find(s => s.id === style)?.name || style}`);
+      const activeList = themeSettings.theme_key === 'neumorphism' ? NEU_BUTTON_STYLES : BUTTON_STYLES;
+      toast.success(`Button style: ${activeList.find(s => s.id === style)?.name || style}`);
       setHasChanges(false);
     } catch (err) {
       toast.error("Failed to update button style");
@@ -238,6 +316,7 @@ export default function ThemeSetting({ disableInputs }) {
     const tv = generateVariants(preset.tertiary);
     const newThemeSettings = {
       name: `${preset.name} Theme`,
+      theme_key: themeSettings.theme_key || 'apothecary-slate',
       primary_color: preset.primary,
       primary_hover: v.hover,
       primary_light: v.light,
@@ -282,6 +361,7 @@ export default function ThemeSetting({ disableInputs }) {
       // Sync local state with saved theme from server
       setThemeSettings({
         name: savedTheme.name || 'Custom Theme',
+        theme_key: savedTheme.theme_key || themeSettings.theme_key || 'apothecary-slate',
         primary_color: savedTheme.primary_color,
         primary_hover: savedTheme.primary_hover,
         primary_light: savedTheme.primary_light,
@@ -337,6 +417,175 @@ export default function ThemeSetting({ disableInputs }) {
 
   return (
     <>
+      {/* ===== App Theme (2-Theme Selector) ===== */}
+      <div className="settings-block">
+        <div className="settings-block-heading">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="settings-block-icon">
+              <SwatchIcon />
+            </div>
+            <div className="min-w-0">
+              <h2 className="settings-block-title">App Theme</h2>
+              <p className="settings-block-note">
+                Choose between Theme 1 (Apothecary Slate, locked) and Theme 2 (Neumorphism UI).
+              </p>
+            </div>
+          </div>
+          {saving && <span className="settings-hint">Saving…</span>}
+        </div>
+
+        <div className="settings-body">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Option 1: Theme 1 — Apothecary Slate */}
+            <button
+              type="button"
+              onClick={() => handleSelectAppTheme('apothecary-slate')}
+              disabled={disableInputs || saving}
+              aria-pressed={themeSettings.theme_key !== 'neumorphism'}
+              className={`settings-choice-button text-left p-4 flex flex-col gap-3 ${
+                themeSettings.theme_key !== 'neumorphism' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div>
+                  <span className="settings-option-title block">Theme 1: Apothecary Slate</span>
+                  <span className="settings-option-tagline">Crisp matte surfaces, 1px borders, clinical teal</span>
+                </div>
+                {themeSettings.theme_key !== 'neumorphism' && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white shrink-0"
+                    style={{ backgroundColor: '#0F766E' }}
+                  >
+                    <CheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    Active
+                  </span>
+                )}
+              </div>
+
+              {/* Theme 1 Live Button & Input Preview */}
+              <div
+                className="w-full rounded-lg p-3 border flex flex-col gap-2"
+                style={{
+                  backgroundColor: '#F6F8F9',
+                  borderColor: '#E2E8F0',
+                  color: '#111827',
+                }}
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className="px-3 py-1.5 rounded-md text-xs font-semibold text-white"
+                    style={{ backgroundColor: '#0F766E' }}
+                  >
+                    Primary
+                  </span>
+                  <span
+                    className="px-3 py-1.5 rounded-md text-xs font-semibold border"
+                    style={{ backgroundColor: '#FFFFFF', borderColor: '#8291A0', color: '#111827' }}
+                  >
+                    Secondary
+                  </span>
+                  <span
+                    className="px-2.5 py-1 rounded-md text-xs font-medium"
+                    style={{ backgroundColor: '#E6F4F2', color: '#0F766E' }}
+                  >
+                    Badge
+                  </span>
+                </div>
+                <div
+                  className="px-2.5 py-1.5 rounded-md text-xs border"
+                  style={{ backgroundColor: '#FFFFFF', borderColor: '#CBD5E1', color: '#64748B' }}
+                >
+                  Crisp input field…
+                </div>
+              </div>
+            </button>
+
+            {/* Option 2: Theme 2 — Neumorphism UI (Themesberg) */}
+            <button
+              type="button"
+              onClick={() => handleSelectAppTheme('neumorphism')}
+              disabled={disableInputs || saving}
+              aria-pressed={themeSettings.theme_key === 'neumorphism'}
+              className={`settings-choice-button text-left p-4 flex flex-col gap-3 ${
+                themeSettings.theme_key === 'neumorphism' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div>
+                  <span className="settings-option-title block">Theme 2: Neumorphism UI</span>
+                  <span className="settings-option-tagline">Soft extruded cards, tactile buttons, inset inputs</span>
+                </div>
+                {themeSettings.theme_key === 'neumorphism' && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white shrink-0"
+                    style={{ backgroundColor: '#2D4CC8' }}
+                  >
+                    <CheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    Active
+                  </span>
+                )}
+              </div>
+
+              {/* Theme 2 Live Button & Input Preview */}
+              <div
+                className="w-full rounded-xl p-3 border flex flex-col gap-2"
+                style={{
+                  backgroundColor: '#E6E7EE',
+                  borderColor: '#D1D9E6',
+                  color: '#31344B',
+                  boxShadow: '4px 4px 8px #B8B9BE, -4px -4px 8px #FFFFFF',
+                }}
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white"
+                    style={{
+                      backgroundColor: '#2D4CC8',
+                      boxShadow: '3px 3px 6px #B8B9BE, -3px -3px 6px #FFFFFF',
+                    }}
+                  >
+                    Primary
+                  </span>
+                  <span
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border"
+                    style={{
+                      backgroundColor: '#E6E7EE',
+                      borderColor: '#D1D9E6',
+                      color: '#31344B',
+                      boxShadow: '3px 3px 6px #B8B9BE, -3px -3px 6px #FFFFFF',
+                    }}
+                  >
+                    Extruded
+                  </span>
+                  <span
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border"
+                    style={{
+                      backgroundColor: '#E6E7EE',
+                      borderColor: '#D1D9E6',
+                      color: '#2D4CC8',
+                      boxShadow: 'inset 2px 2px 5px #B8B9BE, inset -3px -3px 7px #FFFFFF',
+                    }}
+                  >
+                    Pressed
+                  </span>
+                </div>
+                <div
+                  className="px-2.5 py-1.5 rounded-lg text-xs border"
+                  style={{
+                    backgroundColor: '#E6E7EE',
+                    borderColor: '#D1D9E6',
+                    color: '#667085',
+                    boxShadow: 'inset 2px 2px 5px #B8B9BE, inset -3px -3px 7px #FFFFFF',
+                  }}
+                >
+                  Recessed inset input…
+                </div>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+
       {/* ===== Button style ===== */}
       <div className="settings-block">
         <div className="settings-block-heading">
@@ -353,6 +602,63 @@ export default function ThemeSetting({ disableInputs }) {
         </div>
 
         <div className="settings-body">
+          {themeSettings.theme_key === 'neumorphism' ? (
+            <div className="settings-options settings-options-5">
+              {NEU_BUTTON_STYLES.map((style) => {
+                const isActive = themeSettings.button_style === style.id;
+                const shadowStyle =
+                  style.previewMode === 'inset'
+                    ? 'inset 2px 2px 5px #B8B9BE, inset -3px -3px 7px #FFFFFF'
+                    : style.previewMode === 'deep'
+                      ? '6px 6px 12px #B8B9BE, -6px -6px 12px #FFFFFF'
+                      : '3px 3px 6px #B8B9BE, -3px -3px 6px #FFFFFF';
+                return (
+                  <button
+                    key={style.id}
+                    type="button"
+                    onClick={() => handleButtonStyleChange(style.id)}
+                    disabled={disableInputs}
+                    aria-pressed={isActive}
+                    className={`settings-choice-button ${isActive ? "is-active" : ""}`}
+                  >
+                    <span className="settings-choice-preview" style={{ gap: '8px' }}>
+                      <span
+                        className="h-8 inline-flex items-center px-3 text-[11px] font-semibold"
+                        style={{
+                          borderRadius: style.radius,
+                          backgroundColor: style.previewMode === 'outlined' ? 'transparent' : themeSettings.primary_color,
+                          color: style.previewMode === 'outlined' ? themeSettings.primary_color : '#FFFFFF',
+                          border: style.previewMode === 'outlined' ? `1.5px solid ${themeSettings.primary_color}` : '1px solid rgba(255,255,255,0.2)',
+                          boxShadow: shadowStyle,
+                        }}
+                      >
+                        Save
+                      </span>
+                      <span
+                        className="h-8 inline-flex items-center px-3 text-[11px] font-semibold"
+                        style={{
+                          borderRadius: style.radius,
+                          backgroundColor: '#E6E7EE',
+                          color: '#31344B',
+                          border: '1px solid #D1D9E6',
+                          boxShadow: shadowStyle,
+                        }}
+                      >
+                        Cancel
+                      </span>
+                    </span>
+                    <span className="settings-option-title">{style.name}</span>
+                    <span className="settings-option-tagline">{style.description}</span>
+                    {isActive && (
+                      <span className="settings-choice-check">
+                        <CheckIcon aria-hidden="true" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
           <div className="settings-options settings-options-5">
             {BUTTON_STYLES.map((style) => {
               const isActive = themeSettings.button_style === style.id;
@@ -427,6 +733,7 @@ export default function ThemeSetting({ disableInputs }) {
               );
             })}
           </div>
+          )}
         </div>
       </div>
 

@@ -171,9 +171,24 @@ router.post('/setup/complete', async (req, res, next) => {
 // in Phase C — a license is only valid when actually verified.
 
 // --- Theme settings ---
+let themeKeyColumnReady = false;
+async function ensureThemeKeyColumn() {
+  if (themeKeyColumnReady) return;
+  try {
+    const [cols] = await pool.query("SHOW COLUMNS FROM theme_settings LIKE 'theme_key'");
+    if (!cols.length) {
+      await pool.query("ALTER TABLE theme_settings ADD COLUMN theme_key VARCHAR(64) NOT NULL DEFAULT 'apothecary-slate' AFTER name");
+    }
+    themeKeyColumnReady = true;
+  } catch {
+    // Ignore if table does not exist or lacks ALTER permission
+  }
+}
+
 // GET /api/theme-settings/active
 router.get('/theme-settings/active', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     let t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
     if (!t) {
       await pool.query("INSERT INTO theme_settings (name, is_active) VALUES ('Default Theme', 1)");
@@ -184,8 +199,9 @@ router.get('/theme-settings/active', async (req, res, next) => {
 });
 router.put('/theme-settings/active', async (req, res, next) => {
   try {
+    await ensureThemeKeyColumn();
     const b = req.body || {};
-    const allowed = ['name', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
+    const allowed = ['name', 'theme_key', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
       'secondary_light', 'tertiary_color', 'tertiary_hover', 'tertiary_light', 'background_color', 'surface_color',
       'text_primary', 'text_secondary', 'success_color', 'warning_color', 'danger_color', 'border_color',
       'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
@@ -229,7 +245,7 @@ router.post('/theme-settings', async (req, res, next) => {
 router.put('/theme-settings/:id', async (req, res, next) => {
   try {
     const b = req.body || {};
-    const allowed = ['name', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
+    const allowed = ['name', 'theme_key', 'primary_color', 'primary_hover', 'primary_light', 'secondary_color', 'secondary_hover',
       'secondary_light', 'tertiary_color', 'tertiary_hover', 'tertiary_light', 'background_color', 'surface_color',
       'text_primary', 'text_secondary', 'success_color', 'warning_color', 'danger_color', 'border_color',
       'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
