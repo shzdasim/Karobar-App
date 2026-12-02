@@ -144,9 +144,16 @@ async function adjustAccount(conn, account, type, amount, reason, userId) {
   if (!(amt > 0)) throw Object.assign(new Error('Adjustment amount must be greater than zero.'), { status: 422 });
   const [locked] = await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [account.id]);
   const row = locked[0];
+  const currentBal = Math.round(Number(row.current_balance) * 100) / 100;
+  if (type !== 'deposit' && currentBal < amt - 0.001) {
+    throw Object.assign(
+      new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
+      { status: 422 }
+    );
+  }
   const newBalance = type === 'deposit'
-    ? Math.round((Number(row.current_balance) + amt) * 100) / 100
-    : Math.round((Number(row.current_balance) - amt) * 100) / 100;
+    ? Math.round((currentBal + amt) * 100) / 100
+    : Math.round((currentBal - amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [newBalance, row.id]);
   const desc = type === 'deposit'
     ? `Manual deposit / adjustment: ${reason}`
@@ -173,7 +180,14 @@ async function transferAccounts(conn, fromAccount, toAccount, amount, notes, use
   await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [secondId]);
   const [[fromLocked]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [fromAccount.id]);
   const [[toLocked]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [toAccount.id]);
-  const fromAfter = Math.round((Number(fromLocked.current_balance) - amt) * 100) / 100;
+  const fromBal = Math.round(Number(fromLocked.current_balance) * 100) / 100;
+  if (fromBal < amt - 0.001) {
+    throw Object.assign(
+      new Error(`Insufficient balance in ${fromLocked.name} (available: ${fromBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
+      { status: 422 }
+    );
+  }
+  const fromAfter = Math.round((fromBal - amt) * 100) / 100;
   const toAfter = Math.round((Number(toLocked.current_balance) + amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [fromAfter, fromLocked.id]);
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [toAfter, toLocked.id]);

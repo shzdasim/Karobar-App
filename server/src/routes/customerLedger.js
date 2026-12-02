@@ -369,9 +369,9 @@ router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, 
         const invTotal = Number(inv.total || 0);
         const rawRecv = Number(inv.total_receive || 0);
         const alloc = allocated[Number(inv.id)] || 0;
-        const recv = Math.max(0, rawRecv - alloc);
-        const recvOnInv = Math.min(recv, invTotal);
-        const excess = Math.max(0, recv - invTotal);
+        const directRecv = Math.max(0, rawRecv - alloc);
+        const recvOnInv = Math.min(rawRecv, invTotal);
+        const excess = Math.max(0, directRecv - Math.max(0, invTotal - alloc));
         const entryDate = dateOnly(inv.date) || new Date().toISOString().slice(0, 10);
         const [existingInv] = await conn.query(
           "SELECT id FROM customer_ledgers WHERE customer_id = ? AND sale_invoice_id = ? AND entry_type = 'invoice' AND is_manual = 0 LIMIT 1",

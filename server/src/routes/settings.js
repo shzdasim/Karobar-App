@@ -174,6 +174,16 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       }
       updates.fbr_pos_fee_amount = Math.round(fee * 100) / 100;
     }
+    if (updates.smtp_port !== undefined && updates.smtp_port !== null && updates.smtp_port !== '') {
+      const port = Number(updates.smtp_port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return res.status(422).json({
+          message: 'The smtp_port must be an integer between 1 and 65535.',
+          errors: { smtp_port: ['The smtp_port must be an integer between 1 and 65535.'] },
+        });
+      }
+      updates.smtp_port = port;
+    }
     // dosage_sticker_config + operator_pin_modules arrive via FormData as JSON strings.
     if (b.dosage_sticker_config !== undefined) {
       try { updates.dosage_sticker_config = JSON.stringify(JSON.parse(b.dosage_sticker_config)); }

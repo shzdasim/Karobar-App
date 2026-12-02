@@ -99,7 +99,15 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
       return res.json({ message: `Users ${action}d`, updated: user_ids.length });
     }
     if (action === 'delete') {
-      await pool.query(`DELETE FROM users WHERE id IN (${user_ids.map(() => '?').join(',')}) AND id != ?`, [...user_ids, req.user.id]);
+      const targetIds = user_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== Number(req.user.id));
+      if (targetIds.length) {
+        const ph = targetIds.map(() => '?').join(',');
+        await withTx(async (conn) => {
+          await conn.query(`DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...targetIds]);
+          await conn.query(`DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...targetIds]);
+          await conn.query(`DELETE FROM users WHERE id IN (${ph})`, targetIds);
+        });
+      }
       return res.json({ message: 'Users deleted' });
     }
     return validationError(res, { action: ['The selected action is invalid.'] });
@@ -243,11 +251,17 @@ router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next)
     if (!/^\d+$/.test(String(req.params.user))) {
       return res.status(404).json({ message: 'User not found' });
     }
-    if (Number(req.params.user) === Number(req.user.id)) {
+    const userId = Number(req.params.user);
+    if (userId === Number(req.user.id)) {
       return res.status(422).json({ message: 'You cannot delete your own account.' });
     }
-    const [del] = await pool.query('DELETE FROM users WHERE id = ?', [req.params.user]);
-    if (!del.affectedRows) return res.status(404).json({ message: 'User not found' });
+    const deleted = await withTx(async (conn) => {
+      await conn.query('DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
+      await conn.query('DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
+      const [del] = await conn.query('DELETE FROM users WHERE id = ?', [userId]);
+      return del.affectedRows > 0;
+    });
+    if (!deleted) return res.status(404).json({ message: 'User not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });
@@ -298,7 +312,10 @@ router.put('/users/:user/permissions', requirePerm('user.assign.permissions'), a
 // GET /api/roles
 router.get('/roles', requirePerm('role.view'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM roles ORDER BY name');
+    const q = String(req.query.search ?? req.query.q ?? '').trim();
+    const [rows] = q
+      ? await pool.query('SELECT * FROM roles WHERE name LIKE ? ORDER BY name', [`%${q}%`])
+      : await pool.query('SELECT * FROM roles ORDER BY name');
     for (const r of rows) {
       const [perms] = await pool.query(
         'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [r.id]);
@@ -407,7 +424,10 @@ router.delete('/roles/:role', requirePerm('role.delete'), async (req, res, next)
 // GET /api/permissions
 router.get('/permissions', requirePerm('permission.view'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query("SELECT * FROM permissions WHERE guard_name = 'sanctum' ORDER BY name");
+    const q = String(req.query.search ?? req.query.q ?? '').trim();
+    const [rows] = q
+      ? await pool.query("SELECT * FROM permissions WHERE guard_name = 'sanctum' AND name LIKE ? ORDER BY name", [`%${q}%`])
+      : await pool.query("SELECT * FROM permissions WHERE guard_name = 'sanctum' ORDER BY name");
     res.json(serialize(rows));
   } catch (e) { next(e); }
 });

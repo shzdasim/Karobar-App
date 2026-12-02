@@ -566,7 +566,11 @@ router.get('/batch-expiry', requirePerm('batch-expiry.view'), async (req, res, n
        LEFT JOIN suppliers s ON s.id = p.supplier_id
        WHERE b.expiry_date IS NOT NULL AND b.quantity > 0
        ORDER BY b.expiry_date LIMIT ? OFFSET ?`, [perPage, offset]);
-    res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+    const [[setRow]] = await pool.query('SELECT expiry_warning_days FROM settings WHERE id = 1 LIMIT 1');
+    const globalWarningDays = Number(setRow?.expiry_warning_days ?? 90);
+    const payload = paginate(req, Number(cnt.n), rows, perPage, page);
+    payload.summary = { global_warning_days: globalWarningDays };
+    res.json(payload);
   } catch (e) { next(e); }
 });
 router.put('/batch-expiry/product-warning/:product', requirePerm('batch-expiry.update'), async (req, res, next) => {

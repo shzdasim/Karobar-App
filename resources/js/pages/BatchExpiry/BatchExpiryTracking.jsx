@@ -271,8 +271,18 @@ export default function BatchExpiryTracking() {
       setRows(data.rows || []);
       setTotal(data.total || 0);
       if (data.summary) {
-        setSummary(data.summary);
-        setNewGlobalDays(data.summary.global_warning_days || 90);
+        setSummary((prev) => ({ ...prev, ...data.summary }));
+        if (data.summary.global_warning_days !== undefined && data.summary.global_warning_days !== null) {
+          setNewGlobalDays(Number(data.summary.global_warning_days));
+        }
+      } else {
+        axios.get("/api/settings").then((sRes) => {
+          const days = Number(sRes?.data?.expiry_warning_days);
+          if (Number.isFinite(days) && days > 0) {
+            setNewGlobalDays(days);
+            setSummary((prev) => ({ ...prev, global_warning_days: days }));
+          }
+        }).catch(() => {});
       }
     } catch (err) {
       console.error("Failed to fetch batch expiry tracking data:", err);

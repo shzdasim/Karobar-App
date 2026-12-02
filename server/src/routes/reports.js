@@ -1328,24 +1328,42 @@ function groupByParty(rows, key) {
 async function buildOutstandingAging({ asOf, agingBy }) {
   const [custRows] = await pool.query(
     `SELECT l.*, p.name AS party_name, p.phone AS party_phone,
-            p.credit_limit, p.credit_days, p.credit_status
-     FROM customer_ledgers l JOIN customers p ON p.id = l.customer_id
+            p.credit_limit, p.credit_days, p.credit_status,
+            CASE WHEN l.entry_type = 'invoice' AND si.id IS NOT NULL
+                 THEN LEAST(l.invoice_total, GREATEST(COALESCE(si.total_receive, 0), 0))
+                 ELSE l.total_received END AS effective_received,
+            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
+                 THEN GREATEST(0, l.credited_amount - COALESCE(pay.allocated_amount, 0))
+                 ELSE l.credited_amount END AS effective_credited
+     FROM customer_ledgers l
+     JOIN customers p ON p.id = l.customer_id
+     LEFT JOIN sale_invoices si ON si.id = l.sale_invoice_id
+     LEFT JOIN payments pay ON pay.id = l.payment_id
      WHERE l.entry_date <= ? ORDER BY l.entry_date ASC, l.id ASC`,
     [asOf]
   );
   const [supRows] = await pool.query(
     `SELECT l.*, p.name AS party_name, p.phone AS party_phone,
-            p.credit_limit, p.credit_days
-     FROM supplier_ledgers l JOIN suppliers p ON p.id = l.supplier_id
+            p.credit_limit, p.credit_days,
+            CASE WHEN l.entry_type = 'invoice' AND pi.id IS NOT NULL
+                 THEN LEAST(l.invoice_total, GREATEST(COALESCE(pi.total_paid, 0), 0))
+                 ELSE l.total_paid END AS effective_paid,
+            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
+                 THEN GREATEST(0, l.debited_amount - COALESCE(pay.allocated_amount, 0))
+                 ELSE l.debited_amount END AS effective_debited
+     FROM supplier_ledgers l
+     JOIN suppliers p ON p.id = l.supplier_id
+     LEFT JOIN purchase_invoices pi ON pi.id = l.purchase_invoice_id
+     LEFT JOIN payments pay ON pay.id = l.payment_id
      WHERE l.entry_date <= ? ORDER BY l.entry_date ASC, l.id ASC`,
     [asOf]
   );
   const customers = groupByParty(custRows, 'customer_id')
-    .map((g) => buildPartyAging(g, 'customer_id', 'invoice_total', 'total_received', 'credited_amount', asOf, agingBy, true))
+    .map((g) => buildPartyAging(g, 'customer_id', 'invoice_total', 'effective_received', 'effective_credited', asOf, agingBy, true))
     .filter(Boolean)
     .sort((a, b) => b.total - a.total);
   const suppliers = groupByParty(supRows, 'supplier_id')
-    .map((g) => buildPartyAging(g, 'supplier_id', 'invoice_total', 'total_paid', 'debited_amount', asOf, agingBy, false))
+    .map((g) => buildPartyAging(g, 'supplier_id', 'invoice_total', 'effective_paid', 'effective_debited', asOf, agingBy, false))
     .filter(Boolean)
     .sort((a, b) => b.total - a.total);
   const sumBuckets = (parties) => ({

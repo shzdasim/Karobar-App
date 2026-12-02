@@ -326,7 +326,7 @@ router.post('/rebuild', requirePerm('supplier-ledger.update'), async (req, res, 
         const rawPaid = r2(Number(inv.total_paid || 0));
         const alloc = r2(allocated[Number(inv.id)] || 0);
         const directPaid = Math.max(0, r2(rawPaid - alloc));
-        const paidOnInv = Math.min(directPaid, invTotal);
+        const paidOnInv = Math.min(rawPaid, invTotal);
         const credit = Math.max(0, r2(invTotal - paidOnInv));
         const excessPaid = Math.max(0, r2(directPaid - Math.max(0, invTotal - alloc)));
         const entryDate = dateOnly(inv.posted_date) || new Date().toISOString().slice(0, 10);
