@@ -1,6 +1,6 @@
 // Shared transactional helpers for operating expenses & cash drawer linking.
 const { todayStr } = require('../helpers');
-const { getDefaultAccount, withdraw, deposit } = require('./accounts');
+const { getDefaultAccount, withdraw, deposit } = require('../routes/accounts');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
