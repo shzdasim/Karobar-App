@@ -48,6 +48,7 @@ router.post('/', requirePerm('category.create'), async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return validationError(res, { name: ['The name field is required.'] });
+    if (name.length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
     const [dup] = await pool.query('SELECT id FROM categories WHERE name = ? LIMIT 1', [name]);
     if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
     const [ins] = await pool.query('INSERT INTO categories (name) VALUES (?)', [name]);
@@ -71,6 +72,7 @@ router.put('/:id', requirePerm('category.update'), async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return validationError(res, { name: ['The name field is required.'] });
+    if (name.length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
     const [existing] = await pool.query('SELECT * FROM categories WHERE id = ? LIMIT 1', [req.params.id]);
     if (!existing.length) return res.status(404).json({ message: 'Not found' });
     const [dup] = await pool.query('SELECT id FROM categories WHERE name = ? AND id != ? LIMIT 1', [name, req.params.id]);

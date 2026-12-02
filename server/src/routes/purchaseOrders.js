@@ -25,6 +25,13 @@ const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
 
 const router = express.Router();
+
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) {
+    return res.status(404).json({ message: 'Purchase order not found' });
+  }
+  next();
+});
 router.use(authMiddleware);
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

@@ -412,6 +412,9 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       barcode: 'required|string', narcotic: 'required|string',
     });
     if (!data) return;
+    if (String(data.name).length > 255) {
+      return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
+    }
     // Uniqueness
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
       const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? LIMIT 1`, [val]);
@@ -434,6 +437,7 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
       'rack', 'storage_location_id', 'barcode'];
     const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
+    vals[fields.indexOf('requires_cold_chain')] = b.requires_cold_chain ? 1 : 0;
     // Default storage location
     if (!vals[fields.indexOf('storage_location_id')]) {
       const [sl] = await pool.query('SELECT id FROM storage_locations WHERE is_default = 1 LIMIT 1');
@@ -500,6 +504,9 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       barcode: 'required|string', narcotic: 'required|string',
     });
     if (!data) return;
+    if (String(data.name).length > 255) {
+      return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
+    }
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
       const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? AND id != ? LIMIT 1`, [val, id]);
       if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });

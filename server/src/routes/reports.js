@@ -515,23 +515,28 @@ async function buildSaleDetail({ from, to, customerId, productId }, pageOpts) {
     [...params, ...limitParams]
   );
   const rows = await attachSaleItems(invoices, productId);
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(DISTINCT si.id) AS invoice_count,
+  const [[invAgg]] = await pool.query(
+    `SELECT COUNT(*) AS invoice_count,
             COALESCE(SUM(si.gross_amount), 0) AS gross_amount,
-            COALESCE(SUM(si.total), 0) AS total,
-            COUNT(sii.id) AS item_count,
-            COALESCE(SUM(sii.sub_total), 0) AS items_value
+            COALESCE(SUM(si.total), 0) AS total
      FROM sale_invoices si
-     LEFT JOIN sale_invoice_items sii ON sii.sale_invoice_id = si.id
+     WHERE ${conds}`,
+    params
+  );
+  const [[itemAgg]] = await pool.query(
+    `SELECT COUNT(sii.id) AS item_count,
+            COALESCE(SUM(sii.sub_total), 0) AS items_value
+     FROM sale_invoice_items sii
+     JOIN sale_invoices si ON si.id = sii.sale_invoice_id
      WHERE ${conds}`,
     params
   );
   const summary = {
-    invoice_count: n(agg.invoice_count),
-    gross_amount: r2(agg.gross_amount),
-    total: r2(agg.total),
-    item_count: n(agg.item_count),
-    items_value: r2(agg.items_value),
+    invoice_count: n(invAgg.invoice_count),
+    gross_amount: r2(invAgg.gross_amount),
+    total: r2(invAgg.total),
+    item_count: n(itemAgg.item_count),
+    items_value: r2(itemAgg.items_value),
   };
   return { rows, total, summary };
 }

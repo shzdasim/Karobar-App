@@ -10,6 +10,33 @@ const router = express.Router();
 router.use(authMiddleware);
 
 // ---- Users ----
+async function resolvePermissionIds(res, rawList) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  if (!list.length) return [];
+  const [allPerms] = await pool.query('SELECT id, name FROM permissions');
+  const byId = new Set(allPerms.map((p) => Number(p.id)));
+  const byName = new Map(allPerms.map((p) => [String(p.name).toLowerCase(), Number(p.id)]));
+  const resolved = [];
+  for (const item of list) {
+    if (typeof item === 'number' || /^\d+$/.test(String(item))) {
+      const id = Number(item);
+      if (!byId.has(id)) {
+        validationError(res, { permissions: [`Permission id ${item} does not exist.`] });
+        return null;
+      }
+      resolved.push(id);
+    } else {
+      const id = byName.get(String(item || '').trim().toLowerCase());
+      if (!id) {
+        validationError(res, { permissions: [`Permission "${item}" does not exist.`] });
+        return null;
+      }
+      resolved.push(id);
+    }
+  }
+  return [...new Set(resolved)];
+}
+
 // POST /api/users/bulk-action
 router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, next) => {
   try {
@@ -52,6 +79,33 @@ router.get('/users', requirePerm('user.view'), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+async function resolvePermissionIds(res, rawList) {
+  const list = Array.isArray(rawList) ? rawList : [];
+  if (!list.length) return [];
+  const [allPerms] = await pool.query('SELECT id, name FROM permissions');
+  const byId = new Set(allPerms.map((p) => Number(p.id)));
+  const byName = new Map(allPerms.map((p) => [String(p.name).toLowerCase(), Number(p.id)]));
+  const resolved = [];
+  for (const item of list) {
+    if (typeof item === 'number' || /^\d+$/.test(String(item))) {
+      const id = Number(item);
+      if (!byId.has(id)) {
+        validationError(res, { permissions: [`Permission id ${item} does not exist.`] });
+        return null;
+      }
+      resolved.push(id);
+    } else {
+      const id = byName.get(String(item || '').trim().toLowerCase());
+      if (!id) {
+        validationError(res, { permissions: [`Permission "${item}" does not exist.`] });
+        return null;
+      }
+      resolved.push(id);
+    }
+  }
+  return [...new Set(resolved)];
+}
+
 // POST /api/users
 router.post('/users', requirePerm('user.create'), async (req, res, next) => {
   try {
@@ -62,6 +116,9 @@ router.post('/users', requirePerm('user.create'), async (req, res, next) => {
         ...( !email ? { email: ['The email field is required.'] } : {}),
         ...( !password ? { password: ['The password field is required.'] } : {}),
       });
+    }
+    if (String(name).length > 255) {
+      return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
     }
     const [dup] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
     if (dup.length) return validationError(res, { email: ['The email has already been taken.'] });
@@ -90,7 +147,10 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
     const [rows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [req.params.user]);
     if (!rows.length) return res.status(404).json({ message: 'User not found' });
     const updates = {};
-    if (name !== undefined) updates.name = name;
+    if (name !== undefined) {
+      if (String(name).length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
+      updates.name = name;
+    }
     if (email !== undefined) updates.email = email;
     if (status !== undefined) updates.status = status;
     if (password) updates.password = await bcrypt.hash(String(password), 12);
@@ -113,7 +173,8 @@ router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next)
     if (Number(req.params.user) === Number(req.user.id)) {
       return res.status(422).json({ message: 'You cannot delete your own account.' });
     }
-    await pool.query('DELETE FROM users WHERE id = ?', [req.params.user]);
+    const [del] = await pool.query('DELETE FROM users WHERE id = ?', [req.params.user]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'User not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });
@@ -134,7 +195,9 @@ router.put('/users/:user/roles', requirePerm('user.assign.roles'), async (req, r
 // PUT /api/users/:user/permissions
 router.put('/users/:user/permissions', requirePerm('user.assign.permissions'), async (req, res, next) => {
   try {
-    const permIds = Array.isArray(req.body?.permissions) ? req.body.permissions : (Array.isArray(req.body?.permission_ids) ? req.body.permission_ids : []);
+    const rawList = Array.isArray(req.body?.permissions) ? req.body.permissions : (Array.isArray(req.body?.permission_ids) ? req.body.permission_ids : []);
+    const permIds = await resolvePermissionIds(res, rawList);
+    if (permIds === null) return;
     await pool.query("DELETE FROM model_has_permissions WHERE model_type = 'App\\Models\\User' AND model_id = ?", [req.params.user]);
     for (const pid of permIds) {
       await pool.query("INSERT IGNORE INTO model_has_permissions (permission_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)", [pid, req.params.user]);
@@ -189,8 +252,10 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
       await pool.query('UPDATE roles SET name = ? WHERE id = ?', [name, req.params.role]);
     }
     if (Array.isArray(req.body?.permissions)) {
+      const permIds = await resolvePermissionIds(res, req.body.permissions);
+      if (permIds === null) return;
       await pool.query('DELETE FROM role_has_permissions WHERE role_id = ?', [req.params.role]);
-      for (const pid of req.body.permissions) {
+      for (const pid of permIds) {
         await pool.query('INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)', [pid, req.params.role]);
       }
     }

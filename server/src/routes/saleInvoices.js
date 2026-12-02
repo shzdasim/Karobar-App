@@ -483,6 +483,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
       if (first.length) data.customer_id = first[0].id;
     }
+    if (data.remarks !== undefined && data.remarks !== null && String(data.remarks).length > 255) {
+      return vfail({ remarks: ['The remarks field must not be greater than 255 characters.'] });
+    }
     await validateSalePayload(pool, data, false, null);
     const calc = await calculateAndValidateSale(data, req.user, req.body?.discount_override === true);
     data.gross_amount = calc.gross_amount;
@@ -509,6 +512,27 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         if (draft && draft.status === 'posted') {
           const [posted] = await conn.query('SELECT posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [draft.posted_invoice_id]);
           return { status: 200, body: { message: 'Sale Invoice already created', id: draft.posted_invoice_id, posted_number: posted[0]?.posted_number } };
+        }
+      }
+      // Double-submit guard: if identical invoice (same user, customer, total, item signature) was created within 5s, return it
+      const [recentRows] = await conn.query(
+        `SELECT id, posted_number FROM sale_invoices
+         WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND ABS(total - ?) < 0.01
+           AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND)
+         ORDER BY id DESC LIMIT 5`,
+        [req.user.id, Number(data.customer_id || 0), Number(data.total || 0)]
+      );
+      if (recentRows.length) {
+        const reqSig = calc.items.map((i) => `${i.product_id}:${i.quantity}:${i.bonus}`).sort().join('|');
+        for (const cand of recentRows) {
+          const [cItems] = await conn.query(
+            'SELECT product_id, quantity, bonus FROM sale_invoice_items WHERE sale_invoice_id = ?',
+            [cand.id]
+          );
+          const candSig = cItems.map((i) => `${i.product_id}:${Number(i.quantity)}:${Number(i.bonus)}`).sort().join('|');
+          if (candSig === reqSig) {
+            return { status: 200, body: { message: 'Sale Invoice already created', id: cand.id, posted_number: cand.posted_number, already_posted: true } };
+          }
         }
       }
       await validateSaleAvailability(conn, calc.items, null, {

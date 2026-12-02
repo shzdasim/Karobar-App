@@ -62,11 +62,14 @@ async function calcSaleReturn(conn, data) {
   let rowsTotal = 0;
   for (let idx = 0; idx < items.length; idx++) {
     const raw = items[idx] || {};
+    if (!raw.product_id || !Number.isInteger(Number(raw.product_id)) || Number(raw.product_id) <= 0) {
+      vfail({ [`items.${idx}.product_id`]: ['The product_id field is required.'] });
+    }
     const returnQty = Number(raw.unit_return_quantity ?? 0);
     const unitPrice = Number(raw.unit_sale_price ?? 0);
     let discPct = Number(raw.item_discount_percentage ?? 0);
-    if (!Number.isInteger(returnQty) || returnQty < 0) vfail({ [`items.${idx}.unit_return_quantity`]: ['Return quantity cannot be negative.'] });
-    if (unitPrice < 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price cannot be negative.'] });
+    if (!Number.isInteger(returnQty) || returnQty < 1) vfail({ [`items.${idx}.unit_return_quantity`]: ['Return quantity must be at least 1.'] });
+    if (unitPrice <= 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price must be greater than 0.'] });
     if (discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
     if (data.sale_invoice_id && discPct === 0 && raw.item_discount_percentage === undefined) {
       const src = sourceItems.find((s) => Number(s.product_id) === Number(raw.product_id));
@@ -117,14 +120,17 @@ function calcPurchaseReturn(data) {
   let rowsTotal = 0;
   for (let idx = 0; idx < items.length; idx++) {
     const raw = items[idx] || {};
+    if (!raw.product_id || !Number.isInteger(Number(raw.product_id)) || Number(raw.product_id) <= 0) {
+      vfail({ [`items.${idx}.product_id`]: ['The product_id field is required.'] });
+    }
     const packSize = Number(raw.pack_size ?? 0);
     const returnPackQty = Number(raw.return_pack_quantity ?? 0);
     const returnUnitQty = Number(raw.return_unit_quantity ?? 0);
     let packPurchasePrice = Number(raw.pack_purchase_price ?? 0);
     let unitPurchasePrice = Number(raw.unit_purchase_price ?? 0);
     const discPct = Number(raw.item_discount_percentage ?? 0);
-    if (!Number.isInteger(returnUnitQty) || returnUnitQty < 0) vfail({ [`items.${idx}.return_unit_quantity`]: ['Return unit quantity cannot be negative.'] });
-    if (packPurchasePrice < 0 || unitPurchasePrice < 0) vfail({ [`items.${idx}.unit_purchase_price`]: ['Purchase price cannot be negative.'] });
+    if (!Number.isInteger(returnUnitQty) || returnUnitQty < 1) vfail({ [`items.${idx}.return_unit_quantity`]: ['Return unit quantity must be at least 1.'] });
+    if (packPurchasePrice <= 0 && unitPurchasePrice <= 0) vfail({ [`items.${idx}.unit_purchase_price`]: ['Purchase price must be greater than 0.'] });
     if (discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
     if (packSize > 0) {
       if (unitPurchasePrice <= 0 && packPurchasePrice > 0) unitPurchasePrice = Math.round((packPurchasePrice / packSize) * 10000) / 10000;
@@ -168,7 +174,17 @@ function calcPurchaseReturn(data) {
 }
 
 // ---------- return entitlement (port of App\Services\ReturnEntitlement) ----------
-const entKey = (product, batch, expiry) => JSON.stringify([Number(product), String(batch || '').trim(), String(expiry || '').trim().slice(0, 10)]);
+function normDate(v) {
+  if (!v) return '';
+  if (v instanceof Date) {
+    const y = v.getFullYear();
+    const m = String(v.getMonth() + 1).padStart(2, '0');
+    const d = String(v.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return String(v).trim().slice(0, 10);
+}
+const entKey = (product, batch, expiry) => JSON.stringify([Number(product), String(batch || '').trim(), normDate(expiry)]);
 
 async function remainingEntitlement(conn, kind, invoice, excludeId) {
   const sale = kind === 'sale';
@@ -260,14 +276,17 @@ async function validateEntitlement(conn, kind, data, existing) {
 // ---------- stock smart delta (port of applyStockDeltaSmart in both controllers) ----------
 async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits) {
   batchNo = String(batchNo || '').trim();
-  expiry = String(expiry || '').trim();
+  const expDate = normDate(expiry);
   let actualApplied = deltaUnits;
   let batch = null;
   if (batchNo !== '') {
-    const [rows] = await conn.query(
-      `SELECT * FROM batches WHERE product_id = ? AND batch_number = ?
-         AND (? = '' OR expiry_date = ? OR expiry_date = ?) ORDER BY id LIMIT 1 FOR UPDATE`,
-      [productId, batchNo, expiry, expiry.slice(0, 10), expiry]);
+    const [rows] = expDate !== ''
+      ? await conn.query(
+          'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND expiry_date = ? ORDER BY id LIMIT 1 FOR UPDATE',
+          [productId, batchNo, expDate])
+      : await conn.query(
+          'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id LIMIT 1 FOR UPDATE',
+          [productId, batchNo]);
     if (rows.length) batch = rows[0];
     else {
       const [rows2] = await conn.query(

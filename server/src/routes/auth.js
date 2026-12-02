@@ -1,4 +1,5 @@
 // Auth routes — mirrors Laravel AuthController + MeController.
+const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { pool } = require('../db');
@@ -184,23 +185,62 @@ router.get('/me', authMiddleware, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// POST /api/forgot-password (no mail in dev: always report sent, like Laravel)
-router.post('/forgot-password', async (req, res) => {
-  res.json({ message: 'Password reset link sent to your email.', status: 'passwords.sent' });
+async function ensureResetTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+      email VARCHAR(255) NOT NULL PRIMARY KEY,
+      token VARCHAR(255) NOT NULL,
+      created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+}
+
+// POST /api/forgot-password
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const email = req.body?.email ? String(req.body.email).trim() : '';
+    if (email) {
+      const [rows] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
+      if (rows.length) {
+        await ensureResetTable();
+        const plain = crypto.randomBytes(32).toString('hex');
+        const hashed = crypto.createHash('sha256').update(plain).digest('hex');
+        await pool.query(
+          'INSERT INTO password_reset_tokens (email, token, created_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = NOW()',
+          [email, hashed]
+        );
+      }
+    }
+    res.json({ message: 'Password reset link sent to your email.', status: 'passwords.sent' });
+  } catch (e) { next(e); }
 });
 
-// POST /api/reset-password (no mail tokens in dev: accept and set password if user exists)
+// POST /api/reset-password
 router.post('/reset-password', async (req, res, next) => {
   try {
-    const { email, password, password_confirmation } = req.body || {};
-    if (!email || !password) {
+    const { email, token, password, password_confirmation } = req.body || {};
+    if (!email || !token || !password) {
       return validationError(res, {
-        ...( !email ? { email: ['The email field is required.'] } : {}),
-        ...( !password ? { password: ['The password field is required.'] } : {}),
+        ...(!email ? { email: ['The email field is required.'] } : {}),
+        ...(!token ? { token: ['The token field is required.'] } : {}),
+        ...(!password ? { password: ['The password field is required.'] } : {}),
       });
     }
     if (password !== password_confirmation) {
       return validationError(res, { password: ['The password field confirmation does not match.'] });
+    }
+    await ensureResetTable();
+    const hashedToken = crypto.createHash('sha256').update(String(token)).digest('hex');
+    const [tRows] = await pool.query(
+      'SELECT email, token, created_at FROM password_reset_tokens WHERE email = ? LIMIT 1',
+      [email]
+    );
+    if (!tRows.length || tRows[0].token !== hashedToken) {
+      return validationError(res, { token: ['This password reset token is invalid.'] });
+    }
+    if (tRows[0].created_at && Date.now() - new Date(tRows[0].created_at).getTime() > 60 * 60 * 1000) {
+      await pool.query('DELETE FROM password_reset_tokens WHERE email = ?', [email]);
+      return validationError(res, { token: ['This password reset token has expired.'] });
     }
     const [rows] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
     if (!rows.length) {
@@ -208,6 +248,7 @@ router.post('/reset-password', async (req, res, next) => {
     }
     const hash = await bcrypt.hash(String(password), 12);
     await pool.query('UPDATE users SET password = ? WHERE id = ?', [hash, rows[0].id]);
+    await pool.query('DELETE FROM password_reset_tokens WHERE email = ?', [email]);
     await deleteUserTokens(rows[0].id);
     res.json({ message: 'Password has been reset successfully.', status: 'passwords.reset' });
   } catch (e) { next(e); }

@@ -84,6 +84,63 @@ function canOverrideExpired(user) {
 }
 
 // ------------------------------ SALE ------------------------------
+async function resolveAutoTradeBonus(product, itemSaleType, invoiceDate, customerId, qty, packSize) {
+  if (qty <= 0 || !product) return 0;
+  try {
+    if (customerId) {
+      try {
+        const [crows] = await pool.query('SELECT eligible_for_schemes FROM customers WHERE id = ? LIMIT 1', [customerId]);
+        if (crows.length && crows[0].eligible_for_schemes !== null && Number(crows[0].eligible_for_schemes) !== 1) {
+          return 0;
+        }
+      } catch { /* column may not exist on older DB */ }
+    }
+    const checkDate = String(invoiceDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const [schemes] = await pool.query(
+      `SELECT * FROM trade_schemes
+       WHERE is_active = 1
+         AND (start_date IS NULL OR start_date <= ?)
+         AND (end_date IS NULL OR end_date >= ?)
+         AND (sale_type = 'all' OR sale_type = ?)
+         AND (customer_id IS NULL OR customer_id = ?)
+         AND (
+           (target_type = 'product' AND target_id = ?)
+           OR (target_type = 'brand' AND target_id = ?)
+           OR (target_type = 'category' AND target_id = ?)
+         )
+       ORDER BY priority DESC, id ASC
+       LIMIT 1`,
+      [checkDate, checkDate, itemSaleType, customerId || 0, product.id, product.brand_id || 0, product.category_id || 0]
+    );
+    if (!schemes.length) return 0;
+    const scheme = schemes[0];
+    const [slabs] = await pool.query(
+      'SELECT * FROM trade_scheme_slabs WHERE trade_scheme_id = ? ORDER BY min_qty ASC, id ASC',
+      [scheme.id]
+    );
+    if (!slabs.length) return 0;
+    const evalQty = scheme.bonus_type === 'pack' ? qty / Math.max(1, packSize) : qty;
+    let earned = 0;
+    if (scheme.scheme_type === 'ratio') {
+      const eligible = slabs.filter((s) => evalQty >= Number(s.min_qty));
+      if (eligible.length) {
+        const s = eligible[eligible.length - 1];
+        const times = Math.floor(evalQty / Number(s.min_qty));
+        earned = times * Number(s.bonus_qty);
+      }
+    } else {
+      const matched = slabs.filter((s) => evalQty >= Number(s.min_qty) && (s.max_qty === null || evalQty <= Number(s.max_qty)));
+      if (matched.length) {
+        earned = Number(matched[matched.length - 1].bonus_qty);
+      }
+    }
+    if (!(earned > 0)) return 0;
+    return scheme.bonus_type === 'pack' ? Math.round(earned * packSize) : Math.round(earned);
+  } catch {
+    return 0;
+  }
+}
+
 async function calculateAndValidateSale(data, user, discountOverride = false) {
   const items = data.items || [];
   if (!Array.isArray(items) || items.length === 0) {
@@ -135,6 +192,14 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     }
     if (qty < 1) {
       vfail({ [`items.${idx}.quantity`]: ['Quantity must be at least 1.'] });
+    }
+    if (bonusQty === 0 && packBonus === 0 && unitBonus === 0 && qty > 0) {
+      const autoBonus = await resolveAutoTradeBonus(product, itemSaleType, data.date, data.customer_id, qty, packSize);
+      if (autoBonus > 0) {
+        bonusQty = autoBonus;
+        unitBonus = autoBonus;
+        packBonus = r2(autoBonus / packSize);
+      }
     }
 
     let price = Number(raw.price) || 0;

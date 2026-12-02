@@ -93,6 +93,9 @@ function makeCrud(cfg) {
       for (const f of storeFields) {
         if (b[f] !== undefined && b[f] !== '') data[f] = b[f];
       }
+      if (data.name !== undefined && String(data.name).length > 255) {
+        return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
+      }
       if (beforeStore) {
         const r = await beforeStore(b, data, res);
         // A hook returning false means "reject this create". It MUST send a

@@ -578,7 +578,11 @@ router.delete('/hr/employees/:id', requireManageHr, async (req, res, next) => {
 // GET /api/hr/attendance — daily sheet for ?date=YYYY-MM-DD (default today)
 router.get('/hr/attendance', requireViewHr, async (req, res, next) => {
   try {
-    const date = req.query.date ? String(req.query.date).slice(0, 10) : todayStr();
+    const rawDate = req.query.date ? String(req.query.date).trim() : todayStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate) || Number.isNaN(Date.parse(rawDate + 'T00:00:00Z'))) {
+      return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { date: ['Invalid date format.'] } });
+    }
+    const date = rawDate;
     const [employees] = await pool.query(
       "SELECT * FROM employees WHERE status IN ('active', 'on_leave') ORDER BY name");
     const [records] = await pool.query('SELECT * FROM employee_attendances WHERE date = ?', [date]);

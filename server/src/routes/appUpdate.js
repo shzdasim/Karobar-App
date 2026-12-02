@@ -64,38 +64,38 @@ async function readLocalVersion() {
   if (localCache && Date.now() - localCache.at < 60 * 1000) return localCache.value;
   let value = { commit_sha: null, commit_short: null, committed_at: null, message: null, source: null };
   try {
-    const snap = JSON.parse(await fs.promises.readFile(SNAPSHOT_PATH, 'utf8'));
-    const sha = typeof snap.latest_head === 'string' ? snap.latest_head.trim() : '';
-    if (/^[0-9a-f]{40}$/.test(sha)) {
-      const match = Array.isArray(snap.commits)
-        ? snap.commits.find((c) => typeof c.sha === 'string' && sha.startsWith(c.sha))
-        : null;
+    const out = await execFileAsync('git', ['-C', APP_ROOT, 'log', '-1', '--format=%H%x00%cI%x00%s']);
+    const [sha, date, subject] = String(out).split('\x00');
+    if (sha && /^[0-9a-f]{40}$/.test(sha.trim())) {
       value = {
-        commit_sha: sha,
-        commit_short: sha.slice(0, 7),
-        committed_at: match && match.date ? match.date : null,
-        message: match && match.message ? match.message : null,
-        source: 'snapshot',
+        commit_sha: sha.trim(),
+        commit_short: sha.trim().slice(0, 7),
+        committed_at: (date || '').trim() || null,
+        message: (subject || '').trim() || null,
+        source: 'git',
       };
     }
   } catch {
-    // No snapshot — fall through to git.
+    // Not a git checkout — fall through to snapshot.
   }
   if (!value.commit_sha) {
     try {
-      const out = await execFileAsync('git', ['-C', APP_ROOT, 'log', '-1', '--format=%H%x00%cI%x00%s']);
-      const [sha, date, subject] = String(out).split('\x00');
-      if (sha && /^[0-9a-f]{40}$/.test(sha.trim())) {
+      const snap = JSON.parse(await fs.promises.readFile(SNAPSHOT_PATH, 'utf8'));
+      const sha = typeof snap.latest_head === 'string' ? snap.latest_head.trim() : '';
+      if (/^[0-9a-f]{40}$/.test(sha)) {
+        const match = Array.isArray(snap.commits)
+          ? snap.commits.find((c) => typeof c.sha === 'string' && sha.startsWith(c.sha))
+          : null;
         value = {
-          commit_sha: sha.trim(),
-          commit_short: sha.trim().slice(0, 7),
-          committed_at: (date || '').trim() || null,
-          message: (subject || '').trim() || null,
-          source: 'git',
+          commit_sha: sha,
+          commit_short: sha.slice(0, 7),
+          committed_at: match && match.date ? match.date : null,
+          message: match && match.message ? match.message : null,
+          source: 'snapshot',
         };
       }
     } catch {
-      // Not a git checkout either — value stays all-null.
+      // No snapshot either — value stays all-null.
     }
   }
   localCache = { at: Date.now(), value };

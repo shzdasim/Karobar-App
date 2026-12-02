@@ -403,6 +403,9 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
 // Fetch active theme from server
   const fetchTheme = useCallback(async () => {
     try {
+      if (typeof window !== 'undefined' && !localStorage.getItem('token')) {
+        return;
+      }
       const { data } = await axios.get('/api/theme-settings/active');
       
       if (data) {

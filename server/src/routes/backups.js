@@ -294,7 +294,11 @@ function assertSafeBackupDirectory(p) {
 function validateSqlDump(sql) {
   const errors = [];
   if (!sql || typeof sql !== 'string' || sql.trim().length < 10) errors.push('Backup file is empty.');
-  const head = sql.slice(0, 200000);
+  const head = sql ? sql.slice(0, 200000) : '';
+  if (head.startsWith('SQLite format 3') || head.includes('\0')) {
+    errors.push('File does not look like a MySQL dump (binary or SQLite file detected).');
+    return { valid: false, errors };
+  }
   if (!/CREATE TABLE|INSERT INTO|mysqldump/i.test(head)) {
     errors.push('File does not look like a MySQL dump (no CREATE TABLE or INSERT statements found).');
   }

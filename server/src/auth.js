@@ -19,8 +19,8 @@ async function createTokenForUser(userId, minutes) {
   const [res] = await pool.query(
     `INSERT INTO personal_access_tokens
        (tokenable_type, tokenable_id, name, token, abilities, expires_at)
-     VALUES ('App\\Models\\User', ?, 'api_token', ?, '["*"]', ?)`,
-    [userId, hashed, expiresAt]
+     VALUES (?, ?, 'api_token', ?, '["*"]', ?)`,
+    ['App\\Models\\User', userId, hashed, expiresAt]
   );
   const tokenId = res.insertId;
   return { plainText: `${tokenId}|${plain}`, expiresAt, tokenId };
@@ -29,13 +29,13 @@ async function createTokenForUser(userId, minutes) {
 async function deleteUserTokens(userId, exceptId = null) {
   if (exceptId) {
     await pool.query(
-      'DELETE FROM personal_access_tokens WHERE tokenable_type = ? AND tokenable_id = ? AND id != ?',
-      ['App\\Models\\User', userId, exceptId]
+      'DELETE FROM personal_access_tokens WHERE tokenable_type IN (?, ?) AND tokenable_id = ? AND id != ?',
+      ['App\\Models\\User', 'AppModelsUser', userId, exceptId]
     );
   } else {
     await pool.query(
-      'DELETE FROM personal_access_tokens WHERE tokenable_type = ? AND tokenable_id = ?',
-      ['App\\Models\\User', userId]
+      'DELETE FROM personal_access_tokens WHERE tokenable_type IN (?, ?) AND tokenable_id = ?',
+      ['App\\Models\\User', 'AppModelsUser', userId]
     );
   }
 }

@@ -66,6 +66,16 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
     }
+    if (updates.currency_decimal_places !== undefined && updates.currency_decimal_places !== null && updates.currency_decimal_places !== '') {
+      const dec = Number(updates.currency_decimal_places);
+      if (!Number.isInteger(dec) || dec < 0 || dec > 6) {
+        return res.status(422).json({
+          message: 'The currency_decimal_places must be an integer between 0 and 6.',
+          errors: { currency_decimal_places: ['The currency_decimal_places must be an integer between 0 and 6.'] },
+        });
+      }
+      updates.currency_decimal_places = dec;
+    }
     // dosage_sticker_config + operator_pin_modules arrive via FormData as JSON strings.
     if (b.dosage_sticker_config !== undefined) {
       try { updates.dosage_sticker_config = JSON.stringify(JSON.parse(b.dosage_sticker_config)); }
@@ -207,6 +217,15 @@ router.put('/theme-settings/active', async (req, res, next) => {
       'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
     const updates = {};
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    if (updates.theme_key !== undefined) {
+      const tk = String(updates.theme_key);
+      if (tk.length > 64 || !['apothecary-slate', 'neumorphism'].includes(tk)) {
+        return res.status(422).json({
+          message: 'The selected theme_key is invalid.',
+          errors: { theme_key: ['The selected theme_key is invalid.'] },
+        });
+      }
+    }
     let t = (await pool.query('SELECT * FROM theme_settings WHERE is_active = 1 LIMIT 1'))[0][0];
     if (!t) {
       await pool.query("INSERT INTO theme_settings (name, is_active) VALUES ('Default Theme', 1)");
@@ -251,6 +270,15 @@ router.put('/theme-settings/:id', async (req, res, next) => {
       'shadow_color', 'button_style', 'sidebar_template', 'topbar_template'];
     const updates = {};
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    if (updates.theme_key !== undefined) {
+      const tk = String(updates.theme_key);
+      if (tk.length > 64 || !['apothecary-slate', 'neumorphism'].includes(tk)) {
+        return res.status(422).json({
+          message: 'The selected theme_key is invalid.',
+          errors: { theme_key: ['The selected theme_key is invalid.'] },
+        });
+      }
+    }
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
       await pool.query(`UPDATE theme_settings SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.id]);
@@ -271,7 +299,8 @@ router.put('/theme-settings/:id/activate', async (req, res, next) => {
 });
 router.delete('/theme-settings/:id', async (req, res, next) => {
   try {
-    await pool.query('DELETE FROM theme_settings WHERE id = ?', [req.params.id]);
+    const [del] = await pool.query('DELETE FROM theme_settings WHERE id = ?', [req.params.id]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'Not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });

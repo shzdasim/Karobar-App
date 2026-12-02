@@ -786,10 +786,19 @@ router.post('/settings/sqlite-import/upload', requirePerm(PERM), async (req, res
 
     let tables;
     if (kind === 'sqlite') {
-      tables = await inspectSqlite(stagedPath);
-      // Attach a few sample rows per table for the inspection response.
-      for (const t of tables) {
-        try { t.sampleRows = await readSqliteRows(stagedPath, t.name, 5); } catch (_) { t.sampleRows = []; }
+      try {
+        tables = await inspectSqlite(stagedPath);
+        // Attach a few sample rows per table for the inspection response.
+        for (const t of tables) {
+          try { t.sampleRows = await readSqliteRows(stagedPath, t.name, 5); } catch (_) { t.sampleRows = []; }
+        }
+      } catch (e) {
+        try { fs.unlinkSync(stagedPath); } catch (_) {}
+        const msg = String(e?.message || '');
+        const cleanMsg = msg.includes('bad header')
+          ? 'File is not a valid SQLite database (bad header).'
+          : 'Invalid or corrupt SQLite database file.';
+        return res.status(422).json({ message: cleanMsg });
       }
     } else if (kind === 'sql') {
       const text = fs.readFileSync(stagedPath, 'utf8');
