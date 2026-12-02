@@ -388,10 +388,10 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
             [sum, pid]);
         }
       }
-      if (finalStatus === 'disposed' && recordExpense && r2(totalCostValue) > 0) {
+      if (status === 'disposed' && recordExpense && r2(totalCostValue) > 0) {
         const causeLabel = CAUSES[cause] || cause;
-        const methodLabel = METHODS[finalMethod] || finalMethod;
-        await createSystemExpenseTx(conn, {
+        const methodLabel = METHODS[disposalMethod] || disposalMethod;
+        const expenseId = await createSystemExpenseTx(conn, {
           categoryName: 'Stock Write-Off / Shrinkage',
           categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
           amount: r2(totalCostValue),
@@ -402,6 +402,9 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
           userId: req.user.id,
           withdrawAccount: false,
         });
+        if (expenseId) {
+          await conn.query('UPDATE stock_disposals SET expense_id = ? WHERE id = ?', [expenseId, newId]);
+        }
       }
       return newId;
     });
@@ -463,7 +466,7 @@ router.post('/stock-disposals/:id/dispose', requirePerm('stock-disposal.dispose'
       if (shouldRecordExpense && writeOffAmount > 0) {
         const causeLabel = CAUSES[disposal.cause] || disposal.cause;
         const methodLabel = METHODS[method] || method;
-        await createSystemExpenseTx(conn, {
+        const expenseId = await createSystemExpenseTx(conn, {
           categoryName: 'Stock Write-Off / Shrinkage',
           categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
           amount: writeOffAmount,
@@ -474,6 +477,9 @@ router.post('/stock-disposals/:id/dispose', requirePerm('stock-disposal.dispose'
           userId: req.user.id,
           withdrawAccount: false,
         });
+        if (expenseId) {
+          await conn.query('UPDATE stock_disposals SET expense_id = ? WHERE id = ?', [expenseId, disposal.id]);
+        }
       }
     });
     const updated = await loadDisposal(pool, disposal.id);

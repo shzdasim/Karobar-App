@@ -351,6 +351,7 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
       // unbatched row when deciding whether to sync from batch sums.
       const hasUnbatchedItem = new Set(items.filter((it) => !it.batch_number).map((it) => Number(it.product_id)));
 
+      const matchedBatchIds = new Set();
       for (const item of items) {
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);
         const product = pRows[0];
@@ -358,10 +359,21 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
         let batch = null;
         let liveSystemQty;
         if (item.batch_number) {
-          const [bRows] = await conn.query(
-            'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? FOR UPDATE',
-            [item.product_id, item.batch_number]);
-          batch = bRows[0] || null;
+          const itemExp = item.expiry_date ? String(item.expiry_date).slice(0, 10) : null;
+          let [bRows] = itemExp
+            ? await conn.query(
+                'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? AND expiry_date = ? ORDER BY id FOR UPDATE',
+                [item.product_id, item.batch_number, itemExp])
+            : await conn.query(
+                'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id FOR UPDATE',
+                [item.product_id, item.batch_number]);
+          if (!bRows.length && itemExp) {
+            [bRows] = await conn.query(
+              'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY id FOR UPDATE',
+              [item.product_id, item.batch_number]);
+          }
+          batch = bRows.find((b) => !matchedBatchIds.has(Number(b.id))) || bRows[0] || null;
+          if (batch) matchedBatchIds.add(Number(batch.id));
           liveSystemQty = batch ? Number(batch.quantity || 0) : 0;
         } else {
           const [[sumRow]] = await conn.query(
@@ -395,8 +407,10 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
           ? productSetQty.get(Number(item.product_id))
           : Number(product.quantity || 0);
         if (item.batch_number) {
-          batchSetQty.set(`${item.product_id}|${item.batch_number}`,
-            { batch, quantity: Math.max(0, countedQty), expiry: item.expiry_date ? String(item.expiry_date).slice(0, 10) : null });
+          const expStr = item.expiry_date ? String(item.expiry_date).slice(0, 10) : null;
+          const bKey = batch ? `id:${batch.id}` : `${item.product_id}|${item.batch_number}|${expStr || ''}`;
+          batchSetQty.set(bKey,
+            { batch, productId: Number(item.product_id), batchNumber: item.batch_number, quantity: Math.max(0, countedQty), expiry: expStr });
           // A batch-sum sync below may override this for pure-batched products.
           productSetQty.set(Number(item.product_id), Math.max(0, baseQty + liveVariance));
         } else {
@@ -411,11 +425,10 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
       // Apply batch quantities (set to counted; create a missing batch when counted > 0).
       const batchUpdates = [];
       const newBatches = [];
-      for (const [key, info] of batchSetQty.entries()) {
+      for (const [, info] of batchSetQty.entries()) {
         if (info.batch) batchUpdates.push({ id: info.batch.id, quantity: info.quantity });
         else if (info.quantity > 0) {
-          const [pid, batchNumber] = key.split('|');
-          newBatches.push({ product_id: Number(pid), batch_number: batchNumber, expiry_date: info.expiry, quantity: info.quantity });
+          newBatches.push({ product_id: info.productId, batch_number: info.batchNumber, expiry_date: info.expiry, quantity: info.quantity });
         }
       }
       if (batchUpdates.length) await bulkUpdate(conn, 'batches', batchUpdates, ['quantity']);
@@ -541,11 +554,25 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
     const batchNumber = data.batch_number && String(data.batch_number).trim() !== '' ? String(data.batch_number).trim() : null;
     const expiryDate = data.expiry_date ? String(data.expiry_date).slice(0, 10) : null;
     const item = await withTx(async (conn) => {
-      const [exRows] = await conn.query(
-        batchNumber !== null
-          ? 'SELECT * FROM stocktake_items WHERE stocktake_session_id = ? AND product_id = ? AND batch_number = ? LIMIT 1'
-          : 'SELECT * FROM stocktake_items WHERE stocktake_session_id = ? AND product_id = ? AND batch_number IS NULL LIMIT 1',
-        [session.id, product.id, ...(batchNumber !== null ? [batchNumber] : [])]);
+      let exRows = [];
+      const itemId = data.stocktake_item_id ?? data.item_id ?? null;
+      if (itemId) {
+        [exRows] = await conn.query(
+          'SELECT * FROM stocktake_items WHERE id = ? AND stocktake_session_id = ? LIMIT 1',
+          [itemId, session.id]);
+      }
+      if (!exRows.length && batchNumber !== null && expiryDate) {
+        [exRows] = await conn.query(
+          "SELECT * FROM stocktake_items WHERE stocktake_session_id = ? AND product_id = ? AND batch_number = ? AND expiry_date = ? ORDER BY (status = 'pending') DESC, id ASC LIMIT 1",
+          [session.id, product.id, batchNumber, expiryDate]);
+      }
+      if (!exRows.length) {
+        [exRows] = await conn.query(
+          batchNumber !== null
+            ? "SELECT * FROM stocktake_items WHERE stocktake_session_id = ? AND product_id = ? AND batch_number = ? ORDER BY (status = 'pending') DESC, id ASC LIMIT 1"
+            : "SELECT * FROM stocktake_items WHERE stocktake_session_id = ? AND product_id = ? AND batch_number IS NULL ORDER BY (status = 'pending') DESC, id ASC LIMIT 1",
+          [session.id, product.id, ...(batchNumber !== null ? [batchNumber] : [])]);
+      }
       if (exRows.length) {
         const existing = exRows[0];
         if (data.counted_qty !== undefined && data.counted_qty !== null && data.counted_qty !== '') {

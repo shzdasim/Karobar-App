@@ -354,7 +354,7 @@ async function productRefs(productId) {
   const [sa] = await pool.query(
     `SELECT sa.posted_number FROM stock_adjustment_items sai JOIN stock_adjustments sa ON sa.id = sai.stock_adjustment_id WHERE sai.product_id = ? LIMIT 8`, [productId]);
   const [po] = await pool.query(
-    `SELECT po.order_number FROM purchase_order_items poi JOIN purchase_orders po ON po.id = poi.purchase_order_id WHERE poi.product_id = ? LIMIT 8`, [productId]);
+    `SELECT po.id, po.number FROM purchase_order_items poi JOIN purchase_orders po ON po.id = poi.purchase_order_id WHERE poi.product_id = ? LIMIT 8`, [productId]);
   const [st] = await pool.query(
     `SELECT ss.reference_no FROM stocktake_items sti JOIN stocktake_sessions ss ON ss.id = sti.stocktake_session_id WHERE sti.product_id = ? LIMIT 8`, [productId]);
   const [sd] = await pool.query(
@@ -365,7 +365,7 @@ async function productRefs(productId) {
   if (pr.length) parts.push('Purchase Returns: ' + pr.map((r) => r.posted_number).join(', '));
   if (sr.length) parts.push('Sale Returns: ' + sr.map((r) => r.posted_number).join(', '));
   if (sa.length) parts.push('Stock Adjustments: ' + sa.map((r) => r.posted_number).join(', '));
-  if (po.length) parts.push('Purchase Orders: ' + po.map((r) => r.order_number || ('#' + r.id)).join(', '));
+  if (po.length) parts.push('Purchase Orders: ' + po.map((r) => r.number || ('#' + r.id)).join(', '));
   if (st.length) parts.push('Stocktake Sessions: ' + st.map((r) => r.reference_no).join(', '));
   if (sd.length) parts.push('Stock Disposals: ' + sd.map((r) => r.disposal_number).join(', '));
   return parts.length ? parts.join(' | ') : null;

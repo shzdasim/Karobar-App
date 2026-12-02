@@ -32,6 +32,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { todayStr } = require('../helpers');
+const { buildReportPdfBuffer } = require('../services/pdfGenerator');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -120,13 +121,16 @@ async function saleInvoiceExtraCols() {
   const [rows] = await pool.query(
     `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
-       AND COLUMN_NAME IN ('patient_cnic', 'patient_address', 'pharmacist_name')`
+       AND COLUMN_NAME IN ('patient_cnic', 'patient_address', 'pharmacist_name', 'doctor_id', 'doctor_pmdc', 'doctor_hospital')`
   );
   const found = new Set(rows.map((r) => r.c));
   extraColsCache = {
     patientCnic: found.has('patient_cnic'),
     patientAddress: found.has('patient_address'),
     pharmacistName: found.has('pharmacist_name'),
+    doctorId: found.has('doctor_id'),
+    doctorPmdc: found.has('doctor_pmdc'),
+    doctorHospital: found.has('doctor_hospital'),
   };
   return extraColsCache;
 }
@@ -141,32 +145,17 @@ const fmtCell = (v) => {
   return esc(v);
 };
 function reportHtml({ title, subtitle, meta = [], tables = [], note = null }) {
-  const metaHtml = meta.map((m) => `<div>${esc(m)}</div>`).join('');
-  const tablesHtml = tables.map((t) => {
-    const head = `<tr>${t.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>`;
-    const body = t.rows.map((r) => `<tr>${r.map((c) => `<td>${fmtCell(c)}</td>`).join('')}</tr>`).join('');
-    const foot = t.footer
-      ? `<tfoot><tr>${t.footer.map((c) => `<td>${fmtCell(c)}</td>`).join('')}</tr></tfoot>` : '';
-    return `<h2>${esc(t.title)}</h2><table><thead>${head}</thead><tbody>${body}</tbody>${foot}</table>`;
-  }).join('');
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
-    body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111;margin:24px}
-    h1{font-size:18px;margin:0 0 4px} h2{font-size:14px;margin:18px 0 6px}
-    .sub{color:#444;margin:0 0 8px} .meta{color:#444;margin-bottom:8px} .note{color:#666;font-style:italic;margin-top:16px}
-    table{border-collapse:collapse;width:100%}
-    th,td{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top}
-    th{background:#eee} tfoot td{font-weight:bold;background:#f7f7f7}
-    @media print{body{margin:0} button{display:none}}
-    @page{size:A4 landscape;margin:12mm}
-  </style></head><body>
-  <h1>${esc(title)}</h1>${subtitle ? `<p class="sub">${esc(subtitle)}</p>` : ''}<div class="meta">${metaHtml}<div>Generated: ${esc(new Date().toISOString().slice(0, 16).replace('T', ' '))}</div></div>
-  ${tablesHtml}${note ? `<p class="note">${esc(note)}</p>` : ''}
-  <p class="note">Print-friendly HTML view — this backend has no PDF library, so the PDF download is served as a printable HTML page. Use the browser print dialog to save as PDF.</p>
-  </body></html>`;
+  return { __reportOpts: { title, meta: subtitle ? [subtitle, ...meta] : meta, tables, note } };
 }
-function sendHtml(res, html) {
+async function sendHtml(res, payload) {
+  if (payload && payload.__reportOpts) {
+    const pdfBuf = await buildReportPdfBuffer(payload.__reportOpts);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="narcotics-report.pdf"');
+    return res.send(pdfBuf);
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(html);
+  res.send(payload);
 }
 
 // IN-list placeholders for a list of ids.
@@ -303,11 +292,16 @@ async function buildNarcoticsReport({ from, to, productId, doctorId, doctorText 
   // Doctor filter fragments (dispensing SQL + sales quantity maps).
   const doctorConds = [];
   const doctorParams = [];
-  if (doctorId) { doctorConds.push('si.doctor_id = ?'); doctorParams.push(doctorId); }
+  const docJoinSql = extra.doctorId ? 'LEFT JOIN doctors doc ON doc.id = si.doctor_id' : '';
+  if (doctorId && extra.doctorId) { doctorConds.push('si.doctor_id = ?'); doctorParams.push(doctorId); }
+  else if (doctorId) { doctorConds.push('1 = 0'); }
   if (doctorText) {
-    doctorConds.push('(si.doctor_name LIKE ? OR si.doctor_pmdc LIKE ? OR doc.name LIKE ?)');
     const like = `%${doctorText}%`;
-    doctorParams.push(like, like, like);
+    const parts = ['si.doctor_name LIKE ?'];
+    doctorParams.push(like);
+    if (extra.doctorPmdc) { parts.push('si.doctor_pmdc LIKE ?'); doctorParams.push(like); }
+    if (extra.doctorId) { parts.push('doc.name LIKE ?'); doctorParams.push(like); }
+    doctorConds.push(`(${parts.join(' OR ')})`);
   }
   const doctorSql = doctorConds.length ? ` AND ${doctorConds.join(' AND ')}` : '';
 
@@ -317,7 +311,8 @@ async function buildNarcoticsReport({ from, to, productId, doctorId, doctorText 
             sii.quantity, sii.bonus,
             p.name AS product_name, p.product_code, p.formulation, p.pack_size AS prod_pack_size, br.name AS brand_name,
             si.posted_number, si.date, si.sale_type, si.doctor_name, si.patient_name,
-            si.doctor_pmdc, si.doctor_hospital,
+            ${extra.doctorPmdc ? 'si.doctor_pmdc' : 'NULL'} AS doctor_pmdc,
+            ${extra.doctorHospital ? 'si.doctor_hospital' : 'NULL'} AS doctor_hospital,
             ${extra.patientCnic ? 'si.patient_cnic' : 'NULL'} AS patient_cnic,
             ${extra.patientAddress ? 'si.patient_address' : 'NULL'} AS patient_address,
             si.prescription_no,
@@ -325,14 +320,16 @@ async function buildNarcoticsReport({ from, to, productId, doctorId, doctorText 
             c.name AS customer_name, c.phone AS customer_phone, c.address AS customer_address,
             c.tax_number AS customer_tax_number,
             u.name AS user_name,
-            doc.name AS doc_rel_name, doc.pmdc_number AS doc_rel_pmdc, doc.hospital_clinic AS doc_rel_hospital
+            ${extra.doctorId ? 'doc.name' : 'NULL'} AS doc_rel_name,
+            ${extra.doctorId ? 'doc.pmdc_number' : 'NULL'} AS doc_rel_pmdc,
+            ${extra.doctorId ? 'doc.hospital_clinic' : 'NULL'} AS doc_rel_hospital
      FROM sale_invoice_items sii
      INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
      INNER JOIN products p ON p.id = sii.product_id
      LEFT JOIN brands br ON br.id = p.brand_id
      LEFT JOIN customers c ON c.id = si.customer_id
      LEFT JOIN users u ON u.id = si.user_id
-     LEFT JOIN doctors doc ON doc.id = si.doctor_id
+     ${docJoinSql}
      WHERE sii.product_id IN (${inList(targetIds)})
        AND si.date >= ? AND si.date < ?
        AND (si.status IS NULL OR si.status != 'reversed')${doctorSql}
@@ -673,14 +670,14 @@ async function buildNarcoticsReport({ from, to, productId, doctorId, doctorText 
   const salesInPeriod = await qtyMap(
     `SELECT sii.product_id, COALESCE(SUM(COALESCE(sii.quantity, 0) + COALESCE(sii.bonus, 0)), 0) AS qty
      FROM sale_invoice_items sii INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-     LEFT JOIN doctors doc ON doc.id = si.doctor_id
+     ${docJoinSql}
      WHERE sii.product_id IN (${inIds}) AND si.date >= ? AND si.date < ?
        AND (si.status IS NULL OR si.status != 'reversed')${doctorSql} GROUP BY sii.product_id`,
     [...targetIds, from, toP, ...doctorParams]);
   const salesAfterPeriod = await qtyMap(
     `SELECT sii.product_id, COALESCE(SUM(COALESCE(sii.quantity, 0) + COALESCE(sii.bonus, 0)), 0) AS qty
      FROM sale_invoice_items sii INNER JOIN sale_invoices si ON si.id = sii.sale_invoice_id
-     LEFT JOIN doctors doc ON doc.id = si.doctor_id
+     ${docJoinSql}
      WHERE sii.product_id IN (${inIds}) AND si.date > ?
        AND (si.status IS NULL OR si.status != 'reversed')${doctorSql} GROUP BY sii.product_id`,
     [...targetIds, to, ...doctorParams]);
@@ -1274,7 +1271,7 @@ router.get('/reports/narcotics/pdf', requirePerm('report.narcotics.export', 'rep
       r.running_balance,
     ]);
     const total = data.chronological_register.length;
-    sendHtml(res, reportHtml({
+    await sendHtml(res, reportHtml({
       title: 'Pakistani Statutory Narcotics & Controlled Drugs Register',
       subtitle: 'Drugs Act 1976 / Rule 13 & Schedule G — Mandatory 3-Year Retention',
       meta: [

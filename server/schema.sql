@@ -479,6 +479,24 @@ CREATE TABLE IF NOT EXISTS purchase_order_items (
   CONSTRAINT purchase_order_items_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------- Phase A parity: Doctors ----------
+CREATE TABLE IF NOT EXISTS doctors (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  pmdc_number VARCHAR(100) NULL,
+  hospital_clinic VARCHAR(255) NULL,
+  specialization VARCHAR(191) NULL,
+  phone VARCHAR(60) NULL,
+  address VARCHAR(500) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_doctors_name (name),
+  KEY idx_doctors_pmdc_number (pmdc_number),
+  KEY idx_doctors_hospital_clinic (hospital_clinic),
+  KEY idx_doctors_is_active (is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS sale_invoices (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   user_id BIGINT UNSIGNED NOT NULL,
@@ -1649,24 +1667,6 @@ CREATE TABLE IF NOT EXISTS trade_scheme_slabs (
   KEY idx_trade_scheme_slabs_scheme (trade_scheme_id, min_qty),
   CONSTRAINT fk_trade_scheme_slabs_scheme
     FOREIGN KEY (trade_scheme_id) REFERENCES trade_schemes (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- ---------- Phase A parity: Doctors ----------
-CREATE TABLE IF NOT EXISTS doctors (
-  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  name VARCHAR(255) NOT NULL,
-  pmdc_number VARCHAR(100) NULL,
-  hospital_clinic VARCHAR(255) NULL,
-  specialization VARCHAR(191) NULL,
-  phone VARCHAR(60) NULL,
-  address VARCHAR(500) NULL,
-  is_active TINYINT(1) NOT NULL DEFAULT 1,
-  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  KEY idx_doctors_name (name),
-  KEY idx_doctors_pmdc_number (pmdc_number),
-  KEY idx_doctors_hospital_clinic (hospital_clinic),
-  KEY idx_doctors_is_active (is_active)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------- Phase A parity: Operator PINs ----------

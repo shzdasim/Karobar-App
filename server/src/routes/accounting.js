@@ -615,7 +615,7 @@ async function computeOperationalMetrics(conn, from, to) {
   const accountsPayable = await totalPayables(conn);
 
   const [[invVal]] = await conn.query(
-    `SELECT COALESCE(SUM(COALESCE(quantity, 0) * CASE WHEN avg_price IS NULL OR avg_price <= 0 THEN COALESCE(unit_purchase_price, 0) ELSE avg_price END), 0) AS v
+    `SELECT COALESCE(SUM(COALESCE(quantity, 0) * CASE WHEN COALESCE(avg_price, 0) > 0 THEN avg_price WHEN COALESCE(unit_purchase_price, 0) > 0 THEN unit_purchase_price WHEN COALESCE(pack_size, 0) > 0 THEN (pack_purchase_price / pack_size) ELSE 0 END), 0) AS v
      FROM products WHERE quantity > 0`
   );
   const inventoryValuation = r2(Math.max(0, num(invVal.v)));

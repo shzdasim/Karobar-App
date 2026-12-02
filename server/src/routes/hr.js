@@ -1145,10 +1145,27 @@ router.post('/hr/payroll-runs/:id/pay-all', requireManageHr, async (req, res, ne
             await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newAdvBalance, employee.id]);
           }
         }
+        const netSalary = r2(item.net_payable);
+        let expenseId = null;
+        if (netSalary > 0) {
+          expenseId = await createSystemExpenseTx(conn, {
+            categoryName: 'Staff Salaries & Payroll',
+            categoryDescription: 'Employee payroll & salary payouts',
+            amount: netSalary,
+            date: paymentDate,
+            paymentMethod,
+            accountId,
+            referenceNumber: run?.run_number ?? null,
+            payee: employee.name,
+            description: `Payroll (${run?.period_month || paymentDate.slice(0, 7)}) — ${employee.name}`,
+            userId: req.user?.id ?? null,
+            withdrawAccount: true,
+          });
+        }
         await conn.query(
           `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
-             expense_id = NULL, paid_at = ? WHERE id = ?`,
-          [paymentMethod, accountId, nowDateTime(), item.id]);
+             expense_id = ?, paid_at = ? WHERE id = ?`,
+          [paymentMethod, accountId, expenseId, nowDateTime(), item.id]);
         await recalculateRunTotals(conn, item.payroll_run_id);
       });
     }

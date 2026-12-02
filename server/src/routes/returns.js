@@ -744,8 +744,32 @@ async function createSaleItemsAndIncrease(conn, saleReturn, items, originalItems
        Number(raw.unit_sale_quantity ?? 0), Number(raw.unit_return_quantity ?? 0),
        Number(raw.unit_sale_price ?? 0), Number(raw.item_discount_percentage ?? 0),
        Number(raw.sub_total ?? 0), cost]);
+    const explicitBatch = raw.batch_number ?? raw.batch ?? null;
+    const hasExplicitBatch = explicitBatch !== null && String(explicitBatch).trim() !== '';
+    const returnQty = Number(raw.unit_return_quantity ?? 0);
+    if (!hasExplicitBatch && saleReturn.sale_invoice_id) {
+      const batchedSources = sourceItems.filter((s) =>
+        Number(s.product_id) === Number(raw.product_id) && s.batch_number && String(s.batch_number).trim() !== ''
+      );
+      if (batchedSources.length) {
+        let rem = returnQty;
+        for (const src of batchedSources) {
+          if (rem <= 0) break;
+          const cap = Math.max(0, Number(src.quantity || 0) + Math.max(0, Number(src.bonus || 0)));
+          const take = cap > 0 ? Math.min(rem, cap) : rem;
+          if (take > 0) {
+            await applyStockDeltaSmart(conn, Number(raw.product_id), src.batch_number, src.expiry ?? raw.expiry ?? null, take);
+            rem -= take;
+          }
+        }
+        if (rem > 0) {
+          await applyStockDeltaSmart(conn, Number(raw.product_id), null, raw.expiry ?? null, rem);
+        }
+        continue;
+      }
+    }
     await applyStockDeltaSmart(conn, Number(raw.product_id),
-      raw.batch_number ?? raw.batch ?? null, raw.expiry ?? null, Number(raw.unit_return_quantity ?? 0));
+      explicitBatch, raw.expiry ?? null, returnQty);
   }
 }
 
