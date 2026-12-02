@@ -79,15 +79,15 @@ async function buildSupplierView(conn, supplierId, from, to) {
         const invTotal = Number(inv.total_amount ?? row.invoice_total ?? 0);
         const rawPaid = Number(inv.total_paid ?? row.total_paid ?? 0);
         const alloc = allocated[Number(inv.id)] || 0;
-        const paidOnInv = Math.max(0, Math.min(rawPaid - alloc, invTotal));
-        const creditRem = Math.max(0, r2(invTotal - paidOnInv));
+        const cashPaidOnInv = Math.max(0, Math.min(rawPaid - alloc, invTotal));
         const invSettled = Math.min(rawPaid, invTotal);
         const invDue = Math.max(0, r2(invTotal - invSettled));
         r.invoice_total = invTotal;
-        r.total_paid = paidOnInv;
-        r.credit_remaining = creditRem;
+        r.total_paid = r2(invSettled);
+        r.credit_remaining = invDue;
         r.invoice_settled = r2(invSettled);
         r.invoice_due = invDue;
+        r._cash_paid = r2(cashPaidOnInv);
       }
     }
     return r;
@@ -96,12 +96,14 @@ async function buildSupplierView(conn, supplierId, from, to) {
   const invoiceRows = out.filter((r) => ['invoice', 'manual'].includes(r.entry_type));
   const paymentRows = out.filter((r) => r.entry_type === 'payment');
   const sum = (arr, f) => arr.reduce((s, r) => s + Number(r[f] || 0), 0);
+  const cashPaidTotal = invoiceRows.reduce((s, r) => s + Number(r._cash_paid ?? r.total_paid ?? 0), 0);
+  for (const r of out) delete r._cash_paid;
   const summary = {
     opening_balance: openingBalance,
     total_invoiced: r2(sum(invoiceRows, 'invoice_total')),
     paid_on_invoice: r2(sum(invoiceRows, 'total_paid')),
     payments_debited: r2(sum(paymentRows, 'debited_amount')),
-    net_balance: r2(openingBalance + sum(invoiceRows, 'invoice_total') - (sum(invoiceRows, 'total_paid') + sum(paymentRows, 'debited_amount'))),
+    net_balance: r2(openingBalance + sum(invoiceRows, 'invoice_total') - (cashPaidTotal + sum(paymentRows, 'debited_amount'))),
   };
   return { data: out, summary };
 }

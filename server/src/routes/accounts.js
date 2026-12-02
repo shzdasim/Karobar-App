@@ -120,7 +120,14 @@ async function withdraw(conn, account, amount, refType, refId, description, user
   if (!(amt > 0)) throw Object.assign(new Error('Withdrawal amount must be greater than zero.'), { status: 422 });
   const [locked] = await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [account.id]);
   const row = locked[0];
-  const newBalance = Math.round((Number(row.current_balance) - amt) * 100) / 100;
+  const currentBal = Math.round(Number(row.current_balance) * 100) / 100;
+  if (currentBal < amt - 0.001) {
+    throw Object.assign(
+      new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
+      { status: 422 }
+    );
+  }
+  const newBalance = Math.round((currentBal - amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [newBalance, row.id]);
   const [ins] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)

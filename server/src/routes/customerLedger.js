@@ -77,17 +77,18 @@ async function buildLedgerView(conn, customerId, from, to) {
     const total = Number(inv.total || 0);
     const rawReceived = Number(inv.total_receive || 0);
     const alloc = allocated[Number(inv.id)] || 0;
-    const receivedOnInv = Math.max(0, Math.min(rawReceived - alloc, total));
-    const balanceRemaining = Math.max(total - receivedOnInv, 0);
+    const cashReceivedOnInv = Math.max(0, Math.min(rawReceived - alloc, total));
     const invoiceSettled = Math.min(rawReceived, total);
     const invoiceDue = Math.max(total - invoiceSettled, 0);
     return {
       id: inv.id, customer_id: customerId, sale_invoice_id: inv.id,
       entry_type: 'invoice', is_manual: false, entry_date: dateOnly(inv.date),
       posted_number: inv.posted_number ?? null, invoice_total: total,
-      total_received: r2(receivedOnInv), credited_amount: r2(balanceRemaining),
-      payment_ref: '', balance_remaining: r2(balanceRemaining),
+      total_received: r2(invoiceSettled), credited_amount: r2(invoiceDue),
+      payment_ref: '', balance_remaining: r2(invoiceDue),
       invoice_settled: r2(invoiceSettled), invoice_due: r2(invoiceDue),
+      _cash_balance_remaining: r2(Math.max(total - cashReceivedOnInv, 0)),
+      _cash_received: r2(cashReceivedOnInv),
       description: 'Sale Invoice ' + (inv.posted_number ?? ''),
     };
   });
@@ -114,26 +115,31 @@ async function buildLedgerView(conn, customerId, from, to) {
   const openingBalance = await calculateOpeningBalance(conn, customerId, from);
   let running = openingBalance;
   for (const row of all) {
-    if (row.entry_type === 'invoice' || row.entry_type === 'manual') running += Number(row.balance_remaining || 0);
+    if (row.entry_type === 'invoice') running += Number(row._cash_balance_remaining ?? row.balance_remaining ?? 0);
+    else if (row.entry_type === 'manual') running += Number(row.balance_remaining || 0);
     else if (row.entry_type === 'payment') running -= Number(row.credited_amount || 0);
     row.running_balance = r2(running);
   }
   let totalInvoiced = 0;
   let receivedOnInv = 0;
+  let cashReceivedOnInv = 0;
   let paymentsCred = 0;
   for (const row of all) {
     if (row.entry_type === 'invoice' || row.entry_type === 'manual') {
       totalInvoiced += Number(row.invoice_total || 0);
       receivedOnInv += Number(row.total_received || 0);
+      cashReceivedOnInv += Number(row._cash_received ?? row.total_received ?? 0);
     }
     if (row.entry_type === 'payment') paymentsCred += Number(row.credited_amount || 0);
+    delete row._cash_balance_remaining;
+    delete row._cash_received;
   }
   const summary = {
     opening_balance: r2(openingBalance),
     total_invoiced: r2(totalInvoiced),
     received_on_invoice: r2(receivedOnInv),
     payments_credited: r2(paymentsCred),
-    net_balance: r2(openingBalance + (totalInvoiced - receivedOnInv) - paymentsCred),
+    net_balance: r2(openingBalance + (totalInvoiced - cashReceivedOnInv) - paymentsCred),
   };
   return { data: all, summary };
 }

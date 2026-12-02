@@ -240,6 +240,9 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
 // DELETE /api/users/:user
 router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.user))) {
+      return res.status(404).json({ message: 'User not found' });
+    }
     if (Number(req.params.user) === Number(req.user.id)) {
       return res.status(422).json({ message: 'You cannot delete your own account.' });
     }
@@ -311,14 +314,30 @@ router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
     if (!name) return validationError(res, { name: ['The name field is required.'] });
     const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' LIMIT 1", [name]);
     if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
-    const [ins] = await pool.query("INSERT INTO roles (name, guard_name) VALUES (?, 'sanctum')", [name]);
-    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [ins.insertId]);
-    res.status(201).json(serialize(rows[0]));
-  } catch (e) { next(e); }
+    const rawPerms = req.body?.permissions ?? req.body?.permission_ids;
+    const roleId = await withTx(async (conn) => {
+      const permIds = Array.isArray(rawPerms) ? await resolvePermissionIds(conn, rawPerms) : null;
+      const [ins] = await conn.query("INSERT INTO roles (name, guard_name) VALUES (?, 'sanctum')", [name]);
+      if (permIds) {
+        for (const pid of permIds) {
+          await conn.query('INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)', [pid, ins.insertId]);
+        }
+      }
+      return ins.insertId;
+    });
+    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [roleId]);
+    const [perms] = await pool.query(
+      'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [roleId]);
+    res.status(201).json(serialize({ ...rows[0], permissions: perms }));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 // GET /api/roles/:role
 router.get('/roles/:role', requirePerm('role.view'), async (req, res, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.role))) return res.status(404).json({ message: 'Role not found' });
     const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [req.params.role]);
     if (!rows.length) return res.status(404).json({ message: 'Role not found' });
     const [perms] = await pool.query(
@@ -329,30 +348,57 @@ router.get('/roles/:role', requirePerm('role.view'), async (req, res, next) => {
 // PUT /api/roles/:role
 router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) => {
   try {
+    if (!/^\d+$/.test(String(req.params.role))) return res.status(404).json({ message: 'Role not found' });
+    const roleId = Number(req.params.role);
     const name = String(req.body?.name || '').trim();
-    if (name) {
-      const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' AND id != ? LIMIT 1", [name, req.params.role]);
-      if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
-      await pool.query('UPDATE roles SET name = ? WHERE id = ?', [name, req.params.role]);
-    }
-    if (Array.isArray(req.body?.permissions)) {
-      const permIds = await resolvePermissionIds(res, req.body.permissions);
-      if (permIds === null) return;
-      await pool.query('DELETE FROM role_has_permissions WHERE role_id = ?', [req.params.role]);
-      for (const pid of permIds) {
-        await pool.query('INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)', [pid, req.params.role]);
+    const rawPerms = req.body?.permissions ?? req.body?.permission_ids;
+    const found = await withTx(async (conn) => {
+      const [existing] = await conn.query('SELECT * FROM roles WHERE id = ? LIMIT 1 FOR UPDATE', [roleId]);
+      if (!existing.length) return false;
+      if (name) {
+        const [dup] = await conn.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' AND id != ? LIMIT 1", [name, roleId]);
+        if (dup.length) throwValidation({ name: ['The name has already been taken.'] });
       }
-    }
-    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [req.params.role]);
-    if (!rows.length) return res.status(404).json({ message: 'Role not found' });
-    res.json(serialize(rows[0]));
-  } catch (e) { next(e); }
+      const permIds = Array.isArray(rawPerms) ? await resolvePermissionIds(conn, rawPerms) : null;
+      if (name) {
+        await conn.query('UPDATE roles SET name = ? WHERE id = ?', [name, roleId]);
+      }
+      if (permIds !== null) {
+        await conn.query('DELETE FROM role_has_permissions WHERE role_id = ?', [roleId]);
+        for (const pid of permIds) {
+          await conn.query('INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)', [pid, roleId]);
+        }
+      }
+      return true;
+    });
+    if (!found) return res.status(404).json({ message: 'Role not found' });
+    const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [roleId]);
+    const [perms] = await pool.query(
+      'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [roleId]);
+    res.json(serialize({ ...rows[0], permissions: perms }));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 // DELETE /api/roles/:role
 router.delete('/roles/:role', requirePerm('role.delete'), async (req, res, next) => {
   try {
-    const [del] = await pool.query('DELETE FROM roles WHERE id = ?', [req.params.role]);
-    if (!del.affectedRows) return res.status(404).json({ message: 'Role not found' });
+    if (!/^\d+$/.test(String(req.params.role))) return res.status(404).json({ message: 'Role not found' });
+    const roleId = Number(req.params.role);
+    const [rows] = await pool.query('SELECT id, name FROM roles WHERE id = ? LIMIT 1', [roleId]);
+    if (!rows.length) return res.status(404).json({ message: 'Role not found' });
+    if (String(rows[0].name || '').trim().toLowerCase() === 'admin') {
+      return res.status(422).json({ message: 'System role "Admin" cannot be deleted.' });
+    }
+    const [[assigned]] = await pool.query('SELECT COUNT(*) AS n FROM model_has_roles WHERE role_id = ?', [roleId]);
+    if (Number(assigned.n) > 0) {
+      return res.status(422).json({ message: 'Cannot delete a role that is assigned to users. Unassign users first.' });
+    }
+    await withTx(async (conn) => {
+      await conn.query('DELETE FROM role_has_permissions WHERE role_id = ?', [roleId]);
+      await conn.query('DELETE FROM roles WHERE id = ?', [roleId]);
+    });
     res.status(204).send();
   } catch (e) { next(e); }
 });

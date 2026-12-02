@@ -774,9 +774,38 @@ async function createSaleItemsAndIncrease(conn, saleReturn, items, originalItems
 }
 
 async function revertSaleItems(conn, saleReturnId) {
+  const [[sr]] = await conn.query('SELECT sale_invoice_id FROM sale_returns WHERE id = ? LIMIT 1', [saleReturnId]);
+  let sourceItems = [];
+  if (sr?.sale_invoice_id) {
+    const [rows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ?', [sr.sale_invoice_id]);
+    sourceItems = rows;
+  }
   const [items] = await conn.query('SELECT * FROM sale_return_items WHERE sale_return_id = ?', [saleReturnId]);
   for (const it of items) {
-    await applyStockDeltaSmart(conn, Number(it.product_id), it.batch_number, it.expiry, -Number(it.unit_return_quantity));
+    const hasBatch = it.batch_number !== null && String(it.batch_number).trim() !== '';
+    const returnQty = Number(it.unit_return_quantity);
+    if (!hasBatch && sourceItems.length) {
+      const batchedSources = sourceItems.filter((s) =>
+        Number(s.product_id) === Number(it.product_id) && s.batch_number && String(s.batch_number).trim() !== ''
+      );
+      if (batchedSources.length) {
+        let rem = returnQty;
+        for (const src of batchedSources) {
+          if (rem <= 0) break;
+          const cap = Math.max(0, Number(src.quantity || 0) + Math.max(0, Number(src.bonus || 0)));
+          const take = cap > 0 ? Math.min(rem, cap) : rem;
+          if (take > 0) {
+            await applyStockDeltaSmart(conn, Number(it.product_id), src.batch_number, src.expiry ?? it.expiry ?? null, -take);
+            rem -= take;
+          }
+        }
+        if (rem > 0) {
+          await applyStockDeltaSmart(conn, Number(it.product_id), null, it.expiry ?? null, -rem);
+        }
+        continue;
+      }
+    }
+    await applyStockDeltaSmart(conn, Number(it.product_id), it.batch_number, it.expiry, -returnQty);
   }
   return items;
 }

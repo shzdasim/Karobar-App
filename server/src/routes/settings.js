@@ -152,6 +152,28 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       }
       updates.currency_decimal_places = dec;
     }
+    for (const intField of ['expiry_warning_days', 'cube_groq_daily_limit', 'cube_gemini_daily_limit']) {
+      if (updates[intField] !== undefined && updates[intField] !== null && updates[intField] !== '') {
+        const val = Number(updates[intField]);
+        if (!Number.isInteger(val) || val < 0) {
+          return res.status(422).json({
+            message: `The ${intField} must be a non-negative integer.`,
+            errors: { [intField]: [`The ${intField} must be a non-negative integer.`] },
+          });
+        }
+        updates[intField] = val;
+      }
+    }
+    if (updates.fbr_pos_fee_amount !== undefined && updates.fbr_pos_fee_amount !== null && updates.fbr_pos_fee_amount !== '') {
+      const fee = Number(updates.fbr_pos_fee_amount);
+      if (!Number.isFinite(fee) || fee < 0) {
+        return res.status(422).json({
+          message: 'The fbr_pos_fee_amount must be a non-negative number.',
+          errors: { fbr_pos_fee_amount: ['The fbr_pos_fee_amount must be a non-negative number.'] },
+        });
+      }
+      updates.fbr_pos_fee_amount = Math.round(fee * 100) / 100;
+    }
     // dosage_sticker_config + operator_pin_modules arrive via FormData as JSON strings.
     if (b.dosage_sticker_config !== undefined) {
       try { updates.dosage_sticker_config = JSON.stringify(JSON.parse(b.dosage_sticker_config)); }

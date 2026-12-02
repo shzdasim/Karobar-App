@@ -38,6 +38,43 @@ async function withTx(fn) {
   }
 }
 
+async function syncPurchaseOrderStatus(conn, poId, userId) {
+  if (!poId) return;
+  const [poRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [poId]);
+  if (!poRows.length) return;
+  const [orderItems] = await conn.query('SELECT product_id, ordered_quantity FROM purchase_order_items WHERE purchase_order_id = ?', [poId]);
+  if (!orderItems.length) return;
+  const [recvRows] = await conn.query(
+    `SELECT pii.product_id, COALESCE(SUM(pii.quantity), 0) AS qty
+     FROM purchase_invoice_items pii
+     JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+     WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
+     GROUP BY pii.product_id`,
+    [poId]
+  );
+  const recvByPid = new Map(recvRows.map((r) => [Number(r.product_id), Number(r.qty || 0)]));
+  let totalRecv = 0;
+  let complete = true;
+  for (const it of orderItems) {
+    const r = recvByPid.get(Number(it.product_id)) || 0;
+    totalRecv += r;
+    if (r < Number(it.ordered_quantity || 0)) complete = false;
+  }
+  if (totalRecv <= 0) {
+    await conn.query(
+      "UPDATE purchase_orders SET status = 'ordered', received_by = NULL, received_at = NULL, updated_by = ? WHERE id = ?",
+      [userId || null, poId]
+    );
+  } else {
+    const newStatus = complete ? 'received' : 'partially_received';
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await conn.query(
+      'UPDATE purchase_orders SET status = ?, received_by = COALESCE(received_by, ?), received_at = COALESCE(received_at, ?), updated_by = ? WHERE id = ?',
+      [newStatus, userId || null, now, userId || null, poId]
+    );
+  }
+}
+
 function stockKey(item) {
   return [
     Number(item.product_id || 0),
@@ -450,6 +487,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       })));
       await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
       await fulfillUserDemands(conn, data.items.map((i) => i.product_id));
+      if (data.purchase_order_id) {
+        await syncPurchaseOrderStatus(conn, Number(data.purchase_order_id), req.user?.id);
+      }
       if (invoiceType === 'credit') {
         await createSupplierInvoiceLedger(conn, {
           supplierId: data.supplier_id, invoiceId, entryDate: String(data.posted_date).slice(0, 10),
@@ -619,6 +659,9 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       await bulkInsert(conn, 'purchase_invoice_items',
         data.items.map((it) => purchaseItemRow(id, it)), PURCHASE_ITEM_FIELDS);
       await fulfillUserDemands(conn, data.items.filter((r) => Number(r.quantity || r.unit_quantity || 0) > 0).map((r) => r.product_id));
+      if (locked.purchase_order_id) {
+        await syncPurchaseOrderStatus(conn, Number(locked.purchase_order_id), req.user?.id);
+      }
 
       if (oldType === 'credit' && newType !== 'credit') {
         await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
@@ -710,6 +753,9 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
       }
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await conn.query('DELETE FROM purchase_invoices WHERE id = ?', [id]);
+      if (locked.purchase_order_id) {
+        await syncPurchaseOrderStatus(conn, Number(locked.purchase_order_id), req.user?.id);
+      }
       if (locked.status !== 'reversed' && affectedIds.length) {
         const { recalcProductAverages } = require('../services/stock');
         await recalcProductAverages(conn, affectedIds);
@@ -767,6 +813,9 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       await conn.query(
         "UPDATE purchase_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
         [now, req.user.id, reason, id]);
+      if (locked.purchase_order_id) {
+        await syncPurchaseOrderStatus(conn, Number(locked.purchase_order_id), req.user?.id);
+      }
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: { message: 'Purchase invoice reversed successfully.', invoice: serialize(fresh) } };
     });

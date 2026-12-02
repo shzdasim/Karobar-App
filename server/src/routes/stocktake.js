@@ -13,6 +13,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
+const { createSystemExpenseTx } = require('../services/expenseHelper');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -187,10 +188,14 @@ async function recordCountTx(conn, item, countedQty, reason, userId) {
   }
   const varianceQty = r3(countedQty - Number(item.system_qty || 0));
   const varianceValue = r2(Math.abs(varianceQty) * Number(item.unit_purchase_price || 0));
+  let finalReason = reason ?? null;
+  if ((finalReason === null || String(finalReason).trim() === '') && varianceQty !== 0) {
+    finalReason = varianceQty > 0 ? 'Unexpected stock found during count' : 'Shortage found during count';
+  }
   await conn.query(
     `UPDATE stocktake_items SET counted_qty = ?, variance_qty = ?, variance_value = ?, status = 'counted',
        discrepancy_reason = ?, counted_by = ?, counted_at = NOW() WHERE id = ?`,
-    [countedQty, varianceQty, varianceValue, reason ?? null, userId ?? null, item.id]);
+    [countedQty, varianceQty, varianceValue, finalReason, userId ?? null, item.id]);
   const [rows] = await conn.query('SELECT * FROM stocktake_items WHERE id = ? LIMIT 1', [item.id]);
   return rows[0];
 }
@@ -465,6 +470,20 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
         }
       }
       await conn.query('UPDATE stock_adjustments SET total_worth = ? WHERE id = ?', [totalWorth, newAdjId]);
+      const netLoss = r2(adjItemRows.reduce((s, r) => s + (r.diff_qty < 0 ? Number(r.worth_adjusted || 0) : 0), 0));
+      if (netLoss > 0) {
+        await createSystemExpenseTx(conn, {
+          categoryName: 'Stock Write-Off / Shrinkage',
+          categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
+          amount: netLoss,
+          date: todayStr(),
+          paymentMethod: 'other',
+          referenceNumber: postedNumber,
+          description: `Stocktake Shrinkage ${postedNumber}`,
+          userId: req.user?.id ?? null,
+          withdrawAccount: false,
+        });
+      }
       await conn.query(
         "UPDATE stocktake_sessions SET status = 'finalized', completed_at = NOW(), stock_adjustment_id = ? WHERE id = ?",
         [newAdjId, session.id]);
@@ -603,8 +622,13 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
       const [rows] = await conn.query('SELECT * FROM stocktake_items WHERE id = ? LIMIT 1', [ins.insertId]);
       const created = rows[0];
       if (data.counted_qty !== undefined && data.counted_qty !== null && data.counted_qty !== '') {
-        return recordCountTx(conn, created, Number(data.counted_qty),
-          data.discrepancy_reason ?? 'Unexpected stock found during count', req.user.id);
+        const cQty = Number(data.counted_qty);
+        const sQty = Number(created.system_qty || 0);
+        const autoReason = cQty > sQty
+          ? 'Unexpected stock found during count'
+          : (cQty < sQty ? 'Shortage found during count' : null);
+        return recordCountTx(conn, created, cQty,
+          data.discrepancy_reason ?? autoReason, req.user.id);
       }
       return created;
     });
