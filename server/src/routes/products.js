@@ -331,10 +331,13 @@ router.post('/bulk-destroy', requirePerm('product.delete'), async (req, res, nex
       if (!rows.length) { failed.push({ id, name: null, reason: 'Not found' }); continue; }
       const p = rows[0];
       if (Number(p.quantity || 0) > 0) { failed.push({ id, name: p.name, reason: 'Has on-hand quantity' }); continue; }
-      const [[b]] = await pool.query('SELECT COUNT(*) AS n FROM batches WHERE product_id = ?', [id]);
-      if (Number(b.n) > 0) { failed.push({ id, name: p.name, reason: 'Has batch records' }); continue; }
       const refs = await productRefs(id);
       if (refs) { failed.push({ id, name: p.name, reason: 'Exists in: ' + refs }); continue; }
+      const [[b]] = await pool.query('SELECT COUNT(*) AS n, COALESCE(SUM(quantity), 0) AS qty FROM batches WHERE product_id = ?', [id]);
+      if (Number(b.qty) > 0) { failed.push({ id, name: p.name, reason: 'Has stocked batch records' }); continue; }
+      if (Number(b.n) > 0) {
+        await pool.query('DELETE FROM batches WHERE product_id = ? AND quantity <= 0', [id]);
+      }
       await pool.query('DELETE FROM products WHERE id = ?', [id]);
       deleted++;
     }
