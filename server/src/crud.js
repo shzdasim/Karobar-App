@@ -116,7 +116,9 @@ function makeCrud(cfg) {
         fields.map((f) => data[f])
       );
       const [rows] = await pool.query(`SELECT * FROM ${table} WHERE id = ? LIMIT 1`, [ins.insertId]);
-      res.status(201).json(serialize(rows[0]));
+      let out = rows[0];
+      if (showExtra) out = await showExtra(out);
+      res.status(201).json(serialize(out));
     } catch (e) { next(e); }
   });
 
@@ -158,7 +160,9 @@ function makeCrud(cfg) {
         await pool.query(`UPDATE ${table} SET ${sets} WHERE id = ?`, [...fields.map((f) => data[f]), req.params.id]);
       }
       const [rows] = await pool.query(`SELECT * FROM ${table} WHERE id = ? LIMIT 1`, [req.params.id]);
-      res.json(serialize(rows[0]));
+      let out = rows[0];
+      if (showExtra) out = await showExtra(out);
+      res.json(serialize(out));
     } catch (e) { next(e); }
   });
 

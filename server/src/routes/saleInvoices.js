@@ -25,6 +25,13 @@ const { applyPartyCredits } = require('../services/payments');
 
 const router = express.Router();
 
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) {
+    return res.status(404).json({ message: 'Not found' });
+  }
+  next();
+});
+
 // ---- Printable invoice page (opened from print-url in a new window, no
 // bearer header is sent there, so this one route is intentionally public —
 // read-only rendering of a single invoice. Laravel signs its URL for 5 min;
@@ -483,6 +490,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
       if (first.length) data.customer_id = first[0].id;
     }
+    if (data.date !== undefined && data.date !== null && data.date !== '') {
+      const ds = String(data.date).slice(0, 10);
+      const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const dt = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+      if (!m || !dt || dt.getUTCFullYear() !== Number(m[1]) || dt.getUTCMonth() + 1 !== Number(m[2]) || dt.getUTCDate() !== Number(m[3])) {
+        return vfail({ date: ['The date is not a valid date (expected YYYY-MM-DD).'] });
+      }
+    }
     if (data.remarks !== undefined && data.remarks !== null && String(data.remarks).length > 255) {
       return vfail({ remarks: ['The remarks field must not be greater than 255 characters.'] });
     }
@@ -505,7 +520,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     await validateCreditLimits(pool, data, req.user, null);
     const dueDate = await resolveDueDate(pool, data);
 
+    const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
     const result = await withTx(res, next, async (conn) => {
+      await conn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
+      try {
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
         const draft = draftRows[0];
@@ -514,12 +532,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           return { status: 200, body: { message: 'Sale Invoice already created', id: draft.posted_invoice_id, posted_number: posted[0]?.posted_number } };
         }
       }
-      // Double-submit guard: if identical invoice (same user, customer, total, item signature) was created within 5s, return it
+      // Double-submit guard: serialized by GET_LOCK + FOR UPDATE so concurrent double-clicks cannot both insert
       const [recentRows] = await conn.query(
         `SELECT id, posted_number FROM sale_invoices
          WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND date = ? AND ABS(total - ?) < 0.01
            AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND)
-         ORDER BY id DESC LIMIT 5`,
+         ORDER BY id DESC LIMIT 5 FOR UPDATE`,
         [req.user.id, Number(data.customer_id || 0), String(data.date).slice(0, 10), Number(data.total || 0)]
       );
       if (recentRows.length) {
@@ -599,6 +617,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         }
       }
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
+      } finally {
+        await conn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
+      }
     });
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {

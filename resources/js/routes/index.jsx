@@ -152,6 +152,14 @@ export default function AppRoutes() {
             </AuthGuard>
           }
         />
+        <Route
+          path="/login"
+          element={
+            <AuthGuard requireAuth={false}>
+              <Login />
+            </AuthGuard>
+          }
+        />
 
         {/* Public - Forgot Password page */}
         <Route

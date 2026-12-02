@@ -267,7 +267,8 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
 // DELETE /api/roles/:role
 router.delete('/roles/:role', requirePerm('role.delete'), async (req, res, next) => {
   try {
-    await pool.query('DELETE FROM roles WHERE id = ?', [req.params.role]);
+    const [del] = await pool.query('DELETE FROM roles WHERE id = ?', [req.params.role]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'Role not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });
@@ -293,7 +294,8 @@ router.post('/permissions', requirePerm('permission.create'), async (req, res, n
 // DELETE /api/permissions/:permission
 router.delete('/permissions/:permission', requirePerm('permission.delete'), async (req, res, next) => {
   try {
-    await pool.query('DELETE FROM permissions WHERE id = ?', [req.params.permission]);
+    const [del] = await pool.query('DELETE FROM permissions WHERE id = ?', [req.params.permission]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'Permission not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });

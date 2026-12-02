@@ -27,6 +27,12 @@ const { vfail } = require('../services/invoiceCalc');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) {
+    return res.status(404).json({ message: 'Not found' });
+  }
+  next();
+});
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
@@ -213,6 +219,11 @@ async function remainingEntitlement(conn, kind, invoice, excludeId) {
     if (!Object.prototype.hasOwnProperty.call(original, key) && String(line.batch || '').trim() !== '') {
       const noExpKey = entKey(line.product_id, line.batch, '');
       if (Object.prototype.hasOwnProperty.call(original, noExpKey)) key = noExpKey;
+      else if (normDate(line.expiry) === '') {
+        const prefix = JSON.stringify([Number(line.product_id), String(line.batch || '').trim(), '']).slice(0, -3);
+        const matchWithExp = Object.keys(original).find((k) => k.startsWith(prefix) && original[k] > 0);
+        if (matchWithExp) key = matchWithExp;
+      }
     }
     if (Object.prototype.hasOwnProperty.call(original, key) || String(line.batch || '').trim() !== '' || normDate(line.expiry) !== '') {
       original[key] = (original[key] || 0) - Number(line.quantity);
@@ -270,9 +281,15 @@ async function validateEntitlement(conn, kind, data, existing) {
       continue;
     }
     let matchKey = key;
-    if (!Object.prototype.hasOwnProperty.call(remaining, matchKey) && batchVal !== '' && expiryVal !== '') {
-      const noExpKey = entKey(pid, batchVal, '');
-      if (Object.prototype.hasOwnProperty.call(remaining, noExpKey)) matchKey = noExpKey;
+    if (!Object.prototype.hasOwnProperty.call(remaining, matchKey) && batchVal !== '') {
+      if (expiryVal !== '') {
+        const noExpKey = entKey(pid, batchVal, '');
+        if (Object.prototype.hasOwnProperty.call(remaining, noExpKey)) matchKey = noExpKey;
+      } else {
+        const prefix = JSON.stringify([pid, batchVal, '']).slice(0, -3);
+        const withExpKey = Object.keys(remaining).find((k) => k.startsWith(prefix) && remaining[k] > 0);
+        if (withExpKey) matchKey = withExpKey;
+      }
     }
     const available = Math.max(0, remaining[matchKey] || 0);
     requested[matchKey] = (requested[matchKey] || 0) + qty;

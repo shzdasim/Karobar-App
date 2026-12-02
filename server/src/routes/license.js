@@ -398,7 +398,17 @@ router.post('/license/activate', throttle, requirePerm('setting.update'), async 
       });
     }
 
-    // 3) Could not verify: record as PENDING — never as valid.
+    // 3) Could not verify: never overwrite an existing valid license with a pending one.
+    const existingValid = await latestLicenseRow();
+    if (existingValid && publicStatus(existingValid).valid) {
+      return res.status(422).json({
+        ok: false,
+        valid: false,
+        status: 'invalid',
+        reason: 'Unable to verify license key; active license preserved.',
+        license_key_masked: maskKey(canonicalKey),
+      });
+    }
     const reason = server.unreachable
       ? `Pending verification — ${server.reason}. The key has been recorded but is not active; configure LICENSE_SERVER_URL or use a signed KRBL. license key.`
       : `Pending verification — ${server.reason || 'the license server rejected the key'}.`;

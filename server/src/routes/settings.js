@@ -66,6 +66,19 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
     }
+    const shortStringFields = [
+      'store_name', 'phone_number', 'address', 'license_number',
+      'currency_code', 'currency_symbol', 'fbr_pos_id', 'fbr_seller_ntn',
+      'fbr_seller_strn', 'fbr_seller_province', 'fbr_default_hs_code', 'fbr_scenario_id',
+    ];
+    for (const f of shortStringFields) {
+      if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).length > 255) {
+        return res.status(422).json({
+          message: `The ${f} field must not be greater than 255 characters.`,
+          errors: { [f]: [`The ${f} field must not be greater than 255 characters.`] },
+        });
+      }
+    }
     if (updates.currency_decimal_places !== undefined && updates.currency_decimal_places !== null && updates.currency_decimal_places !== '') {
       const dec = Number(updates.currency_decimal_places);
       if (!Number.isInteger(dec) || dec < 0 || dec > 6) {

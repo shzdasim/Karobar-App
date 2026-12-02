@@ -367,6 +367,14 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
   try {
     const body = req.body || {};
     const data = { ...body };
+    if (data.posted_date !== undefined && data.posted_date !== null && data.posted_date !== '') {
+      const ds = String(data.posted_date).slice(0, 10);
+      const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const dt = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+      if (!m || !dt || dt.getUTCFullYear() !== Number(m[1]) || dt.getUTCMonth() + 1 !== Number(m[2]) || dt.getUTCDate() !== Number(m[3])) {
+        return res.status(422).json({ message: 'The given data was invalid.', errors: { posted_date: ['The posted_date is not a valid date (expected YYYY-MM-DD).'] } });
+      }
+    }
     await validatePurchasePayload(pool, data, false, null);
     const calc = await calculateAndValidatePurchase(data, req.user);
     data.invoice_amount = calc.invoice_amount;

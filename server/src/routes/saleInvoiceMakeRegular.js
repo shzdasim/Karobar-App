@@ -25,6 +25,12 @@ const { authMiddleware, requirePerm } = require('../auth');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) {
+    return res.status(404).json({ message: 'Not found' });
+  }
+  next();
+});
 
 const WALK_IN_NAMES = new Set([
   'walk-in customer',

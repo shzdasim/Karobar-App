@@ -72,6 +72,7 @@ const crud = makeCrud({
     if (data.is_active !== undefined) data.is_active = data.is_active ? 1 : 0;
     return data;
   },
+  showExtra: async (row) => ({ ...row, hospital: row.hospital_clinic ?? null }),
 });
 
 router.use(crud);

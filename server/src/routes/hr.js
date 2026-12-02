@@ -820,8 +820,8 @@ router.post('/hr/payroll-runs/generate', requireManageHr, async (req, res, next)
   try {
     const body = req.body || {};
     const errors = {};
-    if (!/^\d{4}-\d{2}$/.test(String(body.period_month || ''))) {
-      errors.period_month = ['Payroll period must be in YYYY-MM format (e.g. 2026-10).'];
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period_month || ''))) {
+      errors.period_month = ['Payroll period must be in YYYY-MM format with month 01-12 (e.g. 2026-10).'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     const periodMonth = String(body.period_month);

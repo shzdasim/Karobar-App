@@ -362,6 +362,17 @@ async function calculateAndValidatePurchase(data, user) {
   if (!Array.isArray(items) || items.length === 0) {
     vfail({ items: ['At least one item is required.'] });
   }
+  const productIds = [...new Set(items.map((r) => Number(r?.product_id)).filter((id) => Number.isInteger(id) && id > 0))];
+  if (productIds.length !== [...new Set(items.map((r) => r?.product_id))].length || productIds.length === 0) {
+    vfail({ items: ['Every item must specify a valid product_id.'] });
+  }
+  const [pRows] = await pool.query(`SELECT id FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds);
+  const existingIds = new Set(pRows.map((p) => Number(p.id)));
+  items.forEach((raw, idx) => {
+    if (!existingIds.has(Number(raw?.product_id))) {
+      vfail({ [`items.${idx}.product_id`]: [`Product #${raw?.product_id} not found.`] });
+    }
+  });
   const calculatedItems = [];
   let rowsTotal = 0;
 

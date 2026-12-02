@@ -230,6 +230,15 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
         ['stock_adjustment_id', 'product_id', 'batch_number', 'expiry', 'pack_size',
          'previous_qty', 'actual_qty', 'diff_qty', 'unit_purchase_price', 'worth_adjusted']);
 
+      // Capture pre-adjustment unbatched quantities before modifying batches.
+      const unbatchedBeforeByProduct = new Map();
+      for (const pid of touchedProducts) {
+        if (hasUnbatchedRow.has(pid)) continue;
+        const [[preRow]] = await conn.query('SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [pid]);
+        const prod = prodById.get(pid);
+        unbatchedBeforeByProduct.set(pid, Math.max(0, Number(prod?.quantity || 0) - Number(preRow.s || 0)));
+      }
+
       // Apply batch quantities (set to actual; create missing batches).
       const newBatches = [];
       const batchUpdates = [];
@@ -258,7 +267,8 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
         const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
         if (allBatches.length) {
           const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
-          await applyProductQuantities(conn, [{ id: pid, quantity: sum }]);
+          const unbatchedBefore = unbatchedBeforeByProduct.get(pid) || 0;
+          await applyProductQuantities(conn, [{ id: pid, quantity: unbatchedBefore + sum }]);
         }
       }
       await conn.query('UPDATE stock_adjustments SET total_worth = ? WHERE id = ?', [r2(totalWorth), adjId]);
