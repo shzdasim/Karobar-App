@@ -105,13 +105,17 @@ async function testCubeAi(overrides = {}) {
 }
 
 const ENTITY_TASK_PERMS = {
-  create_brands: { table: 'brands', perm: 'brand.create' },
-  create_categories: { table: 'categories', perm: 'category.create' },
-  create_suppliers: { table: 'suppliers', perm: 'supplier.create' },
-  create_customers: { table: 'customers', perm: 'customer.create' },
-  create_user_demands: { table: 'user_demands', perm: 'user-demand.create' },
-  create_storage_locations: { table: 'storage_locations', perm: 'storage-location.create' },
-  create_expense_categories: { table: 'expense_categories', perm: 'expense-category.create' },
+  create_brands: { table: 'brands', perm: 'brand.create', mode: 'create' },
+  update_brands: { table: 'brands', perm: 'brand.update', mode: 'update' },
+  create_categories: { table: 'categories', perm: 'category.create', mode: 'create' },
+  update_categories: { table: 'categories', perm: 'category.update', mode: 'update' },
+  create_suppliers: { table: 'suppliers', perm: 'supplier.create', mode: 'create' },
+  update_suppliers: { table: 'suppliers', perm: 'supplier.update', mode: 'update' },
+  create_customers: { table: 'customers', perm: 'customer.create', mode: 'create' },
+  update_customers: { table: 'customers', perm: 'customer.update', mode: 'update' },
+  create_user_demands: { table: 'user_demands', perm: 'user-demand.create', mode: 'create' },
+  create_storage_locations: { table: 'storage_locations', perm: 'storage-location.create', mode: 'create' },
+  create_expense_categories: { table: 'expense_categories', perm: 'expense-category.create', mode: 'create' },
 };
 
 async function executeCubeTask(user, body) {
@@ -124,9 +128,20 @@ async function executeCubeTask(user, body) {
     if (!can(user, spec.perm)) {
       return { ok: false, status: 'forbidden', executed: false, message: `Missing permission: ${spec.perm}` };
     }
-    const records = Array.isArray(body.records || body.items) ? (body.records || body.items) : [];
+    const records = Array.isArray(body.records || body.items || body.updates) ? (body.records || body.items || body.updates) : [];
     if (!body.user_confirmed) {
       return { ok: true, status: 'confirmation_required', executed: false, task_type: taskType, preview_count: records.length };
+    }
+    if (spec.mode === 'update') {
+      let updated = 0;
+      for (const r of records.slice(0, 25)) {
+        const id = Number(r?.id);
+        const name = r?.name !== undefined ? String(r.name).trim() : null;
+        if (!id || !name) continue;
+        await pool.query(`UPDATE \`${spec.table}\` SET name = ? WHERE id = ?`, [name, id]);
+        updated++;
+      }
+      return { ok: true, status: 'completed', executed: true, task_type: taskType, updated };
     }
     let inserted = 0;
     for (const r of records.slice(0, 25)) {
@@ -136,6 +151,48 @@ async function executeCubeTask(user, body) {
       inserted++;
     }
     return { ok: true, status: 'completed', executed: true, task_type: taskType, inserted };
+  }
+  if (taskType === 'update_products') {
+    if (!can(user, 'product.update')) {
+      return { ok: false, status: 'forbidden', executed: false, message: 'Missing permission: product.update' };
+    }
+    const updates = Array.isArray(body.updates) ? body.updates : [];
+    if (!body.user_confirmed) {
+      return { ok: true, status: 'confirmation_required', executed: false, task_type: taskType, preview_count: updates.length };
+    }
+    let updated = 0;
+    const allowed = ['name', 'formulation', 'description', 'unit_purchase_price', 'unit_sale_price', 'pack_purchase_price', 'pack_sale_price'];
+    for (const u of updates.slice(0, 25)) {
+      const id = Number(u?.id);
+      if (!id) continue;
+      const sets = [];
+      const vals = [];
+      for (const k of allowed) {
+        if (u[k] !== undefined) { sets.push(`\`${k}\` = ?`); vals.push(u[k]); }
+      }
+      if (!sets.length) continue;
+      await pool.query(`UPDATE products SET ${sets.join(', ')} WHERE id = ?`, [...vals, id]);
+      updated++;
+    }
+    return { ok: true, status: 'completed', executed: true, task_type: taskType, updated };
+  }
+  if (taskType === 'bulk_assign_formulations') {
+    if (!can(user, 'product.update')) {
+      return { ok: false, status: 'forbidden', executed: false, message: 'Missing permission: product.update' };
+    }
+    const assignments = Array.isArray(body.assignments) ? body.assignments : [];
+    if (!body.user_confirmed) {
+      return { ok: true, status: 'confirmation_required', executed: false, task_type: taskType, preview_count: assignments.length };
+    }
+    let updated = 0;
+    for (const a of assignments.slice(0, 50)) {
+      const pid = Number(a?.product_id || a?.id);
+      const form = String(a?.formulation || a?.formula_name || '').trim();
+      if (!pid || !form) continue;
+      await pool.query('UPDATE products SET formulation = ? WHERE id = ?', [form, pid]);
+      updated++;
+    }
+    return { ok: true, status: 'completed', executed: true, task_type: taskType, updated };
   }
   if (taskType === 'create_products') {
     if (!can(user, 'product.create')) {
