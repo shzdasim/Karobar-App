@@ -29,12 +29,63 @@ const SETTING_DEFAULTS = {
 };
 
 
+const EXTRA_SETTINGS_COLUMNS = [
+  ['is_setup_completed', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['setup_completed_at', 'DATETIME NULL'],
+  ['terms_accepted_at', 'DATETIME NULL'],
+  ['privacy_accepted_at', 'DATETIME NULL'],
+  ['legal_accepted_version', 'VARCHAR(255) NULL'],
+  ['enable_dosage_stickers', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['enable_prescription_attachments', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['enable_drug_interaction_warnings', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['enable_cold_chain_log', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['dosage_sticker_config', 'JSON NULL'],
+  ['require_operator_pin', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['operator_pin_auto_submit', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['operator_pin_modules', 'JSON NULL'],
+  ['fbr_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['fbr_environment', "VARCHAR(255) NOT NULL DEFAULT 'sandbox'"],
+  ['fbr_mode', "VARCHAR(255) NOT NULL DEFAULT 'digital_invoicing'"],
+  ['fbr_bearer_token', 'TEXT NULL'],
+  ['fbr_pos_id', 'VARCHAR(255) NULL'],
+  ['fbr_seller_ntn', 'VARCHAR(255) NULL'],
+  ['fbr_seller_strn', 'VARCHAR(255) NULL'],
+  ['fbr_seller_province', "VARCHAR(255) NOT NULL DEFAULT 'Punjab'"],
+  ['fbr_sandbox_url', 'VARCHAR(255) NULL'],
+  ['fbr_production_url', 'VARCHAR(255) NULL'],
+  ['fbr_default_hs_code', "VARCHAR(255) NOT NULL DEFAULT '3004.9099'"],
+  ['fbr_scenario_id', "VARCHAR(255) NOT NULL DEFAULT 'SN001'"],
+  ['fbr_pos_fee_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['fbr_pos_fee_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
+  ['fbr_auto_sync', 'TINYINT(1) NOT NULL DEFAULT 1'],
+];
+
+let cachedSettingsCols = null;
+async function ensureSettingsColumns() {
+  if (cachedSettingsCols) return cachedSettingsCols;
+  const [cols] = await pool.query('SHOW COLUMNS FROM settings');
+  const existing = new Set(cols.map((c) => c.Field));
+  for (const [col, def] of EXTRA_SETTINGS_COLUMNS) {
+    if (!existing.has(col)) {
+      try {
+        await pool.query(`ALTER TABLE settings ADD COLUMN \`${col}\` ${def}`);
+        existing.add(col);
+      } catch {
+        // Ignore if ALTER permission is restricted
+      }
+    }
+  }
+  cachedSettingsCols = existing;
+  return existing;
+}
+
 // GET /api/settings
 router.get('/settings', requirePerm('setting.view'), async (req, res, next) => {
   try {
+    const existingCols = await ensureSettingsColumns();
     let s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     if (!s) {
-      const cols = Object.keys(SETTING_DEFAULTS);
+      const cols = Object.keys(SETTING_DEFAULTS).filter((c) => existingCols.has(c));
       await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
       s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     }
@@ -45,6 +96,7 @@ router.get('/settings', requirePerm('setting.view'), async (req, res, next) => {
 // POST /api/settings (update)
 router.post('/settings', requirePerm('setting.update'), async (req, res, next) => {
   try {
+    const existingCols = await ensureSettingsColumns();
     const b = req.body || {};
     const allowed = ['store_name', 'logo_path', 'phone_number', 'address', 'license_number', 'note',
       'printer_type', 'thermal_template', 'navigation_style', 'sale_system', 'a4_template', 'shop_type',
@@ -108,9 +160,24 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     } else if (b.fbr_bearer_token !== undefined && String(b.fbr_bearer_token).trim() !== '') {
       updates.fbr_bearer_token = b.fbr_bearer_token;
     }
-    if (Object.keys(updates).length) {
-      const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
-      await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, Object.values(updates));
+    const boolFields = new Set([
+      'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
+      'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
+      'enable_dosage_stickers', 'enable_prescription_attachments',
+      'enable_drug_interaction_warnings', 'enable_cold_chain_log',
+      'require_operator_pin', 'operator_pin_auto_submit',
+      'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
+    ]);
+    for (const bf of boolFields) {
+      if (updates[bf] !== undefined) {
+        const v = updates[bf];
+        updates[bf] = (v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true') ? 1 : 0;
+      }
+    }
+    const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
+    if (filteredEntries.length) {
+      const sets = filteredEntries.map(([k]) => `\`${k}\` = ?`).join(', ');
+      await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, filteredEntries.map(([, v]) => v));
     }
     const s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     res.json(serialize(s));
