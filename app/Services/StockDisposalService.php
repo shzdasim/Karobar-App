@@ -286,6 +286,12 @@ class StockDisposalService
         }
 
         return DB::transaction(function () use ($disposal, $data, $user) {
+            $disposal = StockDisposal::query()->lockForUpdate()->findOrFail($disposal->id);
+            if ($disposal->status !== StockDisposal::STATUS_QUARANTINED) {
+                throw ValidationException::withMessages([
+                    'status' => "Only quarantined vouchers can be finalized for disposal. Current status: {$disposal->status}.",
+                ]);
+            }
             $disposalMethod = $data['disposal_method'] ?? $disposal->disposal_method;
             if ($disposalMethod === 'quarantine_holding') {
                 $disposalMethod = 'incineration';
@@ -363,6 +369,12 @@ class StockDisposalService
         }
 
         return DB::transaction(function () use ($disposal, $reason, $user) {
+            $disposal = StockDisposal::query()->lockForUpdate()->findOrFail($disposal->id);
+            if ($disposal->status !== StockDisposal::STATUS_QUARANTINED) {
+                throw ValidationException::withMessages([
+                    'status' => "Only quarantined vouchers can be restored to stock. Current status: {$disposal->status}.",
+                ]);
+            }
             $disposal->load('items');
             $touchedProducts = [];
 

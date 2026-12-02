@@ -145,7 +145,7 @@ router.get('/print', async (req, res, next) => {
     }).join('');
     res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Supplier Ledger — ${esc(supplier.name)}</title>
       <style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}</style></head>
-      <body><h1>${esc(setting.name || 'Karobar')}</h1><h2>Supplier Ledger — ${esc(supplier.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
+      <body><h1>${esc(setting.store_name || setting.name || 'Karobar')}</h1><h2>Supplier Ledger — ${esc(supplier.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
       <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Paid on invoice: ${summary.paid_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments debited: ${summary.payments_debited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
       <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Paid</th><th style="text-align:right">Debited</th><th style="text-align:right">Credit rem.</th><th style="text-align:right">Running</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>

@@ -202,6 +202,10 @@ router.post('/expenses/process-recurring', requirePerm('expense.create', 'expens
       while (nextDate && nextDate <= target && iterations < 12) {
         iterations++;
         const spawnedId = await withTx(async (conn) => {
+          const [lockedRows] = await conn.query('SELECT is_recurring FROM expenses WHERE id = ? FOR UPDATE', [current.id]);
+          if (!lockedRows.length || !lockedRows[0].is_recurring) {
+            return null;
+          }
           const id = await createExpenseTx(conn, {
             expense_category_id: current.expense_category_id,
             account_id: current.account_id,
@@ -217,6 +221,7 @@ router.post('/expenses/process-recurring', requirePerm('expense.create', 'expens
           await conn.query('UPDATE expenses SET is_recurring = 0 WHERE id = ?', [current.id]);
           return id;
         });
+        if (!spawnedId) break;
         const spawned = await loadExpense(pool, spawnedId);
         created.push(spawned);
         current = { ...spawned, date: spawned.date, amount: spawned.amount };

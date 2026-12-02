@@ -380,7 +380,8 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
     const startDate = `${month}-01`;
     const endDate = (() => {
       const [y, m] = month.split('-').map(Number);
-      return new Date(y, m, 0).toISOString().slice(0, 10);
+      const lastDay = new Date(y, m, 0).getDate();
+      return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
     })();
     const [employees] = await pool.query('SELECT * FROM employees ORDER BY name');
     const activeEmployees = employees.filter((e) => ['active', 'on_leave'].includes(e.status));
@@ -799,7 +800,12 @@ router.get('/hr/commissions', requireViewHr, async (req, res, next) => {
     const from = req.query.from ? String(req.query.from).slice(0, 10)
       : `${today.slice(0, 7)}-01`;
     const to = req.query.to ? String(req.query.to).slice(0, 10)
-      : new Date(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0).toISOString().slice(0, 10);
+      : (() => {
+        const y = Number(today.slice(0, 4));
+        const m = Number(today.slice(5, 7));
+        const lastDay = new Date(y, m, 0).getDate();
+        return `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+      })();
     const report = await getCommissionsReport(pool, from, to);
     res.json(serialize(report));
   } catch (e) { next(e); }
@@ -827,7 +833,8 @@ router.post('/hr/payroll-runs/generate', requireManageHr, async (req, res, next)
     const periodMonth = String(body.period_month);
     const [y, m] = periodMonth.split('-').map(Number);
     const startDate = `${periodMonth}-01`;
-    const endDate = new Date(y, m, 0).toISOString().slice(0, 10);
+    const lastDay = new Date(y, m, 0).getDate();
+    const endDate = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
     const autoDeductAdvances = body.auto_deduct_advances === undefined ? true : !!body.auto_deduct_advances;
     const result = await withTx(async (conn) => {
       let [[run]] = await conn.query('SELECT * FROM payroll_runs WHERE period_month = ? LIMIT 1 FOR UPDATE', [periodMonth]);

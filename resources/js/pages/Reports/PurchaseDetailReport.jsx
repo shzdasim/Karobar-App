@@ -509,8 +509,8 @@ export default function PurchaseDetailReport() {
                         <td className="report-num">{fmtCurrency(it.pack_purchase_price)}</td>
                         <td className="report-num">{fmtCurrency(it.pack_sale_price)}</td>
                         <td className="report-num">{it.pack_bonus ?? 0}</td>
-                        <td className="report-num">{(it.item_discount_percentage ?? 0).toFixed(2)}</td>
-                        <td className="report-num">{(it.margin ?? 0).toFixed(2)}</td>
+                        <td className="report-num">{Number(it.item_discount_percentage ?? 0).toFixed(2)}</td>
+                        <td className="report-num">{Number(it.margin ?? 0).toFixed(2)}</td>
                         <td className="report-num">{fmtCurrency(it.sub_total)}</td>
                         <td className="report-num">{it.quantity ?? 0}</td>
                       </tr>
@@ -528,13 +528,13 @@ export default function PurchaseDetailReport() {
                   <tfoot>
                     <tr className="report-total-row">
                       <td colSpan={6} className="report-num">Tax %</td>
-                      <td colSpan={2} className="report-num">{(inv.tax_percentage ?? 0).toFixed(2)}</td>
+                      <td colSpan={2} className="report-num">{Number(inv.tax_percentage ?? 0).toFixed(2)}</td>
                       <td colSpan={2} className="report-num">Tax Amount</td>
                       <td colSpan={2} className="report-num">{fmtCurrency(inv.tax_amount)}</td>
                     </tr>
                     <tr className="report-total-row">
                       <td colSpan={6} className="report-num">Discount %</td>
-                      <td colSpan={2} className="report-num">{(inv.discount_percentage ?? 0).toFixed(2)}</td>
+                      <td colSpan={2} className="report-num">{Number(inv.discount_percentage ?? 0).toFixed(2)}</td>
                       <td colSpan={2} className="report-num">Discount Amount</td>
                       <td colSpan={2} className="report-num">{fmtCurrency(inv.discount_amount)}</td>
                     </tr>

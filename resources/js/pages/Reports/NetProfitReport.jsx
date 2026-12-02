@@ -90,12 +90,13 @@ export default function NetProfitReport() {
       setFrom(monthStart());
       setTo(t);
     } else if (type === "last_month") {
-      const d = new Date();
-      d.setMonth(d.getMonth() - 1);
-      const lmStr = d.toISOString().slice(0, 7);
-      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
-      setFrom(`${lmStr}-01`);
-      setTo(`${lmStr}-${lastDay}`);
+      const now = new Date();
+      const d = new Date(now.getFullYear(), now.getMonth(), 0);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const lastDay = String(d.getDate()).padStart(2, "0");
+      setFrom(`${y}-${m}-01`);
+      setTo(`${y}-${m}-${lastDay}`);
     } else if (type === "this_year") {
       setFrom(`${t.slice(0, 4)}-01-01`);
       setTo(t);

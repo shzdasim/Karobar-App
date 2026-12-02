@@ -906,6 +906,7 @@ class ReportsController extends Controller
         $this->authorizeReportAction('report.cost-of-sale-detail.export');
         
         $invoiceId = $req->query('invoice_id');
+        $customerId = $req->query('customer_id');
         $from = $req->query('from');
         $to = $req->query('to');
 
@@ -917,6 +918,9 @@ class ReportsController extends Controller
 
         if ($invoiceId) {
             $query->where('id', $invoiceId);
+        }
+        if ($customerId) {
+            $query->where('customer_id', $customerId);
         }
         if ($from) {
             $query->where('date', '>=', Carbon::parse($from)->toDateString());

@@ -47,7 +47,7 @@ class StockAdjustmentController extends Controller
     protected function addProductQty(Product $p, float $delta): void
     {
         $current = $this->getProductQty($p);
-        $this->setProductQty($p, $current + $delta);
+        $this->setProductQty($p, max(0.0, $current + $delta));
     }
 
     protected function sumBatches(Product $p): float
@@ -58,7 +58,7 @@ class StockAdjustmentController extends Controller
 
     protected function addBatchQty(Batch $batch, float $delta): void
     {
-        $batch->quantity = (float)($batch->quantity ?? 0) + $delta;
+        $batch->quantity = max(0.0, (float)($batch->quantity ?? 0) + $delta);
         $batch->save();
     }
 
@@ -270,6 +270,8 @@ class StockAdjustmentController extends Controller
         }
 
         return DB::transaction(function () use ($adj) {
+            $adj = StockAdjustment::query()->lockForUpdate()->findOrFail($adj->id);
+            $adj->load('items');
             app(DocumentAuditService::class)->recordReversal($adj, auth()->user(), 'Stock adjustment deleted');
             $this->deleteShrinkageExpense($adj->posted_number);
             $touchedProducts = [];

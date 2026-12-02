@@ -7,6 +7,7 @@ const {
   createTokenForUser,
   deleteUserTokens,
   findTokenRow,
+  tokenExpired,
   loadUserWithAccess,
   publicUser,
   authMiddleware,
@@ -82,6 +83,9 @@ router.post('/session/extend', async (req, res, next) => {
     let row = null;
     if (bearer) {
       row = await findTokenRow(bearer);
+      if (row && tokenExpired(row)) {
+        return res.status(401).json({ ok: false, message: 'Token has expired. Please log in again.' });
+      }
       if (row) user = await loadUserWithAccess(row.tokenable_id);
     }
     if (!user && req.user) user = req.user;

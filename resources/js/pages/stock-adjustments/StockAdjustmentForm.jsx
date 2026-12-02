@@ -577,8 +577,8 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
 
     try{
       if(adjustmentId){
-        await axios.put(`/api/stock-adjustments/${adjustmentId}`, payload);
-        toast.success('Stock adjustment updated');
+        toast.error('Stock adjustments are immutable audit records and cannot be edited.');
+        return;
       }else{
         await axios.post('/api/stock-adjustments', payload);
         toast.success('Stock adjustment created');

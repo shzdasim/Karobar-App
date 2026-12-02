@@ -79,33 +79,6 @@ router.get('/users', requirePerm('user.view'), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-async function resolvePermissionIds(res, rawList) {
-  const list = Array.isArray(rawList) ? rawList : [];
-  if (!list.length) return [];
-  const [allPerms] = await pool.query('SELECT id, name FROM permissions');
-  const byId = new Set(allPerms.map((p) => Number(p.id)));
-  const byName = new Map(allPerms.map((p) => [String(p.name).toLowerCase(), Number(p.id)]));
-  const resolved = [];
-  for (const item of list) {
-    if (typeof item === 'number' || /^\d+$/.test(String(item))) {
-      const id = Number(item);
-      if (!byId.has(id)) {
-        validationError(res, { permissions: [`Permission id ${item} does not exist.`] });
-        return null;
-      }
-      resolved.push(id);
-    } else {
-      const id = byName.get(String(item || '').trim().toLowerCase());
-      if (!id) {
-        validationError(res, { permissions: [`Permission "${item}" does not exist.`] });
-        return null;
-      }
-      resolved.push(id);
-    }
-  }
-  return [...new Set(resolved)];
-}
-
 // POST /api/users
 router.post('/users', requirePerm('user.create'), async (req, res, next) => {
   try {

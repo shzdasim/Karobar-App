@@ -316,6 +316,10 @@ class StocktakeService
         }
 
         return DB::transaction(function () use ($session, $user) {
+            $session = StocktakeSession::query()->lockForUpdate()->findOrFail($session->id);
+            if ($session->status !== 'pending_review') {
+                throw new \RuntimeException("Only sessions in pending_review can be finalized.");
+            }
             // 1. Create the StockAdjustment header
             $adj = StockAdjustment::create([
                 'posted_number' => 'STOCKTAKE-' . $session->reference_no,

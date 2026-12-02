@@ -448,6 +448,9 @@ class CustomerLedgerController extends Controller
         $result = DB::transaction(function () use ($data) {
             /** @var SaleInvoice $invoice */
             $invoice = SaleInvoice::lockForUpdate()->findOrFail($data['sale_invoice_id']);
+            if ($invoice->status === 'reversed') {
+                return response()->json(['message' => 'Cannot settle a reversed invoice.'], 422);
+            }
 
             $invoiceTotal = $this->num(
                 $invoice->invoice_total ?? null,

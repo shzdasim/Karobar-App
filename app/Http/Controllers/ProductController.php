@@ -72,7 +72,7 @@ class ProductController extends Controller
     public function generateNewCode()
     {
         $this->authorize('create', Product::class);
-        $lastProduct = Product::orderBy('id', 'desc')->first();
+        $lastProduct = Product::where('product_code', 'LIKE', 'PRD-%')->orderBy('id', 'desc')->first();
 
         if ($lastProduct && preg_match('/PRD-(\d+)/', $lastProduct->product_code, $matches)) {
             $lastCodeNum = (int) $matches[1];
@@ -247,7 +247,7 @@ class ProductController extends Controller
             'image' => 'nullable|image|max:2048',
             'formulation' => 'nullable|string',
             'description' => 'nullable|string',
-            'pack_size' => 'required|integer',
+            'pack_size' => 'required|integer|min:1',
             'quantity' => 'nullable|integer',
             'pack_purchase_price' => 'nullable|numeric',
             'pack_sale_price' => 'nullable|numeric',
@@ -323,7 +323,7 @@ class ProductController extends Controller
             'image' => 'nullable|image|max:2048',
             'formulation' => 'nullable|string',
             'description' => 'nullable|string',
-            'pack_size' => 'required|integer',
+            'pack_size' => 'required|integer|min:1',
             'quantity' => 'nullable|integer',
             'pack_purchase_price' => 'nullable|numeric',
             'pack_sale_price' => 'nullable|numeric',

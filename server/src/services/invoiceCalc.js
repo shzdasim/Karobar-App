@@ -61,12 +61,12 @@ async function resolveAuthorizingUser(currentUser, data, permission) {
 async function loadUserAccess(userId, base) {
   const [roles] = await pool.query(
     `SELECT r.id, r.name FROM roles r JOIN model_has_roles mhr ON mhr.role_id = r.id
-     WHERE mhr.model_type = 'App\\\\Models\\\\User' AND mhr.model_id = ?`, [userId]);
+     WHERE mhr.model_type IN (?, ?) AND mhr.model_id = ?`, ['App\\Models\\User', 'AppModelsUser', userId]);
   const [perms] = await pool.query(
     `SELECT DISTINCT p.name FROM permissions p
-     WHERE p.id IN (SELECT permission_id FROM model_has_permissions WHERE model_type = 'App\\\\Models\\\\User' AND model_id = ?)
-        OR p.id IN (SELECT permission_id FROM role_has_permissions WHERE role_id IN (SELECT role_id FROM model_has_roles WHERE model_type = 'App\\\\Models\\\\User' AND model_id = ?))`,
-    [userId, userId]);
+     WHERE p.id IN (SELECT permission_id FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?)
+        OR p.id IN (SELECT permission_id FROM role_has_permissions WHERE role_id IN (SELECT role_id FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?))`,
+    ['App\\Models\\User', 'AppModelsUser', userId, 'App\\Models\\User', 'AppModelsUser', userId]);
   return { ...(base || {}), id: userId, roles, permissions: perms.map((p) => p.name) };
 }
 

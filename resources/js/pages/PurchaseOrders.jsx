@@ -459,8 +459,8 @@ export default function PurchaseOrders() {
   const changeItem = (index, field, value) => setForm(prev => ({ ...prev, items: prev.items.map((row, i) => {
     if (i !== index) return row;
     const next = { ...row, [field]: value };
-    if (field === 'pack_bonus') next.unit_bonus = Number(value || 0) * row.pack_size;
-    if (field === 'unit_bonus') next.pack_bonus = Number(value || 0) / row.pack_size;
+    if (field === 'pack_bonus') next.unit_bonus = Number(value || 0) * Number(row.pack_size || 0);
+    if (field === 'unit_bonus') next.pack_bonus = Number(row.pack_size) > 0 ? Number(value || 0) / Number(row.pack_size) : 0;
     return next;
   }) }));
   // Arrange lines in the order last saved on this supplier's Purchase Order based invoice.
@@ -546,12 +546,7 @@ export default function PurchaseOrders() {
     catch (e) { setError(errorMessage(e)); }
     finally { inFlight.current = false; setBusy(false); }
   };
-  if (permissionsLoading) return <div className="p-6 text-sm text-[var(--workspace-muted)]">Loading permissions…</div>;
-  if (!has('purchase-order.view') || (creating && !has('purchase-order.create')) || (editing && !has('purchase-order.update'))) return <div className="p-6 text-sm text-red-600">You don’t have permission to access this Purchase Order action.</div>;
-
-  const rows = creating || editing ? form.items : order?.items || [];
   const visibleOrders = (listing?.data || []).filter(po => !['received', 'partially_received'].includes(po.status));
-  const total = rows.reduce((s, i) => s + (creating || editing ? Number(i.ordered_packs || 0) * Number(i.pack_purchase_price || 0) : Number(i.ordered_quantity || 0) * Number(i.unit_purchase_price || 0)) * (1 - Number(i.item_discount_percentage || 0) / 100), 0);
 
   const counts = useMemo(() => {
     let overdue = 0;
@@ -611,6 +606,12 @@ export default function PurchaseOrders() {
       totalAmount,
     };
   }, [visibleOrders, selectedDeliveryDate]);
+
+  if (permissionsLoading) return <div className="p-6 text-sm text-[var(--workspace-muted)]">Loading permissions…</div>;
+  if (!has('purchase-order.view') || (creating && !has('purchase-order.create')) || (editing && !has('purchase-order.update'))) return <div className="p-6 text-sm text-red-600">You don’t have permission to access this Purchase Order action.</div>;
+
+  const rows = creating || editing ? form.items : order?.items || [];
+  const total = rows.reduce((s, i) => s + (creating || editing ? Number(i.ordered_packs || 0) * Number(i.pack_purchase_price || 0) : Number(i.ordered_quantity || 0) * Number(i.unit_purchase_price || 0)) * (1 - Number(i.item_discount_percentage || 0) / 100), 0);
 
   // When on the index view (not creating, editing, or viewing a single order)
   if (!id && !creating && !editing) {

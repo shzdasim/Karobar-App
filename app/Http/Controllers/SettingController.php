@@ -519,6 +519,9 @@ class SettingController extends Controller
                 }
                 if ($request->has('custom_backup_path')) {
                     $customPath = trim((string) $request->input('custom_backup_path'));
+                    if ($customPath !== '') {
+                        app(\App\Services\BackupService::class)->assertSafeBackupDirectory($customPath);
+                    }
                     $schedule->custom_backup_path = $customPath !== '' ? $customPath : null;
                     $schedule->storage_destination = $customPath !== '' ? 'custom_folder' : 'local';
                 }

@@ -222,10 +222,10 @@ class BackupController extends Controller
      */
     protected function formatBytes(int $bytes): string
     {
-        if ($bytes === 0) return '0 B';
+        if ($bytes <= 0) return '0 B';
         
-        $units = ['B', 'KB', 'MB', 'GB'];
-        $i = floor(log($bytes, 1024));
+        $units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        $i = min((int) floor(log($bytes, 1024)), count($units) - 1);
         
         return round($bytes / pow(1024, $i), 2) . ' ' . $units[$i];
     }

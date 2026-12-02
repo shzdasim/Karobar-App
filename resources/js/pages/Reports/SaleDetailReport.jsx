@@ -614,7 +614,7 @@ export default function SaleDetailReport() {
                         <td className="report-num">{it.current_quantity ?? 0}</td>
                         <td className="report-num">{it.quantity ?? 0}</td>
                         <td className="report-num">{fmtCurrency(it.price)}</td>
-                        <td className="report-num">{(it.item_discount_percentage ?? 0).toFixed(2)}</td>
+                        <td className="report-num">{Number(it.item_discount_percentage ?? 0).toFixed(2)}</td>
                         <td className="report-num">{fmtCurrency(it.sub_total)}</td>
                       </tr>
                     ))}
@@ -631,13 +631,13 @@ export default function SaleDetailReport() {
                   <tfoot>
                     <tr className="report-total-row">
                       <td colSpan={6} className="report-num">Discount %</td>
-                      <td colSpan={1} className="report-num">{(inv.discount_percentage ?? 0).toFixed(2)}</td>
+                      <td colSpan={1} className="report-num">{Number(inv.discount_percentage ?? 0).toFixed(2)}</td>
                       <td colSpan={1} className="report-num">Discount Amt</td>
                       <td colSpan={1} className="report-num">{fmtCurrency(inv.discount_amount)}</td>
                     </tr>
                     <tr className="report-total-row">
                       <td colSpan={6} className="report-num">Tax %</td>
-                      <td colSpan={1} className="report-num">{(inv.tax_percentage ?? 0).toFixed(2)}</td>
+                      <td colSpan={1} className="report-num">{Number(inv.tax_percentage ?? 0).toFixed(2)}</td>
                       <td colSpan={1} className="report-num">Tax Amt</td>
                       <td colSpan={1} className="report-num">{fmtCurrency(inv.tax_amount)}</td>
                     </tr>

@@ -12,6 +12,19 @@
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
+const { findTokenRow, tokenExpired } = require('./auth');
+
+const BLOCKED_UPLOAD_EXTS = new Set(['.html', '.htm', '.svg', '.js', '.mjs', '.cjs', '.php', '.phtml', '.xhtml', '.xml']);
+
+function safeFileFilter(req, file, cb) {
+  const ext = path.extname(String(file.originalname || '')).toLowerCase();
+  if (BLOCKED_UPLOAD_EXTS.has(ext)) {
+    const err = new Error('File type is not allowed for security reasons.');
+    err.status = 422;
+    return cb(err);
+  }
+  cb(null, true);
+}
 
 const storageDir = path.join(__dirname, '..', '..', 'public', 'storage', 'uploads');
 
@@ -32,6 +45,7 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
+  fileFilter: safeFileFilter,
   limits: { fileSize: 10 * 1024 * 1024, files: 10 },
 });
 
@@ -44,12 +58,23 @@ const LARGE_UPLOAD_PATHS = ['/api/settings/sqlite-import/upload'];
 const LARGE_FILE_LIMIT = 1024 * 1024 * 1024; // 1 GB
 const largeUpload = multer({
   storage,
+  fileFilter: safeFileFilter,
   limits: { fileSize: LARGE_FILE_LIMIT, files: 10 },
 });
 
-function multipart(req, res, next) {
+async function multipart(req, res, next) {
   const ct = String(req.headers['content-type'] || '');
   if (!ct.startsWith('multipart/form-data')) return next();
+  try {
+    const header = req.headers.authorization || '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const tokenRow = bearer ? await findTokenRow(bearer) : null;
+    if (!tokenRow || tokenExpired(tokenRow)) {
+      return res.status(401).json({ message: 'Unauthenticated.' });
+    }
+  } catch (e) {
+    return next(e);
+  }
   const uploader = LARGE_UPLOAD_PATHS.includes(req.path) ? largeUpload : upload;
   uploader.any()(req, res, (err) => {
     if (err) {

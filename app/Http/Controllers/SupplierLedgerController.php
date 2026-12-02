@@ -373,6 +373,9 @@ class SupplierLedgerController extends Controller
         $result = DB::transaction(function () use ($data, $request) {
             /** @var PurchaseInvoice $invoice */
             $invoice = PurchaseInvoice::lockForUpdate()->findOrFail($data['purchase_invoice_id']);
+            if ($invoice->status === 'reversed') {
+                return response()->json(['message' => 'Cannot settle a reversed invoice.'], 422);
+            }
 
             $invoiceTotal = (float)($invoice->total_amount ?? 0);
             $paid         = (float)($invoice->total_paid ?? 0);

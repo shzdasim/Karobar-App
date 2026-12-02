@@ -8,4 +8,4 @@ export const deleteUser= (id) => axios.delete(`/api/users/${id}`);
 export const listRoles = async () => (await axios.get("/api/roles")).data;
 export const listPermissions = async () => (await axios.get("/api/permissions")).data;
 export const syncRolePermissions = async (roleId, permissions) =>
-  (await axios.put(`/api/roles/${roleId}/permissions`, { permissions })).data;
+  (await axios.put(`/api/roles/${roleId}`, { permissions })).data;

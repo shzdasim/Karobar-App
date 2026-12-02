@@ -429,6 +429,7 @@ public function index(Request $request)
     {
         $this->authorize('delete', $purchaseReturn);
         return DB::transaction(function () use ($purchaseReturn) {
+            $purchaseReturn = PurchaseReturn::query()->lockForUpdate()->findOrFail($purchaseReturn->id);
             app(\App\Services\ReturnEntitlement::class)->lockSource('purchase', $purchaseReturn);
 
             app(\App\Services\ReturnSettlementService::class)->revertPurchaseReturnSettlement(

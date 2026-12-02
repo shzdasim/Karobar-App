@@ -39,6 +39,7 @@ class PaymentService
         $last = Payment::where('party_type', $partyType)
             ->where('payment_number', 'LIKE', "{$prefix}-{$year}-%")
             ->orderBy('id', 'desc')
+            ->lockForUpdate()
             ->first();
 
         if ($last) {

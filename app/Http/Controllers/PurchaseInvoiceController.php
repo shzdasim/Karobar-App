@@ -407,6 +407,10 @@ class PurchaseInvoiceController extends Controller
 
         try {
             return DB::transaction(function () use ($purchaseInvoice, $data, $auditService, $beforeSnapshot, $request) {
+                $purchaseInvoice = PurchaseInvoice::lockForUpdate()->findOrFail($purchaseInvoice->id);
+                if ($purchaseInvoice->status === 'reversed') {
+                    return response()->json(['message' => 'Reversed invoices cannot be edited.'], 422);
+                }
                 $order = $purchaseInvoice->purchase_order_id
                     ? PurchaseOrder::lockForUpdate()->findOrFail($purchaseInvoice->purchase_order_id) : null;
                 if ($order) {
@@ -786,6 +790,7 @@ class PurchaseInvoiceController extends Controller
 
         try {
             return DB::transaction(function () use ($purchaseInvoice) {
+                $purchaseInvoice = PurchaseInvoice::lockForUpdate()->findOrFail($purchaseInvoice->id);
                 $order = $purchaseInvoice->purchase_order_id ? PurchaseOrder::lockForUpdate()->findOrFail($purchaseInvoice->purchase_order_id) : null;
                 if ($order) $purchaseInvoice->refresh();
                 $purchaseInvoice->load('items');
@@ -880,6 +885,10 @@ class PurchaseInvoiceController extends Controller
         }
 
         return DB::transaction(function () use ($purchaseInvoice, $validated, $request) {
+            $purchaseInvoice = PurchaseInvoice::lockForUpdate()->findOrFail($purchaseInvoice->id);
+            if ($purchaseInvoice->status === 'reversed') {
+                return response()->json(['message' => 'Invoice has already been reversed.'], 422);
+            }
             $order = $purchaseInvoice->purchase_order_id ? \App\Models\PurchaseOrder::lockForUpdate()->findOrFail($purchaseInvoice->purchase_order_id) : null;
             if ($order) $purchaseInvoice->refresh();
             $purchaseInvoice->load('items');

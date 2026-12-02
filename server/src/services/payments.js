@@ -138,9 +138,12 @@ async function recordPayment(conn, partyType, partyId, data, user) {
 }
 
 async function reversePayment(conn, payment, reason, user) {
-  if (payment.status === 'reversed') {
+  const [lockedRows] = await conn.query('SELECT * FROM payments WHERE id = ? FOR UPDATE', [payment.id]);
+  const locked = lockedRows[0];
+  if (!locked || locked.status === 'reversed') {
     vfail({ payment: 'This payment has already been reversed.' });
   }
+  payment = locked;
   const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [payment.id]);
   for (const alloc of allocs) {
     if (alloc.invoice_type === 'sale_invoice') {

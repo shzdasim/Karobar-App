@@ -486,9 +486,17 @@ export default function Setting() {
         enable_prescription_attachments: data.enable_prescription_attachments !== undefined && data.enable_prescription_attachments !== null ? Boolean(data.enable_prescription_attachments) : true,
         enable_drug_interaction_warnings: data.enable_drug_interaction_warnings !== undefined && data.enable_drug_interaction_warnings !== null ? Boolean(data.enable_drug_interaction_warnings) : true,
         enable_cold_chain_log: data.enable_cold_chain_log !== undefined && data.enable_cold_chain_log !== null ? Boolean(data.enable_cold_chain_log) : true,
-        dosage_sticker_config: data.dosage_sticker_config
-          ? { ...DEFAULT_STICKER_CONFIG, ...(typeof data.dosage_sticker_config === "string" ? JSON.parse(data.dosage_sticker_config) : data.dosage_sticker_config) }
-          : DEFAULT_STICKER_CONFIG,
+        dosage_sticker_config: (() => {
+          if (!data.dosage_sticker_config) return DEFAULT_STICKER_CONFIG;
+          try {
+            const parsed = typeof data.dosage_sticker_config === "string"
+              ? JSON.parse(data.dosage_sticker_config)
+              : data.dosage_sticker_config;
+            return { ...DEFAULT_STICKER_CONFIG, ...(parsed || {}) };
+          } catch {
+            return DEFAULT_STICKER_CONFIG;
+          }
+        })(),
         require_operator_pin: Boolean(Number(data.require_operator_pin ?? 0)),
         operator_pin_auto_submit: data.operator_pin_auto_submit === undefined
           ? true

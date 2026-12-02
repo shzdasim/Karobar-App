@@ -192,6 +192,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
     const win = window.open("", "_blank", "width=800,height=900");
 
     const orderedTxns = sortAndAttachRunningBalance(transactions || [], session.opening_balance);
+    const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const rowsHtml = orderedTxns.map((tx, idx) => {
       const isPlus = CASH_IN_TYPES.includes(tx.type);
       const timeStr = new Date(tx.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -202,9 +203,9 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
       return `
         <tr>
           <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px;">#${idx + 1}</td>
-          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px;">${timeStr}</td>
-          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px; text-transform: capitalize; font-weight: 600;">${(tx.type || '').replace('_', ' ')}</td>
-          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px;">${descText}</td>
+          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px;">${escHtml(timeStr)}</td>
+          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px; text-transform: capitalize; font-weight: 600;">${escHtml((tx.type || '').replace('_', ' '))}</td>
+          <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px;">${escHtml(descText)}</td>
           <td style="padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11px; text-align: right; color: ${isPlus ? '#10b981' : '#f43f5e'}; font-weight: bold;">
             ${isPlus ? '+' : '-'}${formatCurrency(tx.amount)}
           </td>
@@ -245,7 +246,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
         </div>
 
         <div class="meta-grid">
-          <div><strong>Cashier:</strong> ${session.user?.name || 'N/A'}</div>
+          <div><strong>Cashier:</strong> ${escHtml(session.user?.name || 'N/A')}</div>
           <div><strong>Status:</strong> ${session.status.toUpperCase()}</div>
           <div><strong>Opened:</strong> ${new Date(session.opened_at).toLocaleString()}</div>
           <div><strong>Closed:</strong> ${session.closed_at ? new Date(session.closed_at).toLocaleString() : 'Active (In Progress)'}</div>
@@ -278,7 +279,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
           ` : ''}
         </table>
 
-        ${session.notes ? `<div style="font-size: 11px; margin: 8px 0; background: #f8fafc; padding: 6px; border-radius: 4px;"><strong>Notes:</strong> ${session.notes}</div>` : ''}
+        ${session.notes ? `<div style="font-size: 11px; margin: 8px 0; background: #f8fafc; padding: 6px; border-radius: 4px;"><strong>Notes:</strong> ${escHtml(session.notes)}</div>` : ''}
 
         <div class="section-title">Itemized Shift Transactions (${orderedTxns.length})</div>
         <table class="tx-table">

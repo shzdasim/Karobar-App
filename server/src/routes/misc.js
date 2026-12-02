@@ -71,7 +71,7 @@ function esc(s) {
 
 // ---------- Document histories ----------
 // GET /api/document-histories
-router.get('/document-histories', requirePerm('settings.view', 'user.view'), async (req, res, next) => {
+router.get('/document-histories', requirePerm('setting.view', 'user.view'), async (req, res, next) => {
   try {
     if (req.query.entity_type && req.query.entity_id) {
       const type = resolveEntityType(req.query.entity_type);

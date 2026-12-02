@@ -45,19 +45,8 @@ export default function EditStockAdjustment(){
     })();
   }, [id, permsLoading, can.view]);
 
-  const onSubmit = async (payload) => {
-    if (!can.update) {
-      toast.error("You don't have permission to update stock adjustments.");
-      return;
-    }
-    try {
-      await axios.post(`/api/stock-adjustments/${id}?_method=PUT`, payload);
-      toast.success("Stock adjustment updated");
-      navigate(`/stock-adjustments/${id}`);
-    } catch (e) {
-      const msg = e?.response?.data?.message || "Update failed";
-      toast.error(msg);
-    }
+  const onSubmit = async () => {
+    toast.error("Stock adjustments are immutable audit records and cannot be edited.");
   };
 
   if (permsLoading) return <PageSkeleton />;

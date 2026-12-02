@@ -228,6 +228,12 @@ class AccountingService
         }
 
         return DB::transaction(function () use ($entry, $reason, $user) {
+            $entry = JournalEntry::query()->lockForUpdate()->findOrFail($entry->id);
+            if ($entry->status === 'reversed') {
+                throw ValidationException::withMessages([
+                    'status' => 'This journal entry has already been reversed.',
+                ]);
+            }
             $entry->load('lines.account');
 
             if ($entry->account_id) {

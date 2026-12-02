@@ -5538,6 +5538,29 @@ SYSTEM;
      */
     protected function executeMasterEntityTask(User $user, string $action, array $taskData, string $productVersion, bool $userConfirmed = false): array
     {
+        $requiredPerm = match ($action) {
+            'create_brands' => 'brand.create',
+            'update_brands' => 'brand.update',
+            'create_categories' => 'category.create',
+            'update_categories' => 'category.update',
+            'create_suppliers' => 'supplier.create',
+            'update_suppliers' => 'supplier.update',
+            'create_customers' => 'customer.create',
+            'update_customers' => 'customer.update',
+            'create_user_demands' => 'user-demand.create',
+            'create_storage_locations' => 'storage-location.create',
+            'create_expense_categories' => 'expense-category.create',
+            default => null,
+        };
+        if ($requiredPerm && !$user->hasRole(['Admin', 'admin', 'super-admin']) && !$user->can($requiredPerm)) {
+            return [
+                'ok' => false,
+                'status' => 'forbidden',
+                'message_en' => "You do not have permission ({$requiredPerm}) to perform this action.",
+                'message_ur' => "آپ کو یہ عمل کرنے کی اجازت ({$requiredPerm}) نہیں ہے۔",
+            ];
+        }
+
         $entityConfig = match ($action) {
             'create_brands', 'update_brands' => [
                 'label_en' => 'Brand',

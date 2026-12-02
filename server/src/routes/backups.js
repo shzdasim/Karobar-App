@@ -609,6 +609,25 @@ router.get('/backups/:id/download', requirePerm('backup.view'), async (req, res,
   } catch (e) { next(e); }
 });
 
+async function restoreSettingsPayload(payload) {
+  const restoreTable = async (table, rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const cols = Object.keys(row).filter((k) => k !== 'id' && /^[a-zA-Z0-9_]+$/.test(k));
+      if (!cols.length || row.id === undefined) continue;
+      const quoted = cols.map((c) => `\`${c}\``);
+      await pool.query(
+        `INSERT INTO \`${table}\` (\`id\`, ${quoted.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})
+         ON DUPLICATE KEY UPDATE ${quoted.map((q) => `${q} = VALUES(${q})`).join(', ')}`,
+        [row.id, ...cols.map((c) => row[c])]
+      );
+    }
+  };
+  await restoreTable('settings', payload.settings);
+  await restoreTable('theme_settings', payload.theme_settings);
+}
+
 // POST /api/backups/:id/restore
 router.post('/backups/:id/restore', requirePerm('backup.restore'), async (req, res, next) => {
   // Let POST /backups/upload/restore (defined below) handle the literal
@@ -636,16 +655,7 @@ router.post('/backups/:id/restore', requirePerm('backup.restore'), async (req, r
     try {
       if (backup.type === 'settings') {
         const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
-        if (Array.isArray(payload.settings)) {
-          for (const s of payload.settings) {
-            const cols = Object.keys(s).filter((k) => k !== 'id');
-            if (!cols.length) continue;
-            await pool.query(
-              `INSERT INTO settings (id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})
-               ON DUPLICATE KEY UPDATE ${cols.map((c) => `${c} = VALUES(${c})`).join(', ')}`,
-              [s.id, ...cols.map((c) => s[c])]);
-          }
-        }
+        await restoreSettingsPayload(payload);
       } else {
         await restoreSqlFile(filepath);
       }
@@ -739,16 +749,7 @@ router.post('/backups/upload/restore', requirePerm('backup.restore'), async (req
     try {
       if (backup.type === 'settings') {
         const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
-        if (Array.isArray(payload.settings)) {
-          for (const s of payload.settings) {
-            const cols = Object.keys(s).filter((k) => k !== 'id');
-            if (!cols.length) continue;
-            await pool.query(
-              `INSERT INTO settings (id, ${cols.join(', ')}) VALUES (?, ${cols.map(() => '?').join(', ')})
-               ON DUPLICATE KEY UPDATE ${cols.map((c) => `${c} = VALUES(${c})`).join(', ')}`,
-              [s.id, ...cols.map((c) => s[c])]);
-          }
-        }
+        await restoreSettingsPayload(payload);
       } else {
         await restoreSqlFile(filepath);
       }

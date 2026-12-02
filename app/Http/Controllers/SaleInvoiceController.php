@@ -879,6 +879,11 @@ class SaleInvoiceController extends Controller
 
         return DB::transaction(function () use ($invoice, $data, $request, $auditService, $beforeSnapshot, $dueDate) {
             $invoice = SaleInvoice::lockForUpdate()->findOrFail($invoice->id);
+            if ($invoice->status === 'reversed') {
+                throw ValidationException::withMessages([
+                    'status' => ['Reversed invoices cannot be edited.'],
+                ]);
+            }
             $allocatedOnInvoice = app(\App\Services\PaymentService::class)->getAllocatedAmountForInvoice('sale_invoice', (int) $invoice->id);
             $oldInvoiceType = $invoice->invoice_type ?? 'debit';
             $newInvoiceType = $data['invoice_type'] ?? $oldInvoiceType;
@@ -1109,6 +1114,9 @@ class SaleInvoiceController extends Controller
 
         return DB::transaction(function () use ($invoice, $validated, $request) {
             $invoice = SaleInvoice::lockForUpdate()->findOrFail($invoice->id);
+            if ($invoice->status === 'reversed') {
+                return response()->json(['message' => 'Invoice has already been reversed.'], 422);
+            }
             app(\App\Services\SaleStockAvailability::class)->validate([], $invoice->items()->get());
             
             // Revert inventory stock safely

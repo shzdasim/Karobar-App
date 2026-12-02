@@ -243,6 +243,8 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
       let totalQty = 0;
       let totalCostValue = 0;
       let totalRetailValue = 0;
+      const unbatchedUsed = new Map();
+      const batchUsed = new Map();
       for (let idx = 0; idx < data.items.length; idx++) {
         const row = data.items[idx];
         const disposeQty = Number(row.dispose_qty);
@@ -265,16 +267,19 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
           batch = bRows[0] || null;
         }
         if (batch) {
-          previousQty = Number(batch.quantity || 0);
+          const alreadyUsed = batchUsed.get(Number(batch.id)) || 0;
+          previousQty = Math.max(0, Number(batch.quantity || 0) - alreadyUsed);
           if (disposeQty > previousQty) {
             fail422(`Insufficient stock in batch '${batch.batch_number}' for '${product.name}'. Available: ${previousQty}, requested: ${disposeQty}.`,
               { [`items.${idx}.dispose_qty`]: [`Insufficient stock in batch '${batch.batch_number}' for '${product.name}'. Available: ${previousQty}, requested: ${disposeQty}.`] });
           }
+          batchUsed.set(Number(batch.id), alreadyUsed + disposeQty);
           remainingQty = Math.max(0, previousQty - disposeQty);
           batchNumber = batch.batch_number;
           expiryDate = batch.expiry_date ? String(batch.expiry_date).slice(0, 10) : expiryDate;
         } else {
-          previousQty = Number(product.quantity || 0);
+          const alreadyUsed = unbatchedUsed.get(Number(product.id)) || 0;
+          previousQty = Math.max(0, Number(product.quantity || 0) - alreadyUsed);
           const [[sumRow]] = await conn.query(
             'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [product.id]);
           const totalBatchQty = Number(sumRow.s);
@@ -285,6 +290,7 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
               : `Insufficient stock for '${product.name}'. Available: ${previousQty}, requested: ${disposeQty}.`,
               { [`items.${idx}.dispose_qty`]: ['Insufficient stock for disposal.'] });
           }
+          unbatchedUsed.set(Number(product.id), alreadyUsed + disposeQty);
           remainingQty = Math.max(0, previousQty - disposeQty);
         }
         const packSize = Math.max(1, Number(row.pack_size ?? product.pack_size ?? 1));
@@ -416,6 +422,10 @@ router.post('/stock-disposals/:id/dispose', requirePerm('stock-disposal.dispose'
     }
     const notes = data.notes !== undefined && data.notes !== null ? data.notes : disposal.notes;
     await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT status FROM stock_disposals WHERE id = ? FOR UPDATE', [disposal.id]);
+      if (!lockedRows.length || lockedRows[0].status !== 'quarantined') {
+        fail422(`Only quarantined vouchers can be finalized for disposal. Current status: ${lockedRows[0]?.status || 'unknown'}.`);
+      }
       await conn.query(
         `UPDATE stock_disposals SET status = 'disposed', disposal_method = ?, witness_name = ?,
            witness_designation = ?, notes = ?, record_expense = ?, disposed_by = ?, disposed_at = NOW() WHERE id = ?`,
@@ -454,6 +464,10 @@ router.post('/stock-disposals/:id/restore', requirePerm('stock-disposal.restore'
     }
     const reason = req.body?.reason ? String(req.body.reason) : null;
     await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT status FROM stock_disposals WHERE id = ? FOR UPDATE', [disposal.id]);
+      if (!lockedRows.length || lockedRows[0].status !== 'quarantined') {
+        fail422(`Only quarantined vouchers can be restored to stock. Current status: ${lockedRows[0]?.status || 'unknown'}.`);
+      }
       const touched = new Set();
       for (const item of disposal.items) {
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);

@@ -284,24 +284,27 @@ class AccountController extends Controller
             ], 422);
         }
 
-        if (abs((float) $account->current_balance) >= 0.01) {
-            return response()->json([
-                'message' => 'Cannot delete an account with a non-zero balance (' . number_format((float) $account->current_balance, 2) . '). Transfer or withdraw the remaining balance first.',
-            ], 422);
-        }
-
-        foreach (['sale_invoices', 'purchase_invoices', 'payments', 'sale_returns', 'purchase_returns', 'expenses'] as $tbl) {
-            if (\Illuminate\Support\Facades\Schema::hasTable($tbl) && \Illuminate\Support\Facades\Schema::hasColumn($tbl, 'account_id')) {
-                \Illuminate\Support\Facades\DB::table($tbl)->where('account_id', $account->id)->update(['account_id' => null]);
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($account) {
+            $account = Account::query()->lockForUpdate()->findOrFail($account->id);
+            if (abs((float) $account->current_balance) >= 0.01) {
+                return response()->json([
+                    'message' => 'Cannot delete an account with a non-zero balance (' . number_format((float) $account->current_balance, 2) . '). Transfer or withdraw the remaining balance first.',
+                ], 422);
             }
-        }
 
-        AccountTransaction::where('account_id', $account->id)->delete();
-        $account->delete();
+            foreach (['sale_invoices', 'purchase_invoices', 'payments', 'sale_returns', 'purchase_returns', 'expenses'] as $tbl) {
+                if (\Illuminate\Support\Facades\Schema::hasTable($tbl) && \Illuminate\Support\Facades\Schema::hasColumn($tbl, 'account_id')) {
+                    \Illuminate\Support\Facades\DB::table($tbl)->where('account_id', $account->id)->update(['account_id' => null]);
+                }
+            }
 
-        return response()->json([
-            'message' => 'Account deleted successfully.',
-        ]);
+            AccountTransaction::where('account_id', $account->id)->delete();
+            $account->delete();
+
+            return response()->json([
+                'message' => 'Account deleted successfully.',
+            ]);
+        });
     }
 
     /**

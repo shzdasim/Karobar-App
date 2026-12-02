@@ -198,7 +198,7 @@ export default function BarcodePos() {
         const { data } = await axios.get("/api/payments/available-credits", {
           params: { party_type: "customer", party_id: selectedCustomerId },
         });
-        setAvailableCreditTotal(Number(data?.total_available || 0));
+        setAvailableCreditTotal(Number(data?.total_unapplied ?? data?.total_available ?? 0));
       } catch {
         setAvailableCreditTotal(0);
       }
@@ -812,17 +812,20 @@ export default function BarcodePos() {
   };
 
   // Hotkey shortcuts listener: F4 / Alt+S for checkout, Alt+C for exact cash, F2 for manual barcode, F3 for product search
+  const hotkeyHandlersRef = useRef({});
+  hotkeyHandlersRef.current = { handleCompleteSale, handleQuickCash, handleParkCart };
+
   useEffect(() => {
     const handlePosHotkeys = (e) => {
       // Complete Sale: F4 or Alt+S
       if (e.key === "F4" || (e.altKey && e.key.toLowerCase() === "s")) {
         e.preventDefault();
-        handleCompleteSale();
+        hotkeyHandlersRef.current.handleCompleteSale();
       }
       // Exact Cash: Alt+C
       if (e.altKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
-        handleQuickCash("exact");
+        hotkeyHandlersRef.current.handleQuickCash("exact");
       }
       // Focus manual barcode scan: F2
       if (e.key === "F2") {
@@ -837,13 +840,13 @@ export default function BarcodePos() {
       // Park cart: F8
       if (e.key === "F8") {
         e.preventDefault();
-        handleParkCart();
+        hotkeyHandlersRef.current.handleParkCart();
       }
     };
 
     window.addEventListener("keydown", handlePosHotkeys);
     return () => window.removeEventListener("keydown", handlePosHotkeys);
-  }, [items, selectedCustomerId, paymentMethod, totals, cashGiven, paymentRef]);
+  }, []);
 
   // Unified React-Select styles matching day / night theme
   const selectStyles = useMemo(

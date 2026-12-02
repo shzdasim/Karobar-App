@@ -1005,7 +1005,9 @@ const handleSelectChange = async (field, value) => {
   };
 
   const handleItemChange = (row, field, raw) => {
-    const v = raw === "" ? "" : Number(raw);
+    const str = String(raw ?? "");
+    if (str !== "" && !/^\d*\.?\d*$/.test(str)) return;
+    const v = str === "" ? "" : (str.endsWith(".") ? str : Number(str));
     const newItems = [...form.items];
 
     // Only enforce cap in invoice-based returns

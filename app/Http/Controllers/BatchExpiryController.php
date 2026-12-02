@@ -421,7 +421,9 @@ class BatchExpiryController extends Controller
             ->whereNotNull('b.expiry_date')
             ->where('b.quantity', '>', 0)
             ->whereRaw(
-                "b.expiry_date <= date(?, '+' || COALESCE(p.expiry_warning_days, ?) || ' days')",
+                DB::getDriverName() === 'sqlite'
+                    ? "b.expiry_date <= date(?, '+' || COALESCE(p.expiry_warning_days, ?) || ' days')"
+                    : "b.expiry_date <= DATE_ADD(?, INTERVAL COALESCE(p.expiry_warning_days, ?) DAY)",
                 [$today->toDateString(), $globalWarningDays]
             )
             ->select(

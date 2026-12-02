@@ -262,9 +262,11 @@ async function createJournalEntryTx(conn, data, userId) {
 
 // AccountingService::reverseJournalEntry.
 async function reverseJournalEntryTx(conn, entry, reason, userId) {
-  if (entry.status === 'reversed') {
+  const [[locked]] = await conn.query('SELECT * FROM journal_entries WHERE id = ? FOR UPDATE', [entry.id]);
+  if (!locked || locked.status === 'reversed') {
     throw Object.assign(new Error('This journal entry has already been reversed.'), { status: 422, field: 'status' });
   }
+  entry = locked;
   const [lines] = await conn.query('SELECT * FROM journal_entry_lines WHERE journal_entry_id = ?', [entry.id]);
   if (entry.account_id) {
     const [[treasuryAcc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [entry.account_id]);

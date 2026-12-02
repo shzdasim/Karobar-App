@@ -20,7 +20,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
-const { authMiddleware, requirePerm } = require('../auth');
+const { authMiddleware, requirePerm, can } = require('../auth');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
 
@@ -32,7 +32,47 @@ router.param('id', (req, res, next, val) => {
   }
   next();
 });
+router.get('/:id/print', async (req, res, next) => {
+  try {
+    const order = await loadOrderWithItems(pool, Number(req.params.id));
+    if (!order) return res.status(404).send('Purchase Order not found');
+    const [setRows] = await pool.query('SELECT store_name, phone_number, address, currency_symbol FROM settings WHERE id = 1 LIMIT 1');
+    const setting = setRows[0] || {};
+    const sym = setting.currency_symbol || 'Rs.';
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const money = (n) => `${esc(sym)} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const rowsHtml = (order.items || []).map((it, i) => `<tr>
+      <td>${i + 1}</td>
+      <td>${esc(it.product_name || ('#' + it.product_id))}${it.product_code ? ` <small>(${esc(it.product_code)})</small>` : ''}</td>
+      <td style="text-align:right">${esc(it.ordered_packs ?? it.ordered_quantity ?? 0)}</td>
+      <td style="text-align:right">${money(it.pack_purchase_price ?? it.unit_purchase_price ?? 0)}</td>
+      <td style="text-align:right">${esc(it.item_discount_percentage ?? 0)}%</td>
+      <td style="text-align:right">${money(it.sub_total ?? 0)}</td>
+    </tr>`).join('');
+    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>PO ${esc(order.order_number || order.id)}</title>
+<style>body{font-family:system-ui,sans-serif;margin:0 auto;width:760px;padding:16px;color:#111}
+h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 4px}.muted{color:#555;font-size:12px}
+table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:13px;text-align:left}
+th{background:#f3f3f3}@media print{.noprint{display:none}}</style></head><body>
+<h1>${esc(setting.store_name || 'Karobar App')}</h1><div class="muted">${esc(setting.address || '')}${setting.phone_number ? ' | ' + esc(setting.phone_number) : ''}</div>
+<h2>Purchase Order ${esc(order.order_number || ('#' + order.id))}</h2>
+<div class="muted">Date: ${esc(String(order.order_date || '').slice(0, 10))} &nbsp;|&nbsp; Supplier: ${esc(order.supplier?.name || '')} &nbsp;|&nbsp; Status: ${esc(order.status)}</div>
+<table><thead><tr><th>#</th><th>Item</th><th style="text-align:right">Qty/Packs</th><th style="text-align:right">Price</th><th style="text-align:right">Disc</th><th style="text-align:right">Subtotal</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+<p class="noprint"><button onclick="window.print()">Print</button></p>
+</body></html>`);
+  } catch (e) { next(e); }
+});
+
 router.use(authMiddleware);
+
+router.get('/:id/print-url', requirePerm('purchase-order.view'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const [rows] = await pool.query('SELECT id FROM purchase_orders WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Purchase order not found' });
+    res.json({ url: `/api/purchase-orders/${id}/print` });
+  } catch (e) { next(e); }
+});
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -459,6 +499,9 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
     const id = Number(req.params.id);
     const body = req.body || {};
     const hasItems = Array.isArray(body.items) && body.items.length > 0;
+    if (hasItems && !can(req.user, 'purchase-order.update', 'purchase-invoice.create')) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
 
     if (!hasItems) {
       const result = await withTx(async (conn) => {

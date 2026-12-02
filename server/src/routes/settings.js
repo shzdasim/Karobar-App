@@ -169,17 +169,23 @@ router.get('/setup/state', async (req, res, next) => {
     const done = s.is_setup_completed !== null && s.is_setup_completed !== undefined
       ? !!Number(s.is_setup_completed)
       : !!(s.store_name && s.store_name !== 'Karobar App');
+    const safeSetting = { ...s };
+    delete safeSetting.smtp_password;
+    delete safeSetting.cube_groq_api_key;
+    delete safeSetting.cube_gemini_api_key;
+    delete safeSetting.whatsapp_access_token;
+    delete safeSetting.fbr_bearer_token;
     res.json({
       is_setup_completed: done,
       setup_completed_at: s.setup_completed_at || null,
       store_name: s.store_name || null,
-      setting: serialize(s),
+      setting: serialize(safeSetting),
     });
   } catch (e) { next(e); }
 });
 
 // POST /api/setup/complete
-router.post('/setup/complete', async (req, res, next) => {
+router.post('/setup/complete', requirePerm('setting.update'), async (req, res, next) => {
   try {
     const b = req.body || {};
     const updates = { is_setup_completed: 1, setup_completed_at: new Date() };
@@ -225,7 +231,7 @@ router.get('/theme-settings/active', async (req, res, next) => {
     res.json(serialize(t));
   } catch (e) { next(e); }
 });
-router.put('/theme-settings/active', async (req, res, next) => {
+router.put('/theme-settings/active', requirePerm('setting.update'), async (req, res, next) => {
   try {
     await ensureThemeKeyColumn();
     const b = req.body || {};
@@ -272,7 +278,7 @@ router.get('/theme-settings/:id', async (req, res, next) => {
     res.json(serialize(rows[0]));
   } catch (e) { next(e); }
 });
-router.post('/theme-settings', async (req, res, next) => {
+router.post('/theme-settings', requirePerm('setting.update'), async (req, res, next) => {
   try {
     await ensureThemeKeyColumn();
     const b = req.body || {};
@@ -282,7 +288,7 @@ router.post('/theme-settings', async (req, res, next) => {
     res.status(201).json(serialize(rows[0]));
   } catch (e) { next(e); }
 });
-router.put('/theme-settings/:id', async (req, res, next) => {
+router.put('/theme-settings/:id', requirePerm('setting.update'), async (req, res, next) => {
   try {
     await ensureThemeKeyColumn();
     const b = req.body || {};
@@ -310,7 +316,7 @@ router.put('/theme-settings/:id', async (req, res, next) => {
     res.json(serialize(rows[0]));
   } catch (e) { next(e); }
 });
-router.put('/theme-settings/:id/activate', async (req, res, next) => {
+router.put('/theme-settings/:id/activate', requirePerm('setting.update'), async (req, res, next) => {
   try {
     await ensureThemeKeyColumn();
     await pool.query('UPDATE theme_settings SET is_active = 0');
@@ -320,7 +326,7 @@ router.put('/theme-settings/:id/activate', async (req, res, next) => {
     res.json(serialize(rows[0]));
   } catch (e) { next(e); }
 });
-router.delete('/theme-settings/:id', async (req, res, next) => {
+router.delete('/theme-settings/:id', requirePerm('setting.update'), async (req, res, next) => {
   try {
     const [del] = await pool.query('DELETE FROM theme_settings WHERE id = ?', [req.params.id]);
     if (!del.affectedRows) return res.status(404).json({ message: 'Not found' });

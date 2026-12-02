@@ -289,8 +289,12 @@ async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOp
   const rows = await attachCostDetailItems(invoices);
 
   // Summary over the FULL filtered set (aggregate SQL, not loaded rows).
+  const [[hdrAgg]] = await pool.query(
+    `SELECT COALESCE(SUM(si.total), 0) AS total_sales FROM sale_invoices si WHERE ${conds}`,
+    params
+  );
   const [[agg]] = await pool.query(
-    `SELECT COALESCE(SUM(si.total), 0) AS total_sales, COUNT(sii.id) AS total_items
+    `SELECT COUNT(sii.id) AS total_items
      FROM sale_invoices si LEFT JOIN sale_invoice_items sii ON sii.sale_invoice_id = si.id
      WHERE ${conds}`,
     params
@@ -303,7 +307,7 @@ async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOp
      WHERE ${conds}`,
     params
   );
-  const totalSales = r2(agg.total_sales);
+  const totalSales = r2(hdrAgg.total_sales);
   const totalCost = r2(costAgg.total_cost);
   const totalProfit = r2(totalSales - totalCost);
   const summary = {
@@ -411,11 +415,15 @@ async function buildPurchaseDetail({ from, to, supplierId, productId }, pageOpts
     [...params, ...limitParams]
   );
   const rows = await attachPurchaseItems(invoices, productId);
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(DISTINCT pi.id) AS invoice_count,
+  const [[hdrAgg]] = await pool.query(
+    `SELECT COUNT(*) AS invoice_count,
             COALESCE(SUM(pi.total_amount), 0) AS total_amount,
-            COALESCE(SUM(pi.total_paid), 0) AS total_paid,
-            COUNT(pii.id) AS item_count,
+            COALESCE(SUM(pi.total_paid), 0) AS total_paid
+     FROM purchase_invoices pi WHERE ${conds}`,
+    params
+  );
+  const [[agg]] = await pool.query(
+    `SELECT COUNT(pii.id) AS item_count,
             COALESCE(SUM(pii.sub_total), 0) AS items_value
      FROM purchase_invoices pi
      LEFT JOIN purchase_invoice_items pii ON pii.purchase_invoice_id = pi.id
@@ -423,9 +431,9 @@ async function buildPurchaseDetail({ from, to, supplierId, productId }, pageOpts
     params
   );
   const summary = {
-    invoice_count: n(agg.invoice_count),
-    total_amount: r2(agg.total_amount),
-    total_paid: r2(agg.total_paid),
+    invoice_count: n(hdrAgg.invoice_count),
+    total_amount: r2(hdrAgg.total_amount),
+    total_paid: r2(hdrAgg.total_paid),
     item_count: n(agg.item_count),
     items_value: r2(agg.items_value),
   };
@@ -965,21 +973,25 @@ async function buildPurchaseReturns({ from, to, supplierId, productId }, pageOpt
     [...params, ...limitParams]
   );
   const rows = await attachPurchaseReturnItems(rets, productId);
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(DISTINCT pr.id) AS return_count,
-            COUNT(pri.id) AS item_count,
-            COALESCE(SUM(pri.return_unit_quantity), 0) AS quantity,
+  const [[hdrAgg]] = await pool.query(
+    `SELECT COUNT(*) AS return_count,
             COALESCE(SUM(pr.total), 0) AS total
+     FROM purchase_returns pr WHERE ${conds}`,
+    params
+  );
+  const [[agg]] = await pool.query(
+    `SELECT COUNT(pri.id) AS item_count,
+            COALESCE(SUM(pri.return_unit_quantity), 0) AS quantity
      FROM purchase_returns pr
      LEFT JOIN purchase_return_items pri ON pri.purchase_return_id = pr.id
      WHERE ${conds}`,
     params
   );
   const summary = {
-    return_count: n(agg.return_count),
+    return_count: n(hdrAgg.return_count),
     item_count: n(agg.item_count),
     quantity: n(agg.quantity),
-    total: r2(agg.total),
+    total: r2(hdrAgg.total),
   };
   return { rows, total, summary };
 }
@@ -1061,21 +1073,25 @@ async function buildSaleReturns({ from, to, customerId, productId }, pageOpts) {
     [...params, ...limitParams]
   );
   const rows = await attachSaleReturnItems(rets, productId);
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(DISTINCT sr.id) AS return_count,
-            COUNT(sri.id) AS item_count,
-            COALESCE(SUM(sri.unit_return_quantity), 0) AS quantity,
+  const [[hdrAgg]] = await pool.query(
+    `SELECT COUNT(*) AS return_count,
             COALESCE(SUM(sr.total), 0) AS total
+     FROM sale_returns sr WHERE ${conds}`,
+    params
+  );
+  const [[agg]] = await pool.query(
+    `SELECT COUNT(sri.id) AS item_count,
+            COALESCE(SUM(sri.unit_return_quantity), 0) AS quantity
      FROM sale_returns sr
      LEFT JOIN sale_return_items sri ON sri.sale_return_id = sr.id
      WHERE ${conds}`,
     params
   );
   const summary = {
-    return_count: n(agg.return_count),
+    return_count: n(hdrAgg.return_count),
     item_count: n(agg.item_count),
     quantity: n(agg.quantity),
-    total: r2(agg.total),
+    total: r2(hdrAgg.total),
   };
   return { rows, total, summary };
 }
@@ -1140,25 +1156,29 @@ async function buildPurchaseSummary({ from, to, supplierId, productId }, pageOpt
     [...params, ...limitParams]
   );
   const rows = await attachPurchaseSummaryItems(invoices, productId);
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(DISTINCT pi.id) AS invoice_count,
-            COUNT(pii.id) AS item_count,
-            COALESCE(SUM(pii.quantity), 0) AS quantity,
-            COALESCE(SUM(pii.sub_total), 0) AS items_value,
+  const [[hdrAgg]] = await pool.query(
+    `SELECT COUNT(*) AS invoice_count,
             COALESCE(SUM(pi.total_amount), 0) AS invoice_total,
             COALESCE(SUM(pi.total_paid), 0) AS total_paid
+     FROM purchase_invoices pi WHERE ${conds}`,
+    params
+  );
+  const [[agg]] = await pool.query(
+    `SELECT COUNT(pii.id) AS item_count,
+            COALESCE(SUM(pii.quantity), 0) AS quantity,
+            COALESCE(SUM(pii.sub_total), 0) AS items_value
      FROM purchase_invoices pi
      LEFT JOIN purchase_invoice_items pii ON pii.purchase_invoice_id = pi.id
      WHERE ${conds}`,
     params
   );
   const summary = {
-    invoice_count: n(agg.invoice_count),
+    invoice_count: n(hdrAgg.invoice_count),
     item_count: n(agg.item_count),
     quantity: n(agg.quantity),
     items_value: r2(agg.items_value),
-    invoice_total: r2(agg.invoice_total),
-    total_paid: r2(agg.total_paid),
+    invoice_total: r2(hdrAgg.invoice_total),
+    total_paid: r2(hdrAgg.total_paid),
   };
   return { rows, total, summary };
 }

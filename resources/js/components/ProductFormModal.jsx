@@ -62,10 +62,12 @@ const ProductFormModal = forwardRef(({ open, onClose, onProductCreated }, ref) =
     const saved = localStorage.getItem("productModalPos");
     const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
     if (saved) {
-      const parsed = JSON.parse(saved);
-      return isCompact
-        ? { x: Math.max(8, Number(parsed.x ?? 8)), y: Math.max(8, Number(parsed.y ?? 8)) }
-        : parsed;
+      try {
+        const parsed = JSON.parse(saved);
+        return isCompact
+          ? { x: Math.max(8, Number(parsed.x ?? 8)), y: Math.max(8, Number(parsed.y ?? 8)) }
+          : parsed;
+      } catch { /* ignore malformed saved position */ }
     }
     const width = isCompact ? Math.min(800, window.innerWidth - 16) : 800;
     const height = isCompact ? Math.min(600, window.innerHeight - 24) : 600;
@@ -78,13 +80,15 @@ const ProductFormModal = forwardRef(({ open, onClose, onProductCreated }, ref) =
     const saved = localStorage.getItem("productModalSize");
     const isCompact = typeof window !== "undefined" && window.innerWidth < 1024;
     if (saved) {
-      const parsed = JSON.parse(saved);
-      return isCompact
-        ? {
-            width: Math.min(800, Number(parsed.width || 800), window.innerWidth - 16),
-            height: Math.min(600, Number(parsed.height || 600), window.innerHeight - 24),
-          }
-        : parsed;
+      try {
+        const parsed = JSON.parse(saved);
+        return isCompact
+          ? {
+              width: Math.min(800, Number(parsed.width || 800), window.innerWidth - 16),
+              height: Math.min(600, Number(parsed.height || 600), window.innerHeight - 24),
+            }
+          : parsed;
+      } catch { /* ignore malformed saved size */ }
     }
     return {
       width: isCompact ? Math.min(800, window.innerWidth - 16) : 800,

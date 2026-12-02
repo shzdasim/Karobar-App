@@ -152,21 +152,21 @@ export function recalcFooter(form, changedField = null) {
   let discountPct = n(form.discount_percentage); // may be negative
   let discountAmt = n(form.discount_amount);
 
-  // If % changed, recompute amount; if amount changed, recompute %
-  if (changedField === "discount_percentage") {
-    discountAmt = (grossSum * discountPct) / 100; // negative % => negative amount
-  } else if (changedField === "discount_amount") {
+  // If % changed (or items changed), recompute amount; if amount changed, recompute %
+  if (changedField === "discount_amount") {
     discountPct = grossSum !== 0 ? (discountAmt / grossSum) * 100 : 0;
+  } else {
+    discountAmt = (grossSum * discountPct) / 100; // negative % => negative amount
   }
 
   const taxableBase = grossSum - itemDiscSum - discountAmt;
   let taxPct = n(form.tax_percentage);
   let taxAmt = n(form.tax_amount);
 
-  if (changedField === "tax_percentage") {
-    taxAmt = (taxableBase * taxPct) / 100;
-  } else if (changedField === "tax_amount") {
+  if (changedField === "tax_amount") {
     taxPct = taxableBase !== 0 ? (taxAmt / taxableBase) * 100 : 0;
+  } else {
+    taxAmt = (taxableBase * taxPct) / 100;
   }
 
   const totalFloat = taxableBase + taxAmt;

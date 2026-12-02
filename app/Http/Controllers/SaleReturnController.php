@@ -387,6 +387,7 @@ class SaleReturnController extends Controller
         $this->authorize('delete', $saleReturn);
 
         return DB::transaction(function () use ($saleReturn) {
+            $saleReturn = SaleReturn::query()->lockForUpdate()->findOrFail($saleReturn->id);
             app(\App\Services\ReturnEntitlement::class)->lockSource('sale', $saleReturn);
 
             app(\App\Services\ReturnSettlementService::class)->revertSaleReturnSettlement($saleReturn, Auth::user());

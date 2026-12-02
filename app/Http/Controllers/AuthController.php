@@ -189,6 +189,12 @@ public function extendSession(Request $request): JsonResponse
             }
         }
         if ($accessToken) {
+            if ($accessToken->expires_at && $accessToken->expires_at->isPast()) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'Token has expired. Please log in again.',
+                ], 401);
+            }
             $user = $accessToken->tokenable;
         }
     }

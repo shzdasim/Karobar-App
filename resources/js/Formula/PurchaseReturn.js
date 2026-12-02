@@ -91,24 +91,24 @@ export function recalcFooter(form, changedField = null) {
   let taxAmt = n(form.tax_amount);
 
   // --- Discount ---
-  if (changedField === "discount_percentage") {
-    discountAmt = (rowsTotal * discountPct) / 100;
-  } else if (changedField === "discount_amount") {
+  if (changedField === "discount_amount") {
     discountPct = rowsTotal > 0 ? (discountAmt / rowsTotal) * 100 : 0;
+  } else {
+    discountAmt = (rowsTotal * discountPct) / 100;
   }
 
   if (discountAmt > rowsTotal) {
     discountAmt = rowsTotal;
-    discountPct = 100;
+    discountPct = rowsTotal > 0 ? 100 : 0;
   }
 
   const afterDiscount = rowsTotal - discountAmt;
 
   // --- Tax ---
-  if (changedField === "tax_percentage") {
-    taxAmt = (afterDiscount * taxPct) / 100;
-  } else if (changedField === "tax_amount") {
+  if (changedField === "tax_amount") {
     taxPct = afterDiscount > 0 ? (taxAmt / afterDiscount) * 100 : 0;
+  } else {
+    taxAmt = (afterDiscount * taxPct) / 100;
   }
 
   if (taxAmt < 0) taxAmt = 0;

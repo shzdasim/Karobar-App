@@ -50,24 +50,25 @@ router.get('/:id/print', async (req, res, next) => {
     const sym = setting.currency_symbol || 'Rs.';
     const type = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const width = type === 'thermal' ? '320px' : '760px';
-    const money = (n) => `${sym} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const money = (n) => `${esc(sym)} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const cust = custRows[0] || {};
     const netDue = await customerNetBalance(pool, Number(inv.customer_id)).catch(() => 0);
     const rowsHtml = itemRows.map((it, i) => `<tr>
-      <td>${i + 1}</td><td>${it.product_name || ('#' + it.product_id)}${it.batch_number ? `<br><small>Batch: ${it.batch_number}${it.expiry ? ' | Exp: ' + String(it.expiry).slice(0, 10) : ''}</small>` : ''}</td>
-      <td style="text-align:right">${it.quantity}</td><td style="text-align:right">${money(it.price)}</td>
+      <td>${i + 1}</td><td>${esc(it.product_name || ('#' + it.product_id))}${it.batch_number ? `<br><small>Batch: ${esc(it.batch_number)}${it.expiry ? ' | Exp: ' + esc(String(it.expiry).slice(0, 10)) : ''}</small>` : ''}</td>
+      <td style="text-align:right">${esc(it.quantity)}</td><td style="text-align:right">${money(it.price)}</td>
       <td style="text-align:right">${money(it.sub_total)}</td></tr>`).join('');
     const remaining = Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0);
-    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${inv.posted_number}</title>
+    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${esc(inv.posted_number)}</title>
 <style>body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:16px;color:#111}
 h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 4px}.muted{color:#555;font-size:12px}
 table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:13px;text-align:left}
 th{background:#f3f3f3}.totals{margin-left:auto;width:260px}.totals td{border:none}
 @media print{.noprint{display:none}}</style></head><body>
-<h1>${setting.store_name || 'Karobar App'}</h1><div class="muted">${setting.address || ''}${setting.phone_number ? ' | ' + setting.phone_number : ''}</div>
-<h2>Sale Invoice ${inv.posted_number}</h2>
-<div class="muted">Date: ${String(inv.date).slice(0, 10)} &nbsp;|&nbsp; Customer: ${cust.name || ''}${cust.phone ? ' (' + cust.phone + ')' : ''} &nbsp;|&nbsp; Type: ${inv.invoice_type} / ${inv.sale_type}</div>
-${inv.doctor_name || inv.patient_name ? `<div class="muted">Doctor: ${inv.doctor_name || '-'} &nbsp;|&nbsp; Patient: ${inv.patient_name || '-'}</div>` : ''}
+<h1>${esc(setting.store_name || 'Karobar App')}</h1><div class="muted">${esc(setting.address || '')}${setting.phone_number ? ' | ' + esc(setting.phone_number) : ''}</div>
+<h2>Sale Invoice ${esc(inv.posted_number)}</h2>
+<div class="muted">Date: ${esc(String(inv.date).slice(0, 10))} &nbsp;|&nbsp; Customer: ${esc(cust.name || '')}${cust.phone ? ' (' + esc(cust.phone) + ')' : ''} &nbsp;|&nbsp; Type: ${esc(inv.invoice_type)} / ${esc(inv.sale_type)}</div>
+${inv.doctor_name || inv.patient_name ? `<div class="muted">Doctor: ${esc(inv.doctor_name || '-')} &nbsp;|&nbsp; Patient: ${esc(inv.patient_name || '-')}</div>` : ''}
 <table><thead><tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>
 <table class="totals"><tbody>
 <tr><td>Gross</td><td style="text-align:right">${money(inv.gross_amount)}</td></tr>
@@ -79,7 +80,7 @@ ${inv.doctor_name || inv.patient_name ? `<div class="muted">Doctor: ${inv.doctor
 <tr><td>Remaining (this bill)</td><td style="text-align:right">${money(remaining)}</td></tr>
 <tr><td>Customer total due</td><td style="text-align:right">${money(netDue)}</td></tr>
 </tbody></table>
-${inv.remarks ? `<p class="muted">Remarks: ${inv.remarks}</p>` : ''}
+${inv.remarks ? `<p class="muted">Remarks: ${esc(inv.remarks)}</p>` : ''}
 <p class="noprint"><button onclick="window.print()">Print</button></p>
 </body></html>`);
   } catch (e) { next(e); }
@@ -517,13 +518,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
-    await validateCreditLimits(pool, data, req.user, null);
     const dueDate = await resolveDueDate(pool, data);
 
     const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
     const result = await withTx(res, next, async (conn) => {
       await conn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
       try {
+      await validateCreditLimits(conn, data, req.user, null);
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
         const draft = draftRows[0];
@@ -669,6 +670,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       const allocated = await getAllocatedAmountForInvoice(conn, 'sale_invoice', id);
       const oldType = locked.invoice_type || 'debit';
       const newType = data.invoice_type || oldType;
@@ -770,6 +775,10 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
       await applySaleDeltas(conn, itemRows.map((it) => ({
         product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
@@ -809,6 +818,10 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       if (locked.status !== 'reversed') {
         const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
         await applySaleDeltas(conn, itemRows.map((it) => ({

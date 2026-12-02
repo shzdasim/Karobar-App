@@ -166,7 +166,7 @@ router.get('/print', async (req, res, next) => {
       <td style="text-align:right">${Number(r.running_balance || 0).toFixed(2)}</td></tr>`).join('');
     res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Customer Ledger — ${esc(customer.name)}</title>
       <style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}</style></head>
-      <body><h1>${esc(setting.name || 'Karobar')}</h1><h2>Customer Ledger — ${esc(customer.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
+      <body><h1>${esc(setting.store_name || setting.name || 'Karobar')}</h1><h2>Customer Ledger — ${esc(customer.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
       <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Received on invoice: ${summary.received_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments credited: ${summary.payments_credited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
       <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Received</th><th style="text-align:right">Credited</th><th style="text-align:right">Running</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>

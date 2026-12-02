@@ -501,6 +501,10 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
     const result = await withTx(async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       if (locked.purchase_order_id) {
         const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [locked.purchase_order_id]);
         const order = oRows[0];
@@ -680,6 +684,10 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
     const result = await withTx(async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       const affectedIds = [];
       if (locked.status !== 'reversed') {
         const items = await validatePurchaseReversalStock(conn, id);
@@ -732,6 +740,10 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
     const result = await withTx(async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Invoice has already been reversed.' } };
+      }
       const items = await validatePurchaseReversalStock(conn, id);
       const affectedIds = [...new Set(items.map((i) => Number(i.product_id)))];
       await applyPurchaseChanges(conn, items.map((item) => ({
