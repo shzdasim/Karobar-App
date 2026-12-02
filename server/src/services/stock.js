@@ -366,7 +366,14 @@ async function applyPurchaseChanges(conn, changes) {
         else { p.avg_price = r2(Math.max(effCost, 0)); refreshMargins(p); }
       } else {
         const totalQty = currentQty + delta;
-        const weighted = totalQty > 0 ? ((Math.max(0, currentQty) * oldAvg + delta * effCost) / totalQty) : 0;
+        let weighted;
+        if (oldAvg <= 0 && effCost > 0) {
+          weighted = effCost;
+        } else if (effCost <= 0 && oldAvg > 0) {
+          weighted = oldAvg;
+        } else {
+          weighted = totalQty > 0 ? ((Math.max(0, currentQty) * oldAvg + delta * effCost) / totalQty) : 0;
+        }
         p.quantity = totalQty;
         if (c.pricing) {
           for (const f of ['pack_purchase_price', 'unit_purchase_price', 'pack_sale_price', 'unit_sale_price', 'whole_sale_pack_price', 'whole_sale_unit_price']) {

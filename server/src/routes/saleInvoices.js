@@ -24,6 +24,10 @@ const {
 const { applyPartyCredits } = require('../services/payments');
 
 const router = express.Router();
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Sale invoice not found' });
+  next();
+});
 
 router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) {
@@ -363,12 +367,23 @@ function itemRow(invoiceId, it, cost) {
 }
 
 // ------------------------------ routes ------------------------------
+async function nextSalePostedNumber(conn) {
+  const [[row]] = await conn.query(
+    "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
+  );
+  let nextNum = (Number(row?.m) || 0) + 1;
+  while (true) {
+    const candidate = 'SI-' + String(nextNum).padStart(6, '0');
+    const [dup] = await conn.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
+    if (!dup.length) return candidate;
+    nextNum++;
+  }
+}
+
 // GET /api/sale-invoices/new-code
 router.get('/new-code', requirePerm('sale-invoice.create'), async (req, res, next) => {
   try {
-    const [[row]] = await pool.query('SELECT MAX(id) AS m FROM sale_invoices');
-    const nextNum = (Number(row.m) || 0) + 1;
-    res.json({ posted_number: 'SI-' + String(nextNum).padStart(6, '0') });
+    res.json({ posted_number: await nextSalePostedNumber(pool) });
   } catch (e) { next(e); }
 });
 
@@ -486,10 +501,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
   try {
     const body = req.body || {};
     const data = { ...body };
-    // Auto-fallback to the first (walk-in) customer for debit sales.
+    // Auto-fallback to the walk-in customer (or lowest-id) for debit sales.
     if (!data.customer_id && (data.invoice_type || 'debit') !== 'credit') {
-      const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
-      if (first.length) data.customer_id = first[0].id;
+      const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
+      if (walkIn.length) data.customer_id = walkIn[0].id;
+      else {
+        const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
+        if (first.length) data.customer_id = first[0].id;
+      }
     }
     if (data.date !== undefined && data.date !== null && data.date !== '') {
       const ds = String(data.date).slice(0, 10);
@@ -521,9 +540,11 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const dueDate = await resolveDueDate(pool, data);
 
     const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
-    const result = await withTx(res, next, async (conn) => {
-      await conn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
-      try {
+    const lockConn = await pool.getConnection();
+    let result;
+    try {
+      await lockConn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
+      result = await withTx(res, next, async (conn) => {
       await validateCreditLimits(conn, data, req.user, null);
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
@@ -557,9 +578,21 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
       });
-      const [[last]] = await conn.query('SELECT MAX(id) AS m FROM sale_invoices FOR UPDATE');
-      const nextNum = (Number(last.m) || 0) + 1;
-      const posted = 'SI-' + String(nextNum).padStart(6, '0');
+      // Resolve missing expiry from matching batch for legacy `batch` payloads
+      for (const it of calc.items) {
+        const bNo = String(it.batch_number ?? it.batch ?? '').trim();
+        const exp = String(it.expiry ?? it.expiry_date ?? '').trim();
+        if (bNo !== '' && bNo !== '__unbatched__' && exp === '') {
+          const [bRows] = await conn.query(
+            'SELECT expiry_date FROM batches WHERE product_id = ? AND batch_number = ? ORDER BY (quantity > 0) DESC, quantity DESC, id ASC LIMIT 1',
+            [it.product_id, bNo]
+          );
+          if (bRows.length && bRows[0].expiry_date) {
+            it.expiry = String(bRows[0].expiry_date).slice(0, 10);
+          }
+        }
+      }
+      const posted = await nextSalePostedNumber(conn);
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (user_id, customer_id, invoice_type, sale_type, wholesale_type, posted_number,
            date, due_date, remarks, doctor_name, doctor_id, doctor_pmdc, doctor_hospital, patient_name, prescription_no, discount_percentage, discount_amount,
@@ -618,10 +651,11 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         }
       }
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
-      } finally {
-        await conn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
-      }
     });
+    } finally {
+      await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
+      lockConn.release();
+    }
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -642,8 +676,12 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     const body = req.body || {};
     const data = { ...body };
     if (!data.customer_id && (data.invoice_type || invoice.invoice_type || 'debit') !== 'credit') {
-      const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
-      if (first.length) data.customer_id = first[0].id;
+      const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
+      if (walkIn.length) data.customer_id = walkIn[0].id;
+      else {
+        const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
+        if (first.length) data.customer_id = first[0].id;
+      }
     }
     await validateSalePayload(pool, data, true, id);
     const calc = await calculateAndValidateSale(data, req.user, body.discount_override === true);

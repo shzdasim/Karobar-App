@@ -17,6 +17,10 @@ const {
 } = require('../services/stock');
 
 const router = express.Router();
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Purchase invoice not found' });
+  next();
+});
 router.use(authMiddleware);
 
 async function withTx(fn) {

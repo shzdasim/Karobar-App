@@ -12,6 +12,10 @@ const { r2 } = require('../services/invoiceCalc');
 const { createSystemExpenseTx, deleteSystemExpenseByRefTx } = require('../services/expenseHelper');
 
 const router = express.Router();
+router.param('id', (req, res, next, val) => {
+  if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Stock adjustment not found' });
+  next();
+});
 router.use(authMiddleware);
 
 async function withTx(fn) {
@@ -275,14 +279,16 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
       await conn.query('UPDATE stock_adjustments SET total_worth = ? WHERE id = ?', [r2(totalWorth), adjId]);
       const netLoss = r2(itemRows.reduce((s, r) => s + (r.diff_qty < 0 ? Number(r.worth_adjusted || 0) : 0), 0));
       if (netLoss > 0) {
+        const adjDate = String(data.posted_date).slice(0, 10);
+        const adjNote = data.note ? String(data.note).trim() : '';
         await createSystemExpenseTx(conn, {
           categoryName: 'Stock Write-Off / Shrinkage',
           categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
           amount: netLoss,
-          date: postedDate,
+          date: adjDate,
           paymentMethod: 'other',
-          referenceNumber: postedNumber,
-          description: `Stock Adjustment Shrinkage ${postedNumber}${note ? ` — ${note}` : ''}`,
+          referenceNumber: data.posted_number,
+          description: `Stock Adjustment Shrinkage ${data.posted_number}${adjNote ? ` — ${adjNote}` : ''}`,
           userId: req.user?.id ?? null,
           withdrawAccount: false,
         });

@@ -16,6 +16,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
+const { buildReportPdfBuffer } = require('../services/pdfGenerator');
 const { paginate, pageParams, validationError, todayStr } = require('../helpers');
 
 const router = express.Router();
@@ -118,33 +119,17 @@ const fmtCell = (v) => {
 // tables: [{ title, headers: [..], rows: [[..]], footer: [[..]] | null }]
 // meta: ["From: ...", ...] lines shown under the title. note: optional footer note.
 function reportHtml({ title, meta = [], tables = [], note = null }) {
-  const metaHtml = meta.map((m) => `<div>${esc(m)}</div>`).join('');
-  const tablesHtml = tables.map((t) => {
-    const head = `<tr>${t.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr>`;
-    const body = t.rows.map((r) => `<tr>${r.map((c) => `<td>${fmtCell(c)}</td>`).join('')}</tr>`).join('');
-    const foot = t.footer
-      ? `<tfoot><tr>${t.footer.map((c) => `<td>${fmtCell(c)}</td>`).join('')}</tr></tfoot>` : '';
-    return `<h2>${esc(t.title)}</h2><table><thead>${head}</thead><tbody>${body}</tbody>${foot}</table>`;
-  }).join('');
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
-    body{font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111;margin:24px}
-    h1{font-size:18px;margin:0 0 4px} h2{font-size:14px;margin:18px 0 6px}
-    .meta{color:#444;margin-bottom:8px} .note{color:#666;font-style:italic;margin-top:16px}
-    table{border-collapse:collapse;width:100%}
-    th,td{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top}
-    th{background:#eee} tfoot td{font-weight:bold;background:#f7f7f7}
-    td:nth-child(n+2){text-align:right} td:first-child{text-align:left}
-    @media print{body{margin:0} button{display:none}}
-    @page{size:A4 landscape;margin:12mm}
-  </style></head><body>
-  <h1>${esc(title)}</h1><div class="meta">${metaHtml}<div>Generated: ${esc(new Date().toISOString().slice(0, 16).replace('T', ' '))}</div></div>
-  ${tablesHtml}${note ? `<p class="note">${esc(note)}</p>` : ''}
-  <p class="note">Print-friendly HTML view — this backend has no PDF library, so the PDF download is served as a printable HTML page. Use the browser print dialog to save as PDF.</p>
-  </body></html>`;
+  return { __reportOpts: { title, meta, tables, note } };
 }
-function sendHtml(res, html) {
+async function sendHtml(res, payload) {
+  if (payload && payload.__reportOpts) {
+    const pdfBuf = await buildReportPdfBuffer(payload.__reportOpts);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="report.pdf"');
+    return res.send(pdfBuf);
+  }
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(html);
+  res.send(payload);
 }
 function truncatedNote(total, shown) {
   return total > shown ? `Showing first ${shown} of ${total} rows — refine the filters to see the rest.` : null;
@@ -606,12 +591,17 @@ async function attachSaleItems(invoices, productId) {
 // Products with quantity > 0, ordered by name. Params: category_id, brand_id,
 // supplier_id. Summary is aggregate SQL over the full filtered set.
 // ============================================================================
-function currentStockWhere({ categoryId, brandId, supplierId }) {
+function currentStockWhere({ categoryId, brandId, supplierId, search }) {
   const conds = ['p.quantity > 0'];
   const params = [];
   if (categoryId) { conds.push('p.category_id = ?'); params.push(categoryId); }
   if (brandId) { conds.push('p.brand_id = ?'); params.push(brandId); }
   if (supplierId) { conds.push('p.supplier_id = ?'); params.push(supplierId); }
+  if (search) {
+    const like = `%${search}%`;
+    conds.push('(p.name LIKE ? OR p.product_code LIKE ? OR p.barcode LIKE ? OR p.formulation LIKE ?)');
+    params.push(like, like, like, like);
+  }
   return { conds: conds.join(' AND '), params };
 }
 
@@ -645,8 +635,8 @@ function stockRow(p) {
   };
 }
 
-async function buildCurrentStock({ categoryId, brandId, supplierId }, pageOpts) {
-  const { conds, params } = currentStockWhere({ categoryId, brandId, supplierId });
+async function buildCurrentStock({ categoryId, brandId, supplierId, search }, pageOpts) {
+  const { conds, params } = currentStockWhere({ categoryId, brandId, supplierId, search });
   const [[cnt]] = await pool.query(`SELECT COUNT(*) AS c FROM products p WHERE ${conds}`, params);
   const total = n(cnt.c);
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
@@ -2412,6 +2402,7 @@ router.get('/reports/current-stock', requirePerm('report.current-stock.view'), a
       categoryId: intOrNull(req.query.category_id),
       brandId: intOrNull(req.query.brand_id),
       supplierId: intOrNull(req.query.supplier_id),
+      search: String(req.query.search || req.query.q || '').trim(),
     }, opts);
     res.json({ rows: paginate(req, data.total, data.rows, opts.perPage, opts.page), summary: data.summary });
   } catch (e) { next(e); }
@@ -2423,6 +2414,7 @@ router.get('/reports/current-stock/pdf', requirePerm('report.current-stock.expor
       categoryId: intOrNull(req.query.category_id),
       brandId: intOrNull(req.query.brand_id),
       supplierId: intOrNull(req.query.supplier_id),
+      search: String(req.query.search || req.query.q || '').trim(),
     }, null);
     const s = data.summary;
     sendHtml(res, reportHtml({
@@ -2520,7 +2512,11 @@ router.get('/reports/product-comprehensive/pdf', requirePerm('report.product-com
 function nearExpiryRange(req) {
   const today = todayStr();
   let from = parseDate(req.query.from, today);
-  let to = parseDate(req.query.to, addMonths(today, 3));
+  const daysRaw = req.query.days;
+  const defaultTo = (daysRaw !== undefined && daysRaw !== '' && !Number.isNaN(Number(daysRaw)))
+    ? addDays(from < today ? today : from, Math.max(0, Math.floor(Number(daysRaw))))
+    : addMonths(today, 3);
+  let to = parseDate(req.query.to, defaultTo);
   if (from < today) from = today;
   if (from > to) { const t = from; from = to; to = t; }
   return { from, to };

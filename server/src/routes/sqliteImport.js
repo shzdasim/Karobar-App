@@ -236,7 +236,7 @@ const WASEELA_COL_MARKERS = new Set([
 const STAGING_DIR = path.join(__dirname, '..', 'storage', 'imports', 'sqlite');
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_TEXT_BYTES = 256 * 1024 * 1024; // .NET MaxTextImportBytes
-const MAX_COMMIT_ROWS_PER_TABLE = 100000;
+const MAX_COMMIT_ROWS_PER_TABLE = 1000000;
 
 function ensureStagingDir() {
   fs.mkdirSync(STAGING_DIR, { recursive: true });
@@ -593,7 +593,8 @@ function buildColumnMappings(sourceColumns, targetTable) {
   const mappings = [];
   const unmapped = [];
   for (const [targetCol, colDef] of Object.entries(targetTable.columns)) {
-    if (targetCol === 'id' || targetCol === 'created_at' || targetCol === 'updated_at') continue;
+    if (targetCol === 'created_at' || targetCol === 'updated_at') continue;
+    if (targetCol === 'id' && !byLower['id']) continue;
     let src = null;
     if (byLower[targetCol]) src = byLower[targetCol];
     else {
@@ -1128,7 +1129,12 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
           }
           if (bad) { result.skipped++; if (result.errors.length < 5) result.errors.push(bad); bumpProgress(); continue; }
 
-          const oldId = (hasIdCol && payload.id !== undefined && payload.id !== null) ? payload.id : null;
+          const oldId = (hasIdCol && payload.id !== undefined && payload.id !== null)
+            ? payload.id
+            : (hasIdCol && raw.id !== undefined && raw.id !== null && raw.id !== '' ? raw.id : null);
+          if (hasIdCol && payload.id === undefined && oldId !== null) {
+            payload.id = Number.isInteger(Number(oldId)) ? Number(oldId) : oldId;
+          }
 
           // Translate foreign-key columns using idMaps built from parent tables.
           for (const [colName, colDef] of Object.entries(target.columns)) {
@@ -1244,9 +1250,28 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
     session.progress.status = 'done';
     destroySession(token);
     schemaCache = null;
+    if (totalSkipped > 0 && totalInserted === 0 && totalUpdated === 0) {
+      return res.status(422).json({
+        ok: false,
+        message: `SQLite import failed: 0 rows imported, ${totalSkipped} row(s) skipped.`,
+        mode: 'merge',
+        conflict_policy: conflictPolicy,
+        tables: results,
+        totals: { inserted: totalInserted, updated: totalUpdated, skipped: totalSkipped },
+        stats: {
+          total_inserted: totalInserted,
+          total_updated: totalUpdated,
+          total_skipped: totalSkipped,
+          tables: results,
+        },
+      });
+    }
     return res.json({
       ok: true,
-      message: 'SQLite import completed successfully.',
+      partial: totalSkipped > 0,
+      message: totalSkipped > 0
+        ? `SQLite import completed with ${totalSkipped} skipped row(s) (${totalInserted} inserted, ${totalUpdated} updated).`
+        : 'SQLite import completed successfully.',
       mode: 'merge',
       conflict_policy: conflictPolicy,
       tables: results,

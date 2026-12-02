@@ -11,7 +11,7 @@
 // src/routes/stockAdjustments.js. `expense_id` therefore stays null.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
@@ -359,14 +359,15 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
         ['stock_adjustment_id', 'product_id', 'batch_number', 'expiry', 'pack_size',
          'previous_qty', 'actual_qty', 'diff_qty', 'unit_purchase_price', 'worth_adjusted']);
       const touched = new Set();
-      const batchUpdates = [];
+      const batchSetQty = new Map();
       const productSetQty = new Map();
       const hasUnbatched = new Set();
       for (const p of prepared) {
-        if (p.batch) batchUpdates.push({ id: p.batch.id, quantity: p.remainingQty });
+        if (p.batch) batchSetQty.set(Number(p.batch.id), p.remainingQty);
         else { productSetQty.set(Number(p.product.id), p.remainingQty); hasUnbatched.add(Number(p.product.id)); }
         touched.add(Number(p.product.id));
       }
+      const batchUpdates = [...batchSetQty.entries()].map(([id, quantity]) => ({ id, quantity }));
       if (batchUpdates.length) await bulkUpdate(conn, 'batches', batchUpdates, ['quantity']);
       for (const [pid, qty] of productSetQty.entries()) {
         await conn.query(
@@ -386,6 +387,21 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
               : 'UPDATE products SET quantity = ? WHERE id = ?',
             [sum, pid]);
         }
+      }
+      if (finalStatus === 'disposed' && recordExpense && r2(totalCostValue) > 0) {
+        const causeLabel = CAUSES[cause] || cause;
+        const methodLabel = METHODS[finalMethod] || finalMethod;
+        await createSystemExpenseTx(conn, {
+          categoryName: 'Stock Write-Off / Shrinkage',
+          categoryDescription: 'Inventory disposal and stock shrinkage write-offs',
+          amount: r2(totalCostValue),
+          date: todayStr(),
+          paymentMethod: 'other',
+          referenceNumber: disposalNumber,
+          description: `Stock Disposal ${disposalNumber} (${causeLabel} via ${methodLabel})`,
+          userId: req.user.id,
+          withdrawAccount: false,
+        });
       }
       return newId;
     });

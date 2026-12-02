@@ -1049,7 +1049,7 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
         }
       }
       // 2. Record operating Expense & treasury withdrawal.
-      const netSalary = r2(item.net_salary);
+      const netSalary = r2(item.net_payable);
       let expenseId = null;
       if (netSalary > 0) {
         expenseId = await createSystemExpenseTx(conn, {

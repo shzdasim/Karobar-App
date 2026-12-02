@@ -148,7 +148,7 @@ router.delete('/barcodes/templates/:id', requirePerm('barcode.delete'), async (r
 // GET /api/barcodes/products-search
 router.get('/barcodes/products-search', requirePerm('barcode.view', 'barcode.print'), async (req, res, next) => {
   try {
-    const search = String(req.query.search || '').trim();
+    const search = String(req.query.search || req.query.q || '').trim();
     const categoryId = req.query.category_id;
     const productIds = req.query.product_ids;
     const where = [];

@@ -35,9 +35,13 @@ router.get('/export', requirePerm('category.view'), async (req, res, next) => {
 // GET /api/categories — plain array with products_count
 router.get('/', requirePerm('category.view'), async (req, res, next) => {
   try {
+    const q = String(req.query.q || req.query.search || '').trim();
+    const where = q !== '' ? ' WHERE c.name LIKE ?' : '';
+    const params = q !== '' ? [`%${q}%`] : [];
     const [rows] = await pool.query(
       `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS products_count
-       FROM categories c ORDER BY c.name`
+       FROM categories c${where} ORDER BY c.name`,
+      params
     );
     res.json(serialize(rows));
   } catch (e) { next(e); }

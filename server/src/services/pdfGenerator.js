@@ -86,4 +86,50 @@ function buildSharePdfBuffer(meta, ctx) {
   });
 }
 
-module.exports = { buildSharePdfBuffer };
+function buildReportPdfBuffer({ title, meta = [], tables = [], note = null }) {
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ size: 'A4', margin: 36, info: { Title: String(title || 'Report') } });
+      const chunks = [];
+      doc.on('data', (c) => chunks.push(c));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      doc.fontSize(16).font('Helvetica-Bold').text(String(title || 'Report'));
+      doc.moveDown(0.2);
+      for (const m of meta) {
+        doc.fontSize(9).font('Helvetica').fillColor('#444444').text(String(m));
+      }
+      doc.fillColor('#000000').moveDown(0.5);
+
+      for (const t of tables) {
+        if (t.title) {
+          doc.fontSize(11).font('Helvetica-Bold').text(String(t.title));
+          doc.moveDown(0.2);
+        }
+        if (Array.isArray(t.headers) && t.headers.length) {
+          doc.fontSize(8).font('Helvetica-Bold').text(t.headers.join('  |  '));
+          doc.moveDown(0.15);
+        }
+        doc.fontSize(8).font('Helvetica');
+        for (const r of (t.rows || [])) {
+          doc.text((r || []).map((c) => (c === null || c === undefined ? '' : String(c))).join('  |  '));
+        }
+        if (Array.isArray(t.footer) && t.footer.length) {
+          doc.moveDown(0.15);
+          doc.fontSize(8).font('Helvetica-Bold').text(t.footer.map((c) => (c === null || c === undefined ? '' : String(c))).join('  |  '));
+        }
+        doc.moveDown(0.5);
+      }
+
+      if (note) {
+        doc.fontSize(8).font('Helvetica-Oblique').fillColor('#555555').text(String(note));
+      }
+      doc.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+module.exports = { buildSharePdfBuffer, buildReportPdfBuffer };

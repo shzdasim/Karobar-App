@@ -1726,3 +1726,30 @@ CREATE TABLE IF NOT EXISTS supplier_product_positions (
   UNIQUE KEY uq_supplier_product_pos (supplier_id, product_id),
   KEY idx_spp_supplier_pos (supplier_id, position)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- ---------- Cold Chain Logs & Document Sequences ----------
+CREATE TABLE IF NOT EXISTS cold_chain_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  product_id BIGINT UNSIGNED NULL,
+  batch_id BIGINT UNSIGNED NULL,
+  temperature DECIMAL(6,2) NULL,
+  recorded_at DATETIME NULL,
+  notes TEXT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_ccl_product (product_id),
+  KEY idx_ccl_recorded (recorded_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS document_sequences (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  prefix VARCHAR(32) NOT NULL,
+  last_number BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_doc_seq_prefix (prefix)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

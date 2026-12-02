@@ -122,9 +122,17 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       if (b[k] !== undefined) updates[k] = b[k];
     }
     const shortStringFields = [
-      'store_name', 'phone_number', 'address', 'license_number',
-      'currency_code', 'currency_symbol', 'fbr_pos_id', 'fbr_seller_ntn',
-      'fbr_seller_strn', 'fbr_seller_province', 'fbr_default_hs_code', 'fbr_scenario_id',
+      'store_name', 'logo_path', 'phone_number', 'address', 'license_number',
+      'printer_type', 'thermal_template', 'navigation_style', 'sale_system', 'a4_template', 'shop_type',
+      'currency_code', 'currency_symbol', 'currency_position',
+      'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password', 'smtp_encryption', 'smtp_from_address', 'smtp_from_name',
+      'cube_groq_api_key', 'cube_groq_model', 'cube_gemini_api_key', 'cube_gemini_model',
+      'whatsapp_provider', 'whatsapp_access_token', 'whatsapp_phone_number_id', 'whatsapp_business_account_id',
+      'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name', 'whatsapp_template_language',
+      'share_paper_size', 'legal_accepted_version',
+      'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
+      'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
+      'fbr_default_hs_code', 'fbr_scenario_id',
     ];
     for (const f of shortStringFields) {
       if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).length > 255) {

@@ -349,7 +349,7 @@ async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits
 function resolveSaleSettlementMode(requested, fallback, invoice) {
   if (requested && SETTLEMENT_MODES.includes(requested)) return requested;
   if (fallback && SETTLEMENT_MODES.includes(fallback)) return fallback;
-  if (invoice && invoice.invoice_type === 'credit') return 'credit_note';
+  if (!invoice || invoice.invoice_type === 'credit') return 'credit_note';
   return 'cash_refund';
 }
 function resolvePurchaseSettlementMode(requested, fallback, invoice) {

@@ -91,13 +91,17 @@ router.get('/by-ids', requirePerm('product.view'), async (req, res, next) => {
 // GET /api/products/new-code
 router.get('/new-code', requirePerm('product.create'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query('SELECT product_code FROM products ORDER BY id DESC LIMIT 1');
-    let n = 1;
-    if (rows.length) {
-      const m = /PRD-(\d+)/.exec(rows[0].product_code || '');
-      if (m) n = parseInt(m[1], 10) + 1;
+    const [[row]] = await pool.query(
+      "SELECT MAX(CAST(SUBSTRING(product_code, 5) AS UNSIGNED)) AS m FROM products WHERE product_code REGEXP '^PRD-[0-9]+$'"
+    );
+    let n = (Number(row?.m) || 0) + 1;
+    let code;
+    while (true) {
+      code = 'PRD-' + String(n).padStart(4, '0');
+      const [dup] = await pool.query('SELECT id FROM products WHERE product_code = ? LIMIT 1', [code]);
+      if (!dup.length) break;
+      n++;
     }
-    const code = 'PRD-' + String(n).padStart(4, '0');
     const barcode = 'PRD' + String(Math.floor(Math.random() * 10000000000)).padStart(10, '0');
     res.json({ product_code: code, barcode });
   } catch (e) { next(e); }
@@ -347,11 +351,23 @@ async function productRefs(productId) {
     `SELECT pr.posted_number FROM purchase_return_items pri JOIN purchase_returns pr ON pr.id = pri.purchase_return_id WHERE pri.product_id = ? LIMIT 8`, [productId]);
   const [sr] = await pool.query(
     `SELECT sr.posted_number FROM sale_return_items sri JOIN sale_returns sr ON sr.id = sri.sale_return_id WHERE sri.product_id = ? LIMIT 8`, [productId]);
+  const [sa] = await pool.query(
+    `SELECT sa.posted_number FROM stock_adjustment_items sai JOIN stock_adjustments sa ON sa.id = sai.stock_adjustment_id WHERE sai.product_id = ? LIMIT 8`, [productId]);
+  const [po] = await pool.query(
+    `SELECT po.order_number FROM purchase_order_items poi JOIN purchase_orders po ON po.id = poi.purchase_order_id WHERE poi.product_id = ? LIMIT 8`, [productId]);
+  const [st] = await pool.query(
+    `SELECT ss.reference_no FROM stocktake_items sti JOIN stocktake_sessions ss ON ss.id = sti.stocktake_session_id WHERE sti.product_id = ? LIMIT 8`, [productId]);
+  const [sd] = await pool.query(
+    `SELECT sd.disposal_number FROM stock_disposal_items sdi JOIN stock_disposals sd ON sd.id = sdi.stock_disposal_id WHERE sdi.product_id = ? LIMIT 8`, [productId]);
   const parts = [];
   if (pi.length) parts.push('Purchase Invoices: ' + pi.map((r) => r.posted_number).join(', '));
   if (si.length) parts.push('Sale Invoices: ' + si.map((r) => r.posted_number).join(', '));
   if (pr.length) parts.push('Purchase Returns: ' + pr.map((r) => r.posted_number).join(', '));
   if (sr.length) parts.push('Sale Returns: ' + sr.map((r) => r.posted_number).join(', '));
+  if (sa.length) parts.push('Stock Adjustments: ' + sa.map((r) => r.posted_number).join(', '));
+  if (po.length) parts.push('Purchase Orders: ' + po.map((r) => r.order_number || ('#' + r.id)).join(', '));
+  if (st.length) parts.push('Stocktake Sessions: ' + st.map((r) => r.reference_no).join(', '));
+  if (sd.length) parts.push('Stock Disposals: ' + sd.map((r) => r.disposal_number).join(', '));
   return parts.length ? parts.join(' | ') : null;
 }
 
@@ -359,7 +375,7 @@ async function productRefs(productId) {
 router.get('/', requirePerm('product.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
-    const search = String(req.query.q || '').trim();
+    const search = String(req.query.q || req.query.search || '').trim();
     const qName = String(req.query.q_name || '').trim();
     const qBrand = String(req.query.q_brand || '').trim();
     const qSupplier = String(req.query.q_supplier || '').trim();
@@ -427,6 +443,18 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
     }
     if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
       return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
+    }
+    for (const [fkField, fkTable] of [['category_id', 'categories'], ['brand_id', 'brands'], ['supplier_id', 'suppliers']]) {
+      const [[fkRow]] = await pool.query(`SELECT id FROM ${fkTable} WHERE id = ? LIMIT 1`, [data[fkField]]);
+      if (!fkRow) {
+        return validationError(res, { [fkField]: [`The selected ${fkField.replace('_', ' ')} is invalid.`] });
+      }
+    }
+    if (b.storage_location_id !== undefined && b.storage_location_id !== null && b.storage_location_id !== '') {
+      const [[slRow]] = await pool.query('SELECT id FROM storage_locations WHERE id = ? LIMIT 1', [b.storage_location_id]);
+      if (!slRow) {
+        return validationError(res, { storage_location_id: ['The selected storage location is invalid.'] });
+      }
     }
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
@@ -514,6 +542,18 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
     if (data.narcotic !== 'yes' && data.narcotic !== 'no') {
       return validationError(res, { narcotic: ['The selected narcotic is invalid.'] });
     }
+    for (const [fkField, fkTable] of [['category_id', 'categories'], ['brand_id', 'brands'], ['supplier_id', 'suppliers']]) {
+      const [[fkRow]] = await pool.query(`SELECT id FROM ${fkTable} WHERE id = ? LIMIT 1`, [data[fkField]]);
+      if (!fkRow) {
+        return validationError(res, { [fkField]: [`The selected ${fkField.replace('_', ' ')} is invalid.`] });
+      }
+    }
+    if (b.storage_location_id !== undefined && b.storage_location_id !== null && b.storage_location_id !== '') {
+      const [[slRow]] = await pool.query('SELECT id FROM storage_locations WHERE id = ? LIMIT 1', [b.storage_location_id]);
+      if (!slRow) {
+        return validationError(res, { storage_location_id: ['The selected storage location is invalid.'] });
+      }
+    }
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
     else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
@@ -555,13 +595,16 @@ router.delete('/:id', requirePerm('product.delete'), async (req, res, next) => {
     if (Number(p.quantity || 0) > 0) {
       return res.status(422).json({ message: 'Cannot delete: product has on-hand quantity.' });
     }
-    const [[b]] = await pool.query('SELECT COUNT(*) AS n FROM batches WHERE product_id = ?', [id]);
-    if (Number(b.n) > 0) {
-      return res.status(422).json({ message: 'Cannot delete: product has batch records.' });
-    }
     const refs = await productRefs(id);
     if (refs) {
       return res.status(422).json({ message: 'Product cannot be deleted because it exists in the following documents. ' + refs });
+    }
+    const [[b]] = await pool.query('SELECT COUNT(*) AS n, COALESCE(SUM(quantity), 0) AS qty FROM batches WHERE product_id = ?', [id]);
+    if (Number(b.qty) > 0) {
+      return res.status(422).json({ message: 'Cannot delete: product has stocked batch records.' });
+    }
+    if (Number(b.n) > 0) {
+      await pool.query('DELETE FROM batches WHERE product_id = ? AND quantity <= 0', [id]);
     }
     await pool.query('DELETE FROM products WHERE id = ?', [id]);
     res.json({ message: 'Product deleted' });

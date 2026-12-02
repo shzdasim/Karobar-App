@@ -146,8 +146,8 @@ export default function ProtectedRoute({
     return content;
   }
 
-  // If we have an explicit license check result and it's invalid, redirect
-  if (!licenseValid) {
+  // Only gate explicit license-only routes when unlicensed; do not block the entire UI
+  if (!licenseValid && location.pathname.startsWith("/license")) {
     return <Navigate to="/activate" replace />;
   }
 

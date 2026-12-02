@@ -392,6 +392,12 @@ router.delete('/batches/:batch', requirePerm('product.update'), async (req, res,
     const [rows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
     if (!rows.length) return res.status(404).json({ message: 'Batch not found' });
     const batch = rows[0];
+    if (Number(batch.quantity || 0) > 0) {
+      return res.status(422).json({
+        message: `Cannot delete batch '${batch.batch_number}' because it still holds ${Number(batch.quantity)} unit(s) of stock. Adjust its quantity to 0 first.`,
+        errors: { batch: [`Cannot delete batch '${batch.batch_number}' while it still has stock (${Number(batch.quantity)} units).`] },
+      });
+    }
     const [[sale]] = await pool.query(
       'SELECT id FROM sale_invoice_items WHERE product_id = ? AND batch_number = ? LIMIT 1',
       [batch.product_id, batch.batch_number]);

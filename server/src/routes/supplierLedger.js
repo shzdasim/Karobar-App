@@ -8,7 +8,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
-const { recordPayment, reversePayment } = require('../services/payments');
+const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
 
 const router = express.Router();
 
@@ -387,24 +387,46 @@ router.post('/settle-invoice', requirePerm('supplier-ledger.update'), async (req
     if (balance <= 0) {
       return res.json({ status: 'ok', settled: 0, message: 'Invoice is already fully paid' });
     }
+    const reqAmount = data.amount !== undefined && data.amount !== null && data.amount !== '' ? r2(Number(data.amount)) : balance;
+    if (!(reqAmount > 0)) {
+      return validationError(res, { amount: ['The amount must be greater than 0.'] });
+    }
+    const targetSettle = r2(Math.min(balance, reqAmount));
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [invoice.supplier_id]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
     const refLabel = invoice.posted_number || invoice.invoice_number || ('#' + invoice.id);
     const entryDate = data.entry_date ? String(data.entry_date).slice(0, 10) : new Date().toISOString().slice(0, 10);
     const conn = await pool.getConnection();
     let paymentId = null;
+    let creditApplied = 0;
     try {
       await conn.beginTransaction();
-      const payment = await recordPayment(conn, 'supplier', Number(invoice.supplier_id), {
-        payment_date: entryDate,
-        amount: balance,
-        payment_method: data.payment_method || 'cash',
-        account_id: data.account_id || null,
-        reference: 'Inv ' + refLabel,
-        notes: 'Settled Purchase Invoice ' + refLabel,
-        allocations: [{ invoice_id: invoice.id, amount: balance }],
-      }, req.user);
-      paymentId = payment.id;
+      if (data.use_unallocated !== false) {
+        const [[unapp]] = await conn.query(
+          "SELECT COALESCE(SUM(unapplied_amount), 0) AS s FROM payments WHERE party_type = 'supplier' AND party_id = ? AND status = 'posted' AND unapplied_amount > 0",
+          [invoice.supplier_id]
+        );
+        const availCredit = r2(Number(unapp?.s || 0));
+        if (availCredit > 0) {
+          creditApplied = r2(Math.min(targetSettle, availCredit));
+          if (creditApplied > 0) {
+            await applyPartyCredits(conn, 'supplier', Number(invoice.supplier_id), [{ invoice_id: invoice.id, amount: creditApplied }], req.user);
+          }
+        }
+      }
+      const cashToPay = r2(Math.max(targetSettle - creditApplied, 0));
+      if (cashToPay > 0) {
+        const payment = await recordPayment(conn, 'supplier', Number(invoice.supplier_id), {
+          payment_date: entryDate,
+          amount: cashToPay,
+          payment_method: data.payment_method || 'cash',
+          account_id: data.account_id || null,
+          reference: 'Inv ' + refLabel,
+          notes: 'Settled Purchase Invoice ' + refLabel,
+          allocations: [{ invoice_id: invoice.id, amount: cashToPay }],
+        }, req.user);
+        paymentId = payment.id;
+      }
       await conn.commit();
     } catch (e) {
       await conn.rollback().catch(() => {});
@@ -413,8 +435,8 @@ router.post('/settle-invoice', requirePerm('supplier-ledger.update'), async (req
       conn.release();
     }
     res.json({
-      status: 'ok', settled: balance, purchase_invoice_id: invoice.id,
-      posted_number: invoice.posted_number, payment_id: paymentId,
+      status: 'ok', settled: targetSettle, credit_applied: creditApplied, cash_paid: r2(targetSettle - creditApplied),
+      purchase_invoice_id: invoice.id, posted_number: invoice.posted_number, payment_id: paymentId,
     });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

@@ -49,7 +49,7 @@ function makeCrud(cfg) {
     try {
       const wantPlain = Boolean(cfg.plainWhenUnpaged && req.query.page === undefined);
       const { perPage, page, offset } = pageParams(req, wantPlain ? 10000 : 25, 10000);
-      const qName = String(req.query.q_name || req.query.q || '').trim();
+      const qName = String(req.query.q_name || req.query.q || req.query.search || '').trim();
       const where = [];
       const params = [];
       if (qName !== '') {
