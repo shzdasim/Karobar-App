@@ -441,11 +441,76 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       }
       let order = null;
       if (data.purchase_order_id) {
-        const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [data.purchase_order_id]);
+        const poId = Number(data.purchase_order_id);
+        const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [poId]);
         order = oRows[0];
         if (!order) vfail({ purchase_order_id: ['The selected purchase order id is invalid.'] });
         if (!['ordered', 'partially_received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
+        }
+        const [poItems] = await conn.query(
+          `SELECT poi.*, p.name AS product_name FROM purchase_order_items poi
+           JOIN products p ON p.id = poi.product_id WHERE poi.purchase_order_id = ? ORDER BY poi.id`, [poId]);
+        const poItemIds = poItems.map((x) => Number(x.id));
+        const recByItem = new Map();
+        const unlByProd = new Map();
+        if (poItemIds.length) {
+          const [recRows] = await conn.query(
+            `SELECT pii.purchase_order_item_id, COALESCE(SUM(pii.unit_quantity), 0) AS qty, COALESCE(SUM(pii.unit_bonus), 0) AS bonus
+             FROM purchase_invoice_items pii JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+             WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
+               AND pii.purchase_order_item_id IN (${poItemIds.map(() => '?').join(',')})
+             GROUP BY pii.purchase_order_item_id`,
+            [poId, ...poItemIds]);
+          for (const r of recRows) recByItem.set(Number(r.purchase_order_item_id), { qty: Number(r.qty || 0), bonus: Number(r.bonus || 0) });
+          const [unlRows] = await conn.query(
+            `SELECT pii.product_id, COALESCE(SUM(pii.unit_quantity), 0) AS qty, COALESCE(SUM(pii.unit_bonus), 0) AS bonus
+             FROM purchase_invoice_items pii JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+             WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
+               AND (pii.purchase_order_item_id IS NULL OR pii.purchase_order_item_id NOT IN (${poItemIds.map(() => '?').join(',')}))
+             GROUP BY pii.product_id`,
+            [poId, ...poItemIds]);
+          for (const u of unlRows) unlByProd.set(Number(u.product_id), { qty: Number(u.qty || 0), bonus: Number(u.bonus || 0) });
+        }
+        const lineById = new Map();
+        const lineByProd = new Map();
+        for (const it of poItems) {
+          const r = recByItem.get(Number(it.id)) || { qty: 0, bonus: 0 };
+          let recQty = r.qty;
+          const u = unlByProd.get(Number(it.product_id));
+          if (u && u.qty > 0) {
+            const take = Math.min(Math.max(0, Number(it.ordered_quantity) - recQty), u.qty);
+            recQty += take;
+            u.qty -= take;
+          }
+          const enriched = {
+            ...it,
+            received_quantity: recQty,
+            remaining_quantity: Math.max(0, Number(it.ordered_quantity) - recQty),
+          };
+          lineById.set(Number(it.id), enriched);
+          if (!lineByProd.has(Number(it.product_id))) lineByProd.set(Number(it.product_id), enriched);
+        }
+        const usedQty = new Map();
+        for (let idx = 0; idx < data.items.length; idx++) {
+          const row = data.items[idx];
+          const line = row.purchase_order_item_id
+            ? lineById.get(Number(row.purchase_order_item_id))
+            : lineByProd.get(Number(row.product_id));
+          if (!line) {
+            vfail({ [`items.${idx}.product_id`]: [`Product #${row.product_id} is not on this purchase order.`] });
+          }
+          if (!row.purchase_order_item_id) row.purchase_order_item_id = line.id;
+          const reqQty = Number(row.unit_quantity ?? row.quantity ?? 0);
+          const prevUsed = usedQty.get(Number(line.id)) || 0;
+          if (prevUsed + reqQty > line.remaining_quantity) {
+            vfail({
+              [`items.${idx}.unit_quantity`]: [
+                `Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`
+              ],
+            });
+          }
+          usedQty.set(Number(line.id), prevUsed + reqQty);
         }
       } else {
         for (const row of data.items) delete row.purchase_order_item_id;

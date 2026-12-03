@@ -320,6 +320,7 @@ router.get('/roles', requirePerm('role.view'), async (req, res, next) => {
       const [perms] = await pool.query(
         'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [r.id]);
       r.permissions = perms;
+      r.permissions_count = perms.length;
     }
     res.json(serialize(rows));
   } catch (e) { next(e); }
@@ -329,6 +330,7 @@ router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return validationError(res, { name: ['The name field is required.'] });
+    if (name.length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
     const [dup] = await pool.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' LIMIT 1", [name]);
     if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
     const rawPerms = req.body?.permissions ?? req.body?.permission_ids;
@@ -345,7 +347,7 @@ router.post('/roles', requirePerm('role.create'), async (req, res, next) => {
     const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [roleId]);
     const [perms] = await pool.query(
       'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [roleId]);
-    res.status(201).json(serialize({ ...rows[0], permissions: perms }));
+    res.status(201).json(serialize({ ...rows[0], permissions: perms, permissions_count: perms.length }));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
@@ -359,7 +361,7 @@ router.get('/roles/:role', requirePerm('role.view'), async (req, res, next) => {
     if (!rows.length) return res.status(404).json({ message: 'Role not found' });
     const [perms] = await pool.query(
       'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [req.params.role]);
-    res.json(serialize({ ...rows[0], permissions: perms }));
+    res.json(serialize({ ...rows[0], permissions: perms, permissions_count: perms.length }));
   } catch (e) { next(e); }
 });
 // PUT /api/roles/:role
@@ -368,6 +370,7 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
     if (!/^\d+$/.test(String(req.params.role))) return res.status(404).json({ message: 'Role not found' });
     const roleId = Number(req.params.role);
     const name = String(req.body?.name || '').trim();
+    if (name && name.length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
     const rawPerms = req.body?.permissions ?? req.body?.permission_ids;
     const found = await withTx(async (conn) => {
       const [existing] = await conn.query('SELECT * FROM roles WHERE id = ? LIMIT 1 FOR UPDATE', [roleId]);
@@ -392,7 +395,7 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
     const [rows] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [roleId]);
     const [perms] = await pool.query(
       'SELECT p.* FROM permissions p JOIN role_has_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = ?', [roleId]);
-    res.json(serialize({ ...rows[0], permissions: perms }));
+    res.json(serialize({ ...rows[0], permissions: perms, permissions_count: perms.length }));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
@@ -436,6 +439,9 @@ router.post('/permissions', requirePerm('permission.create'), async (req, res, n
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return validationError(res, { name: ['The name field is required.'] });
+    if (name.length > 255) return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
+    const [dup] = await pool.query("SELECT id FROM permissions WHERE name = ? AND guard_name = 'sanctum' LIMIT 1", [name]);
+    if (dup.length) return validationError(res, { name: ['The name has already been taken.'] });
     const [ins] = await pool.query("INSERT INTO permissions (name, guard_name) VALUES (?, 'sanctum')", [name]);
     const [rows] = await pool.query('SELECT * FROM permissions WHERE id = ? LIMIT 1', [ins.insertId]);
     res.status(201).json(serialize(rows[0]));

@@ -107,6 +107,7 @@ async function loadOrderWithItems(conn, id) {
   // (port of PurchaseOrderReceiving::sync).
   const itemIds = items.map((i) => Number(i.id));
   const receivedByItem = new Map();
+  const unlinkedByProduct = new Map();
   if (itemIds.length) {
     const [rec] = await conn.query(
       `SELECT pii.purchase_order_item_id, COALESCE(SUM(pii.unit_quantity), 0) AS received_qty,
@@ -118,14 +119,43 @@ async function loadOrderWithItems(conn, id) {
        GROUP BY pii.purchase_order_item_id`,
       [id, ...itemIds]);
     for (const r of rec) receivedByItem.set(Number(r.purchase_order_item_id), r);
+
+    const [unlinked] = await conn.query(
+      `SELECT pii.product_id, COALESCE(SUM(pii.unit_quantity), 0) AS received_qty,
+              COALESCE(SUM(pii.unit_bonus), 0) AS received_bonus
+       FROM purchase_invoice_items pii
+       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+       WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
+         AND (pii.purchase_order_item_id IS NULL OR pii.purchase_order_item_id NOT IN (${itemIds.map(() => '?').join(',')}))
+       GROUP BY pii.product_id`,
+      [id, ...itemIds]);
+    for (const u of unlinked) {
+      unlinkedByProduct.set(Number(u.product_id), {
+        qty: Number(u.received_qty || 0),
+        bonus: Number(u.received_bonus || 0),
+      });
+    }
   }
   const [invRows] = await conn.query(
     'SELECT * FROM purchase_invoices WHERE purchase_order_id = ? ORDER BY id', [id]);
   order.invoices = invRows;
   order.items = items.map((it) => {
     const rec = receivedByItem.get(Number(it.id)) || { received_qty: 0, received_bonus: 0 };
-    const received = Number(rec.received_qty || 0);
-    const receivedBonus = Number(rec.received_bonus || 0);
+    let received = Number(rec.received_qty || 0);
+    let receivedBonus = Number(rec.received_bonus || 0);
+    const unl = unlinkedByProduct.get(Number(it.product_id));
+    if (unl && unl.qty > 0) {
+      const cap = Math.max(0, Number(it.ordered_quantity) - received);
+      const take = Math.min(cap, unl.qty);
+      received += take;
+      unl.qty -= take;
+    }
+    if (unl && unl.bonus > 0) {
+      const capB = Math.max(0, Number(it.unit_bonus || 0) - receivedBonus);
+      const takeB = Math.min(capB, unl.bonus);
+      receivedBonus += takeB;
+      unl.bonus -= takeB;
+    }
     return {
       ...it,
       product: it.product_id ? {
