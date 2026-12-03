@@ -26,6 +26,14 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => `${today().slice(0, 7)}-01`;
 
+// R16-BUG-03: prefer the first specific field error (e.g. length limits) over
+// the generic "The given data was invalid." message — same pattern as
+// Brands/Edit.jsx and Expenses/index.jsx (R15-BUG-01 fix).
+const firstFieldError = (err, fallback) => {
+  const errs = err?.response?.data?.errors || {};
+  return Object.values(errs).flat()[0] || err?.response?.data?.message || fallback;
+};
+
 const ACCOUNT_CLASS_OPTIONS = [
   { value: "all", label: "All Account Classes (1000–5000)" },
   { value: "asset", label: "1000 — Assets" },
@@ -332,7 +340,7 @@ export default function AccountingPage() {
       ]);
       fetchOverview();
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to post Journal Voucher.");
+      toast.error(firstFieldError(err, "Failed to post Journal Voucher."));
     } finally {
       setJvSaving(false);
     }
@@ -346,7 +354,7 @@ export default function AccountingPage() {
       toast.success(`Reversed ${entryNumber}`);
       fetchOverview();
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to reverse voucher.");
+      toast.error(firstFieldError(err, "Failed to reverse voucher."));
     }
   };
 
@@ -372,7 +380,7 @@ export default function AccountingPage() {
       setCoaDesc("");
       fetchOverview();
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to create account.");
+      toast.error(firstFieldError(err, "Failed to create account."));
     } finally {
       setSavingCoa(false);
     }
@@ -398,7 +406,7 @@ export default function AccountingPage() {
       setTaxRateVal("");
       fetchOverview();
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to save tax rate.");
+      toast.error(firstFieldError(err, "Failed to save tax rate."));
     } finally {
       setSavingTax(false);
     }

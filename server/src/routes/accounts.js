@@ -520,6 +520,30 @@ router.post('/:id/adjust', requirePerm('account.adjust', 'account.update'), asyn
   }
 });
 
+// Net cash an invoice has actually moved into (+) or out of (-) an account,
+// read from the account_transactions log itself (the source of truth).
+// receiptRefTypes are the movement refs that invoice wrote, e.g.
+// ['sale_invoice', 'sale_invoice_update'] for a sale (deposits in,
+// withdrawals out) or ['purchase_invoice', 'purchase_invoice_update']
+// for a purchase (callers negate: purchases pay cash out).
+// Why the log and not total_receive/total_paid: the row cannot tell a
+// split sale's cash leg from its card leg (the legs are not stored), and
+// a pre-change invoice never moved cash at all — recomputing from the row
+// would over-withdraw the card leg on reverse and withdraw money that was
+// never deposited when reversing a pre-change sale. The log holds exactly
+// what this code deposited/withdrew, so reverse/delete/PUT deltas are
+// exact in all three cases (and 0 for pre-change rows).
+async function invoiceCashMoved(conn, accountId, refTypes, refId) {
+  const [rows] = await conn.query(
+    `SELECT type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
+      WHERE account_id = ? AND reference_id = ? AND reference_type IN (${refTypes.map(() => '?').join(',')})
+      GROUP BY type`,
+    [accountId, refId, ...refTypes]);
+  let net = 0;
+  for (const r of rows) net += r.type === 'deposit' ? Number(r.s) : -Number(r.s);
+  return Math.round(net * 100) / 100;
+}
+
 module.exports = router;
 // Shared treasury helpers for the accounting + expenses routers (same module, no new files).
 module.exports.withTx = withTx;
@@ -533,4 +557,5 @@ module.exports.resolveAccount = resolveAccount;
 module.exports.isDefaultCashDrawerAccount = isDefaultCashDrawerAccount;
 module.exports.serializeAccount = serializeAccount;
 module.exports.getSummary = getSummary;
+module.exports.invoiceCashMoved = invoiceCashMoved;
 module.exports.METHOD_TYPE_MAP = METHOD_TYPE_MAP;

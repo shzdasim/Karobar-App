@@ -475,6 +475,12 @@ router.post('/storage-locations', requirePerm('product.create'), async (req, res
       });
     }
     if (await checkStringLengths(res, 'storage_locations', { code: b.code, name: b.name, type: b.type, default_rack: b.default_rack, notes: b.notes })) return;
+    // R16-BUG-02 sweep: duplicate code 500'd on the unique constraint — the
+    // only route in the sweep without a pre-check (same pattern as CoA code).
+    {
+      const [[dup]] = await pool.query('SELECT id FROM storage_locations WHERE code = ? LIMIT 1', [String(b.code)]);
+      if (dup) return validationError(res, { code: ['The code has already been taken.'] });
+    }
     if (b.is_default) await pool.query('UPDATE storage_locations SET is_default = 0');
     const [ins] = await pool.query(
       'INSERT INTO storage_locations (code, name, type, default_rack, is_default, is_active, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -493,6 +499,11 @@ router.put('/storage-locations/:id', requirePerm('product.update'), async (req, 
       if (b[k] !== undefined) updates[k] = (k === 'is_default' || k === 'is_active') ? (b[k] ? 1 : 0) : b[k];
     }
     if (await checkStringLengths(res, 'storage_locations', updates)) return;
+    // R16-BUG-02 sweep: same duplicate-code pre-check as POST (see above).
+    if (updates.code !== undefined) {
+      const [[dup]] = await pool.query('SELECT id FROM storage_locations WHERE code = ? AND id != ? LIMIT 1', [String(updates.code), req.params.id]);
+      if (dup) return validationError(res, { code: ['The code has already been taken.'] });
+    }
     if (updates.is_default) await pool.query('UPDATE storage_locations SET is_default = 0 WHERE id != ?', [req.params.id]);
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');

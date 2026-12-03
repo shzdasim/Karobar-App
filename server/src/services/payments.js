@@ -1,10 +1,25 @@
 // Payment recording / reversal / allocation — port of
-// App\Services\PaymentService. Financial-account and cash-drawer side
-// effects are NOT applied here: the `accounts` module (Phase 3) does not
-// exist yet, so there is no account to deposit into. The payment, its
-// allocations, invoice totals and party ledgers are fully maintained.
+// App\Services\PaymentService.
+//
+// CASH IN HAND (2026-12-03, Malik's decision): cash payments move the
+// resolved financial account. Only CASH moves here, plus a CHEQUE once it is
+// CLEARED. bank_transfer / card / mobile_wallet / other do not move any
+// account (they are not cash in hand, and there is no account of that type
+// configured to receive them — wiring those methods is a follow-up once the
+// shop configures bank/card/wallet accounts). credit_note is not money and
+// never moves cash. A pending or deposited cheque moves nothing until it
+// clears; a bounced cheque reverses the payment (and the cash, if it moved).
+//
+// The resolved account is the payment's explicit account_id when given and
+// valid, else the default account for the payment method (for cash: the
+// default Cash in Hand account). Cash movements are posted with
+// reference_type customer_payment / supplier_payment (reference_id =
+// payment id) and reversed with reference_type payment_reversal — the same
+// convention the old Laravel data uses. Descriptions are truncated at the
+// source by deposit()/withdraw() (txnDesc, 255).
 const { vfail, fail, r2 } = require('./invoiceCalc');
 const { toNum, todayStr, getAllocatedAmountForInvoice, detachInvoiceAllocations } = require('./stock');
+const { deposit, withdraw, resolveAccount } = require('../routes/accounts');
 
 async function generatePaymentNumber(conn, partyType) {
   const prefix = partyType === 'customer' ? 'CR' : 'SD';
@@ -27,6 +42,66 @@ function chequeStatusFor(data) {
   const chequeDate = data.cheque_date ? String(data.cheque_date).slice(0, 10) : null;
   if (chequeDate && chequeDate > todayStr()) return 'pending';
   return 'cleared';
+}
+
+// Does this payment move money right now? Cash always does; a cheque only
+// once cleared; credit notes and every non-cash method do not.
+function isCashEffective(payment) {
+  if (!payment) return false;
+  if (payment.payment_method === 'credit_note') return false;
+  if (payment.payment_method === 'cheque') return payment.cheque_status === 'cleared';
+  return payment.payment_method === 'cash';
+}
+
+// Post the cash movement for a payment that is effective now: a customer
+// payment deposits into the resolved account, a supplier payment withdraws
+// from it (the withdraw guard applies — a supplier payment larger than the
+// account balance 422s and the whole payment rolls back). Called from
+// recordPayment (cash at record time, or a cheque recorded already cleared)
+// and from updateChequeStatus (a pending/deposited cheque clearing).
+async function postPaymentCashMovement(conn, payment, user) {
+  if (!isCashEffective(payment)) return null;
+  const amount = r2(Number(payment.amount));
+  if (!(amount > 0)) return null;
+  const account = await resolveAccount(conn, payment.account_id || null, payment.payment_method || 'cash');
+  const methodLabel = payment.payment_method === 'cheque' ? 'cheque' : 'cash';
+  const refType = payment.party_type === 'customer' ? 'customer_payment' : 'supplier_payment';
+  const desc = payment.party_type === 'customer'
+    ? `Customer ${methodLabel} payment ${payment.payment_number} received`
+    : `Supplier ${methodLabel} payment ${payment.payment_number} paid`;
+  if (payment.party_type === 'customer') {
+    return deposit(conn, account, amount, refType, payment.id, desc, user ? user.id : null);
+  }
+  return withdraw(conn, account, amount, refType, payment.id, desc, user ? user.id : null);
+}
+
+// Reverse the cash movement for a payment, if one was ever posted for it.
+// Finds the original customer_payment / supplier_payment txn by payment id
+// and posts the opposite movement (reference_type payment_reversal). No-op
+// when no cash ever moved (pending cheque, non-cash method, credit note, or
+// a payment recorded before this change). Safe to call at most once per
+// payment: reversePayment refuses an already-reversed payment.
+async function reversePaymentCashMovement(conn, payment, user) {
+  const refType = payment.party_type === 'customer' ? 'customer_payment' : 'supplier_payment';
+  const [txns] = await conn.query(
+    'SELECT * FROM account_transactions WHERE reference_type = ? AND reference_id = ? ORDER BY id ASC LIMIT 1',
+    [refType, payment.id]);
+  const txn = txns[0];
+  if (!txn) return null;
+  const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [txn.account_id]);
+  if (!acc) return null;
+  const amount = r2(Number(txn.amount));
+  if (!(amount > 0)) return null;
+  const desc = payment.party_type === 'customer'
+    ? `Reversal of customer payment ${payment.payment_number}`
+    : `Reversal of supplier payment ${payment.payment_number}`;
+  if (payment.party_type === 'customer') {
+    // The withdrawal guard applies here too (same as a JE reversal): if the
+    // cash was already spent, the reversal 422s instead of driving the
+    // account negative.
+    return withdraw(conn, acc, amount, 'payment_reversal', payment.id, desc, user ? user.id : null);
+  }
+  return deposit(conn, acc, amount, 'payment_reversal', payment.id, desc, user ? user.id : null);
 }
 
 // Shared core for customer + supplier payment recording. `conn` must already
@@ -57,6 +132,15 @@ async function recordPayment(conn, partyType, partyId, data, user) {
     const allocAmount = r2(Number(alloc.amount) || 0);
     if (allocAmount <= 0) continue;
     const invoiceId = Number(alloc.invoice_id);
+    // R17-BUG-03 (sibling): Number(undefined/'abc') is NaN, and
+    // NaN <= 0 is false, so a missing or non-numeric invoice_id slipped
+    // past the guard below and reached the query as NaN -> 500
+    // "Unknown column 'NaN'". The POST /api/payments route
+    // pre-validates this, but settle paths call recordPayment directly,
+    // so guard here too.
+    if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
+      vfail({ allocations: 'Allocation invoice id is invalid.' });
+    }
     const [invRows] = await conn.query(
       `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, partyId]);
     const invoice = invRows[0];
@@ -140,7 +224,12 @@ async function recordPayment(conn, partyType, partyId, data, user) {
 
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [paymentId]);
   const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [paymentId]);
-  return { ...rows[0], allocations: allocs };
+  const created = { ...rows[0], allocations: allocs };
+  // Cash in Hand: a cash payment (or a cheque recorded already cleared)
+  // moves the resolved account now; a pending/deposited cheque, a
+  // credit note, or any non-cash method moves nothing yet.
+  await postPaymentCashMovement(conn, created, user);
+  return created;
 }
 
 async function reversePayment(conn, payment, reason, user) {
@@ -171,7 +260,13 @@ async function reversePayment(conn, payment, reason, user) {
     'UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?',
     ['reversed', now, user ? user.id : null, reason, payment.id]);
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
-  return { ...rows[0], allocations: allocs };
+  const reversed = { ...rows[0], allocations: allocs };
+  // Cash in Hand: reverse the cash movement too, if one was posted for this
+  // payment (no-op for pending cheques, non-cash methods, credit notes, and
+  // payments recorded before this change). Runs inside the same transaction,
+  // so a guard failure rolls the whole reversal back.
+  await reversePaymentCashMovement(conn, reversed, user);
+  return reversed;
 }
 
 // Allocate an existing posted payment's unapplied amount to invoices.
@@ -199,6 +294,15 @@ async function allocatePayment(conn, payment, allocationsInput, user) {
     const allocAmount = r2(Number(alloc.amount) || 0);
     if (allocAmount <= 0) continue;
     const invoiceId = Number(alloc.invoice_id);
+    // R17-BUG-03: Number(undefined/'abc') is NaN, and NaN <= 0 is false,
+    // so a missing or non-numeric invoice_id slipped past the guard and
+    // reached the query as NaN -> 500 "Unknown column 'NaN' in 'where
+    // clause'". Reject it with a 422 before the query. (A zero/negative
+    // id still skips, as before — it surfaces as the "valid allocation
+    // amount" 422 below when nothing else allocates.)
+    if (!Number.isFinite(invoiceId)) {
+      vfail({ allocations: 'Allocation invoice id is invalid.' });
+    }
     if (invoiceId <= 0) continue;
     const [invRows] = await conn.query(
       `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, locked.party_id]);
@@ -321,10 +425,20 @@ async function updateChequeStatus(conn, payment, newStatus, accountId, reason, u
   } else if (newStatus === 'cleared') {
     if (locked.cheque_status === 'bounced') vfail({ status: 'Cannot clear a bounced cheque.' });
     if (locked.cheque_status === 'cleared' && locked.cleared_at) {
-      // idempotent re-clear
+      // idempotent re-clear: the cash already moved when the cheque first
+      // cleared (at record time, or on the first clearance).
     } else {
       await conn.query('UPDATE payments SET cheque_status = ?, cleared_at = ?, account_id = COALESCE(?, account_id) WHERE id = ?',
         ['cleared', now, accountId || null, locked.id]);
+      // Cash in Hand: the money is in hand now. Post the movement unless
+      // one already exists for this payment (a cheque recorded already
+      // cleared moved its cash at record time).
+      const [[after]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [locked.id]);
+      const refType = after.party_type === 'customer' ? 'customer_payment' : 'supplier_payment';
+      const [existing] = await conn.query(
+        'SELECT id FROM account_transactions WHERE reference_type = ? AND reference_id = ? LIMIT 1',
+        [refType, locked.id]);
+      if (!existing.length) await postPaymentCashMovement(conn, after, user);
     }
   } else {
     // bounced: reverse the payment (if not already), then mark bounced.

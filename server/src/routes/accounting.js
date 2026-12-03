@@ -1150,11 +1150,22 @@ router.post('/accounting/journal-entries', requirePerm('account.create', 'accoun
         })) return;
       }
     }
+    // R16-BUG-02: pre-check entry_number uniqueness (same pattern as
+    // stock-adjustments posted_number and CoA code) — the unique constraint
+    // was the only guard, so a duplicate 500'd with a raw MySQL error.
+    if (b.entry_number && String(b.entry_number).trim() !== '') {
+      const [[dup]] = await pool.query('SELECT id FROM journal_entries WHERE entry_number = ? LIMIT 1', [String(b.entry_number).trim()]);
+      if (dup) return validationError(res, { entry_number: ['The entry number has already been taken.'] });
+    }
     const id = await withTx(async (conn) => createJournalEntryTx(conn, b, req.user.id));
     const entry = await loadJournalEntry(pool, id);
     res.status(201).json({ message: `Journal Voucher ${entry.entry_number} posted successfully.`, entry });
   } catch (e) {
     if (e.status === 422) return validationError(res, { [e.field || 'lines']: [e.message] });
+    // Race fallback: a concurrent duplicate that passed the pre-check still
+    // hits the unique constraint — convert it to the same 422 (pattern from
+    // purchaseInvoices.js).
+    if (e.code === 'ER_DUP_ENTRY') return validationError(res, { entry_number: ['The entry number has already been taken.'] });
     next(e);
   }
 });

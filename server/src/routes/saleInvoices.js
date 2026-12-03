@@ -22,6 +22,7 @@ const {
   customerNetBalance, getAllocatedAmountForInvoice, detachInvoiceAllocations,
 } = require('../services/stock');
 const { applyPartyCredits } = require('../services/payments');
+const { deposit, withdraw, resolveAccount, invoiceCashMoved } = require('../routes/accounts');
 const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
@@ -231,6 +232,35 @@ function resolveTotalReceive(data, calc, body) {
     }
   }
   return totalReceive;
+}
+
+// ---------- Cash in Hand (2026-12-03, Malik's decision) ----------
+// A cash sale deposits the cash received into the resolved account (the
+// invoice's explicit account_id, else the default Cash in Hand account).
+// Only payment_method 'cash' moves money: card / bank_transfer /
+// mobile_wallet sales do not touch Cash in Hand, and a cheque sale has no
+// clearance lifecycle, so it moves nothing either. Split sales carry
+// per-leg methods — only the cash legs move (the invoice-level method is
+// 'cash' for split sales, so the header alone cannot be trusted). The
+// direct cash received is total_receive less allocated credit: cash that
+// arrived later as a payment moves through recordPayment, not here.
+async function postSaleCashReceipt(conn, data, invoiceId, postedNumber, userId) {
+  const legs = Array.isArray(data.split_payments) && data.split_payments.length ? data.split_payments : null;
+  if (legs) {
+    for (const leg of legs) {
+      if ((leg.payment_method || 'cash') !== 'cash') continue;
+      const amt = r2(Number(leg.amount) || 0);
+      if (amt <= 0) continue;
+      const account = await resolveAccount(conn, leg.account_id || data.account_id || null, 'cash');
+      await deposit(conn, account, amt, 'sale_invoice', invoiceId, `Cash sale ${postedNumber} received`, userId);
+    }
+    return;
+  }
+  if ((data.payment_method || 'cash') !== 'cash') return;
+  const amt = r2(Number(data.total_receive || 0));
+  if (amt <= 0) return;
+  const account = await resolveAccount(conn, data.account_id || null, 'cash');
+  await deposit(conn, account, amt, 'sale_invoice', invoiceId, `Cash sale ${postedNumber} received`, userId);
 }
 
 // Port of SaleInvoiceController::validateCreditLimits.
@@ -571,7 +601,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     let result;
     try {
       await lockConn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
-      result = await withTx(res, next, async (conn) => {
+      const createTx = async (conn) => {
       await validateCreditLimits(conn, data, req.user, null);
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
@@ -696,8 +726,27 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           await applyPartyCredits(conn, 'customer', Number(data.customer_id), [{ invoice_id: invoiceId, amount: creditToApply }], req.user);
         }
       }
+      // Cash in Hand: a cash sale deposits the cash received now.
+      await postSaleCashReceipt(conn, data, invoiceId, posted, req.user.id);
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
-    });
+      };
+      // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
+      // taken-skip loop but no lock, and GET_LOCK only serializes identical
+      // payloads — two concurrent creates with different totals compute the
+      // same number and the loser 500s on the unique key. Retry the whole
+      // transaction (the number is regenerated from MAX+1, which then sees
+      // the winner's row). The named lock stays held across retries, and
+      // the double-submit guard re-checks after a rollback, so a retry
+      // cannot double-post. Up to 3 attempts.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          result = await withTx(res, next, createTx);
+          break;
+        } catch (e) {
+          const isNumberCollision = e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('sale_invoices_posted_number_unique');
+          if (!isNumberCollision || attempt === 3) throw e;
+        }
+      }
     } finally {
       await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
       lockConn.release();
@@ -835,6 +884,38 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       );
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
 
+      // Cash in Hand: the received cash moves with the edit. Old cash is
+      // what this invoice actually moved, read from the account_transactions
+      // log (invoiceCashMoved) — not total_receive less allocated, which
+      // cannot tell a split sale's cash leg from its card leg (the legs are
+      // not stored) and would count cash a pre-change sale never deposited.
+      // New cash is the same measure after the edit (cash split legs only,
+      // when the new payload splits the payment). A method change
+      // cash<->card moves the difference. The account cannot change on PUT
+      // (account_id is not in updSets), so a single delta on the invoice's
+      // account is exact.
+      const newMethod = data.payment_method || locked.payment_method || 'cash';
+      const oldCashAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+      const oldCash = Math.max(0, await invoiceCashMoved(conn, oldCashAccount.id, ['sale_invoice', 'sale_invoice_update'], id));
+      let newCash = 0;
+      if (newMethod === 'cash') {
+        if (Array.isArray(data.split_payments) && data.split_payments.length) {
+          newCash = r2(data.split_payments.filter((l) => (l.payment_method || 'cash') === 'cash')
+            .reduce((s, l) => s + (Number(l.amount) || 0), 0));
+        } else {
+          newCash = Math.max(0, r2(submittedReceive - allocated));
+        }
+      }
+      const cashDelta = r2(newCash - oldCash);
+      if (cashDelta !== 0) {
+        const cashAccount = oldCashAccount;
+        if (cashDelta > 0) {
+          await deposit(conn, cashAccount, cashDelta, 'sale_invoice_update', id, `Cash sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
+        } else {
+          await withdraw(conn, cashAccount, -cashDelta, 'sale_invoice_update', id, `Cash sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
+        }
+      }
+
       await bulkInsert(conn, 'sale_invoice_items',
         calc.items.map((it) => itemRow(id, it, costs.get(Number(it.product_id)) ?? null)), SALE_ITEM_FIELDS);
       await applySaleDeltas(conn, calc.items.map((it) => ({
@@ -903,12 +984,26 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      // Cash in Hand: reversing a cash sale returns the cash received —
+      // exactly what this invoice actually moved, read from the
+      // account_transactions log (invoiceCashMoved). The log is the source
+      // of truth: it holds only the cash leg of a split sale (the legs are
+      // not stored on the row) and nothing at all for a pre-change sale,
+      // so the reversal can neither over-withdraw a card leg nor withdraw
+      // money a pre-change sale never deposited. Cash that arrived later
+      // as a payment stays in the account via the still-posted payment,
+      // now unapplied, so only the invoice's own direct cash comes back.
+      const revAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+      const revCash = Math.max(0, await invoiceCashMoved(conn, revAccount.id, ['sale_invoice', 'sale_invoice_update'], id));
       const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
       await applySaleDeltas(conn, itemRows.map((it) => ({
         product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
         delta: (Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0),
       })));
       await detachInvoiceAllocations(conn, 'sale_invoice', id);
+      if (revCash > 0) {
+        await withdraw(conn, revAccount, revCash, 'sale_invoice_reversal', id, `Reversal of cash sale ${locked.posted_number}`, req.user.id);
+      }
       if ((locked.invoice_type || 'debit') === 'credit') {
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
       }
@@ -947,12 +1042,24 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
       if (locked.status !== 'reversed') {
+        // Cash in Hand: deleting a cash sale returns the cash received —
+        // unless the mode converts it to store credit (the shop keeps the
+        // cash and owes the customer credit instead). The amount is what
+        // this invoice actually moved, read from the account_transactions
+        // log (invoiceCashMoved) — exact for split sales and 0 for
+        // pre-change sales, which never deposited anything.
+        const delAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+        const delCash = mode !== 'credit'
+          ? Math.max(0, await invoiceCashMoved(conn, delAccount.id, ['sale_invoice', 'sale_invoice_update'], id)) : 0;
         const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
         await applySaleDeltas(conn, itemRows.map((it) => ({
           product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
           delta: (Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0),
         })));
         await detachInvoiceAllocations(conn, 'sale_invoice', id);
+        if (delCash > 0) {
+          await withdraw(conn, delAccount, delCash, 'sale_invoice_deletion', id, `Cash sale ${locked.posted_number} deleted`, req.user.id);
+        }
         if ((locked.invoice_type || 'debit') === 'credit') {
           const received = Number(locked.total_receive || 0);
           await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);

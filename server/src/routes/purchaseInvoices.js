@@ -15,6 +15,7 @@ const {
   createSupplierInvoiceLedger, deleteSupplierInvoiceLedger,
   getAllocatedAmountForInvoice, detachInvoiceAllocations,
 } = require('../services/stock');
+const { deposit, withdraw, resolveAccount, invoiceCashMoved } = require('../routes/accounts');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -446,7 +447,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       data.total_paid = invoiceType === 'credit' ? 0 : data.total_amount;
     }
     const dueDate = await resolveDueDate(pool, data);
-    const result = await withTx(async (conn) => {
+    const createTx = async (conn) => {
       if (data.draft_id) {
         const [draftRows] = await conn.query('SELECT * FROM invoice_drafts WHERE id = ? FOR UPDATE', [data.draft_id]);
         const draft = draftRows[0];
@@ -609,9 +610,39 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         await conn.query("UPDATE invoice_drafts SET status = 'posted', posted_invoice_id = ?, posted_invoice_type = 'App\\\\Models\\\\PurchaseInvoice' WHERE id = ?",
           [invoiceId, data.draft_id]);
       }
+      // Cash in Hand: a cash purchase withdraws the cash paid now (for a
+      // credit PI this is the cash paid at receipt; total_paid defaults to
+      // the full amount for a cash PI). Only payment_method 'cash' moves
+      // money. The withdraw guard applies — a cash purchase larger than the
+      // account balance 422s and the whole create rolls back.
+      if ((data.payment_method || 'cash') === 'cash' && r2(Number(data.total_paid || 0)) > 0) {
+        const piAccount = await resolveAccount(conn, data.account_id || null, 'cash');
+        await withdraw(conn, piAccount, r2(Number(data.total_paid)), 'purchase_invoice', invoiceId, `Cash purchase ${nextCode} paid`, req.user?.id);
+      }
       const created = await loadInvoice(conn, invoiceId);
       return { status: 201, body: serialize(created) };
-    });
+    };
+    // R17-BUG-02 (allocator scan): two concurrent creates 500'd — the
+    // FOR UPDATE on the last row serializes the number computation, but
+    // the surrounding transaction can still deadlock (observed live:
+    // "Deadlock found when trying to get lock"). A deadlock is transient
+    // by nature (MySQL's own remedy is to restart the transaction), and
+    // a posted_number collision is possible the same way as sales. Retry
+    // the whole transaction — the number is regenerated from the last
+    // row, which then includes the winner. Up to 3 attempts; a
+    // user-supplied duplicate (invoice_number / receipt_key) is NOT
+    // retried and still surfaces as the existing 422 below.
+    let result;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await withTx(createTx);
+        break;
+      } catch (e) {
+        const isTransient = e.code === 'ER_LOCK_DEADLOCK'
+          || (e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('posted_number'));
+        if (!isTransient || attempt === 3) throw e;
+      }
+    }
     return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -768,6 +799,28 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
          data.remarks ?? null, data.invoice_number, data.invoice_amount, data.tax_percentage ?? 0,
          data.tax_amount ?? 0, data.discount_percentage ?? 0, data.discount_amount ?? 0,
          data.total_amount, data.total_paid ?? 0, data.payment_method || locked.payment_method || 'cash', id]);
+      // Cash in Hand: the cash paid moves with the edit (mirror of the sale
+      // PUT delta, directions inverted — a purchase pays cash out). Old cash
+      // is what this invoice actually paid out, read from the
+      // account_transactions log (invoiceCashMoved, negated: purchases
+      // withdraw) — the log is exact where total_paid less allocated is
+      // not, and 0 for a pre-change purchase, which never withdrew
+      // anything. New cash is data.total_paid (final after the adjustment
+      // above) less the same allocated total. Only payment_method 'cash'
+      // moves money.
+      const newPiMethod = data.payment_method || locked.payment_method || 'cash';
+      const oldPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+      const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
+      const newPiCash = newPiMethod === 'cash' ? Math.max(0, r2(Number(data.total_paid ?? 0) - allocated)) : 0;
+      const piCashDelta = r2(newPiCash - oldPiCash);
+      if (piCashDelta !== 0) {
+        const piCashAccount = oldPiAccount;
+        if (piCashDelta > 0) {
+          await withdraw(conn, piCashAccount, piCashDelta, 'purchase_invoice_update', id, `Cash purchase ${locked.posted_number} updated`, req.user?.id);
+        } else {
+          await deposit(conn, piCashAccount, -piCashDelta, 'purchase_invoice_update', id, `Cash purchase ${locked.posted_number} updated`, req.user?.id);
+        }
+      }
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await bulkInsert(conn, 'purchase_invoice_items',
         data.items.map((it) => purchaseItemRow(id, it)), PURCHASE_ITEM_FIELDS);
@@ -850,6 +903,11 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
       }
       const affectedIds = [];
       if (locked.status !== 'reversed') {
+        // Cash in Hand: deleting a cash purchase returns the cash paid —
+        // exactly what this invoice actually paid out, read from the
+        // account_transactions log (invoiceCashMoved, negated).
+        const delPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+        const delPiCash = Math.max(0, -await invoiceCashMoved(conn, delPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
         const items = await validatePurchaseReversalStock(conn, id);
         affectedIds.push(...[...new Set(items.map((i) => Number(i.product_id)))]);
         await applyPurchaseChanges(conn, items.map((item) => ({
@@ -862,6 +920,9 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
           pricing: null,
         })));
         await detachInvoiceAllocations(conn, 'purchase_invoice', id);
+        if (delPiCash > 0) {
+          await deposit(conn, delPiAccount, delPiCash, 'purchase_invoice_deletion', id, `Cash purchase ${locked.posted_number} deleted`, req.user?.id);
+        }
         await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
       }
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
@@ -907,6 +968,13 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      // Cash in Hand: reversing a cash purchase returns the cash paid —
+      // exactly what this invoice actually paid out, read from the
+      // account_transactions log (invoiceCashMoved, negated: purchases
+      // withdraw). The log is 0 for a pre-change purchase, which never
+      // withdrew anything, so the reversal deposits nothing back for it.
+      const revPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+      const revPiCash = Math.max(0, -await invoiceCashMoved(conn, revPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
       const items = await validatePurchaseReversalStock(conn, id);
       const affectedIds = [...new Set(items.map((i) => Number(i.product_id)))];
       await applyPurchaseChanges(conn, items.map((item) => ({
@@ -921,6 +989,13 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       const { recalcProductAverages } = require('../services/stock');
       await recalcProductAverages(conn, affectedIds);
       await detachInvoiceAllocations(conn, 'purchase_invoice', id);
+      // Cash in Hand: reversing a cash purchase returns the cash paid.
+      // The direct cash was read BEFORE detachInvoiceAllocations (it
+      // reduces total_paid by the detached allocations — that money stays
+      // out via the still-posted supplier payment, now unapplied).
+      if (revPiCash > 0) {
+        await deposit(conn, revPiAccount, revPiCash, 'purchase_invoice_reversal', id, `Reversal of cash purchase ${locked.posted_number}`, req.user?.id);
+      }
       await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       await conn.query(

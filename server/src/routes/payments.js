@@ -2,7 +2,9 @@
 // lifting lives in services/payments.js (port of PaymentService).
 // syncMissingReturnCreditPayments is a no-op here: sale/purchase returns
 // are not ported yet, so there are no return-credit payments to sync.
-// Financial-account / cash-drawer effects are deferred to Phase 3.
+// Cash-account effects ARE applied (services/payments.js: cash payments and
+// cleared cheques move the resolved account); cash-drawer session effects
+// are still deferred — payments do not write cash_drawer_transactions.
 const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
@@ -218,11 +220,27 @@ router.post('/', requirePerm('payment.create'), async (req, res, next) => {
     const partyTable = data.party_type === 'customer' ? 'customers' : 'suppliers';
     const [party] = await pool.query(`SELECT * FROM ${partyTable} WHERE id = ? LIMIT 1`, [data.party_id]);
     if (!party.length) return res.status(404).json({ message: 'Not found' });
-    const result = await withTx(async (conn) => {
-      const created = await recordPayment(conn, data.party_type, Number(data.party_id), data, req.user);
-      const full = await loadPayment(conn, created.id);
-      return { status: 201, body: { message: 'Payment posted successfully', payment: serialize(full) } };
-    });
+    // R17-BUG-02: the payment number is MAX+1 with no lock, so two
+    // concurrent creates compute the same number and the loser 500s on
+    // the unique key. The number is system-generated, so a collision is
+    // the system's problem, not the caller's: retry the whole transaction
+    // — recordPayment regenerates the number from MAX+1, which then sees
+    // the winner's committed row. Up to 3 attempts; any other error (a
+    // validation 422, the overdraw guard) rethrows immediately.
+    let result;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await withTx(async (conn) => {
+          const created = await recordPayment(conn, data.party_type, Number(data.party_id), data, req.user);
+          const full = await loadPayment(conn, created.id);
+          return { status: 201, body: { message: 'Payment posted successfully', payment: serialize(full) } };
+        });
+        break;
+      } catch (e) {
+        const isNumberCollision = e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('payments_payment_number_unique');
+        if (!isNumberCollision || attempt === 3) throw e;
+      }
+    }
     return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

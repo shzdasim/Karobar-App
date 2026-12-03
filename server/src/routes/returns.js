@@ -3,13 +3,21 @@
 // App\Services\ReturnSettlementService and App\Services\ReturnEntitlement.
 //
 // NOTES / deltas vs Laravel:
-// - Account / cash-drawer effects are NOT ported: the `accounts` and
-//   `account_transactions` tables do not exist in this DB (same deferral as
-//   payments.js). cash_refund mode therefore only clears any credit-note
-//   ledger/payment rows; it moves no money. credit_note / invoice_offset
-//   modes DO update the customer/supplier ledger and create the matching
-//   credit-note (customer) / debit-note (supplier) Payment row, with
-//   invoice_offset auto-allocating to the linked open invoice.
+// - Account effects ARE applied for cash_refund settlements (2026-12-03,
+//   Malik's decision): a sale return withdraws the refund from the resolved
+//   account, a purchase return deposits it; reverting a settlement reverses
+//   the cash. credit_note / invoice_offset modes move no cash (ledger credit
+//   only). Cash-drawer session effects are still NOT applied: returns do
+//   not write cash_drawer_transactions.
+// - The ledgers in this DB have NO `sale_return_id` / `purchase_return_id`
+//   columns (Laravel's updateOrCreate key). Ledger rows for a return are
+//   identified by payment_ref = the return's posted_number + entry_type
+//   'payment' + the party id instead.
+// - Totals are server-computed (port of InvoiceCalculationService
+//   calculateAndValidateSaleReturn / calculateAndValidatePurchaseReturn);
+//   client-submitted totals are ignored.
+// - Update settlement sync is implemented as revert-then-apply; the cash
+//   movement reverts and re-applies with it (see reverseReturnCashMovement).
 // - The ledgers in this DB have NO `sale_return_id` / `purchase_return_id`
 //   columns (Laravel's updateOrCreate key). Ledger rows for a return are
 //   identified by payment_ref = the return's posted_number + entry_type
@@ -36,6 +44,7 @@ router.param('id', (req, res, next, val) => {
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
+const { deposit, withdraw, resolveAccount } = require('../routes/accounts');
 
 async function withTx(fn) {
   const conn = await pool.getConnection();
@@ -343,6 +352,50 @@ async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits
       await conn.query('UPDATE products SET quantity = ? WHERE id = ?', [pAfter, productId]);
     }
   }
+}
+
+// ---------- Cash in Hand (2026-12-03, Malik's decision) ----------
+// A cash_refund return moves real cash: the customer gets cash back on a
+// sale return (withdraw), the supplier returns cash on a purchase return
+// (deposit). Only payment_method 'cash' moves money. The original movement
+// is posted with reference_type sale_return / purchase_return (reference_id
+// = return id); reversing it posts the opposite movement with reference_type
+// sale_return_reversal / purchase_return_reversal, keyed off the LATEST
+// original txn — so a return created before this change (no txn) reverses
+// nothing, and repeated update cycles can never double-reverse.
+async function postReturnCashMovement(conn, kind, ret, userId) {
+  const amount = r2(toNum(ret.total));
+  if (amount <= 0) return null;
+  if ((ret.payment_method || 'cash') !== 'cash') return null;
+  const account = await resolveAccount(conn, ret.account_id || null, 'cash');
+  if (kind === 'sale') {
+    return withdraw(conn, account, amount, 'sale_return', ret.id, `Cash refund — Sale Return ${ret.posted_number}`, userId);
+  }
+  return deposit(conn, account, amount, 'purchase_return', ret.id, `Cash refund received — Purchase Return ${ret.posted_number}`, userId);
+}
+
+async function reverseReturnCashMovement(conn, kind, ret, userId) {
+  const origType = kind === 'sale' ? 'sale_return' : 'purchase_return';
+  const revType = kind === 'sale' ? 'sale_return_reversal' : 'purchase_return_reversal';
+  const [orig] = await conn.query(
+    'SELECT * FROM account_transactions WHERE reference_type = ? AND reference_id = ? ORDER BY id DESC LIMIT 1',
+    [origType, ret.id]);
+  if (!orig.length) return null;
+  const txn = orig[0];
+  const [rev] = await conn.query(
+    'SELECT id FROM account_transactions WHERE reference_type = ? AND reference_id = ? AND id > ? LIMIT 1',
+    [revType, ret.id, txn.id]);
+  if (rev.length) return null; // this movement was already reversed
+  const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [txn.account_id]);
+  if (!acc) return null;
+  const amount = r2(Number(txn.amount));
+  if (amount <= 0) return null;
+  if (kind === 'sale') {
+    return deposit(conn, acc, amount, revType, ret.id, `Reversal of cash refund — Sale Return ${ret.posted_number}`, userId);
+  }
+  // Reversing a purchase-return refund withdraws the cash back out; the
+  // withdraw guard applies (same as a JE reversal).
+  return withdraw(conn, acc, amount, revType, ret.id, `Reversal of cash refund — Purchase Return ${ret.posted_number}`, userId);
 }
 
 // ---------- settlement: credit/debit-note payments + ledger (port of ReturnSettlementService, ledger part only) ----------
@@ -672,13 +725,14 @@ async function applySaleReturnSettlement(conn, saleReturn, user) {
     await syncCustomerLedgerForSaleReturn(conn, saleReturn, amount, mode, user);
     return;
   }
-  // cash_refund: clear any ledger/credit rows; no account movement (no accounts table).
+  // cash_refund: clear any ledger/credit rows, then refund the cash.
   await deleteCustomerLedgerForSaleReturn(conn, saleReturn);
   await conn.query(
     'UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, credited_amount = 0 WHERE id = ?',
     ['cash_refund', saleReturn.payment_method || 'cash', saleReturn.id]);
   saleReturn.settlement_mode = 'cash_refund';
   saleReturn.credited_amount = 0;
+  await postReturnCashMovement(conn, 'sale', saleReturn, user?.id);
 }
 
 async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
@@ -698,14 +752,23 @@ async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
     ['cash_refund', purchaseReturn.payment_method || 'cash', purchaseReturn.id]);
   purchaseReturn.settlement_mode = 'cash_refund';
   purchaseReturn.credited_amount = 0;
+  // Cash in Hand: the supplier returns the cash now.
+  await postReturnCashMovement(conn, 'purchase', purchaseReturn, user?.id);
 }
 
-// Revert settlement on update/delete: delete ledger + credit payment rows.
+// Revert settlement on update/delete: delete ledger + credit payment rows,
+// and reverse the cash movement when the old settlement refunded cash.
 async function revertSaleReturnSettlement(conn, saleReturn) {
   await deleteCustomerLedgerForSaleReturn(conn, saleReturn);
+  if ((saleReturn.settlement_mode || 'cash_refund') === 'cash_refund') {
+    await reverseReturnCashMovement(conn, 'sale', saleReturn, saleReturn.user_id ?? null);
+  }
 }
 async function revertPurchaseReturnSettlement(conn, purchaseReturn) {
   await deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn);
+  if ((purchaseReturn.settlement_mode || 'cash_refund') === 'cash_refund') {
+    await reverseReturnCashMovement(conn, 'purchase', purchaseReturn, purchaseReturn.user_id ?? null);
+  }
 }
 
 // ---------- sale return item stock helpers ----------
@@ -1046,8 +1109,13 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
       const [cust] = await conn.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
       if (!cust.length) vfail({ customer_id: ['The selected customer id is invalid.'] });
       if (data.sale_invoice_id) {
-        const [inv] = await conn.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+        const [inv] = await conn.query('SELECT id, status, posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
         if (!inv.length) vfail({ sale_invoice_id: ['The selected sale invoice id is invalid.'] });
+        // R17-BUG-01: a return against a reversed sale was accepted (201)
+        // and paid cash out a second time, plus phantom stock. Mirror the
+        // guard allocatePayment already applies ("is reversed and cannot
+        // receive allocations").
+        if ((inv[0].status || 'posted') === 'reversed') vfail({ sale_invoice_id: [`Sale invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
       }
       await validateEntitlement(conn, 'sale', data, null);
       const posted = await nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]);
@@ -1105,6 +1173,13 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       data.items = calc.items;
       const [cust] = await conn.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
       if (!cust.length) vfail({ customer_id: ['The selected customer id is invalid.'] });
+      // R17-BUG-01 (PUT hole, probed live): re-linking a return to a
+      // reversed sale was accepted (200). Same guard as create.
+      if (data.sale_invoice_id) {
+        const [inv] = await conn.query('SELECT id, status, posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
+        if (!inv.length) vfail({ sale_invoice_id: ['The selected sale invoice id is invalid.'] });
+        if ((inv[0].status || 'posted') === 'reversed') vfail({ sale_invoice_id: [`Sale invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
+      }
       await validateEntitlement(conn, 'sale', data, existing);
       const [originalItems] = await conn.query('SELECT * FROM sale_return_items WHERE sale_return_id = ?', [id]);
       const sameSource = Number(existing.sale_invoice_id || 0) === Number(data.sale_invoice_id || 0)
@@ -1232,8 +1307,12 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
       const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
       if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });
       if (data.purchase_invoice_id) {
-        const [inv] = await conn.query('SELECT id FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
+        const [inv] = await conn.query('SELECT id, status, posted_number FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
         if (!inv.length) vfail({ purchase_invoice_id: ['The selected purchase invoice id is invalid.'] });
+        // R17-BUG-01 (symmetric case, unprobed in Run 17): a purchase
+        // return against a reversed PI paid cash in a second time and moved
+        // stock. Same guard as the sale side.
+        if ((inv[0].status || 'posted') === 'reversed') vfail({ purchase_invoice_id: [`Purchase invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
       }
       await validatePurchaseReturnStock(conn, data.items, null);
       await validateEntitlement(conn, 'purchase', data, null);
@@ -1291,6 +1370,13 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
       data.items = calc.items;
       const [sup] = await conn.query('SELECT id FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
       if (!sup.length) vfail({ supplier_id: ['The selected supplier id is invalid.'] });
+      // R17-BUG-01 (PUT hole, probed live): re-linking a purchase return
+      // to a reversed PI was accepted (200). Same guard as create.
+      if (data.purchase_invoice_id) {
+        const [inv] = await conn.query('SELECT id, status, posted_number FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
+        if (!inv.length) vfail({ purchase_invoice_id: ['The selected purchase invoice id is invalid.'] });
+        if ((inv[0].status || 'posted') === 'reversed') vfail({ purchase_invoice_id: [`Purchase invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
+      }
       const [originalItems] = await conn.query('SELECT * FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
       await validatePurchaseReturnStock(conn, data.items, originalItems);
       await validateEntitlement(conn, 'purchase', data, existing);

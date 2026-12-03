@@ -798,8 +798,21 @@ router.post('/:id/cancel', requirePerm('purchase-order.cancel'), async (req, res
 router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 20, 100);
-    const where = ["purchase_orders.status NOT IN ('received', 'partially_received')"];
+    // R16-BUG-01: honour ?status= when present (validated against the status
+    // enum); without it, keep the historical default of open orders only.
+    // An invalid value is a 422 — it must never silently return the wrong set.
+    const statusParam = String(req.query.status ?? '').trim();
+    const where = [];
     const params = [];
+    if (statusParam !== '') {
+      if (!['ordered', 'partially_received', 'received', 'cancelled'].includes(statusParam)) {
+        return validationError(res, { status: ['The selected status is invalid.'] });
+      }
+      where.push('purchase_orders.status = ?');
+      params.push(statusParam);
+    } else {
+      where.push("purchase_orders.status NOT IN ('received', 'partially_received')");
+    }
     const supplier = String(req.query.supplier ?? req.query.search ?? req.query.q ?? '').trim();
     if (supplier !== '') {
       where.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_orders.supplier_id AND s.name LIKE ?)`);
