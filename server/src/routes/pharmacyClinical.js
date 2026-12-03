@@ -24,6 +24,7 @@ const path = require('path');
 const fs = require('fs');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { serialize } = require('../helpers');
 
 const router = express.Router();
@@ -198,6 +199,8 @@ router.put('/:saleInvoice/dosages',
       for (const item of items) {
         const itemId = Number(item && item.id);
         if (!itemId) continue;
+        if (await checkStringLengths(res, 'sale_invoice_items', { dosage_instruction: item.dosage_instruction })) return;
+        if (item.save_as_product_default && await checkStringLengths(res, 'products', { default_dosage: item.dosage_instruction })) return;
         const [rows] = await pool.query(
           'SELECT * FROM sale_invoice_items WHERE id = ? AND sale_invoice_id = ? LIMIT 1',
           [itemId, id]
@@ -255,7 +258,10 @@ router.post('/:saleInvoice/prescription',
       }
       const updates = { prescription_image_path: relPath };
       const pNo = String((req.body || {}).prescription_no || '').trim();
-      if (pNo) updates.prescription_no = pNo;
+      if (pNo) {
+        if (await checkStringLengths(res, 'sale_invoices', { prescription_no: pNo })) { deleteStorageFile(relPath); return; }
+        updates.prescription_no = pNo;
+      }
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
       const [r] = await pool.query(
         `UPDATE sale_invoices SET ${sets} WHERE id = ?`, [...Object.values(updates), id]

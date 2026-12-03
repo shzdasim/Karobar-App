@@ -6,6 +6,43 @@ const { pool } = require('./db');
 const { paginate, pageParams, validationError, sendCsv, serialize } = require('./helpers');
 const { requirePerm } = require('./auth');
 
+// R13-BUG-03: per-column string lengths, read once from the schema and
+// cached per table. A blanket 255 check is wrong here — lengths vary
+// (doctors.phone is 60, pmdc_number 100, specialization 191, address 500),
+// and TEXT columns have no limit to hit. Validating against the real column
+// length turns the raw MySQL "Data too long" 500 into a 422.
+// R15-BUG-04: TEXT is NOT unlimited — TEXT caps at 65,535, so an uncapped
+// TEXT field still 500s past that (product description, 66,000 chars). The
+// validator now includes TEXT/MEDIUMTEXT/LONGTEXT at their real capacities,
+// so a 66k description 422s with its 65,535 limit instead of 500ing.
+const varcharLengthsCache = new Map();
+async function varcharLengths(table) {
+  if (varcharLengthsCache.has(table)) return varcharLengthsCache.get(table);
+  let map = new Map();
+  try {
+    const [rows] = await pool.query(
+      `SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND DATA_TYPE IN ('varchar', 'char', 'text', 'mediumtext', 'longtext')`,
+      [table]);
+    for (const r of rows) map.set(r.COLUMN_NAME, Number(r.CHARACTER_MAXIMUM_LENGTH));
+  } catch (e) {
+    map = new Map(); // fail open: fall back to no length check, never break CRUD
+  }
+  varcharLengthsCache.set(table, map);
+  return map;
+}
+
+async function checkStringLengths(res, table, data) {
+  const lengths = await varcharLengths(table);
+  for (const [field, value] of Object.entries(data)) {
+    const max = lengths.get(field);
+    if (max && typeof value === 'string' && value.length > max) {
+      return validationError(res, { [field]: [`The ${field} field must not be greater than ${max} characters.`] });
+    }
+  }
+  return null;
+}
+
 function makeCrud(cfg) {
   const router = express.Router();
   const {
@@ -93,9 +130,7 @@ function makeCrud(cfg) {
       for (const f of storeFields) {
         if (b[f] !== undefined && b[f] !== '') data[f] = b[f];
       }
-      if (data.name !== undefined && String(data.name).length > 255) {
-        return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
-      }
+      if (await checkStringLengths(res, table, data)) return;
       if (beforeStore) {
         const r = await beforeStore(b, data, res);
         // A hook returning false means "reject this create". It MUST send a
@@ -143,6 +178,7 @@ function makeCrud(cfg) {
       for (const f of updateFields) {
         if (b[f] !== undefined) data[f] = b[f] === '' ? null : b[f];
       }
+      if (await checkStringLengths(res, table, data)) return;
       if (beforeUpdate) {
         const r = await beforeUpdate(b, data, existing[0], res);
         // Same as the store hook: a `false` return must answer, not hang.
@@ -183,4 +219,4 @@ function makeCrud(cfg) {
   return router;
 }
 
-module.exports = { makeCrud };
+module.exports = { makeCrud, checkStringLengths };

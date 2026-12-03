@@ -5,6 +5,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -119,6 +120,7 @@ router.post('/products/:product/batches', requirePerm('product.update'), async (
     if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
     if (b.quantity !== undefined && b.quantity !== null && (Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0)) errors.quantity = ['The quantity must be at least 0.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'batches', { batch_number: b.batch_number, rack: b.rack })) return;
     const batchNumber = String(b.batch_number).trim();
     const expiryDate = String(b.expiry_date).slice(0, 10);
     const qty = parseInt(b.quantity ?? 0, 10);
@@ -225,6 +227,7 @@ router.put('/batches/:batch', requirePerm('product.update'), async (req, res, ne
     if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
     if (b.quantity === undefined || b.quantity === null || Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0) errors.quantity = ['The quantity field is required and must be at least 0.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'batches', { batch_number: b.batch_number, rack: b.rack })) return;
     const [bRows] = await pool.query('SELECT * FROM batches WHERE id = ? LIMIT 1', [req.params.batch]);
     if (!bRows.length) return res.status(404).json({ message: 'Batch not found' });
     const batch = bRows[0];
@@ -445,6 +448,7 @@ router.post('/formulations', requirePerm('product.create'), async (req, res, nex
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return validationError(res, { name: ['The name field is required.'] });
+    if (await checkStringLengths(res, 'formulations', { name })) return;
     const norm = name.toLowerCase();
     await pool.query('INSERT INTO formulations (name, normalized_name) VALUES (?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name)', [name, norm]);
     const [rows] = await pool.query('SELECT * FROM formulations WHERE normalized_name = ? LIMIT 1', [norm]);
@@ -470,6 +474,7 @@ router.post('/storage-locations', requirePerm('product.create'), async (req, res
         ...( !b.name ? { name: ['The name field is required.'] } : {}),
       });
     }
+    if (await checkStringLengths(res, 'storage_locations', { code: b.code, name: b.name, type: b.type, default_rack: b.default_rack, notes: b.notes })) return;
     if (b.is_default) await pool.query('UPDATE storage_locations SET is_default = 0');
     const [ins] = await pool.query(
       'INSERT INTO storage_locations (code, name, type, default_rack, is_default, is_active, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -487,6 +492,7 @@ router.put('/storage-locations/:id', requirePerm('product.update'), async (req, 
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = (k === 'is_default' || k === 'is_active') ? (b[k] ? 1 : 0) : b[k];
     }
+    if (await checkStringLengths(res, 'storage_locations', updates)) return;
     if (updates.is_default) await pool.query('UPDATE storage_locations SET is_default = 0 WHERE id != ?', [req.params.id]);
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -626,6 +632,7 @@ router.post('/user-demands', requirePerm('user-demands.create'), async (req, res
         ...( !b.requested_name ? { requested_name: ['The requested name field is required.'] } : {}),
       });
     }
+    if (await checkStringLengths(res, 'user_demands', { requested_name: b.requested_name, notes: b.notes })) return;
     const [ins] = await pool.query(
       'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [b.product_id, req.user.id, b.requested_name, b.requested_quantity || 1, b.notes || null, 'pending', b.customer_id || null]);
@@ -648,6 +655,7 @@ router.put('/user-demands/:id', requirePerm('user-demands.update'), async (req, 
     const allowed = ['requested_name', 'requested_quantity', 'notes', 'status', 'customer_id'];
     const updates = {};
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    if (await checkStringLengths(res, 'user_demands', updates)) return;
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
       await pool.query(`UPDATE user_demands SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.id]);

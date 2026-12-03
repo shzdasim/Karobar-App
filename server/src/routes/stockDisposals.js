@@ -13,6 +13,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
 
@@ -226,6 +227,10 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
       });
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'stock_disposals', { disposal_number: data.disposal_number, reference_no: data.reference_no, witness_name: data.witness_name, witness_designation: data.witness_designation })) return;
+    for (const it of data.items) {
+      if (await checkStringLengths(res, 'stock_disposal_items', { item_note: it.item_note })) return;
+    }
     const disposalId = await withTx(async (conn) => {
       const status = data.status;
       const disposalDate = String(data.disposal_date).slice(0, 10);
@@ -430,6 +435,7 @@ router.post('/stock-disposals/:id/dispose', requirePerm('stock-disposal.dispose'
     const errors = {};
     if (!Object.keys(METHODS).includes(data.disposal_method)) errors.disposal_method = ['The selected disposal method is invalid.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'stock_disposals', { witness_name: data.witness_name, witness_designation: data.witness_designation })) return;
     if (disposal.status !== 'quarantined') {
       fail422(`Only quarantined vouchers can be finalized for disposal. Current status: ${disposal.status}.`);
     }

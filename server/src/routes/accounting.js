@@ -5,6 +5,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize, todayStr } = require('../helpers');
+const { checkStringLengths } = require('../crud');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
 
@@ -511,10 +512,20 @@ async function totalReceivables(conn) {
   );
   const walkIds = walkIn.map((r) => Number(r.id));
   const notIn = walkIds.length ? ` AND cl.customer_id NOT IN (${walkIds.map(() => '?').join(',')})` : '';
+  // R13-BUG-01: the stored invoice row must NOT be read as "received" here.
+  // A rebuild stores total_received = MIN(rawRecv, total), i.e. ALL receipts
+  // on the invoice — including amounts already allocated from a payment
+  // record — while the payment rows below credit those same amounts again.
+  // That double-count dropped TB 1200 by 3,010 on rebuilding customer 5.
+  // Match the aging report's formula instead: received on an invoice row is
+  // the LIVE sale_invoices.total_receive (capped at the invoice total), and
+  // a payment row credits only its UNAPPLIED part (credited_amount minus
+  // the payment's allocated_amount). Stored values are used only for rows
+  // with no live invoice (manual entries / unlinked rows).
   const [invRows] = await conn.query(
     `SELECT cl.customer_id,
             SUM(COALESCE(cl.invoice_total, 0)) AS total_inv,
-            SUM(CASE WHEN COALESCE(cl.total_received, 0) < COALESCE(cl.invoice_total, 0) THEN COALESCE(cl.total_received, 0) ELSE COALESCE(cl.invoice_total, 0) END) AS received_on_inv
+            SUM(CASE WHEN si.id IS NOT NULL THEN LEAST(COALESCE(cl.invoice_total, 0), GREATEST(COALESCE(si.total_receive, 0), 0)) WHEN COALESCE(cl.total_received, 0) < COALESCE(cl.invoice_total, 0) THEN COALESCE(cl.total_received, 0) ELSE COALESCE(cl.invoice_total, 0) END) AS received_on_inv
      FROM customer_ledgers cl
      LEFT JOIN sale_invoices si ON si.id = cl.sale_invoice_id
      WHERE cl.customer_id IS NOT NULL AND cl.entry_type IN ('invoice', 'manual')
@@ -523,9 +534,11 @@ async function totalReceivables(conn) {
     walkIds
   );
   const [payRows] = await conn.query(
-    `SELECT customer_id, SUM(COALESCE(credited_amount, 0)) AS total_credited
-     FROM customer_ledgers WHERE customer_id IS NOT NULL AND entry_type = 'payment'${walkIds.length ? ` AND customer_id NOT IN (${walkIds.map(() => '?').join(',')})` : ''}
-     GROUP BY customer_id`,
+    `SELECT cl.customer_id, SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))) AS total_credited
+     FROM customer_ledgers cl
+     LEFT JOIN payments pay ON pay.id = cl.payment_id
+     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'${walkIds.length ? ` AND cl.customer_id NOT IN (${walkIds.map(() => '?').join(',')})` : ''}
+     GROUP BY cl.customer_id`,
     walkIds
   );
   const credited = {};
@@ -1055,6 +1068,7 @@ router.post('/accounting/chart-of-accounts', requirePerm('account.create', 'acco
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'chart_of_accounts', { code: b.code, name: b.name, description: b.description })) return;
     const normalBalance = b.normal_balance || (['asset', 'expense'].includes(b.account_type) ? 'debit' : 'credit');
     const [ins] = await pool.query(
       `INSERT INTO chart_of_accounts (code, name, account_type, sub_type, normal_balance, opening_balance, is_system, is_active, description)
@@ -1081,6 +1095,7 @@ router.put('/accounting/chart-of-accounts/:id', requirePerm('account.update', 'a
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'chart_of_accounts', { code: b.code, name: b.name, description: b.description })) return;
     await pool.query(
       'UPDATE chart_of_accounts SET code = ?, name = ?, opening_balance = ?, is_active = ?, description = ? WHERE id = ?',
       [String(b.code).trim().toUpperCase(), String(b.name).trim(),
@@ -1120,6 +1135,21 @@ router.post('/accounting/journal-entries', requirePerm('account.create', 'accoun
       });
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R15-BUG-05: per-column lengths (shared validator, R13-BUG-03). The
+    // header and line `description` columns have DIFFERENT limits (500 vs
+    // 300), so they are checked against their own tables. Without this,
+    // overlong fields 500'd with raw MySQL errors.
+    if (await checkStringLengths(res, 'journal_entries', {
+      description: b.description, entry_number: b.entry_number,
+      reference_number: b.reference_number, reference_type: b.reference_type,
+    })) return;
+    if (Array.isArray(b.lines)) {
+      for (const l of b.lines) {
+        if (await checkStringLengths(res, 'journal_entry_lines', {
+          description: l?.description, party_type: l?.party_type,
+        })) return;
+      }
+    }
     const id = await withTx(async (conn) => createJournalEntryTx(conn, b, req.user.id));
     const entry = await loadJournalEntry(pool, id);
     res.status(201).json({ message: `Journal Voucher ${entry.entry_number} posted successfully.`, entry });
@@ -1136,6 +1166,8 @@ router.post('/accounting/journal-entries/:id/reverse', requirePerm('account.upda
     if (reason.length < 3) {
       return validationError(res, { reason: ['The reason field is required and must be at least 3 characters.'] });
     }
+    // R15-BUG-05: reversal_reason is varchar(500); a 501-char reason 500'd.
+    if (await checkStringLengths(res, 'journal_entries', { reversal_reason: reason })) return;
     const [[row]] = await pool.query('SELECT * FROM journal_entries WHERE id = ? LIMIT 1', [req.params.id]);
     if (!row) return res.status(404).json({ message: 'Not found' });
     const id = await withTx(async (conn) => reverseJournalEntryTx(conn, row, reason, req.user.id));
@@ -1170,6 +1202,7 @@ router.post('/accounting/tax-rates', requirePerm('account.create', 'account.upda
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'tax_rates', { name: b.name, code: b.code, description: b.description })) return;
     const isDefault = !!(b.is_default === true || b.is_default === 'true' || b.is_default === 1 || b.is_default === '1');
     if (isDefault) await pool.query('UPDATE tax_rates SET is_default = 0');
     const [ins] = await pool.query(
@@ -1199,6 +1232,7 @@ router.put('/accounting/tax-rates/:id', requirePerm('account.update', 'account.c
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'tax_rates', { name: b.name, code: b.code, description: b.description })) return;
     const isDefault = b.is_default !== undefined
       ? !!(b.is_default === true || b.is_default === 'true' || b.is_default === 1 || b.is_default === '1')
       : !!row.is_default;

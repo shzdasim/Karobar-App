@@ -113,6 +113,12 @@ async function recordPayment(conn, partyType, partyId, data, user) {
   }
 
   // Party ledger entry (payment received / made).
+  // R15-BUG-02: the ledger description is built as
+  // `Payment via <method>: <notes>` into customer/supplier_ledgers.description
+  // (varchar 255), so notes over ~237 chars 500'd. Truncate at the source
+  // (same txnDesc() pattern as the expenses fix) — the payment itself keeps
+  // the full notes in payments.notes (TEXT).
+  const ledgerDesc = (s) => String(s ?? '').slice(0, 255);
   const methodLabel = payMethod.charAt(0).toUpperCase() + payMethod.slice(1).replace(/_/g, ' ');
   const methodLabelFull = (isCheque && chequeStatus && chequeStatus !== 'cleared')
     ? `${methodLabel} (${chequeStatus.toUpperCase()})` : methodLabel;
@@ -123,13 +129,13 @@ async function recordPayment(conn, partyType, partyId, data, user) {
       `INSERT INTO customer_ledgers (customer_id, entry_date, entry_type, is_manual, credited_amount, payment_ref, payment_id, description, created_by)
        VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
       [partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(), amount, paymentRef, paymentId,
-       `Payment via ${methodLabelFull}${notesText}`, user ? user.id : null]);
+       ledgerDesc(`Payment via ${methodLabelFull}${notesText}`), user ? user.id : null]);
   } else {
     await conn.query(
       `INSERT INTO supplier_ledgers (supplier_id, entry_date, entry_type, is_manual, debited_amount, payment_ref, payment_id, description, created_by)
        VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
       [partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(), amount, paymentRef, paymentId,
-       `Payment via ${methodLabelFull}${notesText}`, user ? user.id : null]);
+       ledgerDesc(`Payment via ${methodLabelFull}${notesText}`), user ? user.id : null]);
   }
 
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [paymentId]);

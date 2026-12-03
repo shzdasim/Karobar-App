@@ -19,6 +19,26 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // the body stayed empty and creates hung forever (see src/multipart.js).
 app.use(multipart);
 
+// R15-BUG-01: Laravel-style method spoofing. Several React edit forms still
+// submit as POST with `_method=PUT` (query string or FormData field), a
+// convention Laravel honoured natively. Express does not, so those requests
+// 404'd ("API route not found") and no product/brand/expense/sale-invoice/
+// purchase-invoice/purchase-return edit could be saved from the UI. Rewrite
+// the method before routing — after the body parsers and the multipart
+// parser, so both `?_method=PUT` and a FormData `_method` field are visible.
+// Only POST + PUT/PATCH/DELETE are honoured; the spoof field is stripped
+// from the body so it never leaks into a handler.
+app.use((req, res, next) => {
+  if (req.method === 'POST') {
+    const spoof = String(req.query._method || (req.body && req.body._method) || '').toUpperCase();
+    if (spoof === 'PUT' || spoof === 'PATCH' || spoof === 'DELETE') {
+      req.method = spoof;
+      if (req.body && typeof req.body === 'object') delete req.body._method;
+    }
+  }
+  next();
+});
+
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those
 // routers apply authMiddleware to every /api request that reaches them,

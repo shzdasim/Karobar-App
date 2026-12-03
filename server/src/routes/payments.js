@@ -7,6 +7,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, allocatePayment, applyPartyCredits, updateChequeStatus } = require('../services/payments');
 const { getOpenInvoicesForCustomer, getOpenInvoicesForSupplier, getAvailableCreditsForParty } = require('../services/stock');
 
@@ -203,6 +204,17 @@ router.post('/', requirePerm('payment.create'), async (req, res, next) => {
       });
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R15-BUG-02: per-column lengths (shared validator, R13-BUG-03). Without
+    // this, overlong reference/cheque_number/bank_name/idempotency_key 500'd
+    // with raw MySQL errors — and `recordPayment` stores
+    // `reference ?? cheque_number` into the reference column, so an overlong
+    // cheque_number 500'd even on cash payments. `notes` is TEXT (65,535
+    // cap via the shared check); the ledger-description cliff at 237/238
+    // chars is handled at the source in services/payments.js instead.
+    if (await checkStringLengths(res, 'payments', {
+      reference: data.reference, cheque_number: data.cheque_number,
+      bank_name: data.bank_name, idempotency_key: data.idempotency_key, notes: data.notes,
+    })) return;
     const partyTable = data.party_type === 'customer' ? 'customers' : 'suppliers';
     const [party] = await pool.query(`SELECT * FROM ${partyTable} WHERE id = ? LIMIT 1`, [data.party_id]);
     if (!party.length) return res.status(404).json({ message: 'Not found' });

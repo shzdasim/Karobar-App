@@ -8,6 +8,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
 
 const router = express.Router();
@@ -192,6 +193,7 @@ router.post('/', requirePerm('supplier-ledger.create'), async (req, res, next) =
     if (!data.entry_date) errors.entry_date = ['The entry date field is required.'];
     if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'supplier_ledgers', { description: data.description, payment_ref: data.payment_ref, posted_number: data.posted_number, invoice_number: data.invoice_number })) return;
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
     const isPayment = data.entry_type === 'payment'
@@ -229,6 +231,9 @@ router.put('/bulk', requirePerm('supplier-ledger.update'), async (req, res, next
       if (!r || r.total_paid === undefined || r.total_paid === null) errors[`rows.${i}.total_paid`] = ['The rows.' + i + '.total paid field is required.'];
     });
     if (Object.keys(errors).length) return validationError(res, errors);
+    for (const r of rows) {
+      if (await checkStringLengths(res, 'supplier_ledgers', { description: r.description, posted_number: r.posted_number, invoice_number: r.invoice_number, payment_ref: r.payment_ref })) return;
+    }
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();

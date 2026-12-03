@@ -42,23 +42,35 @@ async function syncPurchaseOrderStatus(conn, poId, userId) {
   if (!poId) return;
   const [poRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [poId]);
   if (!poRows.length) return;
-  const [orderItems] = await conn.query('SELECT product_id, ordered_quantity FROM purchase_order_items WHERE purchase_order_id = ?', [poId]);
+  const [orderItems] = await conn.query('SELECT product_id, ordered_quantity, unit_bonus FROM purchase_order_items WHERE purchase_order_id = ?', [poId]);
   if (!orderItems.length) return;
+  // R13-BUG-02: sum PAID units only (unit_quantity), never quantity
+  // (units + bonus) — bonus units counted toward the ordered total made the
+  // PO flip to "received" while paid units or bonus units were still owed,
+  // and both receipt paths then refused the remainder. A PO is complete only
+  // when every line's units AND bonus are fully received.
   const [recvRows] = await conn.query(
-    `SELECT pii.product_id, COALESCE(SUM(pii.quantity), 0) AS qty
+    `SELECT pii.product_id, COALESCE(SUM(pii.unit_quantity), 0) AS qty, COALESCE(SUM(pii.unit_bonus), 0) AS bonus
      FROM purchase_invoice_items pii
      JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
      WHERE pi.purchase_order_id = ? AND (pi.status IS NULL OR pi.status != 'reversed')
      GROUP BY pii.product_id`,
     [poId]
   );
-  const recvByPid = new Map(recvRows.map((r) => [Number(r.product_id), Number(r.qty || 0)]));
+  const recvByPid = new Map(recvRows.map((r) => [Number(r.product_id), { qty: Number(r.qty || 0), bonus: Number(r.bonus || 0) }]));
+  const orderedByPid = new Map();
+  for (const it of orderItems) {
+    const cur = orderedByPid.get(Number(it.product_id)) || { qty: 0, bonus: 0 };
+    cur.qty += Number(it.ordered_quantity || 0);
+    cur.bonus += Number(it.unit_bonus || 0);
+    orderedByPid.set(Number(it.product_id), cur);
+  }
   let totalRecv = 0;
   let complete = true;
-  for (const it of orderItems) {
-    const r = recvByPid.get(Number(it.product_id)) || 0;
-    totalRecv += r;
-    if (r < Number(it.ordered_quantity || 0)) complete = false;
+  for (const [pid, ord] of orderedByPid) {
+    const r = recvByPid.get(pid) || { qty: 0, bonus: 0 };
+    totalRecv += r.qty + r.bonus;
+    if (r.qty < ord.qty || r.bonus < ord.bonus) complete = false;
   }
   if (totalRecv <= 0) {
     await conn.query(
@@ -161,6 +173,10 @@ async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
   if (!b.invoice_number || String(b.invoice_number).trim() === '') {
     errors.invoice_number = ['The invoice number field is required.'];
   } else {
+    // R14-BUG-01 (sibling): invoice_number is varchar(255) — 300 chars 500'd.
+    if (String(b.invoice_number).length > 255) {
+      errors.invoice_number = ['The invoice number must not be greater than 255 characters.'];
+    }
     const [dup] = isUpdate
       ? await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? AND id != ? LIMIT 1', [b.invoice_number, invoiceId])
       : await conn.query('SELECT id FROM purchase_invoices WHERE invoice_number = ? LIMIT 1', [b.invoice_number]);
@@ -440,6 +456,13 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         }
       }
       let order = null;
+      // R14-BUG-03: a receipt of nothing is not a receipt — this check used
+      // to live inside the purchase_order_id branch only, so the unlinked
+      // path accepted 0+0 invoices. It now runs for both paths, before the
+      // PO branch (mirrors the receive-with-items path's exact message).
+      if (!data.items.some((row) => Number(row.unit_quantity || 0) + Number(row.unit_bonus || 0) > 0)) {
+        vfail({ items: ['At least one item with a quantity to receive is required.'] });
+      }
       if (data.purchase_order_id) {
         const poId = Number(data.purchase_order_id);
         const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [poId]);
@@ -477,21 +500,31 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         for (const it of poItems) {
           const r = recByItem.get(Number(it.id)) || { qty: 0, bonus: 0 };
           let recQty = r.qty;
+          let recBonus = r.bonus;
           const u = unlByProd.get(Number(it.product_id));
           if (u && u.qty > 0) {
             const take = Math.min(Math.max(0, Number(it.ordered_quantity) - recQty), u.qty);
             recQty += take;
             u.qty -= take;
           }
+          if (u && u.bonus > 0) {
+            const capB = Math.max(0, Number(it.unit_bonus || 0) - recBonus);
+            const takeB = Math.min(capB, u.bonus);
+            recBonus += takeB;
+            u.bonus -= takeB;
+          }
           const enriched = {
             ...it,
             received_quantity: recQty,
+            received_bonus: recBonus,
             remaining_quantity: Math.max(0, Number(it.ordered_quantity) - recQty),
+            remaining_bonus: Math.max(0, Number(it.unit_bonus || 0) - recBonus),
           };
           lineById.set(Number(it.id), enriched);
           if (!lineByProd.has(Number(it.product_id))) lineByProd.set(Number(it.product_id), enriched);
         }
         const usedQty = new Map();
+        const usedBonus = new Map();
         for (let idx = 0; idx < data.items.length; idx++) {
           const row = data.items[idx];
           const line = row.purchase_order_item_id
@@ -502,7 +535,9 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
           }
           if (!row.purchase_order_item_id) row.purchase_order_item_id = line.id;
           const reqQty = Number(row.unit_quantity ?? row.quantity ?? 0);
+          const reqBonus = Number(row.unit_bonus ?? 0);
           const prevUsed = usedQty.get(Number(line.id)) || 0;
+          const prevUsedBonus = usedBonus.get(Number(line.id)) || 0;
           if (prevUsed + reqQty > line.remaining_quantity) {
             vfail({
               [`items.${idx}.unit_quantity`]: [
@@ -510,7 +545,15 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
               ],
             });
           }
+          if (prevUsedBonus + reqBonus > line.remaining_bonus) {
+            vfail({
+              [`items.${idx}.unit_bonus`]: [
+                `Only ${line.remaining_bonus} bonus units remain to be received for ${line.product_name}.`
+              ],
+            });
+          }
           usedQty.set(Number(line.id), prevUsed + reqQty);
+          usedBonus.set(Number(line.id), prevUsedBonus + reqBonus);
         }
       } else {
         for (const row of data.items) delete row.purchase_order_item_id;
@@ -606,6 +649,11 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
     data.tax_amount = calc.tax_amount;
     data.total_amount = calc.total_amount;
     data.items = calc.items;
+    // R14-BUG-03 (PUT half): same "receipt of nothing" check as create —
+    // the update path replaces items, so an all-zero update zeroed the invoice.
+    if (!data.items.some((row) => Number(row.unit_quantity || 0) + Number(row.unit_bonus || 0) > 0)) {
+      vfail({ items: ['At least one item with a quantity to receive is required.'] });
+    }
     const dueDate = await resolveDueDate(pool, data);
     const result = await withTx(async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);

@@ -292,8 +292,30 @@ async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOp
      WHERE ${conds}`,
     params
   );
-  const totalSales = r2(hdrAgg.total_sales);
-  const totalCost = r2(costAgg.total_cost);
+  // Net off sale returns in the same filter scope (same COGS definition as
+  // net-profit / cost-of-sale: COGS = COGS_SALE - COGS_RETURN, sales net of
+  // returns). Without this the summary overstates cost and profit.
+  const retConds = [];
+  const retParams = [];
+  if (invoiceId) { retConds.push('sr.sale_invoice_id = ?'); retParams.push(invoiceId); }
+  if (customerId) { retConds.push('sr.customer_id = ?'); retParams.push(customerId); }
+  if (from) { retConds.push('sr.date >= ?'); retParams.push(from); }
+  if (to) { retConds.push('sr.date < ?'); retParams.push(toPlus1(to)); }
+  const retWhere = retConds.length ? `WHERE ${retConds.join(' AND ')}` : '';
+  const [[retSales]] = await pool.query(
+    `SELECT COALESCE(SUM(sr.total), 0) AS v FROM sale_returns sr ${retWhere}`,
+    retParams
+  );
+  const [[retCost]] = await pool.query(
+    `SELECT COALESCE(SUM(${COGS_RETURN}), 0) AS v
+     FROM sale_return_items sri
+     JOIN sale_returns sr ON sr.id = sri.sale_return_id
+     JOIN products p ON p.id = sri.product_id
+     ${retWhere}`,
+    retParams
+  );
+  const totalSales = r2(Math.max(0, n(hdrAgg.total_sales) - n(retSales.v)));
+  const totalCost = r2(Math.max(0, n(costAgg.total_cost) - n(retCost.v)));
   const totalProfit = r2(totalSales - totalCost);
   const summary = {
     total_invoices: total,
@@ -689,10 +711,12 @@ async function buildStockAdjustment({ from, to }, pageOpts) {
     [...params, ...limitParams]
   );
   const rows = await attachAdjustmentItems(adjs);
+  // R13-BUG-06: SUM(sa.total_worth) over the item JOIN counted each header's
+  // worth once per item row (~43x inflated). Item-level counts stay on the
+  // JOIN; the header worth is summed in a separate unjoined query.
   const [[agg]] = await pool.query(
     `SELECT COUNT(DISTINCT sa.id) AS total_adjustments,
             COUNT(sai.id) AS total_items,
-            COALESCE(SUM(sa.total_worth), 0) AS total_worth_adjusted,
             COALESCE(SUM(CASE WHEN sai.diff_qty > 0 THEN sai.diff_qty ELSE 0 END), 0) AS positive_adjustments,
             COALESCE(SUM(CASE WHEN sai.diff_qty < 0 THEN ABS(sai.diff_qty) ELSE 0 END), 0) AS negative_adjustments
      FROM stock_adjustments sa
@@ -700,10 +724,14 @@ async function buildStockAdjustment({ from, to }, pageOpts) {
      WHERE ${conds}`,
     params
   );
+  const [[worthAgg]] = await pool.query(
+    `SELECT COALESCE(SUM(total_worth), 0) AS total_worth_adjusted FROM stock_adjustments sa WHERE ${conds}`,
+    params
+  );
   const summary = {
     total_adjustments: n(agg.total_adjustments),
     total_items: n(agg.total_items),
-    total_worth_adjusted: r2(agg.total_worth_adjusted),
+    total_worth_adjusted: r2(worthAgg.total_worth_adjusted),
     positive_adjustments: r2(agg.positive_adjustments),
     negative_adjustments: r2(agg.negative_adjustments),
   };
@@ -1844,10 +1872,13 @@ async function totalReceivablesBalance() {
     `SELECT id FROM customers WHERE UPPER(name) LIKE '%WALK-IN%' OR UPPER(name) LIKE '%WALK IN%' OR UPPER(name) LIKE '%WALK_IN%' OR UPPER(name) LIKE '%WALKIN%'`);
   const walkInIds = walkIn.map((r) => r.id);
   const notIn = walkInIds.length ? ` AND cl.customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : '';
+  // R13-BUG-01: same double-count as totalReceivables in accounting.js —
+  // stored total_received already includes allocated receipts, so payment
+  // rows must credit only their unapplied part. See accounting.js.
   const [invRows] = await pool.query(
     `SELECT cl.customer_id,
             COALESCE(SUM(cl.invoice_total), 0) AS total_inv,
-            COALESCE(SUM(CASE WHEN COALESCE(cl.total_received, 0) < COALESCE(cl.invoice_total, 0) THEN COALESCE(cl.total_received, 0) ELSE COALESCE(cl.invoice_total, 0) END), 0) AS received_on_inv
+            COALESCE(SUM(CASE WHEN si.id IS NOT NULL THEN LEAST(COALESCE(cl.invoice_total, 0), GREATEST(COALESCE(si.total_receive, 0), 0)) WHEN COALESCE(cl.total_received, 0) < COALESCE(cl.invoice_total, 0) THEN COALESCE(cl.total_received, 0) ELSE COALESCE(cl.invoice_total, 0) END), 0) AS received_on_inv
      FROM customer_ledgers cl
      LEFT JOIN sale_invoices si ON si.id = cl.sale_invoice_id
      WHERE cl.customer_id IS NOT NULL AND cl.entry_type IN ('invoice', 'manual')
@@ -1856,10 +1887,11 @@ async function totalReceivablesBalance() {
     walkInIds
   );
   const [payRows] = await pool.query(
-    `SELECT customer_id, COALESCE(SUM(credited_amount), 0) AS total_credited
-     FROM customer_ledgers
-     WHERE customer_id IS NOT NULL AND entry_type = 'payment'${walkInIds.length ? ` AND customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : ''}
-     GROUP BY customer_id`,
+    `SELECT cl.customer_id, COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS total_credited
+     FROM customer_ledgers cl
+     LEFT JOIN payments pay ON pay.id = cl.payment_id
+     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'${walkInIds.length ? ` AND cl.customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : ''}
+     GROUP BY cl.customer_id`,
     walkInIds
   );
   const payMap = new Map(payRows.map((r) => [r.customer_id, n(r.total_credited)]));

@@ -16,6 +16,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { vfail } = require('../services/invoiceCalc');
 
@@ -755,6 +756,7 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
       errors.payment_method = ['The selected payment method is invalid.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'employee_advances', { reference_number: body.reference_number, description: body.description })) return;
     const dateStr = body.date ? String(body.date).slice(0, 10) : todayStr();
     const result = await withTx(async (conn) => {
       const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [empId]);

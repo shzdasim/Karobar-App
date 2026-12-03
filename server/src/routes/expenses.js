@@ -10,6 +10,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
+const { checkStringLengths } = require('../crud');
 const { linkExpenseToOpenDrawerTx } = require('../services/expenseHelper');
 
 const router = express.Router();
@@ -144,7 +145,7 @@ async function createExpenseTx(conn, data, userId) {
   return ins.insertId;
 }
 
-function validateExpenseBody(b, res) {
+async function validateExpenseBody(b, res) {
   const errors = {};
   if (!b.expense_category_id) errors.expense_category_id = ['The expense category id field is required.'];
   if (b.amount === undefined || b.amount === null || b.amount === '' || Number(b.amount) < 0.01) {
@@ -157,6 +158,12 @@ function validateExpenseBody(b, res) {
     errors.recurring_frequency = ['The recurring frequency field is required when is recurring is true.'];
   }
   if (Object.keys(errors).length) { validationError(res, errors); return null; }
+  // R14-BUG-01 (sibling): payee 255, reference_number 100, receipt_path 500,
+  // recurring_frequency 50 — all 500'd on overlong input. description is TEXT.
+  if (await checkStringLengths(res, 'expenses', {
+    reference_number: b.reference_number, payee: b.payee,
+    receipt_path: b.receipt_path, recurring_frequency: b.recurring_frequency,
+  })) return null;
   return { isRecurring };
 }
 
@@ -306,7 +313,7 @@ router.get('/expenses', requirePerm('expense.view'), async (req, res, next) => {
 router.post('/expenses', requirePerm('expense.create'), async (req, res, next) => {
   try {
     const b = req.body || {};
-    if (!validateExpenseBody(b, res)) return;
+    if (!(await validateExpenseBody(b, res))) return;
     const [[cat]] = await pool.query('SELECT id FROM expense_categories WHERE id = ? LIMIT 1', [b.expense_category_id]);
     if (!cat) return validationError(res, { expense_category_id: ['The selected expense category id is invalid.'] });
     if (b.account_id) {
@@ -341,7 +348,7 @@ router.put('/expenses/:id', requirePerm('expense.update'), async (req, res, next
     const [[existing]] = await pool.query('SELECT * FROM expenses WHERE id = ? AND deleted_at IS NULL LIMIT 1', [req.params.id]);
     if (!existing) return res.status(404).json({ message: 'Not found' });
     const b = req.body || {};
-    if (!validateExpenseBody(b, res)) return;
+    if (!(await validateExpenseBody(b, res))) return;
     const [[cat]] = await pool.query('SELECT * FROM expense_categories WHERE id = ? LIMIT 1', [b.expense_category_id]);
     if (!cat) return validationError(res, { expense_category_id: ['The selected expense category id is invalid.'] });
     if (b.account_id) {
@@ -452,6 +459,8 @@ router.post('/expense-categories', requirePerm('expense.create'), async (req, re
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R14-BUG-01 (sibling): name varchar(100), code varchar(50).
+    if (await checkStringLengths(res, 'expense_categories', { name: b.name, code: b.code })) return;
     const [ins] = await pool.query(
       'INSERT INTO expense_categories (name, code, description, is_active) VALUES (?, ?, ?, ?)',
       [String(b.name).trim(), b.code || null, b.description || null, b.is_active === false || b.is_active === 'false' || b.is_active === 0 ? 0 : 1]
@@ -484,6 +493,8 @@ router.put('/expense-categories/:id', requirePerm('expense.update'), async (req,
       if (dup) errors.code = ['The code has already been taken.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R14-BUG-01 (sibling): same per-column check as POST.
+    if (await checkStringLengths(res, 'expense_categories', { name: b.name, code: b.code })) return;
     await pool.query(
       'UPDATE expense_categories SET name = ?, code = ?, description = ?, is_active = ? WHERE id = ?',
       [String(b.name).trim(), b.code !== undefined ? (b.code || null) : row.code,

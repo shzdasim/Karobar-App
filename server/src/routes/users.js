@@ -93,22 +93,60 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
     if (!Array.isArray(user_ids) || !user_ids.length) {
       return validationError(res, { user_ids: ['The user ids field is required.'] });
     }
+    // R13-BUG-04: validate that every id exists before acting — the old code
+    // INSERTed role rows (and reported success) for ids that do not exist,
+    // leaving orphan model_has_roles rows and an inflated count.
+    const targetIds = user_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0);
+    if (!targetIds.length) {
+      return validationError(res, { user_ids: ['The selected user ids are invalid.'] });
+    }
+    const [existingUsers] = await pool.query(
+      `SELECT id FROM users WHERE id IN (${targetIds.map(() => '?').join(',')})`, targetIds);
+    const existingSet = new Set(existingUsers.map((r) => Number(r.id)));
+    const missingIds = [...new Set(targetIds.filter((id) => !existingSet.has(id)))];
+    if (missingIds.length) {
+      return validationError(res, { user_ids: [`The selected user ids are invalid: ${missingIds.join(', ')}.`] });
+    }
     if (action === 'activate' || action === 'deactivate') {
       const status = action === 'activate' ? 'active' : 'inactive';
-      await pool.query(`UPDATE users SET status = ? WHERE id IN (${user_ids.map(() => '?').join(',')})`, [status, ...user_ids]);
-      return res.json({ message: `Users ${action}d`, updated: user_ids.length });
+      const [upd] = await pool.query(`UPDATE users SET status = ? WHERE id IN (${targetIds.map(() => '?').join(',')})`, [status, ...targetIds]);
+      return res.json({ message: `Users ${action}d`, updated: upd.affectedRows });
     }
     if (action === 'delete') {
-      const targetIds = user_ids.map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== Number(req.user.id));
-      if (targetIds.length) {
-        const ph = targetIds.map(() => '?').join(',');
+      const deleteIds = targetIds.filter((id) => id !== Number(req.user.id));
+      if (deleteIds.length) {
+        const ph = deleteIds.map(() => '?').join(',');
         await withTx(async (conn) => {
-          await conn.query(`DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...targetIds]);
-          await conn.query(`DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...targetIds]);
-          await conn.query(`DELETE FROM users WHERE id IN (${ph})`, targetIds);
+          await conn.query(`DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...deleteIds]);
+          await conn.query(`DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...deleteIds]);
+          await conn.query(`DELETE FROM users WHERE id IN (${ph})`, deleteIds);
         });
       }
       return res.json({ message: 'Users deleted' });
+    }
+    if (action === 'assign_role') {
+      const roleRaw = req.body?.role ?? req.body?.role_id ?? req.body?.roles;
+      if (roleRaw === undefined || roleRaw === null || roleRaw === '') {
+        return validationError(res, { role: ['The role field is required.'] });
+      }
+      if (!can(req.user, 'user.assign.roles')) {
+        return res.status(403).json({ message: 'You do not have permission to assign roles.' });
+      }
+      try {
+        const roleIds = await resolveRoleIds(pool, Array.isArray(roleRaw) ? roleRaw : [roleRaw]);
+        await withTx(async (conn) => {
+          for (const uid of targetIds) {
+            await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', uid]);
+            for (const rid of roleIds) {
+              await conn.query("INSERT IGNORE INTO model_has_roles (role_id, model_type, model_id) VALUES (?, 'App\\Models\\User', ?)", [rid, uid]);
+            }
+          }
+        });
+      } catch (e) {
+        if (e.status && e.body) return res.status(e.status).json(e.body);
+        throw e;
+      }
+      return res.json({ message: `Role assigned to ${targetIds.length} user(s)`, updated: targetIds.length });
     }
     return validationError(res, { action: ['The selected action is invalid.'] });
   } catch (e) { next(e); }
@@ -137,7 +175,9 @@ router.get('/users', requirePerm('user.view'), async (req, res, next) => {
 });
 
 async function syncUserRolesAndPerms(conn, userId, body, actor) {
-  const rawRoles = body.roles ?? body.role_ids;
+  // R13-BUG-07: accept the singular `role` field as an alias for `roles`,
+  // mirroring the POST /api/users normalization — PUT silently dropped it.
+  const rawRoles = body.roles ?? body.role_ids ?? (body.role !== undefined ? [body.role] : undefined);
   if (Array.isArray(rawRoles) && can(actor, 'user.assign.roles')) {
     const roleIds = await resolveRoleIds(conn, rawRoles);
     await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', userId]);
@@ -172,6 +212,9 @@ router.post('/users', requirePerm('user.create'), async (req, res, next) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
       return validationError(res, { email: ['The email field must be a valid email address.'] });
     }
+    if (String(email).length > 255) {
+      return validationError(res, { email: ['The email field must not be greater than 255 characters.'] });
+    }
     if (String(password).length < 6) {
       return validationError(res, { password: ['The password field must be at least 6 characters.'] });
     }
@@ -182,7 +225,13 @@ router.post('/users', requirePerm('user.create'), async (req, res, next) => {
       const [ins] = await conn.query(
         'INSERT INTO users (name, email, password, status) VALUES (?, ?, ?, ?)',
         [name, email, hash, status || 'active']);
-      await syncUserRolesAndPerms(conn, ins.insertId, req.body || {}, req.user);
+      // Accept the singular `role` field as an alias for `roles` — never
+      // silently drop it (unknown names/ids still 422 via resolveRoleIds).
+      const roleBody = { ...(req.body || {}) };
+      if (roleBody.role !== undefined && roleBody.roles === undefined && roleBody.role_ids === undefined) {
+        roleBody.roles = [roleBody.role];
+      }
+      await syncUserRolesAndPerms(conn, ins.insertId, roleBody, req.user);
       return ins.insertId;
     });
     const fresh = await loadUserWithAccess(newId);
@@ -216,6 +265,9 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
     if (email !== undefined) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email).trim())) {
         return validationError(res, { email: ['The email field must be a valid email address.'] });
+      }
+      if (String(email).length > 255) {
+        return validationError(res, { email: ['The email field must not be greater than 255 characters.'] });
       }
       updates.email = email;
     }

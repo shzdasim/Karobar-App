@@ -202,6 +202,7 @@ async function validateSchemePayload(req, res, isUpdate, existing) {
     : (b.is_active === true || b.is_active === 1 || b.is_active === '1' || b.is_active === 'true');
 
   if (!name) errors.name = ['The name field is required.'];
+  if (name && name.length > 255) errors.name = ['The name field must not be greater than 255 characters.'];
   if (!SCHEME_TYPES.includes(schemeType)) errors.scheme_type = ['The selected scheme type is invalid.'];
   if (!TARGET_TYPES.includes(targetType)) errors.target_type = ['The selected target type is invalid.'];
   if (!targetId || targetId <= 0) errors.target_id = ['The target id field is required.'];

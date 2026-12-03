@@ -6,9 +6,18 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
 router.use(authMiddleware);
+
+// account_transactions.description is varchar(255), but deposit/withdraw/
+// adjust/transfer all insert caller-built descriptions verbatim — a 255-char
+// expense payee (valid for expenses.payee) made the withdraw description
+// ~300 chars and 500'd the whole expense create. Truncate at the source,
+// the same pattern expenseHelper already uses for cash_drawer_transactions
+// notes. R14-BUG-01 (sibling, found by the 255-char payee boundary probe).
+const txnDesc = (s) => String(s ?? '').slice(0, 255);
 
 async function withTx(fn) {
   const conn = await pool.getConnection();
@@ -108,7 +117,7 @@ async function deposit(conn, account, amount, refType, refId, description, userI
   const [ins] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, refType, refId || null, description || `Deposit to ${row.name}`]
+    [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Deposit to ${row.name}`)]
   );
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
@@ -132,7 +141,7 @@ async function withdraw(conn, account, amount, refType, refId, description, user
   const [ins] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'withdrawal', ?, ?, ?, ?, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, refType, refId || null, description || `Withdrawal from ${row.name}`]
+    [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Withdrawal from ${row.name}`)]
   );
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
@@ -161,7 +170,7 @@ async function adjustAccount(conn, account, type, amount, reason, userId) {
   const [ins] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'adjustment', ?, ?, 'manual', NULL, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, desc]
+    [row.id, userId || null, amt, newBalance, txnDesc(desc)]
   );
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
@@ -195,12 +204,12 @@ async function transferAccounts(conn, fromAccount, toAccount, amount, notes, use
   const [outIns] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'transfer_out', ?, ?, 'transfer', ?, ?, NOW())`,
-    [fromLocked.id, userId || null, amt, fromAfter, toLocked.id, `Transfer to ${toLocked.name}${desc}`]
+    [fromLocked.id, userId || null, amt, fromAfter, toLocked.id, txnDesc(`Transfer to ${toLocked.name}${desc}`)]
   );
   const [inIns] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'transfer_in', ?, ?, 'transfer', ?, ?, NOW())`,
-    [toLocked.id, userId || null, amt, toAfter, fromLocked.id, `Transfer from ${fromLocked.name}${desc}`]
+    [toLocked.id, userId || null, amt, toAfter, fromLocked.id, txnDesc(`Transfer from ${fromLocked.name}${desc}`)]
   );
   const [[outTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [outIns.insertId]);
   const [[inTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [inIns.insertId]);
@@ -362,6 +371,12 @@ router.post('/', requirePerm('account.create'), async (req, res, next) => {
       errors.opening_balance = ['The opening balance must be at least 0.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R14-BUG-01 (sibling): name is varchar(100), code/icon/color 50,
+    // bank_name/account_number 100 — all 500'd on overlong input.
+    if (await checkStringLengths(res, 'accounts', {
+      name: b.name, code: b.code, icon: b.icon, color: b.color,
+      bank_name: b.bank_name, account_number: b.account_number,
+    })) return;
     const opening = Math.max(Math.round(Number(b.opening_balance || 0) * 100) / 100, 0);
     let isDefault = !!(b.is_default === true || b.is_default === 'true' || b.is_default === 1 || b.is_default === '1');
     if (b.type === 'cash' && isDefault) {
@@ -399,6 +414,11 @@ router.put('/:id', requirePerm('account.update'), async (req, res, next) => {
     if (!b.name || !String(b.name).trim()) errors.name = ['The name field is required.'];
     if (!ACCOUNT_TYPES.includes(b.type)) errors.type = ['The selected type is invalid.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    // R14-BUG-01 (sibling): same per-column check as POST.
+    if (await checkStringLengths(res, 'accounts', {
+      name: b.name, code: b.code, icon: b.icon, color: b.color,
+      bank_name: b.bank_name, account_number: b.account_number,
+    })) return;
     const isPrimaryCashDrawer = account.code === 'cash_drawer' || (account.type === 'cash' && !!account.is_default);
     const targetType = isPrimaryCashDrawer ? 'cash' : b.type;
     const targetIsDefault = isPrimaryCashDrawer

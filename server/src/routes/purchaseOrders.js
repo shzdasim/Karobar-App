@@ -547,7 +547,12 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
         const items = [];
         for (const line of full.items) {
-          if (line.remaining_quantity <= 0) continue;
+          // R15-BUG-03: skip a line only when NOTHING remains — paid units
+          // AND bonus. The old `remaining_quantity <= 0` check dropped lines
+          // whose paid units were all received while bonus units remained,
+          // so the preview returned zero items for a partially_received PO
+          // and the bonus remainder was stranded on the receive screen.
+          if (line.remaining_quantity <= 0 && line.remaining_bonus <= 0) continue;
           const prodRows = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [line.product_id]);
           const p = prodRows[0][0];
           const recent = await recentBatchForProduct(conn, line.product_id);
@@ -739,9 +744,11 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       })));
       await syncProductSupplierLinks(conn, Number(order.supplier_id), calc.items);
       await fulfillUserDemands(conn, calc.items.map((i) => i.product_id));
-      // Sync PO status per PurchaseOrderReceiving::sync.
+      // Sync PO status per PurchaseOrderReceiving::sync. R13-BUG-02: a PO is
+      // complete only when units AND bonus are fully received — checking
+      // units alone stranded remaining bonus units as "received".
       const after = await loadOrderWithItems(conn, id);
-      const complete = after.items.every((it) => it.received_quantity >= Number(it.ordered_quantity));
+      const complete = after.items.every((it) => it.received_quantity >= Number(it.ordered_quantity) && it.received_bonus >= Number(it.unit_bonus || 0));
       const newStatus = complete ? 'received' : 'partially_received';
       await conn.query(
         'UPDATE purchase_orders SET status = ?, received_by = COALESCE(received_by, ?), received_at = COALESCE(received_at, ?), updated_by = ? WHERE id = ?',

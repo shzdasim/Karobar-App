@@ -119,6 +119,8 @@ router.put('/profile', authMiddleware, async (req, res, next) => {
     const errors = {};
     if (!name) errors.name = ['The name field is required.'];
     if (!email) errors.email = ['The email field is required.'];
+    if (name && String(name).length > 255) errors.name = ['The name field must not be greater than 255 characters.'];
+    if (email && String(email).length > 255) errors.email = ['The email field must not be greater than 255 characters.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     const user = req.user;
     const changingPassword = !!password;

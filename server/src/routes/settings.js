@@ -4,6 +4,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { serialize, validationError } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
 const whatsappAgent = require('../services/whatsappAgent');
@@ -183,6 +184,16 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         });
       }
       updates.smtp_port = port;
+    }
+    // R13-BUG-08: an invalid From address is only discovered at send time —
+    // validate the format here, next to smtp_port. Empty means "unset".
+    if (updates.smtp_from_address !== undefined && updates.smtp_from_address !== null && String(updates.smtp_from_address).trim() !== '') {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(updates.smtp_from_address).trim())) {
+        return res.status(422).json({
+          message: 'The smtp_from_address must be a valid email address.',
+          errors: { smtp_from_address: ['The smtp_from_address must be a valid email address.'] },
+        });
+      }
     }
     // dosage_sticker_config + operator_pin_modules arrive via FormData as JSON strings.
     if (b.dosage_sticker_config !== undefined) {
@@ -393,6 +404,7 @@ router.post('/theme-settings', requirePerm('setting.update'), async (req, res, n
     await ensureThemeKeyColumn();
     const b = req.body || {};
     const name = b.name || 'Theme';
+    if (await checkStringLengths(res, 'theme_settings', { name })) return;
     const [ins] = await pool.query('INSERT INTO theme_settings (name, is_active) VALUES (?, 0)', [name]);
     const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [ins.insertId]);
     res.status(201).json(serialize(rows[0]));
@@ -418,6 +430,7 @@ router.put('/theme-settings/:id', requirePerm('setting.update'), async (req, res
       }
     }
     if (Object.keys(updates).length) {
+      if (await checkStringLengths(res, 'theme_settings', updates)) return;
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
       await pool.query(`UPDATE theme_settings SET ${sets} WHERE id = ?`, [...Object.values(updates), req.params.id]);
     }

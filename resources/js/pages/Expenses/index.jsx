@@ -383,7 +383,10 @@ export default function ExpensesIndex() {
       try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
       fetchData(pagination.current_page);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to save expense.");
+      // Prefer the specific field error (e.g. length limits) over the generic message.
+      const errs = err?.response?.data?.errors || {};
+      const first = Object.values(errs).flat()[0];
+      toast.error(first || err?.response?.data?.message || "Failed to save expense.");
     } finally {
       setSaving(false);
     }

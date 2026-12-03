@@ -8,6 +8,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
 
 const router = express.Router();
@@ -225,6 +226,7 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
     if (!data.entry_date) errors.entry_date = ['The entry date field is required.'];
     if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
     if (Object.keys(errors).length) return validationError(res, errors);
+    if (await checkStringLengths(res, 'customer_ledgers', { description: data.description, payment_ref: data.payment_ref, posted_number: data.posted_number })) return;
     const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
     if (!cRows.length) return res.status(404).json({ message: 'Not found' });
     if (isWalkInName(cRows[0].name)) {
@@ -259,6 +261,9 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
       if (!r || !r.entry_date) errors[`rows.${i}.entry_date`] = ['The rows.' + i + '.entry date field is required.'];
     });
     if (Object.keys(errors).length) return validationError(res, errors);
+    for (const r of rows) {
+      if (await checkStringLengths(res, 'customer_ledgers', { description: r.description, posted_number: r.posted_number, payment_ref: r.payment_ref })) return;
+    }
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();

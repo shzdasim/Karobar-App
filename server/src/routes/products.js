@@ -5,6 +5,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
 const { paginate, pageParams, validationError, validateBody, sendCsv, serialize } = require('../helpers');
+const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -431,9 +432,18 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       barcode: 'required|string', narcotic: 'required|string',
     });
     if (!data) return;
-    if (String(data.name).length > 255) {
-      return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
-    }
+    // R14-BUG-01: per-column VARCHAR lengths (shared validator, R13-BUG-03).
+    // Only `name` was checked before; product_code/barcode/rack/drug_schedule/
+    // default_dosage/image/formulation all 500'd on 300 chars. `description`
+    // is TEXT so the shared check correctly leaves it uncapped.
+    // R15-BUG-04: TEXT caps at 65,535 — the shared validator now includes
+    // TEXT at its real capacity, so description is checked here too.
+    if (await checkStringLengths(res, 'products', {
+      product_code: b.product_code, name: b.name, barcode: b.barcode, image: b.image,
+      formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
+      rack: b.rack, narcotic: b.narcotic, description: b.description,
+    })) return;
+    if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     // Uniqueness
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
       const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? LIMIT 1`, [val]);
@@ -535,9 +545,14 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       barcode: 'required|string', narcotic: 'required|string',
     });
     if (!data) return;
-    if (String(data.name).length > 255) {
-      return validationError(res, { name: ['The name field must not be greater than 255 characters.'] });
-    }
+    // R14-BUG-01: same per-column check as POST (see above).
+    // R15-BUG-04: description included — TEXT caps at 65,535.
+    if (await checkStringLengths(res, 'products', {
+      product_code: b.product_code, name: b.name, barcode: b.barcode, image: b.image,
+      formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
+      rack: b.rack, narcotic: b.narcotic, description: b.description,
+    })) return;
+    if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
       const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? AND id != ? LIMIT 1`, [val, id]);
       if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });

@@ -64,11 +64,10 @@ export default function EditBrand() {
       toast.success("Brand updated");
       navigate("/brands");
     } catch (err) {
-      const msg =
-        err?.response?.data?.message ||
-        err?.response?.data?.errors?.name?.[0] ||
-        "Failed to update brand";
-      toast.error(msg);
+      // Prefer the specific field error (e.g. length limits) over the generic message.
+      const errs = err?.response?.data?.errors || {};
+      const first = Object.values(errs).flat()[0];
+      toast.error(first || err?.response?.data?.message || "Failed to update brand");
     } finally {
       setSaving(false);
     }

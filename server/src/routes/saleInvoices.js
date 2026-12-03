@@ -22,6 +22,7 @@ const {
   customerNetBalance, getAllocatedAmountForInvoice, detachInvoiceAllocations,
 } = require('../services/stock');
 const { applyPartyCredits } = require('../services/payments');
+const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -433,6 +434,13 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
     const inv = rows[0];
     if (inv.status === 'cancelled') return res.status(403).json({ message: 'Cancelled invoice cannot be edited' });
+    // R14-BUG-01 (sibling): the meta endpoint writes the doctor/patient
+    // header fields with no length check — 300 chars 500'd.
+    if (await checkStringLengths(res, 'sale_invoices', {
+      doctor_name: req.body?.doctor_name, doctor_pmdc: req.body?.doctor_pmdc, doctor_hospital: req.body?.doctor_hospital,
+      patient_name: req.body?.patient_name, prescription_no: req.body?.prescription_no, patient_cnic: req.body?.patient_cnic,
+      patient_address: req.body?.patient_address, pharmacist_name: req.body?.pharmacist_name,
+    })) return;
     const doctor = req.body?.doctor_name !== undefined ? req.body.doctor_name : inv.doctor_name;
     const doctorId = req.body?.doctor_id !== undefined ? (req.body.doctor_id ? Number(req.body.doctor_id) : null) : inv.doctor_id;
     const doctorPmdc = req.body?.doctor_pmdc !== undefined ? req.body.doctor_pmdc : inv.doctor_pmdc;
@@ -531,6 +539,15 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     if (data.remarks !== undefined && data.remarks !== null && String(data.remarks).length > 255) {
       return vfail({ remarks: ['The remarks field must not be greater than 255 characters.'] });
     }
+    // R14-BUG-01 (sibling): doctor/patient header fields are varchar columns
+    // (doctor_name 255, doctor_pmdc 100, doctor_hospital 255, patient_name 255,
+    // prescription_no 255, patient_cnic 50, patient_address 500,
+    // pharmacist_name 255) and 500'd on overlong input, like products did.
+    if (await checkStringLengths(res, 'sale_invoices', {
+      doctor_name: data.doctor_name, doctor_pmdc: data.doctor_pmdc, doctor_hospital: data.doctor_hospital,
+      patient_name: data.patient_name, prescription_no: data.prescription_no, patient_cnic: data.patient_cnic,
+      patient_address: data.patient_address, pharmacist_name: data.pharmacist_name,
+    })) return;
     await validateSalePayload(pool, data, false, null);
     const calc = await calculateAndValidateSale(data, req.user, req.body?.discount_override === true);
     data.gross_amount = calc.gross_amount;
@@ -565,12 +582,18 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         }
       }
       // Double-submit guard: serialized by GET_LOCK + FOR UPDATE so concurrent double-clicks cannot both insert
+      // R14-BUG-02: a reversed invoice must not count as a live duplicate, and
+      // the guard must not match across invoice_type (a credit sale re-entered
+      // as debit is a different transaction). Without both filters, reversing
+      // a sale and immediately re-entering it (or posting the matching draft)
+      // returned 200 "already created" pointing at the reversed invoice.
       const [recentRows] = await conn.query(
         `SELECT id, posted_number FROM sale_invoices
          WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND date = ? AND ABS(total - ?) < 0.01
+           AND invoice_type = ? AND (status IS NULL OR status != 'reversed')
            AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND)
          ORDER BY id DESC LIMIT 5 FOR UPDATE`,
-        [req.user.id, Number(data.customer_id || 0), String(data.date).slice(0, 10), Number(data.total || 0)]
+        [req.user.id, Number(data.customer_id || 0), String(data.date).slice(0, 10), Number(data.total || 0), data.invoice_type || 'debit']
       );
       if (recentRows.length) {
         const reqSig = calc.items.map((i) => `${i.product_id}:${i.quantity}:${i.bonus}`).sort().join('|');
@@ -617,10 +640,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (hasDoc.has('doctor_id')) { insCols.push('doctor_id'); insVals.push(data.doctor_id ? Number(data.doctor_id) : null); }
       if (hasDoc.has('doctor_pmdc')) { insCols.push('doctor_pmdc'); insVals.push(data.doctor_pmdc ?? null); }
       if (hasDoc.has('doctor_hospital')) { insCols.push('doctor_hospital'); insVals.push(data.doctor_hospital ?? null); }
-      insCols.push('patient_name', 'prescription_no', 'discount_percentage', 'discount_amount',
+      insCols.push('patient_name', 'prescription_no', 'patient_cnic', 'patient_address', 'pharmacist_name',
+        'discount_percentage', 'discount_amount',
         'tax_percentage', 'tax_amount', 'item_discount', 'gross_amount', 'total', 'total_receive',
         'payment_method', 'account_id', 'salesman_id');
       insVals.push(data.patient_name ?? null, data.prescription_no ?? null,
+        data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
         data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
         data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
@@ -705,6 +730,24 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
     }
     await validateSalePayload(pool, data, true, id);
+    // R14-BUG-01 (sibling): the update path writes remarks + doctor fields
+    // too, with no length check (the create-path remarks check above is
+    // create-only). Same shared validator.
+    if (data.remarks !== undefined && data.remarks !== null && String(data.remarks).length > 255) {
+      return vfail({ remarks: ['The remarks field must not be greater than 255 characters.'] });
+    }
+    if (await checkStringLengths(res, 'sale_invoices', {
+      doctor_name: data.doctor_name, doctor_pmdc: data.doctor_pmdc, doctor_hospital: data.doctor_hospital,
+      patient_name: data.patient_name, prescription_no: data.prescription_no,
+      // R15-BUG-06: the three patient fields were validated on create but
+      // never stored — and the PUT check did not even list them, so overlong
+      // values were silently dropped with 200. They are stored now (see
+      // updSets below), so they are checked here too. (The Run 14 fix
+      // report's claim that PUT validated them was wrong — it was true only
+      // for the /meta endpoint.)
+      patient_cnic: data.patient_cnic, patient_address: data.patient_address,
+      pharmacist_name: data.pharmacist_name,
+    })) return;
     const calc = await calculateAndValidateSale(data, req.user, body.discount_override === true);
     data.gross_amount = calc.gross_amount;
     data.item_discount = calc.item_discount;
@@ -776,11 +819,15 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       if (hasDoc.has('doctor_hospital')) { updSets.push('doctor_hospital = ?'); updVals.push(data.doctor_hospital ?? null); }
       updSets.push(
         'patient_name = ?', 'prescription_no = ?',
+        // R15-BUG-06: patient_cnic / patient_address / pharmacist_name were
+        // validated on create but never written on create or PUT.
+        'patient_cnic = ?', 'patient_address = ?', 'pharmacist_name = ?',
         'discount_percentage = ?', 'discount_amount = ?', 'tax_percentage = ?', 'tax_amount = ?', 'item_discount = ?',
         'gross_amount = ?', 'total = ?', 'total_receive = ?', 'payment_method = ?'
       );
       updVals.push(
         data.patient_name ?? null, data.prescription_no ?? null,
+        data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0,
         data.tax_percentage ?? 0, data.tax_amount ?? 0, data.item_discount ?? 0,
         data.gross_amount, data.total, submittedReceive,

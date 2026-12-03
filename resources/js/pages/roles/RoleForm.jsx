@@ -19,7 +19,7 @@ const getContrastText = (hexColor) => {
   return luminance > 0.5 ? '#1f2937' : '#ffffff';
 };
 
-export default function RoleForm({ onSubmit, initial, submitting }) {
+export default function RoleForm({ onSubmit, initial, submitting, serverError }) {
   const { theme } = useTheme();
   const primaryColor = theme?.primary_color || '#3b82f6';
   const primaryTextColor = getContrastText(primaryColor);
@@ -328,6 +328,9 @@ export default function RoleForm({ onSubmit, initial, submitting }) {
                 required
                 placeholder="e.g. Manager"
               />
+              {serverError ? (
+                <p className="mt-1 text-sm text-rose-600" role="alert">{serverError}</p>
+              ) : null}
             </div>
           </div>
 

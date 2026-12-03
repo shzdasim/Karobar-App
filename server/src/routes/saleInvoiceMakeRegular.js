@@ -22,6 +22,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { serialize, validationError } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -133,6 +134,15 @@ router.post(
         return validationError(res, { items: ['At least one item is required.'] });
       }
       const itemsEl = body.items;
+
+      // Length-check new-customer fields and per-item dosage notes before
+      // the transaction starts (a 422 after beginTransaction would leak it).
+      if (body.new_customer && typeof body.new_customer === 'object') {
+        if (await checkStringLengths(res, 'customers', { name: body.new_customer.name, phone: body.new_customer.phone, address: body.new_customer.address })) return;
+      }
+      for (const raw of itemsEl) {
+        if (await checkStringLengths(res, 'customer_regular_items', { dosage_notes: raw && raw.dosage_notes })) return;
+      }
 
       await conn.beginTransaction();
       try {
