@@ -19,6 +19,7 @@ import {
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import BrandSearch from "@/components/BrandSearch.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
+import ReportPagination from "./ReportPagination.jsx";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
@@ -67,6 +68,11 @@ export default function NearExpiryProductReport() {
   const [data, setData] = useState({ rows: [], summary: {} });
   const [loading, setLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
+
+  // Pagination (the API returns the full Laravel paginator shape)
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [pagination, setPagination] = useState(null);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -130,7 +136,10 @@ export default function NearExpiryProductReport() {
   };
 
   /* ============ Fetch report ============ */
-  const fetchReport = async () => {
+  // pageArg defaults to 1: (re)loading the report always starts on the first
+  // page; paging buttons pass the target page. Filters come from state, so
+  // they persist across pages.
+  const fetchReport = async (pageArg = 1, pageSizeArg = pageSize) => {
     if (!can.view) return toast.error("You don't have permission to view this report.");
 
     setLoading(true);
@@ -142,12 +151,18 @@ export default function NearExpiryProductReport() {
           supplier_id: supplierId || undefined,
           brand_id: brandId || undefined,
           product_id: productId || undefined,
+          page: pageArg,
+          per_page: pageSizeArg,
         },
       });
 
       const responseData = res.data || {};
       // The API paginates: rows is { current_page, data, total, ... } — unwrap
       // .data, keeping bare-array handling for safety.
+      const paginator =
+        responseData.rows && typeof responseData.rows === "object" && !Array.isArray(responseData.rows)
+          ? responseData.rows
+          : null;
       const rows = Array.isArray(responseData.rows?.data)
         ? responseData.rows.data
         : Array.isArray(responseData.rows)
@@ -155,12 +170,42 @@ export default function NearExpiryProductReport() {
         : [];
       const summary = responseData.summary || {};
 
+      // The API does not clamp an out-of-range page (it returns empty data) —
+      // ask for the last page instead, like the Products list does.
+      const lastPage = Math.max(1, Number(paginator?.last_page ?? 1) || 1);
+      if (pageArg > lastPage) {
+        return fetchReport(lastPage, pageSizeArg);
+      }
+
+      setPagination(
+        paginator
+          ? {
+              current_page: Number(paginator.current_page ?? pageArg) || pageArg,
+              last_page: lastPage,
+              total: Number(paginator.total ?? rows.length) || rows.length,
+              from: paginator.from ?? (rows.length ? (pageArg - 1) * pageSizeArg + 1 : null),
+              to: paginator.to ?? rows.length,
+              per_page: Number(paginator.per_page ?? pageSizeArg) || pageSizeArg,
+            }
+          : {
+              current_page: 1,
+              last_page: 1,
+              total: rows.length,
+              from: rows.length ? 1 : null,
+              to: rows.length,
+              per_page: pageSizeArg,
+            }
+      );
+      setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
+      setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
+
       setData({ rows, summary });
       if (!rows.length) toast("No near expiry products found.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Near Expiry Product report");
       setData({ rows: [], summary: {} });
+      setPagination(null);
     } finally {
       setLoading(false);
     }
@@ -212,6 +257,9 @@ export default function NearExpiryProductReport() {
     setProductValue(null);
     setProductId("");
     setData({ rows: [], summary: {} });
+    setPagination(null);
+    setPage(1);
+    setPageSize(25);
   };
 
   // Computed values
@@ -268,7 +316,7 @@ export default function NearExpiryProductReport() {
             <Guard when={can.view}>
               <button
                 type="button"
-                onClick={fetchReport}
+                onClick={() => fetchReport()}
                 disabled={loading}
                 title="Load the near expiry product report"
                 className="products-action products-action-primary theme-btn-primary"
@@ -480,7 +528,7 @@ export default function NearExpiryProductReport() {
                         const close = isExpiryClose(row.expiry_date);
                         return (
                           <tr key={row.batch_id ?? idx}>
-                            <td className="report-muted">{idx + 1}</td>
+                            <td className="report-muted">{(pagination?.from ?? 1) + idx}</td>
 
                             <td className="report-product">
                               {row.product_name || "-"}
@@ -523,6 +571,18 @@ export default function NearExpiryProductReport() {
                     </tfoot>
                   </table>
                 </div>
+
+                <ReportPagination
+                  page={page}
+                  pagination={pagination}
+                  rowsCount={rows.length}
+                  pageSize={pageSize}
+                  onPageChange={(p) => fetchReport(p, pageSize)}
+                  onPageSizeChange={(size) => fetchReport(1, size)}
+                  loading={loading}
+                  primaryColor={themeColors.primary}
+                  primaryTextColor={primaryTextColor}
+                />
               </section>
             </>
           )}

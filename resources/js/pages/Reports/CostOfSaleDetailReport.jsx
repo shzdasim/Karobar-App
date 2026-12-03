@@ -8,6 +8,7 @@ import { useTheme } from "@/context/ThemeContext";
 
 // Search modal
 import SaleInvoiceSearch from "@/components/SaleInvoiceSearch.jsx";
+import ReportPagination from "./ReportPagination.jsx";
 
 import {
   ArrowDownOnSquareIcon,
@@ -55,6 +56,11 @@ export default function CostOfSaleDetailReport() {
   const [loading, setLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
 
+  // Pagination (the API returns the full Laravel paginator shape)
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [pagination, setPagination] = useState(null);
+
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
   const can = useMemo(
@@ -100,7 +106,10 @@ export default function CostOfSaleDetailReport() {
   };
 
   /* ============ Fetch report ============ */
-  const fetchReport = async () => {
+  // pageArg defaults to 1: (re)loading the report always starts on the first
+  // page; paging buttons pass the target page. Filters come from state, so
+  // they persist across pages.
+  const fetchReport = async (pageArg = 1, pageSizeArg = pageSize) => {
     if (!can.view) return toast.error("You don't have permission to view this report.");
     if (fromDate > toDate) return toast.error("'From' date cannot be after 'To' date.");
 
@@ -111,6 +120,8 @@ export default function CostOfSaleDetailReport() {
           invoice_id: selectedInvoice?.id || undefined,
           from: fromDate || undefined,
           to: toDate || undefined,
+          page: pageArg,
+          per_page: pageSizeArg,
         },
       });
 
@@ -119,11 +130,45 @@ export default function CostOfSaleDetailReport() {
       // unwrap .data, keeping bare-array handling for safety. Storing the
       // paginated object as `invoices` crashes the render below
       // (invoices.some is not a function).
+      const paginator =
+        responseData.invoices && typeof responseData.invoices === "object" && !Array.isArray(responseData.invoices)
+          ? responseData.invoices
+          : null;
       const invoices = Array.isArray(responseData.invoices?.data)
         ? responseData.invoices.data
         : Array.isArray(responseData.invoices)
         ? responseData.invoices
         : [];
+
+      // The API does not clamp an out-of-range page (it returns empty data) —
+      // ask for the last page instead, like the Products list does.
+      const lastPage = Math.max(1, Number(paginator?.last_page ?? 1) || 1);
+      if (pageArg > lastPage) {
+        return fetchReport(lastPage, pageSizeArg);
+      }
+
+      setPagination(
+        paginator
+          ? {
+              current_page: Number(paginator.current_page ?? pageArg) || pageArg,
+              last_page: lastPage,
+              total: Number(paginator.total ?? invoices.length) || invoices.length,
+              from: paginator.from ?? (invoices.length ? (pageArg - 1) * pageSizeArg + 1 : null),
+              to: paginator.to ?? invoices.length,
+              per_page: Number(paginator.per_page ?? pageSizeArg) || pageSizeArg,
+            }
+          : {
+              current_page: 1,
+              last_page: 1,
+              total: invoices.length,
+              from: invoices.length ? 1 : null,
+              to: invoices.length,
+              per_page: pageSizeArg,
+            }
+      );
+      setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
+      setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
+
       setData({ ...responseData, invoices });
 
       if (!invoices.length) {
@@ -133,6 +178,7 @@ export default function CostOfSaleDetailReport() {
       console.error(err);
       toast.error("Failed to fetch Cost of Sale Detail report");
       setData({ invoices: [], summary: {} });
+      setPagination(null);
     } finally {
       setLoading(false);
     }
@@ -182,6 +228,9 @@ export default function CostOfSaleDetailReport() {
     setToDate(todayStr());
     setSelectedInvoice(null);
     setData({ invoices: [], summary: {} });
+    setPagination(null);
+    setPage(1);
+    setPageSize(25);
   };
 
   // Permission gating
@@ -260,7 +309,7 @@ export default function CostOfSaleDetailReport() {
             <Guard when={can.view}>
               <button
                 type="button"
-                onClick={fetchReport}
+                onClick={() => fetchReport()}
                 disabled={loading}
                 title="Load the cost of sale detail report"
                 className="products-action products-action-primary theme-btn-primary"
@@ -395,12 +444,13 @@ export default function CostOfSaleDetailReport() {
 
       {/* ===== Invoice detail cards ===== */}
       {invoices.length > 0 && (
-        <div className="report-detail-list">
-          {invoices.map((inv, idxInv) => (
-            <section
-              key={idxInv + "-" + (inv.invoice_id ?? inv.posted_number ?? "")}
-              className="products-panel report-invoice"
-            >
+        <>
+          <div className="report-detail-list">
+            {invoices.map((inv, idxInv) => (
+              <section
+                key={idxInv + "-" + (inv.invoice_id ?? inv.posted_number ?? "")}
+                className="products-panel report-invoice"
+              >
               {/* Invoice header */}
               <div className="report-invoice-head">
                 <div className="min-w-0">
@@ -525,6 +575,21 @@ export default function CostOfSaleDetailReport() {
             </section>
           ))}
         </div>
+
+        <section className="products-panel">
+          <ReportPagination
+            page={page}
+            pagination={pagination}
+            rowsCount={invoices.length}
+            pageSize={pageSize}
+            onPageChange={(p) => fetchReport(p, pageSize)}
+            onPageSizeChange={(size) => fetchReport(1, size)}
+            loading={loading}
+            primaryColor={themeColors.primary}
+            primaryTextColor={primaryTextColor}
+          />
+        </section>
+        </>
       )}
 
       {/* ===== Search invoice modal ===== */}

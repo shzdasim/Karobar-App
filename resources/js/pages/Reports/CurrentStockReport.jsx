@@ -6,6 +6,7 @@ import { createFilter } from "react-select";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext.jsx";
+import ReportPagination from "./ReportPagination.jsx";
 
 import {
   ArrowDownOnSquareIcon,
@@ -115,6 +116,11 @@ export default function CurrentStockReport() {
   const [data, setData] = useState({ rows: [], summary: {} });
   const [loading, setLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
+
+  // Pagination (the API returns the full Laravel paginator shape)
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [pagination, setPagination] = useState(null);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -233,7 +239,10 @@ export default function CurrentStockReport() {
   );
 
   /* ============ Fetch report ============ */
-  const fetchReport = async () => {
+  // pageArg defaults to 1: (re)loading the report always starts on the first
+  // page; paging buttons pass the target page. Filters come from state, so
+  // they persist across pages.
+  const fetchReport = async (pageArg = 1, pageSizeArg = pageSize) => {
     if (!can.view) return toast.error("You don't have permission to view this report.");
 
     setLoading(true);
@@ -243,6 +252,8 @@ export default function CurrentStockReport() {
           category_id: categoryId || undefined,
           brand_id: brandId || undefined,
           supplier_id: supplierId || undefined,
+          page: pageArg,
+          per_page: pageSizeArg,
         },
       });
 
@@ -250,6 +261,10 @@ export default function CurrentStockReport() {
       // Client-side filter to ensure only products with quantity > 0 are displayed.
       // The API paginates: rows is { current_page, data, total, ... } — unwrap
       // .data, keeping bare-array handling for safety.
+      const paginator =
+        responseData.rows && typeof responseData.rows === "object" && !Array.isArray(responseData.rows)
+          ? responseData.rows
+          : null;
       const allRows = Array.isArray(responseData.rows?.data)
         ? responseData.rows.data
         : Array.isArray(responseData.rows)
@@ -268,12 +283,42 @@ export default function CurrentStockReport() {
             total_sale_value: rows.reduce((sum, row) => sum + (Number(row.total_sale_value) || 0), 0),
           };
 
+      // The API does not clamp an out-of-range page (it returns empty data) —
+      // ask for the last page instead, like the Products list does.
+      const lastPage = Math.max(1, Number(paginator?.last_page ?? 1) || 1);
+      if (pageArg > lastPage) {
+        return fetchReport(lastPage, pageSizeArg);
+      }
+
+      setPagination(
+        paginator
+          ? {
+              current_page: Number(paginator.current_page ?? pageArg) || pageArg,
+              last_page: lastPage,
+              total: Number(paginator.total ?? rows.length) || rows.length,
+              from: paginator.from ?? (rows.length ? (pageArg - 1) * pageSizeArg + 1 : null),
+              to: paginator.to ?? rows.length,
+              per_page: Number(paginator.per_page ?? pageSizeArg) || pageSizeArg,
+            }
+          : {
+              current_page: 1,
+              last_page: 1,
+              total: rows.length,
+              from: rows.length ? 1 : null,
+              to: rows.length,
+              per_page: pageSizeArg,
+            }
+      );
+      setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
+      setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
+
       setData({ rows, summary });
       if (!rows.length) toast("No stock items found with quantity > 0.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Current Stock report");
       setData({ rows: [], summary: {} });
+      setPagination(null);
     } finally {
       setLoading(false);
     }
@@ -321,6 +366,9 @@ export default function CurrentStockReport() {
     setSupplierValue(null);
     setSupplierId("");
     setData({ rows: [], summary: {} });
+    setPagination(null);
+    setPage(1);
+    setPageSize(25);
   };
 
   // Computed values
@@ -380,7 +428,7 @@ export default function CurrentStockReport() {
             <Guard when={can.view}>
               <button
                 type="button"
-                onClick={fetchReport}
+                onClick={() => fetchReport()}
                 disabled={loading}
                 title="Load the current stock report"
                 className="products-action products-action-primary theme-btn-primary"
@@ -577,7 +625,7 @@ export default function CurrentStockReport() {
                     <tbody>
                       {rows.map((row, idx) => (
                         <tr key={row.id ?? idx}>
-                          <td className="report-muted">{idx + 1}</td>
+                          <td className="report-muted">{(pagination?.from ?? 1) + idx}</td>
 
                           <td className="report-product">{row.name || "-"}</td>
 
@@ -636,6 +684,18 @@ export default function CurrentStockReport() {
                     </tfoot>
                   </table>
                 </div>
+
+                <ReportPagination
+                  page={page}
+                  pagination={pagination}
+                  rowsCount={rows.length}
+                  pageSize={pageSize}
+                  onPageChange={(p) => fetchReport(p, pageSize)}
+                  onPageSizeChange={(size) => fetchReport(1, size)}
+                  loading={loading}
+                  primaryColor={themeColors.primary}
+                  primaryTextColor={primaryTextColor}
+                />
               </section>
             </>
           )}
