@@ -247,17 +247,26 @@ export default function CurrentStockReport() {
       });
 
       const responseData = res.data || {};
-      // Client-side filter to ensure only products with quantity > 0 are displayed
-      const allRows = Array.isArray(responseData.rows) ? responseData.rows : [];
+      // Client-side filter to ensure only products with quantity > 0 are displayed.
+      // The API paginates: rows is { current_page, data, total, ... } — unwrap
+      // .data, keeping bare-array handling for safety.
+      const allRows = Array.isArray(responseData.rows?.data)
+        ? responseData.rows.data
+        : Array.isArray(responseData.rows)
+        ? responseData.rows
+        : [];
       const rows = allRows.filter(row => (Number(row.quantity) || 0) > 0);
 
-      // Recalculate summary based on filtered rows
-      const summary = {
-        total_items: rows.length,
-        total_quantity: rows.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0),
-        total_purchase_value: rows.reduce((sum, row) => sum + (Number(row.total_purchase_value) || 0), 0),
-        total_sale_value: rows.reduce((sum, row) => sum + (Number(row.total_sale_value) || 0), 0),
-      };
+      // The API summary is aggregated over the FULL filtered set; the loaded
+      // rows are only page 1, so prefer it and fall back to the filtered rows.
+      const summary = responseData.summary && typeof responseData.summary === 'object'
+        ? responseData.summary
+        : {
+            total_items: rows.length,
+            total_quantity: rows.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0),
+            total_purchase_value: rows.reduce((sum, row) => sum + (Number(row.total_purchase_value) || 0), 0),
+            total_sale_value: rows.reduce((sum, row) => sum + (Number(row.total_sale_value) || 0), 0),
+          };
 
       setData({ rows, summary });
       if (!rows.length) toast("No stock items found with quantity > 0.");

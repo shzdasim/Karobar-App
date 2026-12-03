@@ -823,7 +823,7 @@ export default function HrPayrollCenter() {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 overflow-x-auto xl:overflow-visible pb-1">
         {[
           {
             key: "directory",
@@ -857,7 +857,7 @@ export default function HrPayrollCenter() {
               key={tab.key}
               type="button"
               onClick={() => switchTab(tab.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer border ${
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-normal xl:whitespace-nowrap text-left transition-all cursor-pointer border ${
                 isActive
                   ? "bg-blue-600 text-white border-blue-600 shadow-sm"
                   : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"

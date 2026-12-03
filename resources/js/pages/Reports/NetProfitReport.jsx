@@ -303,7 +303,7 @@ export default function NetProfitReport() {
 
         {/* Executive KPI Cards */}
         {kpis && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="grid grid-cols-1 min-[480px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {/* Net Revenue */}
             <div className="p-4 sm:p-5 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-gray-100 dark:border-slate-800 shadow-sm backdrop-blur-xl min-w-0">
               <div className="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-slate-400 truncate">

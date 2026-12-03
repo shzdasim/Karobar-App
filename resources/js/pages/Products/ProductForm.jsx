@@ -287,7 +287,7 @@ const ProductFormFields = forwardRef(({
         </div>
         
         {/* Code / Barcode inline */}
-        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 [&>*]:min-w-0">
           <div>
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-product_code">Product Code</label>
             <GlassInput type="text" id="product-product_code" name="product_code" value={form.product_code || ""} disabled className="w-full bg-white/70 dark:bg-slate-700/70 text-sm h-8 dark:text-slate-200" />
@@ -393,7 +393,7 @@ const ProductFormFields = forwardRef(({
             />
           </div>
           {isPharmacy && (
-          <div className="col-span-2">
+          <div className="sm:col-span-2 min-w-0">
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-narcotic">Narcotic / Controlled</label>
             <Select
               inputId="product-narcotic"
@@ -417,7 +417,7 @@ const ProductFormFields = forwardRef(({
         </div>
         {/* Pharmacy Clinical Metadata (Drug Schedule, Default Dosage & Cold-Chain) */}
         {isPharmacy && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 [&>*]:min-w-0">
           <div>
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-drug_schedule">Drug Schedule (Optional)</label>
             <Select

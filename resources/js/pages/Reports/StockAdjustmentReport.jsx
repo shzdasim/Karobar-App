@@ -121,7 +121,13 @@ export default function StockAdjustmentReport() {
       });
 
       const responseData = res.data || {};
-      const rows = Array.isArray(responseData.rows) ? responseData.rows : [];
+      // The API paginates: rows is { current_page, data, total, ... } — unwrap
+      // .data, keeping bare-array handling for safety.
+      const rows = Array.isArray(responseData.rows?.data)
+        ? responseData.rows.data
+        : Array.isArray(responseData.rows)
+        ? responseData.rows
+        : [];
       const summary = responseData.summary || {};
 
       setData({ rows, summary });

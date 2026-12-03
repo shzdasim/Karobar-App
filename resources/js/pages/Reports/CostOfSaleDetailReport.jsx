@@ -115,9 +115,18 @@ export default function CostOfSaleDetailReport() {
       });
 
       const responseData = res.data || { invoices: [], summary: {} };
-      setData(responseData);
+      // The API paginates: invoices is { current_page, data, total, ... } —
+      // unwrap .data, keeping bare-array handling for safety. Storing the
+      // paginated object as `invoices` crashes the render below
+      // (invoices.some is not a function).
+      const invoices = Array.isArray(responseData.invoices?.data)
+        ? responseData.invoices.data
+        : Array.isArray(responseData.invoices)
+        ? responseData.invoices
+        : [];
+      setData({ ...responseData, invoices });
 
-      if (!responseData.invoices?.length) {
+      if (!invoices.length) {
         toast("No data found for selected filters.");
       }
     } catch (err) {

@@ -19,7 +19,7 @@ export default function ThemeToggle({ className = "" }) {
       disabled={isTransitioning}
       aria-pressed={isDark}
       className={`
-        group relative inline-flex h-9 w-9 items-center justify-center rounded-full transition-all duration-200 ease-in-out
+        group relative inline-flex h-11 w-11 lg:h-9 lg:w-9 items-center justify-center rounded-full transition-all duration-200 ease-in-out
         focus:outline-hidden focus:ring-2 focus:ring-blue-400/50 focus:ring-offset-2 cursor-pointer z-50
         ${isDark 
           ? "bg-slate-700 ring-1 ring-slate-600/50 hover:ring-amber-400/60" 

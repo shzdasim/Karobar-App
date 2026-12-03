@@ -2053,7 +2053,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               <div className="col-span-1 sm:col-span-2 lg:col-span-2">
                 <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                   <span>Posted #</span>
-                  <span className="text-[8.5px] font-medium lowercase opacity-75">auto</span>
+                  <span className="text-[11px] font-medium lowercase opacity-75">auto</span>
                 </label>
                 <input
                   type="text"
@@ -2192,7 +2192,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               <div className="col-span-1 sm:col-span-1 lg:col-span-2">
                 <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                   <span>Items</span>
-                  <span className="text-[8.5px] font-medium lowercase opacity-75">count</span>
+                  <span className="text-[11px] font-medium lowercase opacity-75">count</span>
                 </label>
                 <div
                   className="sale-readonly-field w-full h-7 rounded-md px-2 text-xs font-bold flex items-center justify-center"
@@ -2676,7 +2676,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                       <div className="text-[9.5px] font-extrabold uppercase tracking-wider">
                         Return
                       </div>
-                      <div className="text-[8.5px] opacity-80">
+                      <div className="text-[11px] opacity-80">
                         {changeToReturn > 0 ? "Change to hand over" : "Exact amount paid"}
                       </div>
                     </div>

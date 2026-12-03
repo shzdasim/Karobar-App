@@ -900,7 +900,7 @@ export default function ClassicSidebar({
                 onClick={onRequestCloseDock}
                 title="Close navigation menu"
                 aria-label="Close navigation menu"
-                className="lg:hidden p-1.5 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-500/8 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-all cursor-pointer shrink-0"
+                className="lg:hidden w-11 h-11 inline-flex items-center justify-center rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-500/8 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-all cursor-pointer shrink-0"
               >
                 <XMarkIcon className="w-4 h-4" aria-hidden="true" />
               </button>

@@ -621,7 +621,7 @@ const stopResize = () => {
                         {/* Grouped header */}
 <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-600">
 <tr>
-<th rowSpan={2} className="bg-slate-200/80 dark:bg-slate-700 px-4 py-2 text-left font-bold text-slate-600 dark:text-slate-200 w-[240px]">Product</th>
+<th rowSpan={2} className="bg-slate-200/80 dark:bg-slate-700 px-4 py-2 text-left font-bold text-slate-600 dark:text-slate-200 w-[160px] sm:w-[240px]">Product</th>
                             <th rowSpan={2} className="px-3 py-1.5 text-center font-semibold text-[0.714em] uppercase tracking-wide text-cyan-600 dark:text-cyan-300">Pack Size</th>
                             <th rowSpan={2} className="px-3 py-1.5 text-center font-semibold text-[0.714em] uppercase tracking-wide text-sky-600 dark:text-sky-300">Qty</th>
                             <th colSpan={2} className="px-2 py-1.5 text-center font-semibold text-[0.714em] uppercase tracking-wide text-cyan-600 dark:text-cyan-300">Purchase</th>

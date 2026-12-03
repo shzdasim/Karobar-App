@@ -328,7 +328,7 @@ function CardHeader({ icon: Icon, iconStyle, title, subtitle, right }) {
           {subtitle && <p className="text-xs text-[var(--workspace-muted)] truncate">{subtitle}</p>}
         </div>
       </div>
-      {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
+      {right && <div className="flex flex-wrap items-center gap-2 min-w-0">{right}</div>}
     </div>
   );
 }
@@ -956,9 +956,11 @@ export default function Dashboard() {
             />
           </div>
 
-          {/* Custom Date Range Pickers */}
-          <div className="flex flex-wrap items-center gap-1.5 bg-[var(--workspace-reading-fill)] p-1 rounded-xl border border-[var(--workspace-border)] max-w-full">
-            <div className="w-[138px] sm:w-40">
+          {/* Custom Date Range Pickers — stacked on phones so each date
+              ("03/Dec/2026") has the full row width and the year never clips;
+              side-by-side from sm up. */}
+          <div className="flex flex-col sm:flex-row flex-wrap items-center gap-1.5 bg-[var(--workspace-reading-fill)] p-1 rounded-xl border border-[var(--workspace-border)] max-w-full">
+            <div className="min-w-0 w-full sm:w-44">
               <ModernDatePicker
                 value={from}
                 onChange={(val) => val && setFrom(val)}
@@ -973,8 +975,8 @@ export default function Dashboard() {
                 presets={calendarFooterPresets}
               />
             </div>
-            <span className="text-[var(--workspace-muted)] text-xs font-semibold px-0.5">—</span>
-            <div className="w-[138px] sm:w-40">
+            <span className="hidden sm:inline text-[var(--workspace-muted)] text-xs font-semibold px-0.5">—</span>
+            <div className="min-w-0 w-full sm:w-44">
               <ModernDatePicker
                 value={to}
                 onChange={(val) => val && setTo(val)}
@@ -1153,7 +1155,7 @@ export default function Dashboard() {
               title="Analytics & Trends"
               subtitle={`Visualizing business performance across ${daysInPeriod} ${daysInPeriod === 1 ? 'day' : 'days'}`}
               right={
-                <div className="flex items-center gap-1.5 bg-[var(--workspace-reading-fill)] p-1 rounded-lg border border-[var(--workspace-border)]">
+                <div className="flex flex-wrap items-center gap-1.5 bg-[var(--workspace-reading-fill)] p-1 rounded-lg border border-[var(--workspace-border)] max-w-full">
                   {[
                     { id: "revenue", label: "Sales vs Purchases" },
                     { id: "margin", label: "Gross Margin" },

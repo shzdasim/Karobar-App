@@ -1532,7 +1532,7 @@ export default function BarcodeIndex() {
 
       {/* ===== Modern Segmented Tab Bar ===== */}
       <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-2xl border border-slate-200/80 dark:border-slate-800/80 p-2 shadow-sm">
-        <div role="tablist" className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <div role="tablist" className="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:overflow-x-auto no-scrollbar">
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;

@@ -570,17 +570,25 @@ body:has(.login-page) { overflow: hidden; transform: none; }
 .workspace-sidebar-slot { align-self: stretch; }
 body:has(.workspace-shell) { transform: none; }
 
-/* macOS Dock Left-Edge Trigger & Floating Container */
+/* macOS Dock Left-Edge Trigger & Floating Container — desktop (lg+) only.
+   The JSX also carries `hidden lg:flex` / `hidden lg:block`; the base rules
+   below must not re-show them under lg (unlayered CSS beats Tailwind's
+   layered `hidden` utility, which is why the trigger sliver was visible
+   at phone widths). */
 .workspace-dock-trigger {
   position: fixed;
   inset-block: 0;
   left: 0;
   width: 18px;
   z-index: 55;
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: flex-start;
   cursor: pointer;
+}
+@media (min-width: 1024px) {
+  .workspace-dock-trigger { display: flex; }
+  .workspace-dock-floating { display: block; }
 }
 .workspace-dock-pill {
   width: 5px;
@@ -605,6 +613,7 @@ body:has(.workspace-shell) { transform: none; }
   left: 12px;
   max-width: calc(100vw - 24px);
   z-index: 60;
+  display: none;
   pointer-events: none;
   transform: translateX(calc(-100% - 28px)) scale(0.97);
   transform-origin: left center;
@@ -833,7 +842,12 @@ body:has(.workspace-shell) { transform: none; }
 .workspace-search { flex: 1; min-width: min(220px, 100%); max-width: 480px; }
 .workspace-search > div > div:first-child { min-height: 34px; max-width: none; border-radius: 12px; }
 .workspace-topbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin-left: auto; min-width: 0; max-width: 100%; }
-.workspace-topbar-actions > button, .workspace-topbar-actions > div > button { height: 32px; min-height: 32px; font-size: 12px; }
+/* The 32px desktop height for topbar action buttons must not apply on touch
+   widths: it is an unlayered rule, so it beats Tailwind's layered h-11
+   (44px) below lg. Keep 32px on desktop only. */
+@media (min-width: 1024px) {
+  .workspace-topbar-actions > button, .workspace-topbar-actions > div > button { height: 32px; min-height: 32px; font-size: 12px; }
+}
 .workspace-topbar-actions > button:not([class*="theme-btn"]), .workspace-topbar-actions > div > button:not([class*="theme-btn"]) { box-shadow: none; }
 .workspace-topbar-actions svg { flex-shrink: 0; }
 .workspace-user-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1258,6 +1272,12 @@ body {
   min-height: var(--control-h-sm) !important;
   font-size: var(--type-label) !important;
 }
+/* On phones the sm date input's 16px text ("03/Dec/2026") needs ~159px but
+   the box is ~141px, so the year clips. Shrink the text and chrome padding
+   below md so the full date fits. */
+@media screen and (max-width: 767.5px) {
+  input.modern-datepicker-input-sm { font-size: 13px !important; padding-left: 26px !important; padding-right: 24px !important; }
+}
 .modern-datepicker-input-h8 {
   height: 32px !important;
   min-height: 32px !important;
@@ -1530,6 +1550,12 @@ body {
 .report-kpi-note { margin-top: 4px; font-size: var(--type-support); color: var(--workspace-muted); }
 .report-state { padding: 24px; color: var(--workspace-muted); }
 .report-table-scroll { max-height: 65dvh; overflow: auto; background: var(--workspace-reading-fill); border-block: 1px solid var(--workspace-border); -webkit-overflow-scrolling: touch; }
+/* Scroll affordance: wide report tables scroll inside this wrapper — keep a
+   thin, always-visible scrollbar so the off-screen columns are discoverable
+   instead of hidden behind an invisible swipe. */
+.report-table-scroll, .settings-table-scroll, .ledger-table-scroll, .purchase-order-table-scroll { scrollbar-width: thin; scrollbar-color: var(--workspace-border) transparent; }
+.report-table-scroll::-webkit-scrollbar, .settings-table-scroll::-webkit-scrollbar, .ledger-table-scroll::-webkit-scrollbar, .purchase-order-table-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
+.report-table-scroll::-webkit-scrollbar-thumb, .settings-table-scroll::-webkit-scrollbar-thumb, .ledger-table-scroll::-webkit-scrollbar-thumb, .purchase-order-table-scroll::-webkit-scrollbar-thumb { background: var(--workspace-border); border-radius: 999px; }
 .report-table { width: 100%; min-width: 64rem; border-collapse: separate; border-spacing: 0; font-size: var(--type-label); font-variant-numeric: tabular-nums; }
 .report-table th { position: sticky; top: 0; z-index: 10; padding: 12px; text-align: left; white-space: nowrap; color: var(--workspace-muted); background: var(--workspace-surface); border-bottom: 1px solid var(--workspace-border); text-transform: none; letter-spacing: normal; }
 .report-table td { padding: 12px; border-bottom: 1px solid var(--workspace-border); color: var(--workspace-ink); background: var(--workspace-reading-fill); vertical-align: middle; }
@@ -1654,6 +1680,15 @@ input[type="checkbox"], input[type="radio"] {
 }
 @media screen and (max-width: 640px) { body h1, #app h1 { font-size: 1.625rem; } }
 
+/* Responsive fluid root: below the lg breakpoint the whole rem-based type
+   scale and rem-based control sizing step up from the compact 14px desktop
+   root to a 16px root, so the smallest text (type-support / text-xs) reads
+   12px instead of 10.5px and tap targets grow proportionally. Desktop
+   (≥1024px) keeps the 14px root — its look is unchanged. */
+@media screen and (max-width: 1023.5px) {
+  html { font-size: 16px; }
+}
+
 @media screen {
   .react-datepicker { font-family: var(--font-ui); font-size: var(--type-label); }
   .react-datepicker .react-datepicker__current-month { font-size: var(--type-label); font-weight: var(--type-semibold); }
@@ -1701,8 +1736,11 @@ input[type="checkbox"], input[type="radio"] {
   .product-form-panel { background: linear-gradient(135deg, color-mix(in srgb, var(--workspace-surface) 14%, transparent), transparent 65%), var(--workspace-panel-fill); backdrop-filter: blur(24px) saturate(140%); -webkit-backdrop-filter: blur(24px) saturate(140%); }
 }
 @media (max-width: 640px) {
-  .product-form-fields > .flex { flex-wrap: wrap; }
-  .product-form-fields > .flex > .flex-1 { flex-basis: 100%; }
+  /* The image + code row is flex-COLUMN below sm, so flex-wrap here would
+     wrap its children into sideways columns (column-wrap) and blow the form
+     out to ~700px. Keep it nowrap: the children stack vertically instead. */
+  .product-form-fields > .flex { flex-wrap: nowrap; }
+  .product-form-fields > .flex > .flex-1 { flex-basis: auto; }
   .product-form-page-heading > div:last-child { width: 100%; }
 }
 @media (prefers-reduced-transparency: reduce) { .product-form-panel { background: var(--workspace-surface); backdrop-filter: none; -webkit-backdrop-filter: none; } }
@@ -1977,6 +2015,11 @@ input[type="checkbox"], input[type="radio"] {
 .product-search-close svg { width: 22px; height: 22px; }
 .product-search-results { flex: 1; min-height: 0; overflow: auto; background: var(--picker-surface); }
 .product-search-results table { min-width: 880px; font-size: var(--type-label); font-variant-numeric: tabular-nums; }
+/* On phones the 880px search table shows only the Product column — relax the
+   floor so Product + Qty + Sale columns peek in alongside it. */
+@media screen and (max-width: 767.5px) {
+  .product-search-results table { min-width: 640px; }
+}
 .product-search-results th { background: color-mix(in srgb, var(--picker-accent) 9%, var(--picker-surface)); color: var(--picker-ink); font-size: var(--type-support); font-weight: 600; text-transform: none; letter-spacing: normal; border-color: var(--picker-border); }
 .product-search-results :is(td, td span) { color: var(--picker-ink); font-size: var(--type-label); font-weight: 400; letter-spacing: normal; }
 .product-search-results td { border-color: var(--picker-border); }
@@ -2351,6 +2394,9 @@ input[type="checkbox"], input[type="radio"] {
 .purchase-order-filters input[type=number] { border-color: var(--workspace-border); }
 .purchase-order-results > .flex { background: color-mix(in srgb,var(--workspace-accent) 5%,transparent); border-color: var(--workspace-border); }
 .purchase-order-results table { min-width: 1040px; font-variant-numeric: tabular-nums; }
+/* The forecast results table had no scroll container at all — its 1040px
+   min-width blew out the page on phones. Give the scroll wrapper overflow. */
+.purchase-order-table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .purchase-order-results thead, .purchase-order-results th { background: color-mix(in srgb,var(--workspace-accent) 9%,var(--workspace-surface)); color: var(--workspace-ink); font-size: var(--type-support); font-weight: 600; text-transform: none; letter-spacing: normal; }
 .purchase-order-results tbody tr { background: var(--workspace-reading-fill); border-color: var(--workspace-border); }
 .purchase-order-results tbody tr:focus-within { background: color-mix(in srgb,var(--workspace-accent) 10%,var(--workspace-surface)); }
@@ -2600,6 +2646,11 @@ input[type="checkbox"], input[type="radio"] {
 .settings-subtitle { display: flex; align-items: flex-start; gap: 6px; margin-top: 5px; color: var(--workspace-muted); font-size: var(--type-support); }
 .settings-subtitle > svg { margin-top: 2px; }
 .settings-tabs { display: flex; gap: 8px; padding: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+/* On phones the 12-section strip hides most sections behind a swipe with no
+   hint — wrap it into rows instead so every section is visible. */
+@media screen and (max-width: 767.5px) {
+  .settings-tabs { flex-wrap: wrap; overflow-x: visible; }
+}
 .settings-tabs::-webkit-scrollbar { display: none; }
 .settings-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 14px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; color: var(--workspace-muted); font-size: var(--type-label); font-weight: 500; transition: background-color .15s ease-out, color .15s ease-out; }
 .settings-tab svg { width: 18px; height: 18px; flex-shrink: 0; }
@@ -5753,6 +5804,14 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
     gap: 10px !important;
     padding: 12px !important;
   }
+}
+
+/* Exception to the mobile overflow-visible rule above: the user-demands /
+   purchase-order create form keeps a real table (no card treatment exists
+   for .purchase-order-form-table), so its scroll wrapper must stay a scroll
+   wrapper below lg instead of letting the 885px table blow out the page. */
+@media screen and (max-width: 1023px) {
+  .purchase-order-form-items { overflow-x: auto !important; }
 }
 
 

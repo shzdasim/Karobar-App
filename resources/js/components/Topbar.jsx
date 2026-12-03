@@ -708,7 +708,7 @@ export default function Topbar({
                 type="button"
                 onClick={onMobileMenuClick}
                 aria-label="Open sidebar"
-                className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-white/70 dark:bg-slate-800/70 border border-gray-200/70 dark:border-slate-600/70 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 focus:outline-none transition-all duration-150"
+                className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-white/70 dark:bg-slate-800/70 border border-gray-200/70 dark:border-slate-600/70 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-700 focus:outline-none transition-all duration-150"
               >
                 <Bars3Icon className="w-5 h-5" />
               </button>
@@ -736,7 +736,7 @@ export default function Topbar({
               title="Quick Navigation — Go to any page or report (Alt+K)"
               aria-label="Open page search"
               aria-keyshortcuts="Alt+K"
-              className="inline-flex items-center justify-center gap-2 h-9 w-9 md:w-auto md:px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 h-11 w-11 md:w-auto md:px-2.5 lg:h-9 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <MagnifyingGlassIcon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
               <span className="hidden md:inline font-medium">Search Pages</span>
@@ -752,7 +752,7 @@ export default function Topbar({
               title="Global Product & Batch Lookup (Alt+P)"
               aria-label="Open product lookup"
               aria-keyshortcuts="Alt+P"
-              className="inline-flex items-center justify-center gap-2 h-9 w-9 2xl:w-auto 2xl:px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 h-11 w-11 lg:h-9 2xl:w-auto 2xl:px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <CubeIcon className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
               <span className="hidden 2xl:inline">Products</span>
@@ -810,7 +810,7 @@ export default function Topbar({
                         ? "Cash Drawer is Closed — Click to Open Shift (Alt+D)"
                         : "Cash Drawer is Closed"
                     }
-                    className={`inline-flex items-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap border ${
+                    className={`inline-flex items-center gap-1 sm:gap-1.5 h-11 lg:h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap border ${
                       canOpenDrawerPopup ? "cursor-pointer" : "cursor-default"
                     } ${
                       drawerStatus.isOpen
@@ -844,7 +844,7 @@ export default function Topbar({
                     onClick={() => setAccountsModalOpen(true)}
                     aria-label="Financial Accounts register"
                     title={`Financial Accounts Register: ${formatCurrency(accountsStatus.total_balance)} across all accounts (Alt+A)`}
-                    className="inline-flex items-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap border bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 cursor-pointer"
+                    className="inline-flex items-center gap-1 sm:gap-1.5 h-11 lg:h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap border bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 cursor-pointer"
                   >
                     <BuildingLibraryIcon className="w-4 h-4 shrink-0" />
                     <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
@@ -870,7 +870,7 @@ export default function Topbar({
               onClick={() => setNotifOpen(true)}
               title="Notifications & Stock Alerts"
               aria-label="Open notification center"
-              className={`relative inline-flex items-center justify-center h-9 w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-${themeColors.primary}/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'}`}
+              className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-${themeColors.primary}/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'}`}
               style={{
                 background: getButtonBg(themeColors.primary),
                 border: getButtonBorder(themeColors.primary),
@@ -898,7 +898,7 @@ export default function Topbar({
               title="Keyboard Shortcuts (?)"
               aria-label="Open keyboard shortcuts guide"
               aria-keyshortcuts="?"
-              className={`relative hidden md:inline-flex items-center justify-center h-9 w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-${themeColors.primary}/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'}`}
+              className={`relative hidden md:inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-${themeColors.primary}/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'}`}
               style={{
                 background: getButtonBg(themeColors.primary),
                 border: getButtonBorder(themeColors.primary),
@@ -919,7 +919,7 @@ export default function Topbar({
             <button
               type="button"
               onClick={() => navigate("/settings#license")}
-              className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 px-2.5 text-xs font-semibold rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 h-11 lg:h-9 px-2.5 text-xs font-semibold rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap cursor-pointer"
               title={licLoading ? "Checking license…" : licValid ? `License active (${leftTxt} left)` : "License required – click to activate"}
             >
               <ClockIcon className="w-3.5 h-3.5 shrink-0" />
@@ -932,7 +932,7 @@ export default function Topbar({
                 ref={btnRef}
                 type="button"
                 onClick={() => setOpen((v) => !v)}
-                className="inline-flex items-center gap-1 sm:gap-1.5 h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 transition-all duration-150 relative z-20 shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1 sm:gap-1.5 h-11 lg:h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-700/80 text-slate-700 dark:text-slate-200 transition-all duration-150 relative z-20 shrink-0 cursor-pointer"
                 aria-haspopup="menu"
                 aria-expanded={open}
                 aria-controls="topbar-user-menu"

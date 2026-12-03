@@ -1511,7 +1511,7 @@ export function GuideBotTopbarButton({
       aria-expanded={isOpen}
       aria-keyshortcuts="Alt+G"
       title="Guide Bot (Alt+G)"
-      className="group relative inline-flex items-center justify-center gap-1.5 h-9 px-2 sm:px-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/90 text-slate-900 dark:text-slate-100 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs hover:shadow-sm active:scale-[0.98]"
+      className="group relative inline-flex items-center justify-center gap-1.5 h-11 lg:h-9 px-2 sm:px-2.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/90 text-slate-900 dark:text-slate-100 transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs hover:shadow-sm active:scale-[0.98]"
     >
       {/* Cube Mascot Icon */}
       <span className="inline-flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">

@@ -107,8 +107,8 @@ export default function BrandForm({
   return (
     <GlassCard className="p-5">
       <form id="brand-form" onSubmit={handleSubmit} className="space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
-          <div className="md:col-span-2">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start [&>*]:min-w-0">
+          <div className="md:col-span-2 min-w-0">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
               Brand Name *
             </label>
@@ -130,17 +130,17 @@ export default function BrandForm({
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
               Brand Logo / Image (Optional)
             </label>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <input
                 type="file"
                 name="image"
                 accept="image/*"
                 onChange={handleFileChange}
-                className="h-10 flex-1 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs file:mr-2 file:px-3 file:h-full file:rounded-l-xl file:border-0 file:bg-slate-100 dark:file:bg-slate-700 file:text-slate-700 dark:file:text-slate-200"
+                className="h-10 flex-1 min-w-0 rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-xs file:mr-2 file:px-3 file:h-full file:rounded-l-xl file:border-0 file:bg-slate-100 dark:file:bg-slate-700 file:text-slate-700 dark:file:text-slate-200"
               />
               {preview ? (
                 <img

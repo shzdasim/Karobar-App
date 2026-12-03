@@ -2213,7 +2213,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 <div className="col-span-1 sm:col-span-2 lg:col-span-2">
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     <span>Posted #</span>
-                    <span className="text-[8.5px] font-medium lowercase opacity-75">auto</span>
+                    <span className="text-[11px] font-medium lowercase opacity-75">auto</span>
                   </label>
                   <input
                     type="text"
@@ -2422,7 +2422,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 <div className="col-span-2 sm:col-span-2 lg:col-span-4">
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     <span>Order Breakdown</span>
-                    <span className="text-[8.5px] font-medium lowercase opacity-75">live</span>
+                    <span className="text-[11px] font-medium lowercase opacity-75">live</span>
                   </label>
                   <div className="sale-readonly-field w-full h-7 rounded-md px-2 text-[11px] font-bold flex items-center justify-between font-mono">
                     <span>

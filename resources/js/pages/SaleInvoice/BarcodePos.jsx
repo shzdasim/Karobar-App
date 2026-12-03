@@ -1986,7 +1986,7 @@ export default function BarcodePos() {
           <button
             type="button"
             onClick={() => document.getElementById("pos-tender-panel")?.scrollIntoView({ behavior: "smooth" })}
-            className={`px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
+            className={`px-3 py-3.5 rounded-xl border text-xs font-bold transition-colors ${
               isDark
                 ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
                 : "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200"
@@ -1998,7 +1998,7 @@ export default function BarcodePos() {
             type="button"
             onClick={handleCompleteSale}
             disabled={!canCreatePosSale || isSubmitting || items.length === 0}
-            className="px-3.5 py-2 rounded-xl text-xs font-black text-white bg-gradient-to-r from-emerald-600 to-teal-600 shadow-sm disabled:opacity-40 flex items-center gap-1"
+            className="px-3.5 py-3.5 rounded-xl text-xs font-black text-white bg-gradient-to-r from-emerald-600 to-teal-600 shadow-sm disabled:opacity-40 flex items-center gap-1"
           >
             <CheckCircleIcon className="w-4 h-4" />
             <span>Complete Sale</span>

@@ -5960,7 +5960,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
         ref={bgDetailDialogRef}
         {...{ closedby: "any" }}
         aria-labelledby={bgDetailTitleId}
-        className={`m-auto w-[96vw] max-w-6xl max-h-[92vh] rounded-3xl p-0 border shadow-2xl overflow-hidden backdrop:bg-slate-950/65 backdrop:backdrop-blur-xs ${
+        className={`m-auto w-[96vw] max-w-6xl max-h-[92dvh] rounded-3xl p-0 border shadow-2xl overflow-hidden backdrop:bg-slate-950/65 backdrop:backdrop-blur-xs ${
           isDark
             ? "bg-slate-950 border-slate-800 text-slate-100"
             : "bg-slate-50 border-slate-200 text-slate-900"
@@ -5969,7 +5969,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
         <span id={bgDetailTitleId} className="sr-only">
           Background Task & Formulation Auto-Fill Detailed Report
         </span>
-        <div className="p-4 sm:p-6 overflow-y-auto max-h-[90vh]">
+        <div className="p-4 sm:p-6 overflow-y-auto max-h-[90dvh]">
           <BackgroundTaskDetailView
             bgTask={bgTask}
             isUr={isUr}

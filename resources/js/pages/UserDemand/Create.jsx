@@ -301,7 +301,7 @@ export default function CreateUserDemand() {
         {/* Single-line sleek items table */}
         <div
           ref={itemsContainerRef}
-          className="purchase-entry-items purchase-order-form-items px-1 py-2"
+          className="purchase-entry-items purchase-order-form-items px-1 py-2 overflow-x-auto"
         >
           <table className="purchase-order-form-table w-full border-collapse text-[11px]">
             <colgroup>
