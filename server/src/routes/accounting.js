@@ -12,7 +12,7 @@ const accounts = require('./accounts');
 const router = express.Router();
 router.use(authMiddleware);
 
-const { withTx, deposit, withdraw } = accounts;
+const { withTx, deposit, withdraw, resolveAccount } = accounts;
 
 const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 const num = (v) => Number(v || 0);
@@ -224,10 +224,24 @@ async function createJournalEntryTx(conn, data, userId) {
   }
   const entryDate = (data.entry_date || todayStr()).slice(0, 10);
   const entryNumber = data.entry_number ? String(data.entry_number).trim() : await generateEntryNumber(conn, entryDate);
-  const treasuryAccountId = data.account_id ? Number(data.account_id) : null;
+  let treasuryAccountId = data.account_id ? Number(data.account_id) : null;
   if (treasuryAccountId) {
     const [[acc]] = await conn.query('SELECT id FROM accounts WHERE id = ? LIMIT 1', [treasuryAccountId]);
     if (!acc) throw Object.assign(new Error('The selected account id is invalid.'), { status: 422, field: 'account_id' });
+  } else {
+    // R18-BUG-04: a JE with a Cash/Bank CoA line but no header account_id
+    // posted to TB 1010 while the cash account never moved (TB Cash
+    // diverged from the drawer). A JE debiting Cash IS a cash receipt —
+    // resolve the default cash account so the line moves cash, and store
+    // that id as the JE's account_id: the reversal path then unwinds it,
+    // and the trial balance stops counting the JE as unsynced (otherwise
+    // the move would double-count in TB 1010). No cash lines → no
+    // resolution, behaviour unchanged.
+    const cashIds = await cashBankCoaIds(conn);
+    if (Math.abs(netCashDelta(normalized, cashIds)) > 0.009) {
+      const resolved = await resolveAccount(conn, null, 'cash');
+      if (resolved?.id) treasuryAccountId = Number(resolved.id);
+    }
   }
   const [ins] = await conn.query(
     `INSERT INTO journal_entries (entry_number, entry_date, reference_type, reference_number, account_id, description, total_debit, total_credit, status, created_by)

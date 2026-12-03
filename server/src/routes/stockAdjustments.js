@@ -332,6 +332,30 @@ router.delete('/:id', requirePerm('stock-adjustment.delete'), async (req, res, n
         }
         touchedProducts.add(Number(item.product_id));
       }
+      // R18-BUG-01: the trailing sync below used to overwrite every touched
+      // product with the batch-quantity sum, silently destroying the unbatched
+      // remainder (qty 5 with one batch of 1 became 1 on delete). Mirror the
+      // CREATE handler: capture each touched product's unbatched remainder
+      // BEFORE the reversal. Products with an unbatched item in this
+      // adjustment are restored exactly by productDeltas, so the sync skips
+      // them; batch-only products sync to unbatchedBefore + batch sum.
+      const hasUnbatchedRow = new Set();
+      for (const item of items) {
+        if (!item.batch_number) hasUnbatchedRow.add(Number(item.product_id));
+      }
+      const unbatchedBeforeByProduct = new Map();
+      {
+        const pids = [...touchedProducts];
+        const [products] = await conn.query(
+          `SELECT * FROM products WHERE id IN (${pids.map(() => '?').join(',')}) FOR UPDATE`, pids);
+        const prodById = new Map(products.map((p) => [Number(p.id), p]));
+        for (const pid of pids) {
+          if (hasUnbatchedRow.has(pid)) continue;
+          const [[sumRow]] = await conn.query('SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [pid]);
+          const prod = prodById.get(pid);
+          unbatchedBeforeByProduct.set(pid, Math.max(0, Number(prod?.quantity || 0) - Number(sumRow.s || 0)));
+        }
+      }
       if (batchDeltas.size) {
         const conds = [...batchDeltas.keys()].map(() => '(product_id = ? AND batch_number = ?)').join(' OR ');
         const params = [...batchDeltas.keys()].flatMap((k) => { const [p, b] = k.split('|'); return [Number(p), b]; });
@@ -354,10 +378,16 @@ router.delete('/:id', requirePerm('stock-adjustment.delete'), async (req, res, n
       await conn.query('DELETE FROM stock_adjustment_items WHERE stock_adjustment_id = ?', [id]);
       await conn.query('DELETE FROM stock_adjustments WHERE id = ?', [id]);
       for (const pid of touchedProducts) {
+        // R18-BUG-01: skip products whose quantity productDeltas already
+        // restored (they have an unbatched item in this adjustment); for
+        // batch-only products restore unbatchedBefore + batch sum, never
+        // the batch sum alone.
+        if (hasUnbatchedRow.has(pid)) continue;
         const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
         if (allBatches.length) {
           const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
-          await applyProductQuantities(conn, [{ id: pid, quantity: sum }]);
+          const unbatchedBefore = unbatchedBeforeByProduct.get(pid) || 0;
+          await applyProductQuantities(conn, [{ id: pid, quantity: unbatchedBefore + sum }]);
         }
       }
       return { status: 204 };

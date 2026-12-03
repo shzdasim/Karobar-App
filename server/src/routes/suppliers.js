@@ -32,6 +32,11 @@ const crud = makeCrud({
   deleteGuard: async (supplier) => {
     const [[c]] = await pool.query('SELECT COUNT(*) AS n FROM purchase_invoices WHERE supplier_id = ?', [supplier.id]);
     if (Number(c.n) > 0) return 'Cannot delete: supplier has purchase invoices.';
+    // R18-BUG-02 (cascade class): supplier_ledgers.supplier_id is
+    // ON DELETE CASCADE, so deleting a supplier silently destroyed its
+    // ledger history. Block the delete while ledger rows exist.
+    const [[l]] = await pool.query('SELECT COUNT(*) AS n FROM supplier_ledgers WHERE supplier_id = ?', [supplier.id]);
+    if (Number(l.n) > 0) return 'Cannot delete: supplier has ledger entries.';
     return null;
   },
 });

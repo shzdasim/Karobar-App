@@ -1102,7 +1102,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
   try {
     const { errors, data } = validateReturnHeader(req.body || {}, 'sale', false);
     if (Object.keys(errors).length) return validationError(res, errors);
-    const result = await withTx(async (conn) => {
+    const createTx = async (conn) => {
       await validateReturnItemsExist(conn, data.items);
       const calc = await calcSaleReturn(conn, data);
       data.items = calc.items;
@@ -1141,7 +1141,24 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
         [sr.settlement_mode, sr.payment_method, sr.account_id, sr.id]);
       await applySaleReturnSettlement(conn, sr, req.user);
       return loadSaleReturn(conn, sr.id);
-    });
+    };
+    // R18-BUG-03: two concurrent sale returns against the same sale can
+    // deadlock (nextPostedNumber FOR UPDATE + sale/product locks) and 500
+    // the loser. Retry the whole transaction on a deadlock or a number
+    // collision, mirroring the sale/purchase-invoice retry loops. A
+    // validation 422 rethrows immediately — the retry only covers
+    // transient InnoDB errors.
+    let result;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        result = await withTx(createTx);
+        break;
+      } catch (e) {
+        const isTransient = e.code === 'ER_LOCK_DEADLOCK'
+          || (e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('sale_returns_posted_number_unique'));
+        if (!isTransient || attempt === 3) throw e;
+      }
+    }
     res.status(201).json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

@@ -452,6 +452,14 @@ router.delete('/:id', requirePerm('account.delete', 'account.update'), async (re
     if (Math.abs(Number(account.current_balance)) >= 0.01) {
       return res.status(422).json({ message: `Cannot delete an account with a non-zero balance (${Number(account.current_balance).toFixed(2)}). Transfer or withdraw the remaining balance first.` });
     }
+    // R18-BUG-02: deleting an account cascade-deletes its
+    // account_transactions (audit history destroyed, TB figures rewritten).
+    // Block the delete while any transaction history exists; accounts with
+    // no history still delete normally.
+    const [[txnCount]] = await pool.query('SELECT COUNT(*) AS n FROM account_transactions WHERE account_id = ?', [account.id]);
+    if (Number(txnCount.n) > 0) {
+      return res.status(422).json({ message: 'Cannot delete this account because it has transaction history.' });
+    }
     await withTx(async (conn) => {
       // Null the account on any financial document that references it (only where the column exists).
       const [cols] = await conn.query(

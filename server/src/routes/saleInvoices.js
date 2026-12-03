@@ -738,13 +738,19 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // the winner's row). The named lock stays held across retries, and
       // the double-submit guard re-checks after a rollback, so a retry
       // cannot double-post. Up to 3 attempts.
+      // R18-BUG-03: the deadlock fires at the double-submit guard's
+      // FOR UPDATE select and validateSaleAvailability, not at the number
+      // — so ER_DUP_ENTRY alone was never enough. Retry ER_LOCK_DEADLOCK
+      // too, mirroring the purchase-invoice fix (which covers both and
+      // passes 3/3).
       for (let attempt = 1; attempt <= 3; attempt++) {
         try {
           result = await withTx(res, next, createTx);
           break;
         } catch (e) {
-          const isNumberCollision = e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('sale_invoices_posted_number_unique');
-          if (!isNumberCollision || attempt === 3) throw e;
+          const isTransient = e.code === 'ER_LOCK_DEADLOCK'
+            || (e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('sale_invoices_posted_number_unique'));
+          if (!isTransient || attempt === 3) throw e;
         }
       }
     } finally {

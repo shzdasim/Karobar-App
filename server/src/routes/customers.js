@@ -39,6 +39,11 @@ const crud = makeCrud({
   deleteGuard: async (customer) => {
     const [[c]] = await pool.query('SELECT COUNT(*) AS n FROM sale_invoices WHERE customer_id = ?', [customer.id]);
     if (Number(c.n) > 0) return 'Cannot delete: customer has sale invoices.';
+    // R18-BUG-02 (cascade class): customer_ledgers.customer_id is
+    // ON DELETE CASCADE, so deleting a customer silently destroyed its
+    // ledger history. Block the delete while ledger rows exist.
+    const [[l]] = await pool.query('SELECT COUNT(*) AS n FROM customer_ledgers WHERE customer_id = ?', [customer.id]);
+    if (Number(l.n) > 0) return 'Cannot delete: customer has ledger entries.';
     return null;
   },
 });
