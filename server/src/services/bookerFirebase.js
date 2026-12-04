@@ -91,15 +91,39 @@ function parseServiceAccount(input) {
 
 const WEB_CONFIG_FIELDS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
 
+// Pull the known web-config fields out of a pasted Firebase console
+// snippet (or JSON text). Tolerates a const/let/var wrapper, unquoted or
+// quoted keys, single or double quotes, trailing commas/semicolons and
+// extra whitespace. Returns null when no field is found at all; a partial
+// object otherwise, so the caller can report exactly which fields are
+// missing instead of a generic "not valid JSON".
+function extractWebConfigFields(text) {
+  if (typeof text !== 'string') return null;
+  const out = {};
+  for (const f of [...WEB_CONFIG_FIELDS, 'measurementId']) {
+    const m = text.match(new RegExp(`['"]?${f}['"]?\\s*:\\s*['"]([^'"]+)['"]`));
+    if (m) out[f] = m[1];
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 function parseWebConfig(input) {
   let obj = input;
   if (typeof obj === 'string') {
     try {
       obj = JSON.parse(obj);
     } catch (_) {
-      const err = new Error('Firebase web config is not valid JSON.');
-      err.status = 422;
-      throw err;
+      // The Firebase console shows the config as a JS snippet, not JSON:
+      // const firebaseConfig = { apiKey: "...", ... }; — unquoted keys,
+      // an optional const/let/var wrapper and a trailing semicolon.
+      // Every shop owner pastes that snippet, so accept it: extract the
+      // known fields directly. No eval, no code execution.
+      obj = extractWebConfigFields(obj);
+      if (!obj) {
+        const err = new Error('Firebase web config is not valid JSON. Paste the firebaseConfig from the Firebase console — the code snippet or JSON both work.');
+        err.status = 422;
+        throw err;
+      }
     }
   }
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {

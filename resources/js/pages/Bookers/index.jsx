@@ -412,10 +412,10 @@ export default function BookersIndex() {
                 onChange={(e) => setWcText(e.target.value)}
                 rows={6}
                 disabled={!canPair}
-                placeholder='{"apiKey": "…", "authDomain": "….firebaseapp.com", "projectId": "…", "storageBucket": "….appspot.com", "messagingSenderId": "…", "appId": "1:…:web:…"}'
+                placeholder='Paste the firebaseConfig from the console — the code snippet (const firebaseConfig = { apiKey: "…", … };) or JSON, both work'
                 className="g-input w-full font-mono text-xs"
               />
-              <p className="text-xs text-slate-400">From Firebase console → Project settings → Your apps → Web app.</p>
+              <p className="text-xs text-slate-400">From Firebase console → Project settings → Your apps → Web app. Paste the snippet exactly as the console shows it.</p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
