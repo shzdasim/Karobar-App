@@ -225,6 +225,7 @@ router.post(
         business_name: generated.businessName,
         booker: generated.booker,
         firebase_project: generated.qrPayload.project,
+        firebase_web_config: generated.qrPayload.w || null,
       }));
     } catch (e) {
       if (e.status) return res.status(e.status).json({ message: e.message });
@@ -284,6 +285,135 @@ router.post(
       if (!revoked) return res.status(404).json({ message: 'Pairing not found or already revoked.' });
       res.json({ revoked: true, pairing_id: pairingId });
     } catch (e) { next(e); }
+  }
+);
+
+// ---- Desk: Firebase mailbox (per-shop, Stage 2) --------------------------
+// Each shop configures ITS OWN Firebase project on the Bookers page. The
+// service-account key is saved as a 0600 file on the shop PC — it never
+// enters the DB and is never returned by any endpoint. Save/disconnect
+// re-initialize the Admin SDK live; the watcher is stopped first and
+// restarted after (it holds a listener on the OLD Firestore handle, and a
+// stale `started` flag would leave it deaf on the new one). A claim that
+// arrives during the gap waits in Firebase as 'pending' and fires when
+// the watcher restarts — nothing is lost.
+function firebaseStatusResponse(status) {
+  return serialize({
+    configured: status.configured,
+    source: status.source,
+    project_id: status.project_id,
+    client_email: status.client_email,
+    web_config: status.web_config,
+    watcher: {
+      enabled: bookerFirebase.isEnabled(),
+      started: bookerWatcher.isWatcherStarted(),
+      error: bookerFirebase.getInitError(),
+    },
+    last_test: status.last_test,
+  });
+}
+
+// GET /api/booker/firebase/status — mailbox state for the Bookers page.
+router.get(
+  '/firebase/status',
+  authMiddleware,
+  requirePerm('booker.pairing.view', 'booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      res.json(firebaseStatusResponse(await bookerFirebase.getStatus()));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/firebase/save — paste the service-account JSON + the
+// Firebase web config (or the .json file read client-side into the same
+// field). Validates both (422 with a clear message), saves the key as a
+// 0600 file, stores only metadata in the DB, reconnects live.
+router.post(
+  '/firebase/save',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      if (body.service_account === undefined || body.service_account === null || body.service_account === ''
+        || body.web_config === undefined || body.web_config === null || body.web_config === '') {
+        return res.status(422).json({
+          message: 'Paste both the service-account JSON and the Firebase web config.',
+          errors: { service_account: ['Both the service-account JSON and the web config are required.'] },
+        });
+      }
+      // Validate before touching the running watcher: a bad key must not
+      // stop pairing for the shop. (saveUiConfig re-validates; cheap.)
+      bookerFirebase.parseServiceAccount(body.service_account);
+      bookerFirebase.parseWebConfig(body.web_config);
+      bookerWatcher.stopBookerWatcher();
+      let status;
+      try {
+        status = await bookerFirebase.saveUiConfig({
+          serviceAccount: body.service_account,
+          webConfig: body.web_config,
+        });
+      } finally {
+        await bookerWatcher.startBookerWatcher();
+      }
+      await audit('firebase.config.save', {
+        actorUserId: req.user.id,
+        detail: { project_id: status.project_id, source: status.source },
+      });
+      res.json(firebaseStatusResponse(status));
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ message: e.message });
+      next(e);
+    }
+  }
+);
+
+// POST /api/booker/firebase/test — write + read a heartbeat document in
+// this project's Firestore. 422 with the exact error when it fails.
+router.post(
+  '/firebase/test',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const result = await bookerFirebase.testConnection();
+      await audit('firebase.config.test', {
+        actorUserId: req.user.id,
+        detail: { project_id: result.project_id, ok: result.ok },
+      });
+      if (!result.ok) {
+        return res.status(422).json({ message: result.error, project_id: result.project_id, ok: false });
+      }
+      res.json(serialize({ ok: true, project_id: result.project_id, tested_at: result.tested_at }));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/firebase/disconnect — delete the saved key + metadata.
+// The mailbox falls back to BOOKER_FIREBASE_KEY_PATH when one is set.
+router.post(
+  '/firebase/disconnect',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      bookerWatcher.stopBookerWatcher();
+      let status;
+      try {
+        status = await bookerFirebase.disconnectUiConfig();
+      } finally {
+        await bookerWatcher.startBookerWatcher();
+      }
+      await audit('firebase.config.disconnect', {
+        actorUserId: req.user.id,
+        detail: { project_id: status.project_id, source: status.source },
+      });
+      res.json(firebaseStatusResponse(status));
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ message: e.message });
+      next(e);
+    }
   }
 );
 

@@ -12,7 +12,7 @@
 // The watcher is env-gated through bookerFirebase: when no service-account
 // key is configured it simply does not start, and the server boots normally.
 const { FieldValue } = require('firebase-admin/firestore');
-const { getDb } = require('./bookerFirebase');
+const { ensureDb } = require('./bookerFirebase');
 const { processClaim, audit } = require('./bookerPairing');
 
 const CLAIMS_COLLECTION = 'booker_pairing_claims';
@@ -63,9 +63,9 @@ async function handleClaim(docSnap) {
   }
 }
 
-function startBookerWatcher() {
+async function startBookerWatcher() {
   if (started) return true;
-  const db = getDb();
+  const db = await ensureDb();
   if (!db) {
     console.log('[booker] pairing-claim watcher not started — Firebase mailbox disabled');
     return false;

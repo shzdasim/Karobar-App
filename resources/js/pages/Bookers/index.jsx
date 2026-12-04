@@ -20,6 +20,23 @@ import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 
+// Firestore rules the shop publishes in their own Firebase project
+// (console → Firestore Database → Rules) so phones can write pairing
+// claims. The Admin SDK on this PC bypasses rules; the phones need them.
+const FIRESTORE_RULES = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /booker_pairing_claims/{claimId} {
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow read: if request.auth != null
+        && resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}`;
+
 export default function BookersIndex() {
   const { isDark, theme } = useTheme();
   const primaryColor = theme?.primary_color || "#3b82f6";
@@ -41,6 +58,15 @@ export default function BookersIndex() {
   const [qr, setQr] = useState(null);
   const [qrGenerating, setQrGenerating] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(null);
+
+  // Firebase mailbox (Stage 2, per-shop): the shop's own Firebase project.
+  const [fbStatus, setFbStatus] = useState(null);
+  const [fbLoading, setFbLoading] = useState(false);
+  const [saText, setSaText] = useState("");
+  const [saFileName, setSaFileName] = useState("");
+  const [wcText, setWcText] = useState("");
+  const [fbBusy, setFbBusy] = useState(null); // 'save' | 'test' | 'disconnect' | null
+  const [showGuide, setShowGuide] = useState(false);
 
   const fetchBookers = useCallback(async () => {
     setBookersLoading(true);
@@ -72,6 +98,19 @@ export default function BookersIndex() {
     }
   }, []);
 
+  const fetchFbStatus = useCallback(async () => {
+    setFbLoading(true);
+    try {
+      const res = await axios.get("/api/booker/firebase/status");
+      setFbStatus(res.data || null);
+    } catch {
+      // Firebase status needs booker.pairing.view; the bookers list above
+      // is the primary view and already loaded.
+    } finally {
+      setFbLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     document.title = "Bookers - Karobar App";
   }, []);
@@ -80,8 +119,9 @@ export default function BookersIndex() {
     if (!permsLoading && canView) {
       fetchBookers();
       fetchStatus();
+      fetchFbStatus();
     }
-  }, [permsLoading, canView, fetchBookers, fetchStatus]);
+  }, [permsLoading, canView, fetchBookers, fetchStatus, fetchFbStatus]);
 
   // QR expiry countdown (10 minutes from generation).
   useEffect(() => {
@@ -196,6 +236,75 @@ export default function BookersIndex() {
     }
   };
 
+  // ---- Firebase mailbox (per-shop) ----------------------------------------
+  // The .json file is read in the browser and sent as text — the key file
+  // itself never travels to a public upload folder.
+
+  const handleSaFile = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setSaText(String(reader.result || ""));
+      setSaFileName(f.name);
+    };
+    reader.onerror = () => toast.error("Could not read that file.");
+    reader.readAsText(f);
+  };
+
+  const handleFbSave = async () => {
+    if (!saText.trim() || !wcText.trim()) {
+      toast.error("Paste both the service-account JSON and the web config.");
+      return;
+    }
+    setFbBusy("save");
+    try {
+      const res = await axios.post("/api/booker/firebase/save", {
+        service_account: saText.trim(),
+        web_config: wcText.trim(),
+      });
+      setFbStatus(res.data || null);
+      setSaText("");
+      setSaFileName("");
+      toast.success(`Firebase connected — project ${res.data?.project_id || ""}.`);
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to save Firebase settings");
+    } finally {
+      setFbBusy(null);
+    }
+  };
+
+  const handleFbTest = async () => {
+    setFbBusy("test");
+    try {
+      const res = await axios.post("/api/booker/firebase/test", {});
+      toast.success("Connection test passed — the mailbox answered.");
+      fetchFbStatus();
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Connection test failed");
+      fetchFbStatus();
+    } finally {
+      setFbBusy(null);
+    }
+  };
+
+  const handleFbDisconnect = async () => {
+    if (!window.confirm("Disconnect this shop's Firebase project? Phones will not be able to pair until a project is connected again.")) return;
+    setFbBusy("disconnect");
+    try {
+      const res = await axios.post("/api/booker/firebase/disconnect", {});
+      setFbStatus(res.data || null);
+      toast.success("Firebase disconnected.");
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to disconnect Firebase");
+    } finally {
+      setFbBusy(null);
+    }
+  };
+
   const watcher = status?.watcher || null;
   const pairings = useMemo(() => status?.pairings || [], [status]);
   const recentAudit = useMemo(() => status?.recent_audit || [], [status]);
@@ -220,23 +329,115 @@ export default function BookersIndex() {
         <span className="text-xs text-slate-400">Order bookers pair their phones by QR — orders come in through Firebase, never straight to this server.</span>
       </div>
 
-      {watcher && !watcher.enabled && (
-        <GlassCard className="border-amber-300 dark:border-amber-700">
-          <div className="p-3 text-xs text-amber-700 dark:text-amber-300">
-            <strong>Firebase mailbox is not connected.</strong>{" "}
-            {watcher.error || "The service-account key is not configured on this PC."} Pairing
-            QRs can still be generated, but no phone can claim one until the mailbox is
-            connected (set BOOKER_FIREBASE_KEY_PATH on the shop PC and restart the server).
+      <GlassCard>
+        <div className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-sm">Firebase mailbox</span>
+              {fbStatus === null ? (
+                <span className="text-xs text-slate-400">{fbLoading ? "Checking…" : "Status unavailable"}</span>
+              ) : fbStatus.configured ? (
+                <span className="inline-flex items-center gap-1 text-emerald-600 text-xs"><CheckCircleIcon className="w-4 h-4" /> Connected — {fbStatus.project_id}</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-amber-600 text-xs"><XCircleIcon className="w-4 h-4" /> Not connected</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className="text-xs text-blue-600 hover:underline"
+            >
+              {showGuide ? "Hide setup guide" : "How to set up Firebase"}
+            </button>
           </div>
-        </GlassCard>
-      )}
-      {watcher?.enabled && !watcher?.started && (
-        <GlassCard className="border-amber-300 dark:border-amber-700">
-          <div className="p-3 text-xs text-amber-700 dark:text-amber-300">
-            <strong>Firebase is connected but the pairing watcher is not running.</strong> Restart the server to start it.
+          <p className="text-xs text-slate-400">
+            Each shop connects its <strong>own</strong> free Firebase project here — that is the
+            mailbox the booker phones pair through. The service-account key is stored
+            as a locked file on this PC only; it is never sent back to the browser.
+            {fbStatus?.source === "env" && " This shop is using the key set on the server (BOOKER_FIREBASE_KEY_PATH)."}
+            {watcher && !watcher.enabled && " Pairing QRs can still be generated, but no phone can claim one until the mailbox is connected."}
+            {watcher?.enabled && !watcher?.started && " Firebase is connected but the pairing watcher is not running — save the settings again to restart it."}
+          </p>
+          {fbStatus?.last_test?.at && (
+            <p className="text-xs text-slate-500">
+              Last connection test: {fbStatus.last_test.ok ? "passed" : "failed"}
+              {` — ${new Date(fbStatus.last_test.at).toLocaleString()}`}
+              {!fbStatus.last_test.ok && fbStatus.last_test.error ? ` — ${fbStatus.last_test.error}` : ""}
+            </p>
+          )}
+          {showGuide && (
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 text-xs text-slate-500 space-y-2">
+              <p className="font-semibold text-slate-600 dark:text-slate-300">Set up your shop&apos;s Firebase project (once, free — Spark plan, no card needed)</p>
+              <ol className="list-decimal ml-4 space-y-1">
+                <li>Open the <a href="https://console.firebase.google.com/" target="_blank" rel="noreferrer" className="text-blue-600 hover:underline">Firebase console</a> → Add project → name it after your shop → turn Google Analytics off → Create.</li>
+                <li>Build → Firestore Database → Create database → Native mode → pick the closest location → Start in <strong>production mode</strong>.</li>
+                <li>Project settings → Service accounts → Generate new private key → a .json file downloads.</li>
+                <li>Project settings → Your apps → Web app (&lt;/&gt;) → Register → copy the <code>firebaseConfig</code> object.</li>
+                <li>Paste the service-account JSON and the web config below → Save → Test connection.</li>
+                <li>Firestore Database → Rules → paste the pairing rules below → Publish. Without this, phones cannot write pairing claims.</li>
+              </ol>
+              <pre className="overflow-x-auto rounded bg-slate-900 text-slate-100 p-2 text-[11px] leading-relaxed">{FIRESTORE_RULES}</pre>
+              <p>After this, generate a pairing QR below — the phone reads your project&apos;s config from the QR, so the same app works for every shop.</p>
+            </div>
+          )}
+          <div className="grid gap-3 lg:grid-cols-2">
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-500">Service-account JSON</label>
+              <textarea
+                value={saText}
+                onChange={(e) => { setSaText(e.target.value); setSaFileName(""); }}
+                rows={6}
+                disabled={!canPair}
+                placeholder='{"type": "service_account", "project_id": "…", "private_key": "-----BEGIN PRIVATE KEY-----…", "client_email": "…@….iam.gserviceaccount.com"}'
+                className="g-input w-full font-mono text-xs"
+              />
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-blue-600 hover:underline cursor-pointer">
+                  Or upload the .json file
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={handleSaFile}
+                    disabled={!canPair}
+                  />
+                </label>
+                {saFileName && <span className="text-xs text-slate-500">{saFileName} loaded</span>}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-500">Firebase web config (firebaseConfig)</label>
+              <textarea
+                value={wcText}
+                onChange={(e) => setWcText(e.target.value)}
+                rows={6}
+                disabled={!canPair}
+                placeholder='{"apiKey": "…", "authDomain": "….firebaseapp.com", "projectId": "…", "storageBucket": "….appspot.com", "messagingSenderId": "…", "appId": "1:…:web:…"}'
+                className="g-input w-full font-mono text-xs"
+              />
+              <p className="text-xs text-slate-400">From Firebase console → Project settings → Your apps → Web app.</p>
+            </div>
           </div>
-        </GlassCard>
-      )}
+          <div className="flex flex-wrap items-center gap-2">
+            <GlassBtn onClick={handleFbSave} disabled={!canPair || fbBusy !== null} variant="primary">
+              {fbBusy === "save" ? "Saving…" : "Save Firebase settings"}
+            </GlassBtn>
+            <GlassBtn onClick={handleFbTest} disabled={!canPair || fbBusy !== null || !fbStatus?.configured}>
+              {fbBusy === "test" ? "Testing…" : "Test connection"}
+            </GlassBtn>
+            <GlassBtn onClick={handleFbDisconnect} disabled={!canPair || fbBusy !== null || fbStatus?.source !== "ui"}>
+              {fbBusy === "disconnect" ? "Disconnecting…" : "Disconnect"}
+            </GlassBtn>
+            <button
+              type="button"
+              onClick={() => { fetchFbStatus(); fetchStatus(); }}
+              className="text-xs text-slate-400 hover:text-slate-600 flex items-center gap-1"
+            >
+              <ArrowPathIcon className="w-3.5 h-3.5" /> Refresh status
+            </button>
+          </div>
+        </div>
+      </GlassCard>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <GlassCard>

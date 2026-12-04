@@ -1,64 +1,424 @@
-// Booker Firebase mailbox — Admin SDK access to project karobar-app-399ae.
+// Booker Firebase mailbox — Admin SDK access to the shop's Firebase project.
 // The mailbox is the meeting point between the booker phones and this server
 // (plan §2.1): the phone writes claims to Firestore; the PC watcher
 // (bookerWatcher.js) answers them. The server never talks to the phone
 // directly, and the phone never talks to this server directly.
 //
-// The service-account key is NOT in the repo. It comes from the env var
-// BOOKER_FIREBASE_KEY_PATH (the shop PC's credential — keep it private).
-// When the key is absent the mailbox is disabled: the server still boots
-// and the desk pairing page reports the watcher as unavailable.
+// Per-shop credentials (Stage 2 Firebase): the software runs in MANY shops,
+// so each shop configures ITS OWN Firebase project on the Bookers page.
+// - The service-account JSON is saved as a file on disk:
+//   server/src/storage/booker-firebase-service-account.json (0600,
+//   gitignored). It is NEVER stored in the database and NEVER returned to
+//   the browser, logged, or included in an error message.
+// - The database (booker_firebase_settings, single row id=1) holds ONLY
+//   metadata the desk may display: project_id, client_email, the PUBLIC
+//   Firebase web config (apiKey etc. are client identifiers, safe to embed
+//   in the pairing QR), and the last Test-connection result.
+// - BOOKER_FIREBASE_KEY_PATH remains as a fallback for shops that configured
+//   the key by hand before the UI existed. The UI config wins when present.
+//
+// Live re-init: firebase-admin runs as a NAMED app ('booker') so save /
+// disconnect can tear it down and rebuild it without a server restart.
+// The route layer orchestrates the watcher around a reconnect (stop →
+// reconnect → start); this module never requires the watcher (that would
+// be a circular import).
 const fs = require('fs');
 const path = require('path');
+const { initializeApp, deleteApp, cert } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { pool } = require('../db');
 
+const APP_NAME = 'booker';
+const UI_KEY_FILENAME = 'booker-firebase-service-account.json';
+const TEST_DOC_COLLECTION = 'booker_mailbox_meta';
+const TEST_DOC_ID = 'connection_test';
+
+function uiKeyPath() {
+  return path.join(__dirname, 'storage', UI_KEY_FILENAME);
+}
+
+// Format a Date as UTC 'YYYY-MM-DD HH:MM:SS' (driver-neutral storage).
+function formatDbDatetime(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
+}
+
+let app = null;
 let db = null;
 let initError = null;
-let initAttempted = false;
+let active = null; // { source: 'ui' | 'env', projectId, clientEmail }
 
-function init() {
-  if (db || initAttempted) return db;
-  initAttempted = true;
+// ---- Validation (never include key material in an error message) --------
+
+function parseServiceAccount(input) {
+  let obj = input;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch (_) {
+      const err = new Error('Service-account key is not valid JSON.');
+      err.status = 422;
+      throw err;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    const err = new Error('Service-account key must be a JSON object.');
+    err.status = 422;
+    throw err;
+  }
+  if (obj.type !== 'service_account') {
+    const err = new Error('Service-account key must have "type": "service_account".');
+    err.status = 422;
+    throw err;
+  }
+  if (!obj.project_id || typeof obj.project_id !== 'string') {
+    const err = new Error('Service-account key is missing "project_id".');
+    err.status = 422;
+    throw err;
+  }
+  if (!obj.private_key || typeof obj.private_key !== 'string' || !obj.private_key.includes('BEGIN PRIVATE KEY')) {
+    const err = new Error('Service-account key is missing a valid "private_key".');
+    err.status = 422;
+    throw err;
+  }
+  if (!obj.client_email || typeof obj.client_email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(obj.client_email)) {
+    const err = new Error('Service-account key is missing a valid "client_email".');
+    err.status = 422;
+    throw err;
+  }
+  return { serviceAccount: obj, projectId: obj.project_id, clientEmail: obj.client_email };
+}
+
+const WEB_CONFIG_FIELDS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+
+function parseWebConfig(input) {
+  let obj = input;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch (_) {
+      const err = new Error('Firebase web config is not valid JSON.');
+      err.status = 422;
+      throw err;
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    const err = new Error('Firebase web config must be a JSON object (the firebaseConfig from your web app).');
+    err.status = 422;
+    throw err;
+  }
+  const missing = WEB_CONFIG_FIELDS.filter((f) => !obj[f] || typeof obj[f] !== 'string');
+  if (missing.length) {
+    const err = new Error(`Firebase web config is missing: ${missing.join(', ')}.`);
+    err.status = 422;
+    throw err;
+  }
+  const out = {};
+  for (const f of WEB_CONFIG_FIELDS) out[f] = obj[f];
+  if (obj.measurementId && typeof obj.measurementId === 'string') out.measurementId = obj.measurementId;
+  return out;
+}
+
+// ---- Credential resolution ----------------------------------------------
+// UI file wins. A UI file that exists but is unreadable/invalid is a config
+// error (reported, not silently masked by falling back to the env key).
+
+function readUiKeyFile() {
+  const p = uiKeyPath();
+  if (!fs.existsSync(p)) return null;
+  let raw;
+  try {
+    raw = fs.readFileSync(p, 'utf8');
+  } catch (e) {
+    const err = new Error('Could not read the saved service-account key file.');
+    err.status = 500;
+    throw err;
+  }
+  return { ...parseServiceAccount(raw), source: 'ui', keyPath: p };
+}
+
+function readEnvKey() {
   const keyPath = process.env.BOOKER_FIREBASE_KEY_PATH;
-  if (!keyPath) {
-    initError = 'BOOKER_FIREBASE_KEY_PATH is not set — Firebase mailbox disabled';
+  if (!keyPath) return null;
+  const resolved = path.resolve(keyPath);
+  if (!fs.existsSync(resolved)) {
+    const err = new Error('Service-account key not found at ' + resolved);
+    err.status = 500;
+    throw err;
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(resolved, 'utf8');
+  } catch (_) {
+    const err = new Error('Could not read the service-account key file.');
+    err.status = 500;
+    throw err;
+  }
+  return { ...parseServiceAccount(raw), source: 'env', keyPath: resolved };
+}
+
+function resolveCredentials() {
+  const ui = readUiKeyFile();
+  if (ui) return ui;
+  return readEnvKey();
+}
+
+// ---- Admin SDK lifecycle --------------------------------------------------
+
+async function teardown() {
+  if (app) {
+    try {
+      await deleteApp(app);
+    } catch (_) {
+      // Already gone or mid-teardown — the fresh init below decides.
+    }
+  }
+  app = null;
+  db = null;
+  active = null;
+}
+
+async function init() {
+  // Already up: nothing to do.
+  if (db && app) return db;
+  initError = null;
+  let creds;
+  try {
+    creds = resolveCredentials();
+  } catch (e) {
+    initError = e.message;
+    console.error('[booker] ' + initError);
+    return null;
+  }
+  if (!creds) {
+    initError = 'BOOKER_FIREBASE_KEY_PATH is not set and no Firebase project is configured on the Bookers page — Firebase mailbox disabled';
     console.log('[booker] Firebase mailbox disabled (no service-account key configured)');
     return null;
   }
   try {
-    const resolved = path.resolve(keyPath);
-    if (!fs.existsSync(resolved)) {
-      initError = 'Service-account key not found at ' + resolved;
-      console.error('[booker] ' + initError);
-      return null;
-    }
-    const admin = require('firebase-admin');
-    const { getFirestore } = require('firebase-admin/firestore');
-    // eslint-disable-next-line global-require
-    const serviceAccount = require(resolved);
-    // init() is guarded by initAttempted, so this runs once per process.
-    // (firebase-admin v13+ is modular: there is no admin.apps array —
-    // use getApps() from 'firebase-admin/app' if a guard is ever needed.)
-    admin.initializeApp({ credential: admin.cert(serviceAccount) });
-    db = getFirestore();
-    console.log('[booker] Firebase mailbox connected (project karobar-app-399ae)');
+    await teardown();
+    app = initializeApp({ credential: cert(creds.serviceAccount) }, APP_NAME);
+    db = getFirestore(app);
+    active = { source: creds.source, projectId: creds.projectId, clientEmail: creds.clientEmail };
+    console.log(`[booker] Firebase mailbox connected (project ${creds.projectId}, via ${creds.source})`);
     return db;
   } catch (e) {
     initError = 'Firebase init failed: ' + e.message;
     console.error('[booker] ' + initError);
+    await teardown();
     return null;
   }
 }
 
-function getDb() {
+// Rebuild the Admin SDK from the current credential source (called after a
+// save/disconnect). The caller stops the watcher first and restarts it after.
+async function reconnect() {
+  await teardown();
+  initError = null;
+  return init();
+}
+
+async function ensureDb() {
   return db || init();
 }
 
+// Current Firestore handle (null when the mailbox is disabled). No lazy
+// init — init is explicit (boot, save, test, disconnect) so a sync caller
+// can never block on credential I/O.
+function getDb() {
+  return db;
+}
+
 function isEnabled() {
-  return !!getDb();
+  return !!db;
 }
 
 function getInitError() {
   return initError;
 }
 
-module.exports = { init, getDb, isEnabled, getInitError };
+function getActiveProjectId() {
+  return active ? active.projectId : null;
+}
+
+function getActiveSource() {
+  return active ? active.source : null;
+}
+
+// ---- Metadata table (booker_firebase_settings, single row id=1) -----------
+// Reads tolerate a missing table (migrate not run yet) — they report "no
+// config" instead of crashing the desk. Writes throw a clear error.
+
+async function readSettingsRow() {
+  try {
+    const [rows] = await pool.query('SELECT * FROM booker_firebase_settings WHERE id = 1 LIMIT 1');
+    return rows.length ? rows[0] : null;
+  } catch (e) {
+    if (/no such table|doesn't exist/i.test(e.message)) return null;
+    throw e;
+  }
+}
+
+async function writeSettingsRow({ projectId, clientEmail, webConfig }) {
+  try {
+    await pool.query(
+      `INSERT INTO booker_firebase_settings (id, project_id, client_email, web_config, updated_at)
+       VALUES (1, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE project_id = VALUES(project_id), client_email = VALUES(client_email),
+         web_config = VALUES(web_config), updated_at = VALUES(updated_at)`,
+      [projectId, clientEmail, webConfig ? JSON.stringify(webConfig) : null, formatDbDatetime(new Date())]
+    );
+  } catch (e) {
+    if (/no such table|doesn't exist/i.test(e.message)) {
+      const err = new Error('Firebase settings table is missing — run "npm run migrate" in server/ first.');
+      err.status = 500;
+      throw err;
+    }
+    throw e;
+  }
+}
+
+async function deleteSettingsRow() {
+  try {
+    await pool.query('DELETE FROM booker_firebase_settings WHERE id = 1');
+  } catch (e) {
+    if (/no such table|doesn't exist/i.test(e.message)) return;
+    throw e;
+  }
+}
+
+async function recordTestResult({ ok, error = null }) {
+  try {
+    await pool.query(
+      'UPDATE booker_firebase_settings SET last_tested_at = ?, last_test_ok = ?, last_test_error = ? WHERE id = 1',
+      [formatDbDatetime(new Date()), ok ? 1 : 0, error]
+    );
+  } catch (_) {
+    // The test result itself must not fail a passing connection test.
+  }
+}
+
+function parseStoredWebConfig(row) {
+  if (!row || !row.web_config) return null;
+  try {
+    const obj = JSON.parse(row.web_config);
+    return parseWebConfig(obj);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function getWebConfig() {
+  const row = await readSettingsRow();
+  return parseStoredWebConfig(row);
+}
+
+// What the QR generator needs: the active project id + the shop's public
+// web config (null when the shop has not configured Firebase in the UI).
+async function getQrFirebase() {
+  return {
+    project: getActiveProjectId(),
+    webConfig: await getWebConfig(),
+  };
+}
+
+// ---- Status / save / test / disconnect (route layer) ----------------------
+
+async function getStatus() {
+  const row = await readSettingsRow();
+  const webConfig = parseStoredWebConfig(row);
+  return {
+    configured: !!active,
+    source: getActiveSource(),
+    project_id: active ? active.projectId : (row ? row.project_id : null),
+    client_email: active ? active.clientEmail : (row ? row.client_email : null),
+    web_config: webConfig,
+    error: initError,
+    last_test: row
+      ? { at: row.last_tested_at || null, ok: row.last_test_ok === null ? null : row.last_test_ok === 1, error: row.last_test_error || null }
+      : { at: null, ok: null, error: null },
+  };
+}
+
+async function saveUiConfig({ serviceAccount, webConfig }) {
+  const sa = parseServiceAccount(serviceAccount);
+  const wc = parseWebConfig(webConfig);
+  if (wc.projectId !== sa.projectId) {
+    const err = new Error(
+      `Firebase web config is for project "${wc.projectId}" but the service-account key is for "${sa.projectId}" — both must be from the same Firebase project.`
+    );
+    err.status = 422;
+    throw err;
+  }
+  const dir = path.dirname(uiKeyPath());
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(uiKeyPath(), JSON.stringify(sa.serviceAccount, null, 2), { mode: 0o600 });
+  try {
+    fs.chmodSync(uiKeyPath(), 0o600);
+  } catch (_) {}
+  await writeSettingsRow({ projectId: sa.projectId, clientEmail: sa.clientEmail, webConfig: wc });
+  // Re-init against the just-saved key. If the key is valid JSON but the
+  // project rejects it, the config stays saved and the error is reported —
+  // the admin can fix the key and save again.
+  await reconnect();
+  return getStatus();
+}
+
+async function disconnectUiConfig() {
+  try {
+    if (fs.existsSync(uiKeyPath())) fs.unlinkSync(uiKeyPath());
+  } catch (_) {}
+  await deleteSettingsRow();
+  // Re-init: falls back to BOOKER_FIREBASE_KEY_PATH when one is set.
+  await reconnect();
+  return getStatus();
+}
+
+// Write + read a heartbeat document in this project's Firestore. The Admin
+// SDK bypasses security rules, so this proves the key, the project, and
+// network reachability — not the phone-facing rules (those are the shop's
+// console step, in the Bookers-page guide).
+async function testConnection() {
+  const live = await ensureDb();
+  if (!live) {
+    const error = initError || 'Firebase mailbox is not configured.';
+    return { ok: false, project_id: getActiveProjectId(), error };
+  }
+  try {
+    const ref = live.collection(TEST_DOC_COLLECTION).doc(TEST_DOC_ID);
+    await ref.set({
+      tested_at: FieldValue.serverTimestamp(),
+      project_id: getActiveProjectId(),
+      source: getActiveSource(),
+    });
+    const snap = await ref.get();
+    if (!snap.exists) throw new Error('Heartbeat write succeeded but the document could not be read back.');
+    const testedAt = new Date().toISOString();
+    await recordTestResult({ ok: true });
+    return { ok: true, project_id: getActiveProjectId(), tested_at: testedAt };
+  } catch (e) {
+    const error = 'Connection test failed: ' + e.message;
+    await recordTestResult({ ok: false, error });
+    return { ok: false, project_id: getActiveProjectId(), error };
+  }
+}
+
+module.exports = {
+  init,
+  reconnect,
+  ensureDb,
+  getDb,
+  isEnabled,
+  getInitError,
+  getActiveProjectId,
+  getActiveSource,
+  getWebConfig,
+  getQrFirebase,
+  getStatus,
+  saveUiConfig,
+  disconnectUiConfig,
+  testConnection,
+  parseServiceAccount,
+  parseWebConfig,
+  uiKeyPath,
+};

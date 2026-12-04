@@ -208,10 +208,8 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`Frontend build: ${hasBuild ? 'found' : 'NOT FOUND'} at ${buildDir}`);
   // Order Booker: Firebase mailbox watcher (pairing claims). Env-gated and
   // non-fatal — the server boots without it when no service-account key is
-  // configured (BOOKER_FIREBASE_KEY_PATH).
-  try {
-    require('./services/bookerWatcher').startBookerWatcher();
-  } catch (e) {
+  // configured (BOOKER_FIREBASE_KEY_PATH / Bookers-page setup).
+  require('./services/bookerWatcher').startBookerWatcher().catch((e) => {
     console.error('[booker] watcher failed to start:', e.message);
-  }
+  });
 });

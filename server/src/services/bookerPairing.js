@@ -17,11 +17,12 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { pool } = require('../db');
+const bookerFirebase = require('./bookerFirebase');
 
 const PAIRING_CODE_TTL_MS = 10 * 60 * 1000; // D5: 10 minutes, single-use
 const DEVICE_TOKEN_UNUSED_DAYS = 90;
 const DEVICE_TOKEN_MAX_DAYS = 365;
-const FIREBASE_PROJECT_ID = 'karobar-app-399ae';
+const FIREBASE_PROJECT_ID = 'karobar-app-399ae'; // Legacy: the original single test project. The live project now comes from the shop's own Firebase config (bookerFirebase.js) — see the v2 QR payload.
 const BOOKER_PIN_MODULE = 'booker';
 
 // PINs that are too easy to guess — never generated for a booker. Mirrors
@@ -144,9 +145,19 @@ async function generatePairingCode({ bookerUserId, createdByUserId }) {
   // The QR payload (plan §3, adapted for the Firebase mailbox in §2.1):
   // version + Firebase project + business name + code + expiry. No secrets,
   // no tokens, no passwords — the code is single-use and dies in 10 minutes.
+  //
+  // v2 (Stage 2 Firebase, per-shop): the payload ALSO carries the shop's
+  // PUBLIC Firebase web config (`w`) so the phone can init Firebase for
+  // THAT shop's project — one app works for every shop, no baked-in
+  // project. `project` is kept for backward compatibility (the Stage 1 app
+  // checks it). When the shop has not configured Firebase, `w` is absent
+  // and `project` is null — the app must refuse to pair and tell the user
+  // to ask the desk to set up Firebase on the Bookers page.
+  const fb = await bookerFirebase.getQrFirebase();
   const qrPayload = {
-    v: 1,
-    project: FIREBASE_PROJECT_ID,
+    v: 2,
+    project: fb.project,
+    ...(fb.webConfig ? { w: fb.webConfig } : {}),
     b: businessName,
     c: code,
     e: expiresAt.getTime(),
