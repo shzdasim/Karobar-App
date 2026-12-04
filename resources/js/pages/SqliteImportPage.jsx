@@ -35,11 +35,12 @@ import {
 const SW_ADMIN_TOKEN_STORAGE_KEY = "karobar_sw_admin_sqlite_token";
 const PREVIEW_LIMIT = 10;
 
-export default function SqliteImportPage() {
+export default function SqliteImportPage({ embedded = false, onClose = null, initialFile = null } = {}) {
   const navigate = useNavigate();
   const { isDark } = useTheme();
   const { loading: permsLoading, roles, has } = usePermissions();
   const fileInputRef = useRef(null);
+  const autoUploadedRef = useRef(null);
 
   const [unlockToken, setUnlockToken] = useState(() => {
     try {
@@ -213,6 +214,12 @@ export default function SqliteImportPage() {
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
+  useEffect(() => {
+    if (!unlockToken || !initialFile || autoUploadedRef.current === initialFile) return;
+    autoUploadedRef.current = initialFile;
+    handleFileUpload(initialFile);
+  }, [unlockToken, initialFile]);
 
   const handleCancelSession = async () => {
     if (session?.session_token) {
@@ -425,9 +432,15 @@ export default function SqliteImportPage() {
             Administrator credentials can access the SQLite Database Import Studio.
           </p>
           <div className="pt-2">
-            <GlassBtn variant="primary" onClick={() => navigate("/dashboard")}>
-              <ArrowLeftIcon className="w-4 h-4" /> Return to Dashboard
-            </GlassBtn>
+            {embedded && onClose ? (
+              <GlassBtn variant="primary" onClick={onClose}>
+                Close Studio
+              </GlassBtn>
+            ) : (
+              <GlassBtn variant="primary" onClick={() => navigate("/dashboard")}>
+                <ArrowLeftIcon className="w-4 h-4" /> Return to Dashboard
+              </GlassBtn>
+            )}
           </div>
         </GlassCard>
       </div>
@@ -472,9 +485,17 @@ export default function SqliteImportPage() {
               <LockClosedIcon className="w-4 h-4" /> Lock Software Admin
             </GlassBtn>
           )}
-          <GlassBtn onClick={() => navigate("/settings")}>
-            <ArrowLeftIcon className="w-4 h-4" /> Back to Settings
-          </GlassBtn>
+          {embedded ? (
+            onClose && (
+              <GlassBtn onClick={onClose}>
+                Close Studio
+              </GlassBtn>
+            )
+          ) : (
+            <GlassBtn onClick={() => navigate("/settings")}>
+              <ArrowLeftIcon className="w-4 h-4" /> Back to Settings
+            </GlassBtn>
+          )}
         </div>
       </GlassCard>
 

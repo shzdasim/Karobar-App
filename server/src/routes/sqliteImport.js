@@ -1200,7 +1200,10 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
                 cols.map((c) => payload[c]));
               if (res.affectedRows === 1) {
                 result.inserted++;
-                const newId = res.insertId || payload.id;
+                const newId =
+                res.insertId ||
+                payload.id ||
+                (matchedUniqueId !== null && matchedUniqueId !== true ? matchedUniqueId : null);
                 if (oldId !== null && newId) tableIdMap.set(String(oldId), newId);
                 if (newId) { existingIds.add(String(newId)); rememberRow(payload, newId); }
               } else {
@@ -1221,7 +1224,10 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
                 `INSERT INTO \`${job.target}\` (${quotedCols}) VALUES (${cols.map(() => '?').join(', ')})` +
                 (updates ? ` ON DUPLICATE KEY UPDATE ${updates}` : ''),
                 cols.map((c) => payload[c]));
-              const newId = res.insertId || payload.id;
+              const newId =
+                res.insertId ||
+                payload.id ||
+                (matchedUniqueId !== null && matchedUniqueId !== true ? matchedUniqueId : null);
               if (oldId !== null && newId) tableIdMap.set(String(oldId), newId);
               if (existed) {
                 result.updated++;

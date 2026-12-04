@@ -159,24 +159,29 @@ function translateUpsert(sql) {
       )}). Hand-rewrite this site with an explicit ON CONFLICT target.`
     );
   }
-  const setClause = assignments
+  const setAssignments = assignments
     .split(',')
     .map((a) => {
       const am = a.trim().match(/^`?([A-Za-z0-9_]+)`?\s*=\s*(.+)$/s);
       if (!am) {
         throw new Error('SQLite: cannot parse upsert assignment: ' + a.trim());
       }
-      const rhs = am[2]
-        .trim()
-        .replace(/\bVALUES\s*\(\s*`?([A-Za-z0-9_]+)`?\s*\)/gi, 'excluded.$1');
+      const rawRhs = am[2].trim();
+      // MySQL uses `id = LAST_INSERT_ID(id)` on ON DUPLICATE KEY UPDATE so
+      // res.insertId returns the existing row's id; SQLite has no 1-arg
+      // LAST_INSERT_ID(x) and leaves the PK untouched when omitted from SET.
+      if (/^LAST_INSERT_ID\s*\(\s*`?[A-Za-z0-9_]+`?\s*\)$/i.test(rawRhs)) {
+        return null;
+      }
+      const rhs = rawRhs.replace(/\bVALUES\s*\(\s*`?([A-Za-z0-9_]+)`?\s*\)/gi, 'excluded.$1');
       return `\`${am[1]}\` = ${rhs}`;
     })
-    .join(', ');
-  return (
-    `${head} ON CONFLICT(${target.columns
-      .map((c) => `\`${c}\``)
-      .join(', ')}) DO UPDATE SET ${setClause}`
-  );
+    .filter(Boolean);
+  const conflictTarget = target.columns.map((c) => `\`${c}\``).join(', ');
+  if (!setAssignments.length) {
+    return `${head} ON CONFLICT(${conflictTarget}) DO NOTHING`;
+  }
+  return `${head} ON CONFLICT(${conflictTarget}) DO UPDATE SET ${setAssignments.join(', ')}`;
 }
 
 // Replace every call of a named SQL function with the result of `replacer`
@@ -563,10 +568,121 @@ function translateInformationSchema(sql, params) {
     return { sql: legs.join(' UNION ALL '), params: [] };
   }
 
+  // Shape J: Full schema dump from INFORMATION_SCHEMA.COLUMNS (sqliteImport.js)
+  if (
+    /^SELECT\s+TABLE_NAME\s+AS\s+table_name\s*,\s*COLUMN_NAME\s+AS\s+column_name\b/i.test(flat) &&
+    /FROM\s+information_schema\.COLUMNS\s+WHERE\s+TABLE_SCHEMA\s*=\s*DATABASE\(\)\s*$/i.test(flat)
+  ) {
+    return { special: 'allColumns', sql: flat, params: [] };
+  }
+
+  // Shape K: Foreign keys from INFORMATION_SCHEMA.KEY_COLUMN_USAGE (sqliteImport.js)
+  if (
+    /FROM\s+information_schema\.KEY_COLUMN_USAGE\b/i.test(flat) &&
+    /REFERENCED_TABLE_NAME\s+IS\s+NOT\s+NULL/i.test(flat)
+  ) {
+    return { special: 'allForeignKeys', sql: flat, params: [] };
+  }
+
+  // Shape L: Unique indexes from INFORMATION_SCHEMA.STATISTICS (sqliteImport.js)
+  if (
+    /FROM\s+information_schema\.STATISTICS\b/i.test(flat) &&
+    /TABLE_NAME\s*=\s*\?/i.test(flat) &&
+    /NON_UNIQUE\s*=\s*0/i.test(flat)
+  ) {
+    return { special: 'tableUniqueIndexes', sql: flat, params: args };
+  }
+
   throw new Error(
     'SQLite: unsupported information_schema query (no translator for this shape): ' +
       sql.slice(0, 200)
   );
+}
+
+function computeAllColumnsSchema() {
+  const database = openDb();
+  const tables = database
+    .prepare(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )
+    .all();
+  const rows = [];
+  for (const t of tables) {
+    const uniqueCols = new Set();
+    try {
+      const idxs = database.prepare(`PRAGMA index_list(${quoteIdent(t.name)})`).all();
+      for (const idx of idxs) {
+        if (idx.unique && idx.origin !== 'pk') {
+          const cols = database.prepare(`PRAGMA index_info(${quoteIdent(idx.name)})`).all();
+          if (cols.length === 1 && cols[0].name) uniqueCols.add(cols[0].name);
+        }
+      }
+    } catch (_) {}
+    const cols = database.prepare(`PRAGMA table_info(${quoteIdent(t.name)})`).all();
+    for (const c of cols) {
+      const rawType = String(c.type || '').trim();
+      const dataType = rawType.replace(/\(.*\)$/, '').trim().toLowerCase() || 'text';
+      const isPk = Boolean(c.pk);
+      const isAutoInc =
+        isPk &&
+        (dataType === 'integer' || dataType === 'int' || /\bAUTOINCREMENT\b/i.test(t.sql || ''));
+      rows.push({
+        table_name: t.name,
+        column_name: c.name,
+        data_type: dataType,
+        is_nullable: c.notnull || isPk ? 'NO' : 'YES',
+        column_default: c.dflt_value === undefined ? null : c.dflt_value,
+        column_key: isPk ? 'PRI' : uniqueCols.has(c.name) ? 'UNI' : '',
+        extra: isAutoInc ? 'auto_increment' : '',
+      });
+    }
+  }
+  return rows;
+}
+
+function computeAllForeignKeys() {
+  const database = openDb();
+  const tables = database
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )
+    .all();
+  const rows = [];
+  for (const t of tables) {
+    try {
+      const fks = database.prepare(`PRAGMA foreign_key_list(${quoteIdent(t.name)})`).all();
+      for (const fk of fks) {
+        rows.push({
+          table_name: t.name,
+          column_name: fk.from,
+          ref_table: fk.table,
+          ref_column: fk.to || 'id',
+        });
+      }
+    } catch (_) {}
+  }
+  return rows;
+}
+
+function computeTableUniqueIndexes(tableName) {
+  if (!tableName) return [];
+  const database = openDb();
+  const rows = [];
+  try {
+    const idxs = database.prepare(`PRAGMA index_list(${quoteIdent(tableName)})`).all();
+    for (const idx of idxs) {
+      if (!idx.unique || idx.origin === 'pk') continue;
+      const info = database
+        .prepare(`PRAGMA index_info(${quoteIdent(idx.name)})`)
+        .all()
+        .sort((a, b) => a.seqno - b.seqno);
+      const cols = info.map((i) => i.name).filter(Boolean);
+      if (cols.length) {
+        rows.push({ name: idx.name, cols: cols.join(',') });
+      }
+    }
+  } catch (_) {}
+  return rows;
 }
 
 function computeDashboardStats() {
@@ -676,6 +792,15 @@ function runQuery(sql, params) {
     const translated = translateInformationSchema(sql, args);
     if (translated.special === 'dashboardStats') {
       return Promise.resolve([computeDashboardStats(), []]);
+    }
+    if (translated.special === 'allColumns') {
+      return Promise.resolve([computeAllColumnsSchema(), []]);
+    }
+    if (translated.special === 'allForeignKeys') {
+      return Promise.resolve([computeAllForeignKeys(), []]);
+    }
+    if (translated.special === 'tableUniqueIndexes') {
+      return Promise.resolve([computeTableUniqueIndexes(translated.params[0]), []]);
     }
     sql = translated.sql;
     args = translated.params;

@@ -29,6 +29,7 @@ import {
 } from "@heroicons/react/24/solid";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components/Glass";
 import { usePermissions } from "@/api/usePermissions";
+import SqliteImportPage from "@/pages/SqliteImportPage.jsx";
 
 const STATUS_STYLE = {
   ok: { icon: CheckCircleIcon, color: "text-emerald-500", bg: "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800" },
@@ -63,7 +64,12 @@ export default function ServerDashboard() {
   const [importing, setImporting] = useState(false);
   const [importPassword, setImportPassword] = useState("");
   const [importFile, setImportFile] = useState(null);
+  const [showSqliteStudio, setShowSqliteStudio] = useState(false);
+  const [sqliteModalFile, setSqliteModalFile] = useState(null);
   const fileInputRef = useRef(null);
+
+  const isMigrationFile = (file) =>
+    Boolean(file && /\.(sqlite|sqlite3|db|sql\.gz|gz|csv)$/i.test(file.name || ""));
 
   const loadAll = useCallback(async () => {
     try {
@@ -133,7 +139,12 @@ export default function ServerDashboard() {
   };
 
   const importDatabase = async () => {
-    if (!importFile) { toast.error("Please choose a .sql database file first."); return; }
+    if (!importFile) { toast.error("Please choose a database file first."); return; }
+    if (isMigrationFile(importFile)) {
+      setSqliteModalFile(importFile);
+      setShowSqliteStudio(true);
+      return;
+    }
     if (!importPassword || importPassword.length < 6) {
       toast.error("Enter your account password (at least 6 characters) to confirm the import.");
       return;
@@ -354,7 +365,7 @@ export default function ServerDashboard() {
                   <h3 className="text-sm font-bold text-gray-900 dark:text-white">Export Database</h3>
                 </div>
                 <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">
-                  Creates a full MySQL dump (.sql) of the <span className="font-mono">karobar</span> database
+                  Creates a full dump (.sql) of the <span className="font-mono">karobar</span> database
                   via the Backups module and downloads it.
                 </p>
                 <div className="mt-3">
@@ -367,45 +378,67 @@ export default function ServerDashboard() {
               <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-4">
                 <div className="flex items-center gap-2">
                   <CloudArrowUpIcon className="w-5 h-5 text-amber-600" />
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">Import Database</h3>
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">Import Database / SQLite</h3>
                 </div>
                 <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">
-                  Restores a .sql dump into the database. Your current login session is preserved.
-                  Requires your account password to confirm.
-                </p>
-                <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">
-                  Have a .sqlite / .db file instead? This importer only takes .sql dumps. Use{" "}
-                  <button
-                    type="button"
-                    onClick={() => navigate("/sqlite-import")}
-                    className="font-semibold text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 underline"
-                  >
-                    SQLite Data Import
-                  </button>
-                  {" "}— it reads SQLite databases and imports them into MySQL.
+                  Restore a <span className="font-mono">.sql</span> dump (preserves your current login session,
+                  password-confirmed) or import a <span className="font-mono">.sqlite</span>,{" "}
+                  <span className="font-mono">.db</span>, <span className="font-mono">.sqlite3</span>,{" "}
+                  <span className="font-mono">.sql.gz</span>, or <span className="font-mono">.csv</span> file
+                  in the table-selector modal.
                 </p>
                 <div className="mt-3 space-y-2">
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".sql,.txt"
-                    onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                    accept=".sql,.txt,.sqlite,.db,.sqlite3,.sql.gz,.gz,.csv"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setImportFile(f);
+                      if (isMigrationFile(f)) {
+                        setSqliteModalFile(f);
+                        setShowSqliteStudio(true);
+                      }
+                    }}
                     className="block w-full text-xs text-gray-600 dark:text-slate-300 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 dark:file:bg-blue-950 dark:file:text-blue-300"
                   />
-                  <input
-                    type="password"
-                    value={importPassword}
-                    onChange={(e) => setImportPassword(e.target.value)}
-                    placeholder="Your account password (to confirm import)"
-                    autoComplete="current-password"
-                    className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-gray-900 dark:text-white"
-                  />
-                  <GlassBtn variant="primary" onClick={importDatabase} disabled={!can.manage || importing || !importFile}>
-                    {importing ? "Importing…" : "Import Selected File"}
-                  </GlassBtn>
+                  {!isMigrationFile(importFile) && (
+                    <input
+                      type="password"
+                      value={importPassword}
+                      onChange={(e) => setImportPassword(e.target.value)}
+                      placeholder="Your account password (to confirm .sql restore)"
+                      autoComplete="current-password"
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-gray-900 dark:text-white"
+                    />
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <GlassBtn
+                      variant="primary"
+                      onClick={importDatabase}
+                      disabled={(!isMigrationFile(importFile) && !can.manage) || importing || !importFile}
+                    >
+                      {importing
+                        ? "Importing…"
+                        : isMigrationFile(importFile)
+                          ? "Open Importer & Table Selector"
+                          : "Import Selected File"}
+                    </GlassBtn>
+                    <GlassBtn
+                      onClick={() => {
+                        setSqliteModalFile(isMigrationFile(importFile) ? importFile : null);
+                        setShowSqliteStudio(true);
+                      }}
+                    >
+                      <CircleStackIcon className="w-4 h-4 text-emerald-600" />
+                      SQLite / Table Importer
+                    </GlassBtn>
+                  </div>
                   <p className="flex items-start gap-1 text-xs text-gray-500 dark:text-slate-400">
                     <ShieldCheckIcon className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                    <span>Import is password-verified and runs through the Backups module&apos;s restore logic.</span>
+                    <span>
+                      .sql restores run through the Backups module; .sqlite / .db imports open in a clean modal with table &amp; column selection.
+                    </span>
                   </p>
                 </div>
               </div>
@@ -417,6 +450,26 @@ export default function ServerDashboard() {
               </p>
             )}
           </GlassCard>
+
+          {showSqliteStudio && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-6"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setShowSqliteStudio(false);
+              }}
+            >
+              <div className="w-full max-w-6xl max-h-[92vh] overflow-y-auto rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-4 sm:p-6">
+                <SqliteImportPage
+                  embedded
+                  initialFile={sqliteModalFile}
+                  onClose={() => {
+                    setShowSqliteStudio(false);
+                    loadAll();
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>
