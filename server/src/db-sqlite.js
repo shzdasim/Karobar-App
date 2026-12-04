@@ -695,6 +695,19 @@ function runQuery(sql, params) {
   } catch (e) {
     throw translateError(e, sql);
   }
+  // MySQL parity for upserts: on the UPDATE path of INSERT ... ON CONFLICT,
+  // SQLite leaves last_insert_rowid() unchanged, so it would report a stale
+  // id from an unrelated earlier insert. MySQL returns insertId 0 there and
+  // callers (e.g. seed.js) fall back to a SELECT. Mirror that: when an
+  // upsert did not move last_insert_rowid(), report insertId 0.
+  // (Found via seed.js failing on the Booker role: the Stage 1 migration
+  // pre-creates that role, so the seed's upsert always takes the UPDATE path
+  // and the stale id pointed at a permission row, failing the FK.)
+  const isUpsert = /ON\s+CONFLICT/i.test(translated);
+  let rowidBefore = null;
+  if (isUpsert) {
+    try { rowidBefore = Number(database.prepare('SELECT last_insert_rowid() AS v').get().v); } catch (_) { /* ignore */ }
+  }
   try {
     if (isSelectLike(translated)) {
       const rows = stmt.all(...args);
@@ -703,9 +716,11 @@ function runQuery(sql, params) {
     }
     const info = stmt.run(...args);
     if (SLOW_QUERY_MS > 0) slowLog(_t0, translated);
+    let insertId = Number(info.lastInsertRowid);
+    if (isUpsert && rowidBefore !== null && insertId === rowidBefore) insertId = 0;
     return Promise.resolve([
       {
-        insertId: Number(info.lastInsertRowid),
+        insertId,
         affectedRows: info.changes,
         warningStatus: 0,
       },
