@@ -64,6 +64,15 @@ app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
 // ---- API routes (Phase 1) ----
 // Routers that define resource-relative paths (/, /:id, /search) are mounted
 // at their resource prefix; routers with full /api paths mount at /api.
+// Order Booker (Stage 1) — mounted BEFORE every app.use('/api', ...)
+// router below. Those routers apply the web authMiddleware to every /api
+// request that reaches them, and the web middleware rejects booker device
+// tokens (plan §8) — so a booker call would 401 there before ever reaching
+// bookerAuth. Mounted here, /api/booker/* hits this router first; a device
+// token calling any other /api/* path still falls through to the web
+// routers and is rejected there.
+app.use('/api/booker', require('./routes/booker'));
+
 app.use('/api', require('./routes/auth'));
 // App Update (Phase C): mounted immediately after auth and BEFORE the
 // Phase 3 routers — those apply global authMiddleware, which would 401 the
@@ -197,4 +206,12 @@ app.use((err, req, res, next) => {
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Karobar-App Node.js backend listening on http://0.0.0.0:${PORT}`);
   console.log(`Frontend build: ${hasBuild ? 'found' : 'NOT FOUND'} at ${buildDir}`);
+  // Order Booker: Firebase mailbox watcher (pairing claims). Env-gated and
+  // non-fatal — the server boots without it when no service-account key is
+  // configured (BOOKER_FIREBASE_KEY_PATH).
+  try {
+    require('./services/bookerWatcher').startBookerWatcher();
+  } catch (e) {
+    console.error('[booker] watcher failed to start:', e.message);
+  }
 });

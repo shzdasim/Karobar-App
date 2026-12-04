@@ -154,6 +154,89 @@ function isCalendarDate(s) {
   return !Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
 }
 
+// Document-number sequences (OPTIMIZATION — replaces MAX+REGEXP full scans).
+// The old generators did `SELECT MAX(CAST(SUBSTRING(code, N) AS UNSIGNED)) …
+// WHERE code REGEXP '^PREFIX-[0-9]+$'` on every create/preview — a full scan
+// of the table (53,884 sale invoices, ~35 ms typical, 460 ms spikes) with the
+// shim's JS regexp() called per row. The `document_sequences` table (one row
+// per prefix, unique) holds the last issued number instead: allocation is a
+// single indexed UPDATE (+ a SELECT), atomic inside the caller's transaction
+// (BEGIN IMMEDIATE serializes writers), so concurrent creates can never get
+// the same number. A failed/rolled-back transaction rolls the increment back
+// too — no burned numbers. Numbers stay unique via the existing unique index
+// on the document column + the caller's taken-skip loop, which is kept as a
+// safety net (it also self-heals the sequence past numbers imported above
+// it — see nextSalePostedNumber).
+// Seeding: migrations seed each prefix from the table MAX; the runtime
+// fallback below covers DBs that never ran migrate (e.g. the live shop DB,
+// which the server does not migrate at boot). The seed MAX scan then runs at
+// most once per DB lifetime. Plain SQL only — works on both drivers.
+const DOCUMENT_NUMBER_SOURCES = {
+  // prefix: { table, column, start (1-based index after the prefix+'-') }
+  SI: { table: 'sale_invoices', column: 'posted_number', start: 4 },
+  PRD: { table: 'products', column: 'product_code', start: 5 },
+};
+
+// Atomically allocate the next number for `prefix`. Returns the integer, or
+// null when the sequence row is missing and seeding failed (caller falls
+// back to the old MAX scan). Must be called with the connection that owns
+// the surrounding transaction when one exists.
+async function allocDocumentNumber(conn, prefix) {
+  const src = DOCUMENT_NUMBER_SOURCES[prefix];
+  if (!src) return null;
+  const [upd] = await conn.query(
+    'UPDATE document_sequences SET last_number = last_number + 1 WHERE prefix = ?',
+    [prefix]
+  );
+  if (upd.affectedRows === 0) {
+    const seeded = await seedDocumentSequence(conn, prefix);
+    if (!seeded) return null;
+    await conn.query(
+      'UPDATE document_sequences SET last_number = last_number + 1 WHERE prefix = ?',
+      [prefix]
+    );
+  }
+  const [[row]] = await conn.query(
+    'SELECT last_number FROM document_sequences WHERE prefix = ? LIMIT 1',
+    [prefix]
+  );
+  return row ? Number(row.last_number) : null;
+}
+
+// Seed a missing sequence row from the table MAX (once per DB). Returns
+// false when the prefix is unknown. A concurrent seeder wins the INSERT
+// race (unique prefix key) — the ER_DUP_ENTRY is swallowed and the row is
+// then known to exist.
+async function seedDocumentSequence(conn, prefix) {
+  const src = DOCUMENT_NUMBER_SOURCES[prefix];
+  if (!src) return false;
+  const [[m]] = await conn.query(
+    `SELECT COALESCE(MAX(CAST(SUBSTRING(${src.column}, ${src.start}) AS UNSIGNED)), 0) AS m ` +
+    `FROM ${src.table} WHERE ${src.column} REGEXP ?`,
+    [`^${prefix}-[0-9]+$`]
+  );
+  try {
+    await conn.query(
+      'INSERT INTO document_sequences (prefix, last_number) VALUES (?, ?)',
+      [prefix, Number(m?.m) || 0]
+    );
+  } catch (e) {
+    if (e.code !== 'ER_DUP_ENTRY') throw e;
+  }
+  return true;
+}
+
+// Preview the next number for `prefix` WITHOUT allocating it (new-code
+// endpoints). Returns last_number + 1, or null when no sequence row exists
+// (caller falls back to the old MAX scan).
+async function peekDocumentNumber(conn, prefix) {
+  const [[row]] = await conn.query(
+    'SELECT last_number FROM document_sequences WHERE prefix = ? LIMIT 1',
+    [prefix]
+  );
+  return row ? Number(row.last_number) + 1 : null;
+}
+
 module.exports = {
   toISO,
   serialize,
@@ -164,4 +247,7 @@ module.exports = {
   sendCsv,
   todayStr,
   isCalendarDate,
+  allocDocumentNumber,
+  peekDocumentNumber,
+  seedDocumentSequence,
 };

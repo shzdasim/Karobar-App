@@ -19,6 +19,10 @@ const PERMISSIONS = [
   "barcode.view",
   "batch-expiry.update",
   "batch-expiry.view",
+  "booker.manage",
+  "booker.pairing.manage",
+  "booker.pairing.view",
+  "booker.view",
   "cash-drawer.close",
   "cash-drawer.open",
   "cash-drawer.transaction",
@@ -189,6 +193,29 @@ async function main() {
       await conn.query(
         "INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)",
         [permId, adminRoleId]
+      );
+    }
+
+    // Booker role (Order Booker, D2): bookers are users rows with this role.
+    // The role itself carries only booker.view — the desk permissions
+    // (booker.manage / booker.pairing.*) stay with Admin via the loop above.
+    const [bookerRoleRows] = await conn.query(
+      "INSERT INTO roles (name, guard_name) VALUES ('Booker', 'sanctum') ON DUPLICATE KEY UPDATE name = VALUES(name)"
+    );
+    let bookerRoleId;
+    if (bookerRoleRows.insertId) {
+      bookerRoleId = bookerRoleRows.insertId;
+    } else {
+      const [r] = await conn.query("SELECT id FROM roles WHERE name = 'Booker' AND guard_name = 'sanctum'");
+      bookerRoleId = r[0].id;
+    }
+    const [bookerPerm] = await conn.query(
+      "SELECT id FROM permissions WHERE name = 'booker.view' AND guard_name = 'sanctum'"
+    );
+    if (bookerPerm.length) {
+      await conn.query(
+        "INSERT IGNORE INTO role_has_permissions (permission_id, role_id) VALUES (?, ?)",
+        [bookerPerm[0].id, bookerRoleId]
       );
     }
 

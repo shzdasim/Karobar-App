@@ -43,6 +43,9 @@ const MODULES = [
   'credit',
   'void',
   'drawer',
+  // Order Booker sign-in PIN (booker module) — set by the admin on the
+  // Bookers page, verified by POST /api/booker/auth/pin.
+  'booker',
 ];
 const ALL_MODULE = 'all';
 const VALID_MODULES = new Set([...MODULES, ALL_MODULE]);

@@ -114,6 +114,24 @@ function can(user, ...names) {
   return names.some((n) => set.has(n));
 }
 
+// OPTIMIZATION: last_used_at is display-only metadata (the Server Dashboard
+// lists sessions ordered by it; nothing uses it for security or expiry —
+// expiry uses expires_at). Touching it on EVERY request cost an autocommit
+// write + FULL-sync fsync per request, and auth runs on every API call, so
+// throttle to once per token per 15 minutes (in-memory; a restart just means
+// one extra touch). Map is capped so a flood of distinct tokens cannot grow
+// it without bound.
+const LAST_USED_TOUCH_MS = 15 * 60 * 1000;
+const lastUsedTouch = new Map(); // token id -> epoch ms of the last touch
+function touchLastUsedAt(row) {
+  const now = Date.now();
+  const prev = lastUsedTouch.get(row.id);
+  if (prev !== undefined && now - prev < LAST_USED_TOUCH_MS) return;
+  if (lastUsedTouch.size > 1000) lastUsedTouch.clear();
+  lastUsedTouch.set(row.id, now);
+  pool.query('UPDATE personal_access_tokens SET last_used_at = NOW() WHERE id = ?', [row.id]).catch(() => {});
+}
+
 // Express middleware: require a valid, unexpired token. Sets req.user + req.tokenRow.
 async function authMiddleware(req, res, next) {
   try {
@@ -122,6 +140,11 @@ async function authMiddleware(req, res, next) {
     if (!bearer) return res.status(401).json({ message: 'Unauthenticated.' });
     const row = await findTokenRow(bearer);
     if (!row) return res.status(401).json({ message: 'Unauthenticated.' });
+    // Booker device tokens are not web credentials: they work only under
+    // /api/booker/* (bookerAuth in routes/booker.js) — never here (plan §8).
+    if (row.name === 'booker_device') {
+      return res.status(401).json({ message: 'Unauthenticated.' });
+    }
     if (tokenExpired(row)) {
       return res.status(401).json({ message: 'Token has expired.' });
     }
@@ -130,8 +153,8 @@ async function authMiddleware(req, res, next) {
     if ((user.status || 'active') !== 'active') {
       return res.status(403).json({ message: 'Your account has been deactivated.' });
     }
-    // Touch last_used_at (fire and forget).
-    pool.query('UPDATE personal_access_tokens SET last_used_at = NOW() WHERE id = ?', [row.id]).catch(() => {});
+    // Touch last_used_at (fire and forget, throttled — see touchLastUsedAt).
+    touchLastUsedAt(row);
     req.user = user;
     req.tokenRow = row;
     next();

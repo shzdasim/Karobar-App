@@ -50,6 +50,7 @@ const Doctors = registerLazy(() => import("../pages/Doctors/index.jsx"), ["/doct
 const CreateDoctor = registerLazy(() => import("../pages/Doctors/Create.jsx"), ["/doctors/create"]);
 const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"));
 const TradeSchemesIndex = registerLazy(() => import("../pages/TradeSchemes/index.jsx"), ["/trade-schemes"]);
+const BookersIndex = registerLazy(() => import("../pages/Bookers/index.jsx"), ["/bookers"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
 const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
 const PartyCreditsPage = registerLazy(() => import("../pages/Payments/PartyCredits.jsx"), ["/party-credits"]);
@@ -246,6 +247,7 @@ export default function AppRoutes() {
           <Route path="/doctors/create" element={<CreateDoctor />} />
           <Route path="/doctors/:id/edit" element={<EditDoctor />} />
           <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
+          <Route path="/bookers" element={<BookersIndex />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />

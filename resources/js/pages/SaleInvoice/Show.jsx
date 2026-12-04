@@ -241,7 +241,11 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
       const res = await axios.get("/api/sale-invoices", {
         params: isWholesale ? { sale_type: "wholesale" } : undefined,
       });
-      const list = Array.isArray(res.data) ? res.data : [];
+      const list = Array.isArray(res.data?.data)
+        ? res.data.data
+        : Array.isArray(res.data)
+        ? res.data
+        : [];
       const prev = list
         .filter((x) => Number(x?.id) < Number(deletedId))
         .sort((a, b) => Number(b?.id) - Number(a?.id))[0];

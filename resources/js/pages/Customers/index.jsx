@@ -124,8 +124,15 @@ export default function CustomersIndex() {
   const fetchCustomers = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await axios.get("/api/customers");
-      setCustomers(Array.isArray(res.data) ? res.data : []);
+      const res = await axios.get("/api/customers", {
+        params: { per_page: 10000 },
+      });
+      const list = Array.isArray(res.data?.data)
+        ? res.data.data
+        : Array.isArray(res.data)
+        ? res.data
+        : [];
+      setCustomers(list);
     } catch (err) {
       if (err?.response?.status === 403)
         toast.error("You don't have permission to view customers.");

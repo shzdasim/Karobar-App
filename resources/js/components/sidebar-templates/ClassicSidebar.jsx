@@ -239,6 +239,12 @@ export default function ClassicSidebar({
             quickCreateLabel: "Add Scheme",
           },
           {
+            name: "Bookers",
+            path: "/bookers",
+            icon: <QrCodeIcon className="w-5 h-5" />,
+            perm: "booker.view",
+          },
+          {
             name: "Barcode Studio",
             path: "/barcode-labels",
             icon: <QrCodeIcon className="w-5 h-5" />,

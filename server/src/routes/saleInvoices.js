@@ -11,7 +11,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const {
   calculateAndValidateSale, canOverrideCredit, canOverrideExpired,
@@ -524,14 +524,32 @@ function itemRow(invoiceId, it, cost) {
 
 // ------------------------------ routes ------------------------------
 async function nextSalePostedNumber(conn) {
-  const [[row]] = await conn.query(
-    "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
-  );
-  let nextNum = (Number(row?.m) || 0) + 1;
+  // OPTIMIZATION: allocate from document_sequences (one indexed UPDATE inside
+  // the caller's transaction) instead of the old MAX+REGEXP full scan over
+  // all sale_invoices (~35 ms typical, 460 ms spikes). Falls back to the MAX
+  // scan only when the sequence row is missing and seeding failed.
+  let nextNum = await allocDocumentNumber(conn, 'SI');
+  if (nextNum === null) {
+    const [[row]] = await conn.query(
+      "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
+    );
+    nextNum = (Number(row?.m) || 0) + 1;
+  }
+  const allocated = nextNum;
   while (true) {
     const candidate = 'SI-' + String(nextNum).padStart(6, '0');
     const [dup] = await conn.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
-    if (!dup.length) return candidate;
+    if (!dup.length) {
+      // Self-heal: numbers imported above the sequence left it behind — fast-
+      // forward it past the skipped range so the next create starts ahead.
+      if (nextNum > allocated) {
+        await conn.query(
+          'UPDATE document_sequences SET last_number = ? WHERE prefix = ? AND last_number < ?',
+          [nextNum, 'SI', nextNum]
+        );
+      }
+      return candidate;
+    }
     nextNum++;
   }
 }
@@ -539,7 +557,30 @@ async function nextSalePostedNumber(conn) {
 // GET /api/sale-invoices/new-code
 router.get('/new-code', requirePerm('sale-invoice.create'), async (req, res, next) => {
   try {
-    res.json({ posted_number: await nextSalePostedNumber(pool) });
+    // Preview only — peek at the sequence WITHOUT allocating. Falls back to
+    // the allocating path (old MAX scan) when no sequence row exists yet.
+    const peeked = await peekDocumentNumber(pool, 'SI');
+    if (peeked !== null) {
+      let n = peeked;
+      while (true) {
+        const candidate = 'SI-' + String(n).padStart(6, '0');
+        const [dup] = await pool.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
+        if (!dup.length) return res.json({ posted_number: candidate });
+        n++;
+      }
+    }
+    // No sequence row yet: preview from the MAX scan WITHOUT allocating
+    // (a preview must never burn a number).
+    const [[row]] = await pool.query(
+      "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
+    );
+    let n = (Number(row?.m) || 0) + 1;
+    while (true) {
+      const candidate = 'SI-' + String(n).padStart(6, '0');
+      const [dup] = await pool.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
+      if (!dup.length) return res.json({ posted_number: candidate });
+      n++;
+    }
   } catch (e) { next(e); }
 });
 

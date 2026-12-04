@@ -6,8 +6,39 @@
 //   server/karobar.sqlite), apply schema.sqlite.sql, then the ported
 //   migrations in server/migrations-sqlite/*.sql, idempotently.
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+
+// OPTIMIZATION (migrate stamp, 2026-12-04): re-applying the whole schema +
+// all migrations + a full foreign_key_check on every migrate run cost
+// ~2.5 s cold / ~0.3 s warm, ~90% of it the FK check — and migrate runs at
+// install/upgrade time, not at server boot (npm start does not migrate).
+// The migrator therefore stamps the DB with a SHA-256 of everything that
+// determines the desired schema state; a matching stamp skips the slow
+// path (~0.05-0.1 s). A mismatch (or --force) runs today's slow path with
+// the FK check and re-stamps at the end. --verify runs the FK check even
+// on a stamp match (periodic verification — the fast path cannot catch
+// data-level violations introduced by bugs or hand edits).
+// Bump MIGRATOR_VERSION when migrate.js's own apply logic changes in a way
+// that must re-run even though the schema/migration files are unchanged.
+const MIGRATOR_VERSION = 1;
+const SCHEMA_STAMP_KEY = 'schema_stamp';
+
+function computeSchemaStamp(driver) {
+  const hash = crypto.createHash('sha256');
+  hash.update('migrator-version=' + MIGRATOR_VERSION + '\n');
+  const schemaFile = driver === 'mysql' ? 'schema.sql' : 'schema.sqlite.sql';
+  hash.update(fs.readFileSync(path.join(__dirname, '..', schemaFile)));
+  const migDir = path.join(__dirname, '..', driver === 'mysql' ? 'migrations' : 'migrations-sqlite');
+  if (fs.existsSync(migDir)) {
+    for (const file of fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
+      hash.update('\n-- migration: ' + file + '\n');
+      hash.update(fs.readFileSync(path.join(migDir, file)));
+    }
+  }
+  return hash.digest('hex');
+}
 
 const DRIVER = (process.env.DB_DRIVER || 'sqlite').toLowerCase();
 const SQLITE_PATH =
@@ -30,6 +61,18 @@ async function mainMysql() {
   });
   await conn.query(`CREATE DATABASE IF NOT EXISTS \`${process.env.DB_NAME || 'karobar'}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
   await conn.changeUser({ database: process.env.DB_NAME || 'karobar' });
+  // Migrate stamp (see the header comment): skip the slow path when the
+  // desired schema state is unchanged. schema_meta is created by the
+  // migrator itself, so stamping works on DBs created before stamping.
+  const stamp = computeSchemaStamp('mysql');
+  const force = process.argv.includes('--force');
+  await conn.query('CREATE TABLE IF NOT EXISTS schema_meta (`key` VARCHAR(64) PRIMARY KEY, `value` TEXT NOT NULL)');
+  const [stampRows] = await conn.query('SELECT `value` FROM schema_meta WHERE `key` = ?', [SCHEMA_STAMP_KEY]);
+  if (!force && stampRows.length && stampRows[0].value === stamp) {
+    console.log(`schema stamp matches (${stamp.slice(0, 12)}…); skipping schema + migrations`);
+    await conn.end();
+    return;
+  }
   await conn.query(sql);
 
   // Apply incremental SQL migrations in server/migrations/*.sql idempotently.
@@ -56,6 +99,14 @@ async function mainMysql() {
     [process.env.DB_NAME || 'karobar']
   );
   console.log(`schema applied, ${rows[0].n} tables in ${process.env.DB_NAME || 'karobar'}`);
+  // Stamp last, after everything succeeded: a crash midway leaves no
+  // stamp, so the next run re-applies (idempotent). The migrator is
+  // autocommit throughout, so the stamp is not transactional with the
+  // schema apply — it only ever claims a state that fully applied.
+  await conn.query(
+    'INSERT INTO schema_meta (`key`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+    [SCHEMA_STAMP_KEY, stamp]
+  );
   await conn.end();
 }
 
@@ -64,6 +115,25 @@ function mainSqlite() {
   const dir = path.dirname(SQLITE_PATH);
   if (dir && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(SQLITE_PATH);
+  // Migrate stamp (see the header comment): skip the slow path when the
+  // desired schema state is unchanged. schema_meta is created by the
+  // migrator itself, so stamping works on DBs created before stamping.
+  const stamp = computeSchemaStamp('sqlite');
+  const force = process.argv.includes('--force');
+  const verify = process.argv.includes('--verify');
+  db.exec('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const stampRow = db.prepare('SELECT value FROM schema_meta WHERE key = ?').get(SCHEMA_STAMP_KEY);
+  if (!force && stampRow && stampRow.value === stamp) {
+    if (verify) {
+      const violations = db.prepare('PRAGMA foreign_key_check').all();
+      if (violations.length) console.warn(`WARNING: ${violations.length} foreign-key violations (stamp matched)`);
+      else console.log(`schema stamp matches (${stamp.slice(0, 12)}…); FK check clean, nothing to apply`);
+    } else {
+      console.log(`schema stamp matches (${stamp.slice(0, 12)}…); skipping schema + migrations + FK check`);
+    }
+    db.close();
+    return;
+  }
   // Run DDL with FK enforcement off (tables may reference tables created
   // later in the file); the app's connections enforce FKs at runtime.
   db.exec('PRAGMA foreign_keys = OFF');
@@ -126,6 +196,11 @@ function mainSqlite() {
     )
     .get();
   console.log(`schema applied, ${tables.n} tables in ${SQLITE_PATH}`);
+  // Stamp last, after everything succeeded: a crash midway leaves no
+  // stamp, so the next run re-applies (idempotent). The migrator is
+  // autocommit throughout, so the stamp is not transactional with the
+  // schema apply — it only ever claims a state that fully applied.
+  db.prepare('INSERT INTO schema_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(SCHEMA_STAMP_KEY, stamp);
   db.close();
 }
 

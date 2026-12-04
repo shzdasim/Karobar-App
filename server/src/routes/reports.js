@@ -282,9 +282,6 @@ function costDetailWhere({ invoiceId, customerId, from, to }) {
 
 async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOpts) {
   const { conds, params } = costDetailWhere({ invoiceId, customerId, from, to });
-  const [[cnt]] = await pool.query(
-    `SELECT COUNT(*) AS c FROM sale_invoices si WHERE ${conds}`, params);
-  const total = n(cnt.c);
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
   const limitParams = pageOpts ? [pageOpts.perPage, pageOpts.offset] : [];
   const [invoices] = await pool.query(
@@ -296,18 +293,20 @@ async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOp
   const rows = await attachCostDetailItems(invoices);
 
   // Summary over the FULL filtered set (aggregate SQL, not loaded rows).
+  // OPTIMIZATION: one header aggregate (count + sales total) and one item
+  // aggregate (item count + COGS) instead of three separate same-filter
+  // queries. The item-count merge is exact: sale_invoice_items
+  // .sale_invoice_id and .product_id are NOT NULL with FK CASCADE to
+  // sale_invoices/products, so every item row joins — the old LEFT JOIN
+  // count and this INNER JOIN count are the same number.
   const [[hdrAgg]] = await pool.query(
-    `SELECT COALESCE(SUM(si.total), 0) AS total_sales FROM sale_invoices si WHERE ${conds}`,
+    `SELECT COUNT(*) AS invoice_count, COALESCE(SUM(si.total), 0) AS total_sales FROM sale_invoices si WHERE ${conds}`,
     params
   );
-  const [[agg]] = await pool.query(
-    `SELECT COUNT(sii.id) AS total_items
-     FROM sale_invoices si LEFT JOIN sale_invoice_items sii ON sii.sale_invoice_id = si.id
-     WHERE ${conds}`,
-    params
-  );
+  const total = n(hdrAgg.invoice_count);
   const [[costAgg]] = await pool.query(
-    `SELECT COALESCE(SUM((COALESCE(sii.quantity, 0) + COALESCE(sii.bonus, 0)) * COALESCE(sii.cost_price_snapshot, CASE WHEN p.avg_price IS NULL OR p.avg_price = 0 THEN COALESCE(p.unit_purchase_price, 0) ELSE p.avg_price END)), 0) AS total_cost
+    `SELECT COUNT(sii.id) AS total_items,
+            COALESCE(SUM((COALESCE(sii.quantity, 0) + COALESCE(sii.bonus, 0)) * COALESCE(sii.cost_price_snapshot, CASE WHEN p.avg_price IS NULL OR p.avg_price = 0 THEN COALESCE(p.unit_purchase_price, 0) ELSE p.avg_price END)), 0) AS total_cost
      FROM sale_invoice_items sii
      JOIN sale_invoices si ON si.id = sii.sale_invoice_id
      JOIN products p ON p.id = sii.product_id
@@ -344,7 +343,7 @@ async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOp
     total_sales: totalSales,
     total_cost: totalCost,
     total_profit: totalProfit,
-    total_items: n(agg.total_items),
+    total_items: n(costAgg.total_items),
     profit_margin: totalSales > 0 ? r2((totalProfit / totalSales) * 100) : 0,
   };
   return { rows, total, summary };
@@ -425,7 +424,10 @@ function purchaseDetailWhere({ from, to, supplierId, productId }) {
   const params = [from, toPlus1(to)];
   if (supplierId) { conds.push('pi.supplier_id = ?'); params.push(supplierId); }
   if (productId) {
-    conds.push(`EXISTS (SELECT 1 FROM purchase_invoice_items x WHERE x.purchase_invoice_id = pi.id AND x.product_id = ?)`);
+    // OPTIMIZATION: IN (subquery) instead of EXISTS — measured ~4x faster on
+    // the COUNT path. Exact because purchase_invoice_items.purchase_invoice_id
+    // is NOT NULL (an IN list can only differ from EXISTS when it holds NULLs).
+    conds.push(`pi.id IN (SELECT purchase_invoice_id FROM purchase_invoice_items WHERE product_id = ?)`);
     params.push(productId);
   }
   return { conds: conds.join(' AND '), params };
@@ -433,8 +435,6 @@ function purchaseDetailWhere({ from, to, supplierId, productId }) {
 
 async function buildPurchaseDetail({ from, to, supplierId, productId }, pageOpts) {
   const { conds, params } = purchaseDetailWhere({ from, to, supplierId, productId });
-  const [[cnt]] = await pool.query(`SELECT COUNT(*) AS c FROM purchase_invoices pi WHERE ${conds}`, params);
-  const total = n(cnt.c);
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
   const limitParams = pageOpts ? [pageOpts.perPage, pageOpts.offset] : [];
   const [invoices] = await pool.query(
@@ -451,6 +451,10 @@ async function buildPurchaseDetail({ from, to, supplierId, productId }, pageOpts
      FROM purchase_invoices pi WHERE ${conds}`,
     params
   );
+  // OPTIMIZATION: the separate COUNT(*) above was the same filter on the
+  // same table as hdrAgg — reuse its invoice_count (also true for
+  // buildSaleDetail/invAgg).
+  const total = n(hdrAgg.invoice_count);
   const [[agg]] = await pool.query(
     `SELECT COUNT(pii.id) AS item_count,
             COALESCE(SUM(pii.sub_total), 0) AS items_value
@@ -531,7 +535,10 @@ function saleDetailWhere({ from, to, customerId, productId }) {
   const params = [from, toPlus1(to)];
   if (customerId) { conds.push('si.customer_id = ?'); params.push(customerId); }
   if (productId) {
-    conds.push(`EXISTS (SELECT 1 FROM sale_invoice_items x WHERE x.sale_invoice_id = si.id AND x.product_id = ?)`);
+    // OPTIMIZATION: IN (subquery) instead of EXISTS — measured ~4x faster on
+    // the COUNT path. Exact because sale_invoice_items.sale_invoice_id is
+    // NOT NULL (an IN list can only differ from EXISTS when it holds NULLs).
+    conds.push(`si.id IN (SELECT sale_invoice_id FROM sale_invoice_items WHERE product_id = ?)`);
     params.push(productId);
   }
   return { conds: conds.join(' AND '), params };
@@ -539,8 +546,6 @@ function saleDetailWhere({ from, to, customerId, productId }) {
 
 async function buildSaleDetail({ from, to, customerId, productId }, pageOpts) {
   const { conds, params } = saleDetailWhere({ from, to, customerId, productId });
-  const [[cnt]] = await pool.query(`SELECT COUNT(*) AS c FROM sale_invoices si WHERE ${conds}`, params);
-  const total = n(cnt.c);
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
   const limitParams = pageOpts ? [pageOpts.perPage, pageOpts.offset] : [];
   const [invoices] = await pool.query(
@@ -560,6 +565,9 @@ async function buildSaleDetail({ from, to, customerId, productId }, pageOpts) {
      WHERE ${conds}`,
     params
   );
+  // OPTIMIZATION: the separate COUNT(*) above was the same filter on the
+  // same table as invAgg — reuse its invoice_count.
+  const total = n(invAgg.invoice_count);
   const [[itemAgg]] = await pool.query(
     `SELECT COUNT(sii.id) AS item_count,
             COALESCE(SUM(sii.sub_total), 0) AS items_value
@@ -991,7 +999,9 @@ function purchaseReturnsWhere({ from, to, supplierId, productId }) {
   const params = [from, toPlus1(to)];
   if (supplierId) { conds.push('pr.supplier_id = ?'); params.push(supplierId); }
   if (productId) {
-    conds.push(`EXISTS (SELECT 1 FROM purchase_return_items x WHERE x.purchase_return_id = pr.id AND x.product_id = ?)`);
+    // OPTIMIZATION: IN (subquery) instead of EXISTS (same proof as
+    // saleDetailWhere — purchase_return_items.purchase_return_id is NOT NULL).
+    conds.push(`pr.id IN (SELECT purchase_return_id FROM purchase_return_items WHERE product_id = ?)`);
     params.push(productId);
   }
   return { conds: conds.join(' AND '), params };
@@ -1091,7 +1101,9 @@ function saleReturnsWhere({ from, to, customerId, productId }) {
   const params = [from, toPlus1(to)];
   if (customerId) { conds.push('sr.customer_id = ?'); params.push(customerId); }
   if (productId) {
-    conds.push(`EXISTS (SELECT 1 FROM sale_return_items x WHERE x.sale_return_id = sr.id AND x.product_id = ?)`);
+    // OPTIMIZATION: IN (subquery) instead of EXISTS (same proof as
+    // saleDetailWhere — sale_return_items.sale_return_id is NOT NULL).
+    conds.push(`sr.id IN (SELECT sale_return_id FROM sale_return_items WHERE product_id = ?)`);
     params.push(productId);
   }
   return { conds: conds.join(' AND '), params };

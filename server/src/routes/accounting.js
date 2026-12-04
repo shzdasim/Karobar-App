@@ -38,12 +38,29 @@ function monthStartStr(d = new Date()) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
 }
 
+// purchase_returns.date and payments.payment_date carry times ('YYYY-MM-DD HH:MM:SS',
+// second granularity), while every other date column in these reports is date-only.
+// A bare 'YYYY-MM-DD' end bound would drop the whole last day's daytime rows from
+// BETWEEN / <= ranges on those two tables, so extend it to end of day for them only.
+function endOfDayStr(s) {
+  const t = String(s || '');
+  return t.length === 10 ? `${t} 23:59:59` : t;
+}
+
+// OPTIMIZATION: table existence never changes at runtime (only migrations
+// add tables, and the server restarts for those) — cache it per process
+// instead of an INFORMATION_SCHEMA query on every call. Same pattern as
+// reports.js.
+const tableExistsCache = new Map();
 async function tableExists(conn, name) {
+  if (tableExistsCache.has(name)) return tableExistsCache.get(name);
   const [[row]] = await conn.query(
     'SELECT COUNT(*) AS n FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
     [name]
   );
-  return Number(row.n) > 0;
+  const exists = Number(row.n) > 0;
+  tableExistsCache.set(name, exists);
+  return exists;
 }
 
 // Standard Chart of Accounts + Tax Rates (migration 2026_10_29_000001).
@@ -485,7 +502,7 @@ async function getGeneralLedger(conn, filters) {
        WHERE p.payment_date BETWEEN ? AND ? AND (p.status IS NULL OR p.status != 'reversed')
          AND (p.payment_method IS NULL OR p.payment_method != 'credit_note')
        ORDER BY p.payment_date DESC, p.id DESC LIMIT 100`,
-      [from, to]
+      [from, endOfDayStr(to)]
     );
     for (const pay of payments) {
       const amt = r2(pay.amount);
@@ -656,7 +673,23 @@ async function totalPayables(conn) {
   return total;
 }
 
-async function computeOperationalMetrics(conn, from, to) {
+// OPTIMIZATION: per-request memo for operational metrics. The overview
+// handler needs the metrics twice (trial balance for the period, balance
+// sheet from the year start) plus a cash-flow statement that re-runs the
+// expenses query. The to-only pieces are identical across those calls, and
+// the whole (from,to) result is identical when from matches (e.g. a
+// full-year overview). The memo is exact because the overview is read-only
+// within one request — no writes happen between the calls. Callers that
+// pass no memo get today's behaviour (one fresh computation).
+function createOpsMemo() {
+  return { byRange: new Map(), byTo: new Map() };
+}
+
+// The to-only half of computeOperationalMetrics: treasury, receivables,
+// payables, inventory valuation and the cumulative tax totals. Memoized by
+// `to` within the request.
+async function computeCumulativeMetrics(conn, to, memo) {
+  if (memo && memo.byTo.has(to)) return memo.byTo.get(to);
   const [treasuryAccounts] = await conn.query('SELECT * FROM accounts WHERE is_active = 1 ORDER BY type, name');
   const totalCashAndBanks = r2(treasuryAccounts.reduce((a, x) => a + num(x.current_balance), 0));
   const accountsReceivable = await totalReceivables(conn);
@@ -668,6 +701,40 @@ async function computeOperationalMetrics(conn, from, to) {
   );
   const inventoryValuation = r2(Math.max(0, num(invVal.v)));
 
+  const [[cumSalesTax]] = await conn.query(
+    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM sale_invoices WHERE date <= ? AND (status IS NULL OR status != 'reversed')",
+    [to]
+  );
+  const [[cumSaleReturnTax]] = await conn.query(
+    'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM sale_returns WHERE date <= ?',
+    [to]
+  );
+  const [[cumPurchaseTax]] = await conn.query(
+    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_invoices WHERE posted_date <= ? AND (status IS NULL OR status != 'reversed')",
+    [to]
+  );
+  const [[cumPurchaseReturnTax]] = await conn.query(
+    'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_returns WHERE date <= ?',
+    [endOfDayStr(to)]
+  );
+  const out = {
+    treasury_accounts: treasuryAccounts.map((a) => accounts.serializeAccount(a)),
+    cash_and_banks: totalCashAndBanks,
+    accounts_receivable: accountsReceivable,
+    accounts_payable: accountsPayable,
+    inventory_valuation: inventoryValuation,
+    output_tax_payable: r2(Math.max(0, num(cumSalesTax.v) - num(cumSaleReturnTax.v))),
+    input_tax_receivable: r2(Math.max(0, num(cumPurchaseTax.v) - num(cumPurchaseReturnTax.v))),
+  };
+  if (memo) memo.byTo.set(to, out);
+  return out;
+}
+
+async function computeOperationalMetrics(conn, from, to, memo) {
+  const memoKey = from + '|' + to;
+  if (memo && memo.byRange.has(memoKey)) return memo.byRange.get(memoKey);
+  const cum = await computeCumulativeMetrics(conn, to, memo);
+
   const [[periodSales]] = await conn.query(
     `SELECT SUM(COALESCE(gross_amount, total - COALESCE(tax_amount, 0) + COALESCE(discount_amount, 0))) AS gross_sales,
             SUM(COALESCE(discount_amount, 0)) AS discount_amount,
@@ -676,10 +743,6 @@ async function computeOperationalMetrics(conn, from, to) {
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
     [from, to]
   );
-  const [[cumSalesTax]] = await conn.query(
-    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM sale_invoices WHERE date <= ? AND (status IS NULL OR status != 'reversed')",
-    [to]
-  );
   const [[periodSaleReturns]] = await conn.query(
     `SELECT SUM(COALESCE(total, 0) - COALESCE(tax_amount, 0)) AS net_returns,
             SUM(COALESCE(tax_amount, 0)) AS tax_amount,
@@ -687,26 +750,14 @@ async function computeOperationalMetrics(conn, from, to) {
      FROM sale_returns WHERE date BETWEEN ? AND ?`,
     [from, to]
   );
-  const [[cumSaleReturnTax]] = await conn.query(
-    'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM sale_returns WHERE date <= ?',
-    [to]
-  );
   const [[periodPurchases]] = await conn.query(
     `SELECT SUM(COALESCE(tax_amount, 0)) AS tax_amount, SUM(COALESCE(total_amount, 0)) AS total_amount
      FROM purchase_invoices WHERE posted_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
     [from, to]
   );
-  const [[cumPurchaseTax]] = await conn.query(
-    "SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_invoices WHERE posted_date <= ? AND (status IS NULL OR status != 'reversed')",
-    [to]
-  );
-  const [[cumPurchaseReturnTax]] = await conn.query(
-    'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_returns WHERE date <= ?',
-    [to]
-  );
   const [[periodPurchaseReturnTax]] = await conn.query(
     'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_returns WHERE date BETWEEN ? AND ?',
-    [from, to]
+    [from, endOfDayStr(to)]
   );
 
   const [[cogsSales]] = await conn.query(
@@ -753,14 +804,16 @@ async function computeOperationalMetrics(conn, from, to) {
     periodExpenses = r2(num(exp.v));
   }
 
-  return {
-    treasury_accounts: treasuryAccounts.map((a) => accounts.serializeAccount(a)),
-    cash_and_banks: totalCashAndBanks,
-    accounts_receivable: accountsReceivable,
-    accounts_payable: accountsPayable,
-    inventory_valuation: inventoryValuation,
-    output_tax_payable: r2(Math.max(0, num(cumSalesTax.v) - num(cumSaleReturnTax.v))),
-    input_tax_receivable: r2(Math.max(0, num(cumPurchaseTax.v) - num(cumPurchaseReturnTax.v))),
+  // Same key order as before the split (the overview response is compared
+  // byte-for-byte in testing).
+  const out = {
+    treasury_accounts: cum.treasury_accounts,
+    cash_and_banks: cum.cash_and_banks,
+    accounts_receivable: cum.accounts_receivable,
+    accounts_payable: cum.accounts_payable,
+    inventory_valuation: cum.inventory_valuation,
+    output_tax_payable: cum.output_tax_payable,
+    input_tax_receivable: cum.input_tax_receivable,
     gross_sales: r2(periodSales.gross_sales),
     sales_discounts: r2(periodSales.discount_amount),
     sales_returns: r2(Math.max(0, num(periodSaleReturns.net_returns))),
@@ -770,11 +823,13 @@ async function computeOperationalMetrics(conn, from, to) {
     period_output_tax: r2(num(periodSales.tax_amount) - num(periodSaleReturns.tax_amount)),
     period_input_tax: r2(num(periodPurchases.tax_amount) - num(periodPurchaseReturnTax.v)),
   };
+  if (memo) memo.byRange.set(memoKey, out);
+  return out;
 }
 
-async function getTrialBalance(conn, from, to) {
+async function getTrialBalance(conn, from, to, memo) {
   await ensureDefaults(conn);
-  const ops = await computeOperationalMetrics(conn, from, to);
+  const ops = await computeOperationalMetrics(conn, from, to, memo);
   const [accountsList] = await conn.query('SELECT * FROM chart_of_accounts WHERE is_active = 1 ORDER BY code');
   const [manualRows] = await conn.query(
     `SELECT jel.chart_of_account_id,
@@ -877,12 +932,13 @@ async function getTrialBalance(conn, from, to) {
     difference: r2(Math.abs(sumDebit - sumCredit)),
     is_balanced: Math.abs(sumDebit - sumCredit) < 0.01,
     _treasury_accounts: ops.treasury_accounts,
+    _ops: ops, // internal carrier for the overview handler (cash flow reuse)
   };
 }
 
-async function getBalanceSheet(conn, asOf) {
+async function getBalanceSheet(conn, asOf, memo) {
   const yearStart = asOf.slice(0, 4) + '-01-01';
-  const tb = await getTrialBalance(conn, yearStart, asOf);
+  const tb = await getTrialBalance(conn, yearStart, asOf, memo);
   const treasuryAccounts = tb._treasury_accounts || [];
   const assets = [], liabilities = [], equity = [];
   let totalAssets = 0, totalLiabilities = 0, totalRevenue = 0, totalExpenses = 0;
@@ -930,7 +986,7 @@ async function getBalanceSheet(conn, asOf) {
   };
 }
 
-async function getCashFlowStatement(conn, from, to) {
+async function getCashFlowStatement(conn, from, to, ops) {
   const [[rawSales]] = await conn.query(
     `SELECT COALESCE(SUM(CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_receive, 0) <= 0 THEN COALESCE(total, 0) ELSE COALESCE(total_receive, 0) END), 0) AS v
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
@@ -953,11 +1009,11 @@ async function getCashFlowStatement(conn, from, to) {
      WHERE party_type = 'customer' AND payment_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')
        AND (payment_method IS NULL OR payment_method != 'credit_note')
        AND (cheque_status IS NULL OR cheque_status = 'cleared')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[prRefunds]] = await conn.query(
     "SELECT COALESCE(SUM(total), 0) AS v FROM purchase_returns WHERE date BETWEEN ? AND ? AND settlement_mode = 'cash_refund'",
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[rawPurch]] = await conn.query(
     `SELECT COALESCE(SUM(COALESCE(total_paid, 0)), 0) AS v FROM purchase_invoices
@@ -981,14 +1037,18 @@ async function getCashFlowStatement(conn, from, to) {
      WHERE party_type = 'supplier' AND payment_date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')
        AND (payment_method IS NULL OR payment_method != 'credit_note')
        AND (cheque_status IS NULL OR cheque_status = 'cleared')`,
-    [from, to]
+    [from, endOfDayStr(to)]
   );
   const [[srRefunds]] = await conn.query(
     "SELECT COALESCE(SUM(total), 0) AS v FROM sale_returns WHERE date BETWEEN ? AND ? AND settlement_mode = 'cash_refund'",
     [from, to]
   );
   let operatingExpensesPaid = 0;
-  if (await tableExists(conn, 'expenses')) {
+  if (ops) {
+    // OPTIMIZATION: the overview handler already computed this exact query
+    // (same range, same exclusions) as period_expenses — reuse it.
+    operatingExpensesPaid = num(ops.period_expenses);
+  } else if (await tableExists(conn, 'expenses')) {
     const [[e]] = await conn.query(
       `SELECT COALESCE(SUM(e.amount), 0) AS v FROM expenses e
        LEFT JOIN expense_categories ec ON ec.id = e.expense_category_id
@@ -1071,14 +1131,21 @@ router.get('/accounting/overview', requirePerm('account.view', 'report.net-profi
     if (from > to) [from, to] = [to, from];
     const source = req.query.source || 'all';
     const q = req.query.q || '';
-    const trialBalance = await getTrialBalance(pool, from, to);
-    const balanceSheet = await getBalanceSheet(pool, to);
-    const cashFlow = await getCashFlowStatement(pool, from, to);
+    // OPTIMIZATION: one ops memo for the whole overview — the trial balance
+    // and the balance sheet share the to-only metrics (and the whole result
+    // when from matches, e.g. a full-year overview), and the cash flow
+    // reuses the period expenses instead of re-querying them.
+    const opsMemo = createOpsMemo();
+    const trialBalance = await getTrialBalance(pool, from, to, opsMemo);
+    const balanceSheet = await getBalanceSheet(pool, to, opsMemo);
+    const cashFlow = await getCashFlowStatement(pool, from, to, trialBalance._ops);
     const generalLedger = await getGeneralLedger(pool, { from, to, source, q });
     const chartOfAccounts = await getChartOfAccounts(pool, false);
     const taxRates = await getTaxRates(pool, false);
-    // _treasury_accounts is an internal carrier for the balance sheet; strip it.
+    // _treasury_accounts and _ops are internal carriers for the balance
+    // sheet and the cash flow; strip them.
     delete trialBalance._treasury_accounts;
+    delete trialBalance._ops;
     res.json({
       period: { from, to },
       trial_balance: trialBalance,

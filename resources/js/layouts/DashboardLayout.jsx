@@ -123,6 +123,7 @@ export default function DashboardLayout({ children }) {
     "/suppliers/create": "Add Supplier",
     "/customers": "Customers",
     "/customers/create": "Add Customer",
+    "/bookers": "Bookers",
     "/products": "Products",
     "/products/create": "Add Product",
     "/background-tasks": "Background Tasks & Formulation Report",

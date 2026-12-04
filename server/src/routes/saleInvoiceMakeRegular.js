@@ -25,7 +25,12 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
-router.use(authMiddleware);
+// OPTIMIZATION: no router-level auth here — this router is mounted on
+// /api/sale-invoices BEFORE saleInvoices (index.js), so router.use(auth)
+// ran auth TWICE on every sale-invoices request (8 SELECTs + 2 autocommit
+// last_used_at writes per request). Auth is on the make-regular route
+// itself below; all other /api/sale-invoices/* requests are authenticated
+// once by saleInvoices' own router.use(authMiddleware).
 router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) {
     return res.status(404).json({ message: 'Not found' });
@@ -119,6 +124,7 @@ async function loadInvoiceWithCustomer(conn, id) {
 
 router.post(
   '/:id/make-regular-customer',
+  authMiddleware,
   requirePerm('sale-invoice.update', 'customer.update', 'customer.create'),
   async (req, res, next) => {
     const id = Number(req.params.id);

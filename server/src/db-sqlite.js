@@ -49,6 +49,13 @@ function openDb() {
   // (WAL + NORMAL would be faster but can lose the last commit on OS crash.)
   db.exec('PRAGMA synchronous = FULL');
   db.exec('PRAGMA recursive_triggers = OFF');
+  // OPTIMIZATION (measured 2026-12-04 on the 84 MB real DB): a 16 MB page
+  // cache instead of the ~2 MB default gives a consistent ~5-10% warm gain
+  // (64 MB measured no further gain); a 256 MB mmap gives ~8% on the COGS
+  // aggregation. Both are memory-only settings — no durability change.
+  // temp_store=MEMORY was measured slightly WORSE and is deliberately not set.
+  db.exec('PRAGMA cache_size = -16000');
+  db.exec('PRAGMA mmap_size = 268435456');
   // MySQL REGEXP is case-insensitive by default; emulate it.
   db.function('regexp', (pattern, value) => {
     if (value === null || value === undefined) return 0;
@@ -596,6 +603,24 @@ function isSelectLike(sql) {
   return SELECT_LIKE.test(sql);
 }
 
+// Slow-query log threshold, read once at module load (env is fixed for the
+// process lifetime; the server restarts to change it).
+const SLOW_QUERY_MS = Number(process.env.KAROBAR_SLOW_QUERY_MS || 0);
+
+// Slow-query log (observability only; off by default).
+// Set KAROBAR_SLOW_QUERY_MS=N to log every query slower than N ms to stderr
+// as `[slow-query] <ms>ms :: <sql>`. Params are never logged. A logging
+// failure must never break a query.
+function slowLog(t0, sqlText) {
+  try {
+    if (!(SLOW_QUERY_MS > 0)) return;
+    const ms = performance.now() - t0;
+    if (ms < SLOW_QUERY_MS) return;
+    const oneLine = String(sqlText).replace(/\s+/g, ' ').slice(0, 300);
+    console.error(`[slow-query] ${ms.toFixed(1)}ms :: ${oneLine}`);
+  } catch (_) {}
+}
+
 function runQuery(sql, params) {
   const database = openDb();
   let args = formatParams(params);
@@ -664,6 +689,7 @@ function runQuery(sql, params) {
   }
 
   let stmt;
+  const _t0 = SLOW_QUERY_MS > 0 ? performance.now() : 0;
   try {
     stmt = database.prepare(translated);
   } catch (e) {
@@ -672,9 +698,11 @@ function runQuery(sql, params) {
   try {
     if (isSelectLike(translated)) {
       const rows = stmt.all(...args);
+      if (SLOW_QUERY_MS > 0) slowLog(_t0, translated);
       return Promise.resolve([rows, []]);
     }
     const info = stmt.run(...args);
+    if (SLOW_QUERY_MS > 0) slowLog(_t0, translated);
     return Promise.resolve([
       {
         insertId: Number(info.lastInsertRowid),

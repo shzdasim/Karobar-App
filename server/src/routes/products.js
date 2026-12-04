@@ -4,7 +4,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
-const { paginate, pageParams, validationError, validateBody, sendCsv, serialize } = require('../helpers');
+const { paginate, pageParams, validationError, validateBody, sendCsv, serialize, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
@@ -92,10 +92,17 @@ router.get('/by-ids', requirePerm('product.view'), async (req, res, next) => {
 // GET /api/products/new-code
 router.get('/new-code', requirePerm('product.create'), async (req, res, next) => {
   try {
-    const [[row]] = await pool.query(
-      "SELECT MAX(CAST(SUBSTRING(product_code, 5) AS UNSIGNED)) AS m FROM products WHERE product_code REGEXP '^PRD-[0-9]+$'"
-    );
-    let n = (Number(row?.m) || 0) + 1;
+    // OPTIMIZATION: peek at the PRD sequence WITHOUT allocating (same
+    // document_sequences mechanism as sale invoices). Falls back to the old
+    // MAX+REGEXP scan only when no sequence row exists yet.
+    const peeked = await peekDocumentNumber(pool, 'PRD');
+    let n = peeked;
+    if (n === null) {
+      const [[row]] = await pool.query(
+        "SELECT MAX(CAST(SUBSTRING(product_code, 5) AS UNSIGNED)) AS m FROM products WHERE product_code REGEXP '^PRD-[0-9]+$'"
+      );
+      n = (Number(row?.m) || 0) + 1;
+    }
     let code;
     while (true) {
       code = 'PRD-' + String(n).padStart(4, '0');
