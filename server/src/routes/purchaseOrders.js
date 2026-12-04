@@ -19,9 +19,10 @@
 const express = require('express');
 const crypto = require('crypto');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
+const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
 
 const router = express.Router();
@@ -230,17 +231,30 @@ async function validateOrder(conn, body, isUpdate = false) {
     if (!s.length) errors.supplier_id = ['The selected supplier id is invalid.'];
     else data.supplier_id = supplierId;
   }
-  if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors.date = ['The date field is required.'];
+  // SQ9-BUG-03: the old format-only check accepted impossible dates
+  // (2026-02-30, 2026-13-01) and stored them verbatim. Same strict
+  // isCalendarDate contract as PI posted_date / HR dates.
+  if (!body.date) errors.date = ['The date field is required.'];
+  else if (!isCalendarDate(String(body.date))) errors.date = ['The date is not a valid date.'];
   else data.date = String(body.date).slice(0, 10);
-  if (!body.expected_received_date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.expected_received_date))) {
+  if (!body.expected_received_date) {
     errors.expected_received_date = ['The expected received date field is required.'];
+  } else if (!isCalendarDate(String(body.expected_received_date))) {
+    errors.expected_received_date = ['The expected received date is not a valid date.'];
   } else {
     data.expected_received_date = String(body.expected_received_date).slice(0, 10);
     if (data.date && data.expected_received_date < data.date) {
       errors.expected_received_date = ['The expected received date must be a date after or equal to date.'];
     }
   }
-  if (body.reference !== undefined && body.reference !== null) data.reference = String(body.reference).slice(0, 255);
+  // SQ6-BUG-09: the old code silently truncated an overlong reference to
+  // 255 chars (String(...).slice(0, 255)) — the user lost the tail of their
+  // reference with no warning. 422 instead (SQ1-BUG-02 length-validation
+  // convention); the column is VARCHAR(255).
+  if (body.reference !== undefined && body.reference !== null && String(body.reference).length > 255) {
+    errors.reference = ['The reference field must not be greater than 255 characters.'];
+  }
+  if (body.reference !== undefined && body.reference !== null) data.reference = String(body.reference);
   if (body.notes !== undefined && body.notes !== null) data.notes = String(body.notes).slice(0, 10000);
   if (!Array.isArray(body.items) || body.items.length < 1) errors.items = ['At least one item is required.'];
   if (Object.keys(errors).length) return { errors, data: null };
@@ -327,8 +341,12 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
   try {
     const body = req.query;
     const errors = {};
-    if (!body.date_from || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date_from))) errors.date_from = ['The date from field is required.'];
-    if (!body.date_to || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date_to))) errors.date_to = ['The date to field is required.'];
+    // SQ9-BUG-03 audit (sibling): format-only range check accepted
+    // impossible dates (2026-02-30) into a sales-range query.
+    if (!body.date_from) errors.date_from = ['The date from field is required.'];
+    else if (!isCalendarDate(String(body.date_from))) errors.date_from = ['The date from is not a valid date.'];
+    if (!body.date_to) errors.date_to = ['The date to field is required.'];
+    else if (!isCalendarDate(String(body.date_to))) errors.date_to = ['The date to is not a valid date.'];
     const projectedDays = Number(body.projected_days);
     if (!body.projected_days || !Number.isInteger(projectedDays) || projectedDays < 1) errors.projected_days = ['The projected days must be an integer greater than or equal to 1.'];
     if (body.date_from && body.date_to && String(body.date_to) < String(body.date_from)) errors.date_to = ['The date to must be a date after or equal to date from.'];
@@ -385,7 +403,7 @@ router.get('/forecast', requirePerm('purchase-order.generate'), async (req, res,
                 p.unit_sale_price, p.brand_id, p.supplier_id, b.name AS brand_name, s.name AS supplier_name
          FROM products p LEFT JOIN brands b ON b.id = p.brand_id LEFT JOIN suppliers s ON s.id = p.supplier_id
          WHERE p.id IN (${soldIds.map(() => '?').join(',')}) ${conds.length ? 'AND ' + conds.join(' AND ') : ''}
-         ORDER BY FIELD(p.id, ${soldIds.map(() => '?').join(',')})`,
+         ORDER BY CASE p.id ${soldIds.map((_, i) => `WHEN ? THEN ${i}`).join(' ')} ELSE ${soldIds.length} END`,
         [...soldIds, ...params, ...soldIds]);
       // Order by units sold desc (Laravel orderByDesc sx.units_sold).
       soldRows = rows
@@ -601,6 +619,13 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
     }
 
     // ---- Receipt mode: record a purchase invoice and apply stock ----
+    // SQ9-BUG-03 audit (sibling): posted_date was sliced and stored with
+    // no calendar check — an impossible receipt date 422s here, before
+    // any stock or invoice row is created.
+    if (body.posted_date !== undefined && body.posted_date !== null && String(body.posted_date) !== ''
+      && !isCalendarDate(String(body.posted_date).slice(0, 10))) {
+      vfail({ posted_date: ['The posted date is not a valid date.'] });
+    }
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -635,6 +660,14 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         const recent = await recentBatchForProduct(conn, productId);
         const batch = raw.batch !== undefined && raw.batch !== null && String(raw.batch) !== '' ? String(raw.batch) : recent.batch_number;
         const expiry = raw.expiry !== undefined && raw.expiry !== null && String(raw.expiry) !== '' ? String(raw.expiry).slice(0, 10) : recent.expiry;
+        // SQ12 sweep: same as PI item expiry — a supplied receipt expiry
+        // creates a batch with that expiry verbatim. This path bypasses
+        // validatePurchasePayload, so it needs its own identical check.
+        if (raw.expiry !== undefined && raw.expiry !== null && String(raw.expiry) !== ''
+          && !isCalendarDate(String(raw.expiry).slice(0, 10))) {
+          errors[`items.${i}.expiry`] = ['The items.' + i + '.expiry is not a valid date.'];
+          continue;
+        }
         const unitPrice = raw.unit_purchase_price !== undefined && raw.unit_purchase_price !== null && raw.unit_purchase_price !== ''
           ? Number(raw.unit_purchase_price) : Number(line.unit_purchase_price);
         const packSize = Number(line.pack_size) || 1;
@@ -753,6 +786,21 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       await conn.query(
         'UPDATE purchase_orders SET status = ?, received_by = COALESCE(received_by, ?), received_at = COALESCE(received_at, ?), updated_by = ? WHERE id = ?',
         [newStatus, req.user?.id ?? null, new Date().toISOString().slice(0, 19).replace('T', ' '), req.user?.id ?? null, id]);
+      // SQ9-BUG-01 + SQ10-BUG-01: the receipt PI is created debit with
+      // total_paid = total_amount, and the receipt must move the money the
+      // direct-PI path moves: cash withdraws Cash in Hand, and a settled
+      // non-cash method (bank_transfer / card / mobile_wallet / other)
+      // withdraws the named account — via the same withdraw() + guard. A
+      // receipt larger than the account balance 422s and the whole receipt
+      // rolls back, exactly like a direct PI. A bank receipt with no (or a
+      // nonexistent) account_id 422s instead of charging an arbitrary
+      // account; a cheque receipt moves nothing (cheques move only once
+      // cleared). Reverse/delete already read this log
+      // (invoiceCashMoved), so reversing the receipt returns the money.
+      if (r2(calc.total_amount) > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
+        const piAccount = await resolvePurchasePaymentAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod);
+        await withdraw(conn, piAccount, r2(calc.total_amount), 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id);
+      }
       const updated = await loadOrderWithItems(conn, id);
       const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [invoiceId]);
       updated.purchase_invoice = invRows[0] || null;
@@ -985,13 +1033,30 @@ router.delete('/:id', requirePerm('purchase-order.delete'), async (req, res, nex
         throw e;
       }
       const order = rows[0];
+      // SQ6-BUG-10: the old guard counted ANY linked purchase invoice, even
+      // fully reversed ones, so an effectively dead `ordered` PO could never
+      // be deleted. Count only live (non-reversed) invoices. Reversed
+      // invoices are audit history and stay — but their purchase_order_id
+      // FK is ON DELETE RESTRICT, so unlink them first or the DELETE
+      // itself would fail with a foreign-key error.
       const [[invCount]] = await conn.query(
-        'SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ?', [id]);
+        "SELECT COUNT(*) AS n FROM purchase_invoices WHERE purchase_order_id = ? AND (status IS NULL OR status != 'reversed')", [id]);
       if (!['ordered', 'cancelled'].includes(order.status) || Number(invCount.n) > 0) {
         const e = new Error('Received Purchase Orders cannot be deleted.');
         e.status = 409; e.body = { message: 'Received Purchase Orders cannot be deleted.' };
         throw e;
       }
+      // SQ6-BUG-10 (continued): the reversed PI's LINES also reference this
+      // PO's items (purchase_invoice_items.purchase_order_item_id, ON DELETE
+      // RESTRICT), which would block the CASCADE delete of the PO's items.
+      // Unlink those lines first, then the PIs, then the PO.
+      await conn.query(
+        `UPDATE purchase_invoice_items SET purchase_order_item_id = NULL
+          WHERE purchase_order_item_id IN (SELECT id FROM purchase_order_items WHERE purchase_order_id = ?)
+            AND purchase_invoice_id IN (SELECT id FROM purchase_invoices WHERE purchase_order_id = ? AND status = 'reversed')`,
+        [id, id]);
+      await conn.query(
+        "UPDATE purchase_invoices SET purchase_order_id = NULL WHERE purchase_order_id = ? AND status = 'reversed'", [id]);
       await conn.query('DELETE FROM purchase_orders WHERE id = ?', [id]);
     });
     res.status(204).send();

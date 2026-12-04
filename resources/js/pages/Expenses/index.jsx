@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import { useParams } from "react-router-dom";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -68,6 +69,9 @@ function computePreviewNextDate(dateStr, frequency) {
 export default function ExpensesIndex() {
   const { formatCurrency } = useCurrency();
   const { isDark, theme } = useTheme();
+  // SQ6-BUG-08: set when rendered at /expenses/:id/edit — deep-links the
+  // edit modal for that expense (see the effect below fetchData).
+  const { id: editExpenseId } = useParams();
 
   // Dynamic Button styles using theme colors (matching ThemeSetting.jsx)
   const themeColors = useMemo(() => ({
@@ -293,6 +297,25 @@ export default function ExpensesIndex() {
   useEffect(() => {
     fetchData(1);
   }, [fetchData]);
+
+  // SQ6-BUG-08: deep-link /expenses/:id/edit into the same edit modal the
+  // index-row Edit button opens. Runs once per id; closing the modal does
+  // not reopen it (the effect does not re-run until the id changes).
+  useEffect(() => {
+    if (!editExpenseId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get(`/api/expenses/${editExpenseId}`);
+        if (!cancelled && data) openEditModal(data);
+      } catch {
+        if (!cancelled) toast.error("Expense not found.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [editExpenseId]);
 
   // Handle open modal
   function openCreateModal() {

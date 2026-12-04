@@ -1,27 +1,11 @@
-// MySQL connection pool (mysql2/promise).
+// Database driver selector: SQLite (built-in node:sqlite shim) or MySQL (mysql2).
+// DB_DRIVER=sqlite (default on the `sqlite` branch) | mysql.
+// The SQLite path is SQLITE_PATH (default server/karobar.sqlite).
+// Everything else in the codebase keeps using `require('./db').pool` unchanged.
+'use strict';
+
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
-const mysql = require('mysql2/promise');
 
-const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  socketPath: process.env.DB_SOCKET || undefined,
-  user: process.env.DB_USER || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_NAME || 'karobar',
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0,
-  // MySQL 8 uses caching_sha2_password; after a server restart its auth
-  // cache is empty and the client must fetch the server RSA public key to
-  // encrypt the password. The driver refuses that over plain connections
-  // by default — allow it. Safe here: this connects to localhost only,
-  // where there is no network path for a key-substitution attack.
-  allowPublicKeyRetrieval: true,
-  // Return dates as strings (YYYY-MM-DD / YYYY-MM-DD HH:mm:ss) like Laravel does.
-  dateStrings: true,
-  // DECIMAL columns come back as strings by default in mysql2; keep that
-  // (Laravel returns them as strings in JSON too when not cast).
-});
+const DRIVER = (process.env.DB_DRIVER || 'sqlite').toLowerCase();
 
-module.exports = { pool };
+module.exports = DRIVER === 'mysql' ? require('./db-mysql') : require('./db-sqlite');

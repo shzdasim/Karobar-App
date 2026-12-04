@@ -7,7 +7,7 @@
 // GET /expenses/:id/receipt redirects for http(s) URLs and 404s otherwise.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
 const { checkStringLengths } = require('../crud');
@@ -151,7 +151,15 @@ async function validateExpenseBody(b, res) {
   if (b.amount === undefined || b.amount === null || b.amount === '' || Number(b.amount) < 0.01) {
     errors.amount = ['The amount field is required and must be at least 0.01.'];
   }
+  // SQ9-BUG-04: the old presence-only check stored any string verbatim
+  // (2026-02-30, 'garbage') while deducting cash immediately — the money
+  // left the drawer but the expense never appeared in its nominal
+  // period's reports. Same strict isCalendarDate contract as HR dates /
+  // reports. Sliced to YYYY-MM-DD first, matching how the value is stored
+  // (dateStr = data.date.slice(0, 10)), so datetime inputs keep working.
+  // Covers both POST and PUT: both funnel through validateExpenseBody.
   if (!b.date) errors.date = ['The date field is required.'];
+  else if (!isCalendarDate(String(b.date).slice(0, 10))) errors.date = ['The date is not a valid date.'];
   if (!PAYMENT_METHODS.includes(b.payment_method)) errors.payment_method = ['The selected payment method is invalid.'];
   const isRecurring = !!(b.is_recurring === true || b.is_recurring === 'true' || b.is_recurring === 1 || b.is_recurring === '1');
   if (isRecurring && !RECURRING_FREQUENCIES.includes(b.recurring_frequency)) {
@@ -441,7 +449,15 @@ router.get('/expense-categories', requirePerm('expense.view'), async (req, res, 
   try {
     let sql = 'SELECT ec.*, (SELECT COUNT(*) FROM expenses e WHERE e.expense_category_id = ec.id AND e.deleted_at IS NULL) AS expenses_count FROM expense_categories ec';
     const params = [];
-    if (req.query.active_only === 'true' || req.query.active_only === '1') { sql += ' WHERE ec.is_active = 1'; }
+    const where = [];
+    if (req.query.active_only === 'true' || req.query.active_only === '1') { where.push('ec.is_active = 1'); }
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match name or code.
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push('(ec.name LIKE ? OR ec.code LIKE ?)');
+      params.push(s, s);
+    }
+    if (where.length) sql += ' WHERE ' + where.join(' AND ');
     sql += ' ORDER BY ec.name';
     const [rows] = await pool.query(sql, params);
     res.json(rows.map((r) => serialize(boolify({ ...r }, ['is_active']))));

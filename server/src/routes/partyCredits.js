@@ -195,6 +195,7 @@ router.get('/party-credits',
            FROM customer_ledgers cl
            LEFT JOIN payments pay ON pay.id = cl.payment_id
            WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
+             AND (pay.status IS NULL OR pay.status != 'reversed')
              AND cl.customer_id NOT IN (SELECT id FROM customers WHERE ${walkInSql})
            GROUP BY cl.customer_id`,
           WALK_IN_NAMES);

@@ -28,7 +28,15 @@ const PDF_MAX_ROWS = 2000; // cap for /pdf variants (Laravel near-expiry also ca
 // ---------- small value helpers ----------
 const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 const r2 = (v) => Math.round(n(v) * 100) / 100;
-const isDateStr = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+const isDateStr = (s) => {
+  // SQ3-BUG-01: Date.parse rolls calendar-impossible dates over (2026-02-30
+  // parses as Mar-02), so the old format-only check accepted them. Verify the
+  // parsed components match the input.
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+};
 function parseDate(v, fallback) { return isDateStr(v) ? v : fallback; }
 function addDays(dateStr, days) {
   const d = new Date(`${dateStr}T00:00:00Z`);
@@ -48,6 +56,20 @@ function daysBetween(a, b) {
 const dateOnly = (v) => (v === null || v === undefined ? null : String(v).slice(0, 10));
 // Upper bound (exclusive) for a `col >= from AND col < toPlus` range filter.
 const toPlus1 = (to) => addDays(to, 1);
+
+// SQ2-BUG-02: invalid from/to/as_of used to fail open to defaults (parseDate
+// silently substituted the fallback), so ?from=banana returned 200 with
+// fallback-range data. Present-but-invalid date params are now 422, matching
+// the HR attendance endpoint. Absent/empty params still fall back as before.
+router.use((req, res, next) => {
+  for (const key of ['from', 'to', 'as_of']) {
+    const v = req.query[key];
+    if (v !== undefined && String(v).trim() !== '' && !isDateStr(String(v).trim())) {
+      return validationError(res, { [key]: ['Invalid date format (expected YYYY-MM-DD).'] });
+    }
+  }
+  next();
+});
 
 // Default range: current month .. today (matches most Laravel methods).
 function monthRange(req) {
@@ -1360,7 +1382,9 @@ async function buildOutstandingAging({ asOf, agingBy }) {
             CASE WHEN l.entry_type = 'invoice' AND si.id IS NOT NULL
                  THEN LEAST(l.invoice_total, GREATEST(COALESCE(si.total_receive, 0), 0))
                  ELSE l.total_received END AS effective_received,
-            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
+            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL AND pay.status = 'reversed'
+                 THEN 0
+                 WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
                  THEN GREATEST(0, l.credited_amount - COALESCE(pay.allocated_amount, 0))
                  ELSE l.credited_amount END AS effective_credited
      FROM customer_ledgers l
@@ -1376,7 +1400,9 @@ async function buildOutstandingAging({ asOf, agingBy }) {
             CASE WHEN l.entry_type = 'invoice' AND pi.id IS NOT NULL
                  THEN LEAST(l.invoice_total, GREATEST(COALESCE(pi.total_paid, 0), 0))
                  ELSE l.total_paid END AS effective_paid,
-            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
+            CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL AND pay.status = 'reversed'
+                 THEN 0
+                 WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
                  THEN GREATEST(0, l.debited_amount - COALESCE(pay.allocated_amount, 0))
                  ELSE l.debited_amount END AS effective_debited
      FROM supplier_ledgers l
@@ -1890,7 +1916,8 @@ async function totalReceivablesBalance() {
     `SELECT cl.customer_id, COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS total_credited
      FROM customer_ledgers cl
      LEFT JOIN payments pay ON pay.id = cl.payment_id
-     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'${walkInIds.length ? ` AND cl.customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : ''}
+     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
+       AND (pay.status IS NULL OR pay.status != 'reversed')${walkInIds.length ? ` AND cl.customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : ''}
      GROUP BY cl.customer_id`,
     walkInIds
   );

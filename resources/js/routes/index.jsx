@@ -353,6 +353,10 @@ export default function AppRoutes() {
 
           {/* Operating Expenses */}
           <Route path="/expenses" element={<ExpensesIndex />} />
+          {/* SQ6-BUG-08: /expenses/:id/edit rendered a totally blank page —
+              no such route existed. It renders the index, which deep-links
+              the row-edit modal for the given id (see ExpensesIndex). */}
+          <Route path="/expenses/:id/edit" element={<ExpensesIndex />} />
 
           {/* Batch Expiry & Tracking */}
           <Route path="/batch-expiry" element={<BatchExpiryTracking />} />

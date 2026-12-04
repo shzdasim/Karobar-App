@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -100,8 +101,9 @@ export default function TaxReturnReport() {
     [isDark, themeColors.primary]
   );
 
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(today());
+  // SQ7-BUG-04: init from ?from=/?to= when present; the mount fetch below
+  // already loads with these dates.
+  const [from, setFrom, to, setTo] = useReportDateParams(monthStart(), today());
   const [viewMode, setViewMode] = useState(VIEW_MODE_OPTIONS[0]);
   const [taxScope, setTaxScope] = useState(TAX_SCOPE_OPTIONS[0]);
   const [loading, setLoading] = useState(true);

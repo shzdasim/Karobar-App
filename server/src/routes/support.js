@@ -3,7 +3,7 @@
 // Mirrors the Laravel controllers at a functional level.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 
@@ -118,6 +118,11 @@ router.post('/products/:product/batches', requirePerm('product.update'), async (
     const errors = {};
     if (!b.batch_number || String(b.batch_number).trim() === '') errors.batch_number = ['The batch number field is required.'];
     if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
+    // SQ12 sweep: presence-only check stored any string verbatim (sliced
+    // to 10 chars), so 2026-02-30 became a real batch expiry_date feeding
+    // expiry reports. Same strict calendar contract. POST only here — the
+    // PUT below has its own identical check.
+    else if (!isCalendarDate(String(b.expiry_date).slice(0, 10))) errors.expiry_date = ['The expiry date is not a valid date.'];
     if (b.quantity !== undefined && b.quantity !== null && (Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0)) errors.quantity = ['The quantity must be at least 0.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'batches', { batch_number: b.batch_number, rack: b.rack })) return;
@@ -225,6 +230,9 @@ router.put('/batches/:batch', requirePerm('product.update'), async (req, res, ne
     const errors = {};
     if (!b.batch_number || String(b.batch_number).trim() === '') errors.batch_number = ['The batch number field is required.'];
     if (!b.expiry_date) errors.expiry_date = ['The expiry date field is required.'];
+    // SQ12 sweep: same as the batch POST above — PUT wrote expiry_date
+    // verbatim too (2026-04-31 stored). Same strict calendar contract.
+    else if (!isCalendarDate(String(b.expiry_date).slice(0, 10))) errors.expiry_date = ['The expiry date is not a valid date.'];
     if (b.quantity === undefined || b.quantity === null || Number.isNaN(Number(b.quantity)) || Number(b.quantity) < 0) errors.quantity = ['The quantity field is required and must be at least 0.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'batches', { batch_number: b.batch_number, rack: b.rack })) return;
@@ -434,7 +442,9 @@ router.get('/formulations/search', requirePerm('product.view'), async (req, res,
 router.get('/formulations', requirePerm('product.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
-    const q = String(req.query.q || '').trim();
+    // SQ7-BUG-05 sweep: ?search= was silently ignored (only ?q= worked).
+    // Accept search as an alias of q — match by name.
+    const q = String(req.query.q || req.query.search || '').trim();
     const where = []; const params = [];
     if (q !== '') { where.push('name LIKE ?'); params.push(`%${q}%`); }
     const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
@@ -460,7 +470,12 @@ router.post('/formulations', requirePerm('product.create'), async (req, res, nex
 // GET /api/storage-locations
 router.get('/storage-locations', requirePerm('product.view'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM storage_locations ORDER BY is_default DESC, id');
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match code, name,
+    // type, or default rack.
+    const search = String(req.query.search || '').trim();
+    const where = search !== '' ? ' WHERE (code LIKE ? OR name LIKE ? OR type LIKE ? OR default_rack LIKE ?)' : '';
+    const params = search !== '' ? [`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`] : [];
+    const [rows] = await pool.query(`SELECT * FROM storage_locations${where} ORDER BY is_default DESC, id`, params);
     res.json(serialize(rows));
   } catch (e) { next(e); }
 });
@@ -573,16 +588,26 @@ router.post('/notifications/ack-demand', async (req, res, next) => {
 router.get('/batch-expiry', requirePerm('batch-expiry.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match product name,
+    // product code, batch number, brand, or supplier.
+    const search = String(req.query.search || '').trim();
+    const searchSql = search !== ''
+      ? ' AND (p.name LIKE ? OR p.product_code LIKE ? OR b.batch_number LIKE ? OR br.name LIKE ? OR s.name LIKE ?)' : '';
+    const searchParams = search !== ''
+      ? [`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`] : [];
     const [[cnt]] = await pool.query(
-      'SELECT COUNT(*) AS n FROM batches b WHERE b.expiry_date IS NOT NULL AND b.quantity > 0');
+      `SELECT COUNT(*) AS n FROM batches b JOIN products p ON p.id = b.product_id
+       LEFT JOIN brands br ON br.id = p.brand_id
+       LEFT JOIN suppliers s ON s.id = p.supplier_id
+       WHERE b.expiry_date IS NOT NULL AND b.quantity > 0${searchSql}`, searchParams);
     const [rows] = await pool.query(
       `SELECT b.*, p.name AS product_name, p.product_code, p.brand_id, br.name AS brand_name,
               s.name AS supplier_name
        FROM batches b JOIN products p ON p.id = b.product_id
        LEFT JOIN brands br ON br.id = p.brand_id
        LEFT JOIN suppliers s ON s.id = p.supplier_id
-       WHERE b.expiry_date IS NOT NULL AND b.quantity > 0
-       ORDER BY b.expiry_date LIMIT ? OFFSET ?`, [perPage, offset]);
+       WHERE b.expiry_date IS NOT NULL AND b.quantity > 0${searchSql}
+       ORDER BY b.expiry_date LIMIT ? OFFSET ?`, [...searchParams, perPage, offset]);
     const [[setRow]] = await pool.query('SELECT expiry_warning_days FROM settings WHERE id = 1 LIMIT 1');
     const globalWarningDays = Number(setRow?.expiry_warning_days ?? 90);
     const payload = paginate(req, Number(cnt.n), rows, perPage, page);
@@ -623,13 +648,22 @@ router.get('/user-demands/count', requirePerm('user-demands.view'), async (req, 
 router.get('/user-demands', requirePerm('user-demands.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
-    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM user_demands');
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match the requested
+    // name, the product name, or the customer name.
+    const search = String(req.query.search || '').trim();
+    const searchSql = search !== '' ? ' WHERE (ud.requested_name LIKE ? OR p.name LIKE ? OR c.name LIKE ?)' : '';
+    const searchParams = search !== '' ? [`%${search}%`, `%${search}%`, `%${search}%`] : [];
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM user_demands ud
+       LEFT JOIN products p ON p.id = ud.product_id
+       LEFT JOIN customers c ON c.id = ud.customer_id${searchSql}`, searchParams);
     const [rows] = await pool.query(
       `SELECT ud.*, p.name AS product_name, c.name AS customer_name
        FROM user_demands ud
        LEFT JOIN products p ON p.id = ud.product_id
        LEFT JOIN customers c ON c.id = ud.customer_id
-       ORDER BY ud.id DESC LIMIT ? OFFSET ?`, [perPage, offset]);
+       ${searchSql}
+       ORDER BY ud.id DESC LIMIT ? OFFSET ?`, [...searchParams, perPage, offset]);
     res.json(paginate(req, Number(cnt.n), rows, perPage, page));
   } catch (e) { next(e); }
 });

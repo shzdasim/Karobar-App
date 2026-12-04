@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/NearExpiryProductReport.jsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -47,12 +48,14 @@ const localISODate = (d = new Date()) => {
 };
 
 export default function NearExpiryProductReport() {
-  // Filters - Date range (from/to for expiry date)
+  // Filters - Date range (from/to for expiry date; SQ7-BUG-04: init from ?from=/?to= when present)
   const today = localISODate();
   const defaultToDate = localISODate(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)); // 3 months ahead
 
-  const [fromDate, setFromDate] = useState(today);
-  const [toDate, setToDate] = useState(defaultToDate);
+  const [fromDate, setFromDate, toDate, setToDate, hadUrlParams] = useReportDateParams(
+    today,
+    defaultToDate
+  );
 
   const [supplierValue, setSupplierValue] = useState(null);
   const [supplierId, setSupplierId] = useState("");
@@ -210,6 +213,12 @@ export default function NearExpiryProductReport() {
       setLoading(false);
     }
   };
+
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   /* ============ Export PDF ============ */
   const exportPdf = async () => {

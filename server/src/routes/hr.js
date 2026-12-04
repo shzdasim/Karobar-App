@@ -14,7 +14,7 @@
 //   requirePerm('hr.view' | 'hr.manage') plus the extra Laravel fallbacks.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
@@ -174,7 +174,9 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
     else data[f] = String(v);
   }
   if (body.joining_date !== undefined && body.joining_date !== null && body.joining_date !== '') {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.joining_date)) || Number.isNaN(Date.parse(String(body.joining_date)))) {
+    // SQ8-BUG-01 (sibling): Date.parse rolls 2026-02-30 over to Mar-02, so
+    // the old check accepted impossible joining dates. Strict calendar check.
+    if (!isCalendarDate(String(body.joining_date))) {
       errors.joining_date = ['The joining date is not a valid date.'];
     } else data.joining_date = String(body.joining_date).slice(0, 10);
   }
@@ -375,9 +377,19 @@ async function generateAdvanceNumber(conn, dateStr) {
 // GET /api/hr/overview
 router.get('/hr/overview', requireViewHr, async (req, res, next) => {
   try {
-    const month = /^\d{4}-\d{2}$/.test(String(req.query.month || ''))
-      ? String(req.query.month)
-      : todayStr().slice(0, 7);
+    // SQ8-BUG-01 (sibling): month=2026-13 and attendance_date=2026-02-30
+    // were silently accepted (month rolled over via `new Date(y, m, 0)`,
+    // the fake date was echoed and queried). Present-but-invalid -> 422,
+    // same contract as the report endpoints.
+    const monthRaw = req.query.month !== undefined && String(req.query.month).trim() !== '' ? String(req.query.month).trim() : null;
+    if (monthRaw !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthRaw)) {
+      return res.status(422).json({ message: 'Invalid month format (expected YYYY-MM).', errors: { month: ['Invalid month format.'] } });
+    }
+    const month = monthRaw ?? todayStr().slice(0, 7);
+    if (req.query.attendance_date !== undefined && String(req.query.attendance_date).trim() !== ''
+      && !isCalendarDate(String(req.query.attendance_date).trim())) {
+      return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { attendance_date: ['Invalid date format.'] } });
+    }
     const attDate = req.query.attendance_date ? String(req.query.attendance_date).slice(0, 10) : todayStr();
     const startDate = `${month}-01`;
     const endDate = (() => {
@@ -565,12 +577,15 @@ router.delete('/hr/employees/:id', requireManageHr, async (req, res, next) => {
         errors: { employee: ['Cannot delete employee with an outstanding salary advance balance. Recover the advance or mark the employee as Inactive.'] },
       });
     }
-    const [[paid]] = await pool.query(
-      "SELECT COUNT(*) AS n FROM payroll_items WHERE employee_id = ? AND payment_status = 'paid'", [id]);
-    if (Number(paid.n) > 0) {
+    // SQ2-BUG-03: the old guard counted only *paid* payslips, so an employee
+    // with a draft payslip hit the payroll_items FK and 500'd. Any payslip
+    // (draft or paid) blocks deletion; mark inactive instead.
+    const [[items]] = await pool.query(
+      'SELECT COUNT(*) AS n FROM payroll_items WHERE employee_id = ?', [id]);
+    if (Number(items.n) > 0) {
       return res.status(422).json({
         message: 'The given data was invalid.',
-        errors: { employee: ['Cannot delete employee with historical paid payslips. Mark the employee as Inactive instead.'] },
+        errors: { employee: ['Cannot delete employee with payslips (including drafts). Mark the employee as Inactive instead.'] },
       });
     }
     await pool.query('DELETE FROM employees WHERE id = ?', [id]);
@@ -582,7 +597,9 @@ router.delete('/hr/employees/:id', requireManageHr, async (req, res, next) => {
 router.get('/hr/attendance', requireViewHr, async (req, res, next) => {
   try {
     const rawDate = req.query.date ? String(req.query.date).trim() : todayStr();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate) || Number.isNaN(Date.parse(rawDate + 'T00:00:00Z'))) {
+    // SQ8-BUG-01: Date.parse rolls 2026-02-30 over to Mar-02, so the old
+    // check accepted impossible dates and echoed them. Strict calendar check.
+    if (!isCalendarDate(rawDate)) {
       return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { date: ['Invalid date format.'] } });
     }
     const date = rawDate;
@@ -623,7 +640,11 @@ function validateAttendanceEntry(body, prefix = '') {
   const empId = Number(body.employee_id);
   if (!body.employee_id || !Number.isInteger(empId)) errors[`${prefix}employee_id`] = ['The employee id field is required.'];
   else data.employee_id = empId;
-  if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors[`${prefix}date`] = ['The date field is required.'];
+  if (!body.date) errors[`${prefix}date`] = ['The date field is required.'];
+  // SQ8-BUG-01: the old check was format-only, so 2026-02-30 was stored as
+  // a phantom attendance row. Strict calendar check (covers POST single and,
+  // via this validator, every bulk entry).
+  else if (!isCalendarDate(String(body.date))) errors[`${prefix}date`] = ['The date is not a valid date.'];
   else data.date = String(body.date).slice(0, 10);
   if (!ATT_STATUSES.includes(String(body.status))) errors[`${prefix}status`] = ['The selected status is invalid.'];
   else data.status = String(body.status);
@@ -685,7 +706,8 @@ router.post('/hr/attendance/bulk', requireManageHr, async (req, res, next) => {
   try {
     const body = req.body || {};
     const errors = {};
-    if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors.date = ['The date field is required.'];
+    if (!body.date) errors.date = ['The date field is required.'];
+    else if (!isCalendarDate(String(body.date))) errors.date = ['The date is not a valid date.'];
     if (!Array.isArray(body.entries) || body.entries.length < 1) errors.entries = ['The entries field is required.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     const dateStr = String(body.date).slice(0, 10);
@@ -720,6 +742,12 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
     const params = [];
     if (req.query.employee_id) { where.push('employee_id = ?'); params.push(Number(req.query.employee_id)); }
     if (req.query.type && req.query.type !== 'all') { where.push('type = ?'); params.push(req.query.type); }
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match employee name.
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push('EXISTS (SELECT 1 FROM employees e WHERE e.id = employee_advances.employee_id AND e.name LIKE ?)');
+      params.push(s);
+    }
     if (where.length) sql += ' WHERE ' + where.join(' AND ');
     sql += ' ORDER BY date DESC, id DESC LIMIT 200';
     const [rows] = await pool.query(sql, params);
@@ -754,6 +782,13 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
     if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
       && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
       errors.payment_method = ['The selected payment method is invalid.'];
+    }
+    // SQ8-BUG-01 (sibling): `date` was stored verbatim with no validation
+    // at all — 2026-02-30 landed in employee_advances (pre-fix probe row
+    // ADV-20260230-001). Strict calendar check when a date is supplied.
+    if (body.date !== undefined && body.date !== null && body.date !== ''
+      && !isCalendarDate(String(body.date))) {
+      errors.date = ['The date is not a valid date.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'employee_advances', { reference_number: body.reference_number, description: body.description })) return;
@@ -799,6 +834,14 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
 // GET /api/hr/commissions
 router.get('/hr/commissions', requireViewHr, async (req, res, next) => {
   try {
+    // SQ8-BUG-01 (sibling): from/to were sliced and passed straight into
+    // BETWEEN queries with no validation — 2026-02-30 silently queried an
+    // empty range. Present-but-invalid -> 422, same as the report endpoints.
+    for (const [key, val] of [['from', req.query.from], ['to', req.query.to]]) {
+      if (val !== undefined && String(val).trim() !== '' && !isCalendarDate(String(val).trim())) {
+        return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { [key]: ['Invalid date format.'] } });
+      }
+    }
     const today = todayStr();
     const from = req.query.from ? String(req.query.from).slice(0, 10)
       : `${today.slice(0, 7)}-01`;
@@ -1016,6 +1059,13 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
       && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
       errors.payment_method = ['The selected payment method is invalid.'];
     }
+    // SQ8-BUG-01 (sibling): `date` was stored verbatim (advance rows +
+    // expense date) with no validation. Strict calendar check, before the
+    // item lookup, so an impossible date 422s even for a missing payslip.
+    if (body.date !== undefined && body.date !== null && body.date !== ''
+      && !isCalendarDate(String(body.date))) {
+      errors.date = ['The date is not a valid date.'];
+    }
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query(
@@ -1105,15 +1155,22 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
 router.post('/hr/payroll-runs/:id/pay-all', requireManageHr, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
-    const [runRows] = await pool.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [id]);
-    if (!runRows.length) return res.status(404).json({ message: 'Not found' });
     const body = req.body || {};
     const errors = {};
     if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
       && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
       errors.payment_method = ['The selected payment method is invalid.'];
     }
+    // SQ8-BUG-01 (sibling): `date` was stored verbatim on every paid item's
+    // advance rows + expense. Validated here, before the run lookup, so an
+    // impossible date 422s without touching any payslip.
+    if (body.date !== undefined && body.date !== null && body.date !== ''
+      && !isCalendarDate(String(body.date))) {
+      errors.date = ['The date is not a valid date.'];
+    }
     if (Object.keys(errors).length) return validationError(res, errors);
+    const [runRows] = await pool.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [id]);
+    if (!runRows.length) return res.status(404).json({ message: 'Not found' });
     const [items] = await pool.query(
       "SELECT id FROM payroll_items WHERE payroll_run_id = ? AND payment_status != 'paid' ORDER BY id", [id]);
     // Pay one by one in separate transactions, like Laravel's nested payPayrollItem calls.

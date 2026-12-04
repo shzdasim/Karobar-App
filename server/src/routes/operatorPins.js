@@ -47,9 +47,10 @@ const MODULES = [
 const ALL_MODULE = 'all';
 const VALID_MODULES = new Set([...MODULES, ALL_MODULE]);
 
-// PINs that are too easy to guess — never generated (assigning one is still
-// allowed only if explicitly typed in, matching .NET which only blocks them
-// at generation time).
+// PINs that are too easy to guess — never generated, and (SQ6-BUG-06)
+// never assigned either: assign used to check format + uniqueness only,
+// so `1111` could be typed in and verified even though generate()
+// deliberately excludes it. Both paths now enforce the same set.
 const TRIVIAL_PINS = new Set([
   '0000', '1111', '2222', '3333', '4444',
   '5555', '6666', '7777', '8888', '9999',
@@ -361,6 +362,15 @@ router.put(
           return res.status(422).json({
             message: 'Operator code must be exactly 4 numeric digits (0000-9999).',
             errors: { pin_code: ['Operator code must be exactly 4 numeric digits (0000-9999).'] },
+          });
+        }
+        // SQ6-BUG-06: same trivial-PIN exclusion generate() applies —
+        // `1111`, `1234`, repeated digits etc. must not be assignable.
+        if (TRIVIAL_PINS.has(rawPin)) {
+          const trivialMsg = 'Operator code is too easy to guess. Choose a less predictable 4-digit code.';
+          return res.status(422).json({
+            message: trivialMsg,
+            errors: { pin_code: [trivialMsg] },
           });
         }
         // Each PIN must be unique across all staff — mirrors .NET

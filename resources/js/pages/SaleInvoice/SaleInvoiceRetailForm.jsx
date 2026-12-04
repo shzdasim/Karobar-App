@@ -111,6 +111,19 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   /* -------- state -------- */
   const [customers, setCustomers] = useState([]);
   const customersRef = useRef([]);
+  // SQ4-BUG-01: idempotency key for this invoice's create (payments
+  // precedent: RecordPaymentModal generates `pay-…` per payment). One fresh
+  // key per new invoice; save retries (incl. credit/discount/expiry
+  // overrides, which re-invoke executeSave) reuse it so the server dedups
+  // them, while the next invoice gets a new key and always creates. Cleared
+  // on a successful create (201 or dedup 200); kept on failure for retry.
+  const saleIdemKeyRef = useRef(null);
+  const getSaleIdemKey = () => {
+    if (!saleIdemKeyRef.current) {
+      saleIdemKeyRef.current = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return saleIdemKeyRef.current;
+  };
   useEffect(() => {
     customersRef.current = customers;
   }, [customers]);
@@ -1723,6 +1736,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           if (draftHook.activeDraftId) {
             dataPayload.draft_id = draftHook.activeDraftId;
           }
+          dataPayload.idempotency_key = getSaleIdemKey();
           const res = await axios.post("/api/sale-invoices", dataPayload);
           const id = res?.data?.id;
           window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
@@ -1730,7 +1744,24 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
           try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
           draftHook.resetToNew();
-          toast.success("Sale invoice created");
+          // SQ4-BUG-01: a concurrent identical submit is deduped server-side
+          // (already_posted, or the draft re-post "already created") — say so
+          // plainly instead of a success toast. Navigate to the invoice that
+          // actually exists, as on a normal create.
+          const isDuplicate =
+            res?.data?.already_posted === true || /already created/i.test(String(res?.data?.message || ""));
+          if (isDuplicate) {
+            toast.error(
+              `This identical sale was already created as ${res?.data?.posted_number || `#${id}`} — no new sale was created.`,
+              { duration: 6000 }
+            );
+          } else {
+            toast.success("Sale invoice created");
+          }
+          // Invoice exists now (created or deduped) — the next invoice gets
+          // a fresh idempotency key (SQ4-BUG-01). No id = not saved; keep
+          // the key so a retry dedups instead of double-posting.
+          if (id) saleIdemKeyRef.current = null;
           if (id) navigate(`/sale-invoices/${id}`);
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }

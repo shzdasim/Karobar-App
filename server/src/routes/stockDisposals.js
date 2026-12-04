@@ -11,7 +11,7 @@
 // src/routes/stockAdjustments.js. `expense_id` therefore stays null.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
@@ -210,7 +210,12 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
   try {
     const data = req.body || {};
     const errors = {};
+    // SQ9-BUG-03: the old presence-only check stored any string verbatim —
+    // a disposal dated 2026-02-30 even got number DSP-202603-0001, rolled
+    // forward from the impossible date. Same strict isCalendarDate
+    // contract as PI posted_date / HR dates. No PUT path takes a date.
     if (!data.disposal_date) errors.disposal_date = ['The disposal date field is required.'];
+    else if (!isCalendarDate(String(data.disposal_date))) errors.disposal_date = ['The disposal date is not a valid date.'];
     if (!['quarantined', 'disposed'].includes(data.status)) errors.status = ['The selected status is invalid.'];
     if (!Object.keys(CAUSES).includes(data.cause)) errors.cause = ['The selected cause is invalid.'];
     if (!Object.keys(METHODS).includes(data.disposal_method)) errors.disposal_method = ['The selected disposal method is invalid.'];
@@ -229,7 +234,9 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'stock_disposals', { disposal_number: data.disposal_number, reference_no: data.reference_no, witness_name: data.witness_name, witness_designation: data.witness_designation })) return;
     for (const it of data.items) {
-      if (await checkStringLengths(res, 'stock_disposal_items', { item_note: it.item_note })) return;
+      // SQ7-BUG-03 audit: batch_number is VARCHAR(191) here and a
+      // user-supplied value with no matching batch is stored as-is.
+      if (await checkStringLengths(res, 'stock_disposal_items', { item_note: it.item_note, batch_number: it.batch_number })) return;
     }
     const disposalId = await withTx(async (conn) => {
       const status = data.status;
@@ -284,15 +291,20 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
           batchNumber = batch.batch_number;
           expiryDate = batch.expiry_date ? String(batch.expiry_date).slice(0, 10) : expiryDate;
         } else {
+          // SQ7-BUG-02: an unbatched line is measured against the UNBATCHED
+          // remainder (product qty minus batch sum), not the total product
+          // quantity — otherwise a mixed voucher silently leaves the
+          // unbatched qty behind (20 = ub 10 + batches 3+7 disposed as
+          // [3,7,10] stayed 10 instead of 0).
           const alreadyUsed = unbatchedUsed.get(Number(product.id)) || 0;
-          previousQty = Math.max(0, Number(product.quantity || 0) - alreadyUsed);
           const [[sumRow]] = await conn.query(
             'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [product.id]);
           const totalBatchQty = Number(sumRow.s);
-          const unbatchedAvailable = totalBatchQty > 0 ? Math.max(0, previousQty - totalBatchQty) : previousQty;
-          if (disposeQty > unbatchedAvailable) {
+          const unbatchedAvailable = Math.max(0, Number(product.quantity || 0) - totalBatchQty);
+          previousQty = Math.max(0, unbatchedAvailable - alreadyUsed);
+          if (disposeQty > previousQty) {
             fail422(totalBatchQty > 0
-              ? `Insufficient unbatched stock for '${product.name}' (unbatched available: ${unbatchedAvailable}, batched stock: ${totalBatchQty}). Please select a specific batch to dispose.`
+              ? `Insufficient unbatched stock for '${product.name}' (unbatched available: ${previousQty}, batched stock: ${totalBatchQty}). Please select a specific batch to dispose.`
               : `Insufficient stock for '${product.name}'. Available: ${previousQty}, requested: ${disposeQty}.`,
               { [`items.${idx}.dispose_qty`]: ['Insufficient stock for disposal.'] });
           }
@@ -365,33 +377,44 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
          'previous_qty', 'actual_qty', 'diff_qty', 'unit_purchase_price', 'worth_adjusted']);
       const touched = new Set();
       const batchSetQty = new Map();
-      const productSetQty = new Map();
-      const hasUnbatched = new Set();
+      // SQ6-BUG-02 (R18-BUG-01 class, mirrored from stockAdjustments.js):
+      // the trailing sync below overwrites batch-only products with the
+      // batch-quantity sum, silently destroying the unbatched remainder
+      // (qty 20 = 10 unbatched + batches 3+7 became 8 after disposing 2
+      // from a batch). Capture each touched product's unbatched remainder
+      // BEFORE any quantity is written, and sync every touched product to
+      // unbatchedAfter + batch sum — never the batch sum alone, and never
+      // the unbatched remainder alone (SQ7-BUG-02: a mixed voucher that
+      // only partly disposes its batches would otherwise lose the
+      // surviving batch qty from the product total).
+      const unbatchedBeforeByProduct = new Map();
+      const unbatchedDisposedByProduct = new Map();
       for (const p of prepared) {
-        if (p.batch) batchSetQty.set(Number(p.batch.id), p.remainingQty);
-        else { productSetQty.set(Number(p.product.id), p.remainingQty); hasUnbatched.add(Number(p.product.id)); }
-        touched.add(Number(p.product.id));
+        const pid = Number(p.product.id);
+        touched.add(pid);
+        if (p.batch) {
+          batchSetQty.set(Number(p.batch.id), p.remainingQty);
+        } else {
+          unbatchedDisposedByProduct.set(pid, (unbatchedDisposedByProduct.get(pid) || 0) + p.disposeQty);
+        }
+        if (unbatchedBeforeByProduct.has(pid)) continue;
+        const [[sumRow]] = await conn.query(
+          'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [pid]);
+        unbatchedBeforeByProduct.set(pid,
+          Math.max(0, Number(p.product.quantity || 0) - Number(sumRow.s || 0)));
       }
       const batchUpdates = [...batchSetQty.entries()].map(([id, quantity]) => ({ id, quantity }));
       if (batchUpdates.length) await bulkUpdate(conn, 'batches', batchUpdates, ['quantity']);
-      for (const [pid, qty] of productSetQty.entries()) {
+      for (const pid of touched) {
+        const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
+        const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
+        const qty = Math.max(0, (unbatchedBeforeByProduct.get(pid) || 0)
+          - (unbatchedDisposedByProduct.get(pid) || 0)) + sum;
         await conn.query(
           qty <= 0
             ? 'UPDATE products SET quantity = ?, avg_price = 0, margin = 0, whole_sale_margin = 0 WHERE id = ?'
             : 'UPDATE products SET quantity = ? WHERE id = ?',
           [qty, pid]);
-      }
-      for (const pid of touched) {
-        if (hasUnbatched.has(pid)) continue;
-        const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
-        if (allBatches.length) {
-          const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
-          await conn.query(
-            sum <= 0
-              ? 'UPDATE products SET quantity = ?, avg_price = 0, margin = 0, whole_sale_margin = 0 WHERE id = ?'
-              : 'UPDATE products SET quantity = ? WHERE id = ?',
-            [sum, pid]);
-        }
       }
       if (status === 'disposed' && recordExpense && r2(totalCostValue) > 0) {
         const causeLabel = CAUSES[cause] || cause;
@@ -514,6 +537,24 @@ router.post('/stock-disposals/:id/restore', requirePerm('stock-disposal.restore'
         fail422(`Only quarantined vouchers can be restored to stock. Current status: ${lockedRows[0]?.status || 'unknown'}.`);
       }
       const touched = new Set();
+      // SQ6-BUG-02 (R18-BUG-01 class, mirrored from stockAdjustments.js
+      // DELETE): the trailing sync below overwrites batch-only products
+      // with the batch-quantity sum, so a restore returned qty 10 (= batch
+      // sum 3+7) instead of 20. SQ7-BUG-02: the same sync skipped products
+      // with an unbatched line entirely, so restoring a mixed voucher
+      // after the create fix would leave qty 10 instead of 20 (the batch
+      // restores never reach the product total). Capture each touched
+      // product's batch sum BEFORE restoring, then sync every touched
+      // product to (product qty after the loop − batch sum before) +
+      // batch sum after.
+      const restoreBatchSumBefore = new Map();
+      for (const item of disposal.items) {
+        const pid = Number(item.product_id);
+        if (restoreBatchSumBefore.has(pid)) continue;
+        const [[sumRow]] = await conn.query(
+          'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [pid]);
+        restoreBatchSumBefore.set(pid, Number(sumRow.s || 0));
+      }
       for (const item of disposal.items) {
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);
         const product = pRows[0];
@@ -538,13 +579,15 @@ router.post('/stock-disposals/:id/restore', requirePerm('stock-disposal.restore'
         touched.add(Number(product.id));
       }
       for (const pid of touched) {
+        const [pRows] = await conn.query('SELECT quantity FROM products WHERE id = ? FOR UPDATE', [pid]);
         const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
-        const hasUnbatchedRestore = disposal.items.some((it) =>
-          Number(it.product_id) === pid && !it.batch_id && !it.batch_number);
-        if (allBatches.length && !hasUnbatchedRestore) {
-          const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
-          await conn.query('UPDATE products SET quantity = ? WHERE id = ?', [sum, pid]);
-        }
+        const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
+        // SQ6-BUG-02 / SQ7-BUG-02: unbatched remainder after the loop
+        // (= product qty after the loop minus the pre-restore batch sum)
+        // plus the post-restore batch sum — never the batch sum alone,
+        // and never the product qty alone when batches were restored.
+        const qty = Math.max(0, Number(pRows[0]?.quantity || 0) - (restoreBatchSumBefore.get(pid) || 0)) + sum;
+        await conn.query('UPDATE products SET quantity = ? WHERE id = ?', [qty, pid]);
       }
       // Remove the linked stock adjustment so adjustment reports reflect restoration.
       if (disposal.stock_adjustment_id) {

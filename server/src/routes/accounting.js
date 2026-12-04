@@ -17,6 +17,16 @@ const { withTx, deposit, withdraw, resolveAccount } = accounts;
 const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 const num = (v) => Number(v || 0);
 
+// Strict YYYY-MM-DD check (SQ3-BUG-01/03): Date.parse rolls calendar-impossible
+// dates over (2026-02-30 parses as Mar-02), so verify the parsed components
+// match the input instead of trusting the parse alone.
+const isDateStr = (s) => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+};
+
 function boolify(row, fields) {
   if (!row) return row;
   for (const f of fields) if (row[f] !== undefined && row[f] !== null) row[f] = !!row[f];
@@ -104,11 +114,21 @@ async function getChartOfAccounts(conn, activeOnly = false) {
   return rows.map((r) => serialize(boolify({ ...r }, ['is_system', 'is_active'])));
 }
 
-async function getTaxRates(conn, activeOnly = false) {
+async function getTaxRates(conn, activeOnly = false, search = '') {
   await ensureDefaults(conn);
   if (!(await tableExists(conn, 'tax_rates'))) return [];
+  const where = [];
+  const params = [];
+  if (activeOnly) where.push('is_active = 1');
+  // SQ7-BUG-05 sweep: ?search= was silently ignored. Match name or code.
+  if (String(search || '').trim() !== '') {
+    const s = `%${String(search).trim()}%`;
+    where.push('(name LIKE ? OR code LIKE ?)');
+    params.push(s, s);
+  }
   const [rows] = await conn.query(
-    `SELECT * FROM tax_rates${activeOnly ? ' WHERE is_active = 1' : ''} ORDER BY is_default DESC, rate DESC, name`
+    `SELECT * FROM tax_rates${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY is_default DESC, rate DESC, name`,
+    params
   );
   return rows.map((r) => serialize(boolify({ ...r }, ['is_default', 'is_active'])));
 }
@@ -551,7 +571,8 @@ async function totalReceivables(conn) {
     `SELECT cl.customer_id, SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))) AS total_credited
      FROM customer_ledgers cl
      LEFT JOIN payments pay ON pay.id = cl.payment_id
-     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'${walkIds.length ? ` AND cl.customer_id NOT IN (${walkIds.map(() => '?').join(',')})` : ''}
+     WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
+       AND (pay.status IS NULL OR pay.status != 'reversed')${walkIds.length ? ` AND cl.customer_id NOT IN (${walkIds.map(() => '?').join(',')})` : ''}
      GROUP BY cl.customer_id`,
     walkIds
   );
@@ -1036,6 +1057,15 @@ async function getCashFlowStatement(conn, from, to) {
 // GET /api/accounting/overview
 router.get('/accounting/overview', requirePerm('account.view', 'report.net-profit.view'), async (req, res, next) => {
   try {
+    // SQ3-BUG-03: invalid from/to were silently sliced and echoed (the period
+    // showed garbage like {from:"alsobad", to:"banana"}). 422 like the reports
+    // router; absent params still default as before.
+    for (const key of ['from', 'to']) {
+      const v = req.query[key];
+      if (v !== undefined && String(v).trim() !== '' && !isDateStr(String(v).trim())) {
+        return validationError(res, { [key]: ['Invalid date format (expected YYYY-MM-DD).'] });
+      }
+    }
     let from = String(req.query.from || monthStartStr()).slice(0, 10);
     let to = String(req.query.to || todayStr()).slice(0, 10);
     if (from > to) [from, to] = [to, from];
@@ -1064,7 +1094,11 @@ router.get('/accounting/overview', requirePerm('account.view', 'report.net-profi
 // GET /api/accounting/chart-of-accounts
 router.get('/accounting/chart-of-accounts', requirePerm('account.view', 'report.net-profit.view'), async (req, res, next) => {
   try {
-    res.json(await getChartOfAccounts(pool, req.query.active_only === 'true' || req.query.active_only === '1'));
+    const list = await getChartOfAccounts(pool, req.query.active_only === 'true' || req.query.active_only === '1');
+    // SQ3-BUG-04: ?search= was silently ignored (full list returned). Filter
+    // by name or code, same convention as the other list endpoints.
+    const search = String(req.query.search || req.query.q || '').trim().toLowerCase();
+    res.json(search ? list.filter((a) => String(a.name || '').toLowerCase().includes(search) || String(a.code || '').toLowerCase().includes(search)) : list);
   } catch (e) { next(e); }
 });
 
@@ -1126,6 +1160,13 @@ router.put('/accounting/chart-of-accounts/:id', requirePerm('account.update', 'a
 // GET /api/accounting/journal-entries (general ledger stream)
 router.get('/accounting/journal-entries', requirePerm('account.view', 'report.net-profit.view'), async (req, res, next) => {
   try {
+    // SQ3-BUG-03 (same class as overview): invalid from/to were silently used.
+    for (const key of ['from', 'to']) {
+      const v = req.query[key];
+      if (v !== undefined && String(v).trim() !== '' && !isDateStr(String(v).trim())) {
+        return validationError(res, { [key]: ['Invalid date format (expected YYYY-MM-DD).'] });
+      }
+    }
     let from = String(req.query.from || monthStartStr()).slice(0, 10);
     let to = String(req.query.to || todayStr()).slice(0, 10);
     if (from > to) [from, to] = [to, from];
@@ -1139,6 +1180,11 @@ router.post('/accounting/journal-entries', requirePerm('account.create', 'accoun
     const b = req.body || {};
     const errors = {};
     if (!b.entry_date) errors.entry_date = ['The entry date field is required.'];
+    // SQ12 sweep: presence-only check stored any string verbatim (sliced
+    // to 10 chars by createJournalEntryTx), so 2026-02-30 became a real
+    // journal date. Same strict calendar contract (local isDateStr, the
+    // SQ3-BUG-01 helper already in this file).
+    else if (!isDateStr(String(b.entry_date).slice(0, 10))) errors.entry_date = ['The entry date is not a valid date.'];
     if (!b.description || !String(b.description).trim()) errors.description = ['The description field is required.'];
     if (!Array.isArray(b.lines) || b.lines.length < 2) errors.lines = ['The lines field is required and must contain at least 2 items.'];
     if (Array.isArray(b.lines)) {
@@ -1207,7 +1253,7 @@ router.post('/accounting/journal-entries/:id/reverse', requirePerm('account.upda
 // GET /api/accounting/tax-rates
 router.get('/accounting/tax-rates', requirePerm('account.view', 'tax.view', 'report.net-profit.view', 'report.tax-return.view', 'sale-invoice.view', 'sale-invoice.create', 'purchase-invoice.view', 'purchase-invoice.create', 'barcode-pos.view', 'barcode-pos.create'), async (req, res, next) => {
   try {
-    res.json(await getTaxRates(pool, req.query.active_only === 'true' || req.query.active_only === '1'));
+    res.json(await getTaxRates(pool, req.query.active_only === 'true' || req.query.active_only === '1', req.query.search || ''));
   } catch (e) { next(e); }
 });
 

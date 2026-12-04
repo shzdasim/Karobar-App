@@ -56,7 +56,15 @@ const PDF_MAX_ROWS = 2000; // cap for /pdf variants (matches reports.js)
 const n = (v) => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
 const r1 = (v) => Math.round(n(v) * 10) / 10;
 const int = (v) => Math.trunc(n(v)); // mirrors .NET (int) casts on quantities
-const isDateStr = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+const isDateStr = (s) => {
+  // SQ3-BUG-01: Date.parse rolls calendar-impossible dates over (2026-02-30
+  // parses as Mar-02), so the old format-only check accepted them. Verify the
+  // parsed components match the input.
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+};
 function addDays(dateStr, days) {
   const d = new Date(`${dateStr}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);

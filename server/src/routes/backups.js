@@ -554,8 +554,14 @@ router.post('/backups/run-now', requirePerm('backup.create'), async (req, res, n
 router.get('/backups', requirePerm('backup.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
-    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM backup_logs');
-    const [rows] = await pool.query('SELECT * FROM backup_logs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?', [perPage, offset]);
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match filename,
+    // type, or the user who created it.
+    const searchSql = String(req.query.search || '').trim() !== ''
+      ? ` WHERE (filename LIKE ? OR type LIKE ? OR created_by LIKE ?)` : '';
+    const searchParams = String(req.query.search || '').trim() !== ''
+      ? [`%${String(req.query.search).trim()}%`, `%${String(req.query.search).trim()}%`, `%${String(req.query.search).trim()}%`] : [];
+    const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM backup_logs${searchSql}`, searchParams);
+    const [rows] = await pool.query(`SELECT * FROM backup_logs${searchSql} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...searchParams, perPage, offset]);
     const payload = paginate(req, Number(cnt.n), rows.map(publicBackup), perPage, page);
     res.json({ backups: payload.data, total: Number(cnt.n), ...payload });
   } catch (e) { next(e); }

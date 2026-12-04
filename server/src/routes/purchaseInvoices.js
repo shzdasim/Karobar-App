@@ -7,15 +7,16 @@
 // effects are deferred to Phase 3 (no accounts table yet).
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { calculateAndValidatePurchase, vfail, fail, r2 } = require('../services/invoiceCalc');
 const {
   toNum, bulkInsert, applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands,
   createSupplierInvoiceLedger, deleteSupplierInvoiceLedger,
   getAllocatedAmountForInvoice, detachInvoiceAllocations,
+  findPostedSettleAllocations,
 } = require('../services/stock');
-const { deposit, withdraw, resolveAccount, invoiceCashMoved } = require('../routes/accounts');
+const { deposit, withdraw, invoiceCashMoved, resolvePurchasePaymentAccount, resolveInvoiceMoneyAccount, resolveChequeAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -214,6 +215,15 @@ async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
           errors[`items.${idx}.${f}`] = ['The items.' + idx + '.' + f + ' field is required.'];
         }
       }
+      // SQ12 sweep: a supplied item expiry creates/updates a batch with
+      // that expiry verbatim — 2026-02-30 became a real batch expiry_date
+      // feeding expiry reports. Same strict calendar contract. Only when
+      // supplied; empty expiry stays allowed (batch-matched / unbatched).
+      // Covers POST and PUT: both funnel through validatePurchasePayload.
+      if (it && it.expiry !== undefined && it.expiry !== null && String(it.expiry).trim() !== ''
+        && !isCalendarDate(String(it.expiry).slice(0, 10))) {
+        errors[`items.${idx}.expiry`] = ['The items.' + idx + '.expiry is not a valid date.'];
+      }
     });
   }
   if (b.invoice_type && !['credit', 'debit'].includes(b.invoice_type)) {
@@ -393,6 +403,13 @@ router.get('/', requirePerm('purchase-invoice.view'), async (req, res, next) => 
       where.push('EXISTS (SELECT 1 FROM suppliers s WHERE s.id = pi.supplier_id AND s.name LIKE ?)');
       params.push(`%${qSupplier}%`);
     }
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match the invoice
+    // number, the supplier invoice number, or the supplier name.
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push(`(pi.posted_number LIKE ? OR pi.invoice_number LIKE ? OR EXISTS (SELECT 1 FROM suppliers s WHERE s.id = pi.supplier_id AND s.name LIKE ?))`);
+      params.push(s, s, s);
+    }
     // Optional date range (superset of Laravel, which has no date filter
     // here — direct range on the indexed posted_date column, never DATE()).
     if (req.query.from) { where.push('pi.posted_date >= ?'); params.push(String(req.query.from).slice(0, 10)); }
@@ -432,6 +449,13 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       if (!m || !dt || dt.getUTCFullYear() !== Number(m[1]) || dt.getUTCMonth() + 1 !== Number(m[2]) || dt.getUTCDate() !== Number(m[3])) {
         return res.status(422).json({ message: 'The given data was invalid.', errors: { posted_date: ['The posted_date is not a valid date (expected YYYY-MM-DD).'] } });
       }
+    }
+    // SQ12 sweep: due_date was stored verbatim (resolveDueDate slices it
+    // with no validation), so 2026-02-30 became a real due date feeding
+    // aging/overdue reports. Same strict calendar contract.
+    if (data.due_date !== undefined && data.due_date !== null && data.due_date !== ''
+      && !isCalendarDate(String(data.due_date).slice(0, 10))) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors: { due_date: ['The due_date is not a valid date (expected YYYY-MM-DD).'] } });
     }
     await validatePurchasePayload(pool, data, false, null);
     const calc = await calculateAndValidatePurchase(data, req.user);
@@ -610,14 +634,21 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
         await conn.query("UPDATE invoice_drafts SET status = 'posted', posted_invoice_id = ?, posted_invoice_type = 'App\\\\Models\\\\PurchaseInvoice' WHERE id = ?",
           [invoiceId, data.draft_id]);
       }
-      // Cash in Hand: a cash purchase withdraws the cash paid now (for a
-      // credit PI this is the cash paid at receipt; total_paid defaults to
-      // the full amount for a cash PI). Only payment_method 'cash' moves
-      // money. The withdraw guard applies — a cash purchase larger than the
-      // account balance 422s and the whole create rolls back.
-      if ((data.payment_method || 'cash') === 'cash' && r2(Number(data.total_paid || 0)) > 0) {
-        const piAccount = await resolveAccount(conn, data.account_id || null, 'cash');
-        await withdraw(conn, piAccount, r2(Number(data.total_paid)), 'purchase_invoice', invoiceId, `Cash purchase ${nextCode} paid`, req.user?.id);
+      // SQ10-BUG-01: a paid purchase withdraws the money paid now — cash
+      // from Cash in Hand, and a settled non-cash method (bank_transfer /
+      // card / mobile_wallet / other) from the account the operator named.
+      // For a credit PI this is the amount paid at receipt; total_paid
+      // defaults to the full amount for a cash PI. The withdraw guard
+      // applies — a purchase larger than the account balance 422s and the
+      // whole create rolls back. A non-cash PI with no (or a nonexistent)
+      // account_id 422s instead of charging an arbitrary account; a
+      // cheque PI moves nothing (cheques move only once cleared, and a PI
+      // carries no clearance lifecycle).
+      const piMethod = data.payment_method || 'cash';
+      const piPaid = r2(Number(data.total_paid || 0));
+      if (piPaid > 0 && (piMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(piMethod))) {
+        const piAccount = await resolvePurchasePaymentAccount(conn, data.account_id || null, piMethod);
+        await withdraw(conn, piAccount, piPaid, 'purchase_invoice', invoiceId, `${piMethodLabel(piMethod)} purchase ${nextCode} paid`, req.user?.id);
       }
       const created = await loadInvoice(conn, invoiceId);
       return { status: 201, body: serialize(created) };
@@ -671,6 +702,17 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
     }
     const body = req.body || {};
     const data = { ...body };
+    // SQ12 sweep: the create path strict-checks posted_date (above) but the
+    // update path had no check at all — PUT with 2026-02-30 stored it
+    // verbatim. Same contract as POST, for posted_date and due_date alike.
+    if (data.posted_date !== undefined && data.posted_date !== null && data.posted_date !== ''
+      && !isCalendarDate(String(data.posted_date).slice(0, 10))) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors: { posted_date: ['The posted_date is not a valid date (expected YYYY-MM-DD).'] } });
+    }
+    if (data.due_date !== undefined && data.due_date !== null && data.due_date !== ''
+      && !isCalendarDate(String(data.due_date).slice(0, 10))) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors: { due_date: ['The due_date is not a valid date (expected YYYY-MM-DD).'] } });
+    }
     await validatePurchasePayload(pool, data, true, id);
     const calc = await calculateAndValidatePurchase(data, req.user);
     data.invoice_amount = calc.invoice_amount;
@@ -791,35 +833,84 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       }
       await syncProductSupplierLinks(conn, Number(data.supplier_id), data.items);
 
+      // SQ11-BUG-01: resolve the NEW account from the PUT body, not the old
+      // stored account — and store it. Cash always resolves to the Cash in
+      // Hand drawer (any body/stored account_id is ignored for cash, and
+      // the stored account_id becomes NULL, as at create). A settled
+      // non-cash method takes the body's account_id when present, falling
+      // back to the stored account when the body omits it (same-account
+      // edits from forms that don't resend the picker); an explicitly null
+      // account_id still 422s via resolvePurchasePaymentAccount — no
+      // default-bank fallback, exactly as at create. A cheque moves no
+      // money at PI level; the stored id is the cheque's bank when the body
+      // names one (else the previously stored one) — the clearance route
+      // (POST /:id/cheque-status) uses it. Resolution happens BEFORE the
+      // UPDATE so the stored account_id moves with the money; the whole
+      // edit still rolls back if the withdraw guard fires.
+      const oldPiMethod = locked.payment_method || 'cash';
+      const newPiMethod = data.payment_method || locked.payment_method || 'cash';
+      const oldPiAccount = await resolveInvoiceMoneyAccount(conn, locked);
+      const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
+      const newPiCash = (newPiMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newPiMethod))
+        ? Math.max(0, r2(Number(data.total_paid ?? 0) - allocated)) : 0;
+      let newPiAccount = null;
+      let storedAccountId;
+      if (newPiMethod === 'cash') {
+        storedAccountId = null;
+        if (newPiCash > 0) newPiAccount = await resolvePurchasePaymentAccount(conn, null, 'cash');
+      } else if (SETTLED_NONCASH_METHODS.includes(newPiMethod)) {
+        const newAccountId = data.account_id !== undefined ? data.account_id : locked.account_id;
+        if (newPiCash > 0) {
+          newPiAccount = await resolvePurchasePaymentAccount(conn, newAccountId, newPiMethod);
+          storedAccountId = newPiAccount.id;
+        } else {
+          storedAccountId = newAccountId ? Number(newAccountId) : null;
+        }
+      } else {
+        // cheque (or any other method that moves no money at PI level)
+        storedAccountId = data.account_id !== undefined
+          ? (data.account_id ? Number(data.account_id) : null)
+          : (locked.account_id ?? null);
+      }
+
       await conn.query(
         `UPDATE purchase_invoices SET supplier_id = ?, invoice_type = ?, posted_number = ?, posted_date = ?, due_date = ?,
            remarks = ?, invoice_number = ?, invoice_amount = ?, tax_percentage = ?, tax_amount = ?,
-           discount_percentage = ?, discount_amount = ?, total_amount = ?, total_paid = ?, payment_method = ? WHERE id = ?`,
+           discount_percentage = ?, discount_amount = ?, total_amount = ?, total_paid = ?, payment_method = ?, account_id = ? WHERE id = ?`,
         [data.supplier_id, newType, locked.posted_number, String(data.posted_date).slice(0, 10), dueDate,
          data.remarks ?? null, data.invoice_number, data.invoice_amount, data.tax_percentage ?? 0,
          data.tax_amount ?? 0, data.discount_percentage ?? 0, data.discount_amount ?? 0,
-         data.total_amount, data.total_paid ?? 0, data.payment_method || locked.payment_method || 'cash', id]);
-      // Cash in Hand: the cash paid moves with the edit (mirror of the sale
-      // PUT delta, directions inverted — a purchase pays cash out). Old cash
-      // is what this invoice actually paid out, read from the
+         data.total_amount, data.total_paid ?? 0, data.payment_method || locked.payment_method || 'cash', storedAccountId, id]);
+      // SQ10-BUG-01: the money paid moves with the edit (mirror of the sale
+      // PUT delta, directions inverted — a purchase pays money out). Old
+      // money is what this invoice actually paid out, read from the
       // account_transactions log (invoiceCashMoved, negated: purchases
       // withdraw) — the log is exact where total_paid less allocated is
       // not, and 0 for a pre-change purchase, which never withdrew
-      // anything. New cash is data.total_paid (final after the adjustment
-      // above) less the same allocated total. Only payment_method 'cash'
-      // moves money.
-      const newPiMethod = data.payment_method || locked.payment_method || 'cash';
-      const oldPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
-      const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
-      const newPiCash = newPiMethod === 'cash' ? Math.max(0, r2(Number(data.total_paid ?? 0) - allocated)) : 0;
-      const piCashDelta = r2(newPiCash - oldPiCash);
-      if (piCashDelta !== 0) {
-        const piCashAccount = oldPiAccount;
-        if (piCashDelta > 0) {
-          await withdraw(conn, piCashAccount, piCashDelta, 'purchase_invoice_update', id, `Cash purchase ${locked.posted_number} updated`, req.user?.id);
+      // anything. New money is data.total_paid (final after the adjustment
+      // above) less the same allocated total. Cash and the settled
+      // non-cash methods (bank_transfer / card / mobile_wallet / other)
+      // move money; a cheque moves none. When the edit moves the money to
+      // a different account (method change), the old money is returned to
+      // the old account first and the new amount withdrawn from the new
+      // one — the withdraw guard applies, so an edit that overdraws the
+      // new account 422s and the whole edit rolls back.
+      if (newPiCash > 0) {
+        if (newPiAccount.id === oldPiAccount.id) {
+          const piCashDelta = r2(newPiCash - oldPiCash);
+          if (piCashDelta > 0) {
+            await withdraw(conn, newPiAccount, piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+          } else if (piCashDelta < 0) {
+            await deposit(conn, newPiAccount, -piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+          }
         } else {
-          await deposit(conn, piCashAccount, -piCashDelta, 'purchase_invoice_update', id, `Cash purchase ${locked.posted_number} updated`, req.user?.id);
+          if (oldPiCash > 0) {
+            await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+          }
+          await withdraw(conn, newPiAccount, newPiCash, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
         }
+      } else if (oldPiCash > 0) {
+        await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
       }
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await bulkInsert(conn, 'purchase_invoice_items',
@@ -901,12 +992,22 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      // SQ5-BUG-02 (same as the sale reverse handler): a posted payment
+      // made to settle this invoice must not survive the reversal as
+      // spendable unapplied credit. Block until the operator reverses the
+      // payment first. Older credit consumed via apply-credits is excluded
+      // by findPostedSettleAllocations.
+      const blocking = await findPostedSettleAllocations(conn, 'purchase_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `Cannot delete this invoice because payment ${blocking.map((b) => b.payment_number).join(', ')} is still posted against it. Reverse the payment first.` } };
+      }
       const affectedIds = [];
       if (locked.status !== 'reversed') {
-        // Cash in Hand: deleting a cash purchase returns the cash paid —
-        // exactly what this invoice actually paid out, read from the
-        // account_transactions log (invoiceCashMoved, negated).
-        const delPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+        // SQ10-BUG-01: deleting a purchase returns the money paid — exactly
+        // what this invoice actually paid out, read from the
+        // account_transactions log (invoiceCashMoved, negated), on the
+        // account the PI's own payment method resolves to.
+        const delPiAccount = await resolveInvoiceMoneyAccount(conn, locked);
         const delPiCash = Math.max(0, -await invoiceCashMoved(conn, delPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
         const items = await validatePurchaseReversalStock(conn, id);
         affectedIds.push(...[...new Set(items.map((i) => Number(i.product_id)))]);
@@ -921,7 +1022,7 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
         })));
         await detachInvoiceAllocations(conn, 'purchase_invoice', id);
         if (delPiCash > 0) {
-          await deposit(conn, delPiAccount, delPiCash, 'purchase_invoice_deletion', id, `Cash purchase ${locked.posted_number} deleted`, req.user?.id);
+          await deposit(conn, delPiAccount, delPiCash, 'purchase_invoice_deletion', id, `${piMethodLabel(locked.payment_method || 'cash')} purchase ${locked.posted_number} deleted`, req.user?.id);
         }
         await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
       }
@@ -968,12 +1069,22 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
-      // Cash in Hand: reversing a cash purchase returns the cash paid —
-      // exactly what this invoice actually paid out, read from the
+      // SQ5-BUG-02 (same as the sale reverse handler): a posted payment
+      // made to settle this invoice must not survive the reversal as
+      // spendable unapplied credit. Block until the operator reverses the
+      // payment first. Older credit consumed via apply-credits is excluded
+      // by findPostedSettleAllocations.
+      const blocking = await findPostedSettleAllocations(conn, 'purchase_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `Cannot reverse this invoice because payment ${blocking.map((b) => b.payment_number).join(', ')} is still posted against it. Reverse the payment first.` } };
+      }
+      // SQ10-BUG-01: reversing a purchase returns the money paid — exactly
+      // what this invoice actually paid out, read from the
       // account_transactions log (invoiceCashMoved, negated: purchases
-      // withdraw). The log is 0 for a pre-change purchase, which never
-      // withdrew anything, so the reversal deposits nothing back for it.
-      const revPiAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
+      // withdraw), on the account the PI's own payment method resolves
+      // to. The log is 0 for a pre-change purchase, which never withdrew
+      // anything, so the reversal deposits nothing back for it.
+      const revPiAccount = await resolveInvoiceMoneyAccount(conn, locked);
       const revPiCash = Math.max(0, -await invoiceCashMoved(conn, revPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
       const items = await validatePurchaseReversalStock(conn, id);
       const affectedIds = [...new Set(items.map((i) => Number(i.product_id)))];
@@ -989,12 +1100,12 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       const { recalcProductAverages } = require('../services/stock');
       await recalcProductAverages(conn, affectedIds);
       await detachInvoiceAllocations(conn, 'purchase_invoice', id);
-      // Cash in Hand: reversing a cash purchase returns the cash paid.
-      // The direct cash was read BEFORE detachInvoiceAllocations (it
+      // SQ10-BUG-01: reversing a purchase returns the money paid.
+      // The direct money was read BEFORE detachInvoiceAllocations (it
       // reduces total_paid by the detached allocations — that money stays
       // out via the still-posted supplier payment, now unapplied).
       if (revPiCash > 0) {
-        await deposit(conn, revPiAccount, revPiCash, 'purchase_invoice_reversal', id, `Reversal of cash purchase ${locked.posted_number}`, req.user?.id);
+        await deposit(conn, revPiAccount, revPiCash, 'purchase_invoice_reversal', id, `Reversal of ${piMethodLabel(locked.payment_method || 'cash').toLowerCase()} purchase ${locked.posted_number}`, req.user?.id);
       }
       await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -1006,6 +1117,93 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       }
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: { message: 'Purchase invoice reversed successfully.', invoice: serialize(fresh) } };
+    });
+    return res.status(result.status).json(result.body);
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/purchase-invoices/:id/cheque-status — SQ11-BUG-03 (fix run 11,
+// decision (a): a real clearance flow for debit cheque PIs).
+//
+// Why (a) and not (b) ("stop recording total_paid = total at creation so
+// settle can move the money"): (b) would change what every debit cheque PI
+// reports (paid-in-full -> unpaid until settled) and needs three touch
+// points kept in lock-step (direct create default, PUT default, PO-receive
+// INSERT) — and any PI that reaches total_paid = total by another path
+// (a PUT, a pre-fix row) would still be stuck behind settle's "already
+// fully paid" guard. (a) keeps the fix-run-10 contract (creation state is
+// deliberate: paid-in-full, unmoved — "cheque moves money only once
+// cleared") and adds the one missing lifecycle step, for direct and
+// PO-receive cheque PIs alike (both are purchase_invoices rows) and for
+// PIs created before this fix. No schema change: purchase_invoices has no
+// cheque_status column, and clearance state is derived from the
+// account_transactions log — the same source reverse/delete already trust
+// (invoiceCashMoved). Exactly-once: a second clear sees the first
+// clearance's withdrawal in the log and 422s.
+//
+// Only 'cleared' is supported. 'pending'/'deposited' move nothing and
+// there is no column to record them — a cheque PI is pending until it is
+// cleared here. 'bounced' means the cheque never clears: reverse the PI
+// (or PUT it to another method, now working via the SQ11-BUG-01 fix).
+// The clearance account is the body's account_id, else the PI's stored
+// account_id, else the single configured default bank (resolveChequeAccount,
+// the SQ1-BUG-04 rule — never an arbitrary bank). The withdraw guard
+// applies: an underfunded clearance 422s and the whole call rolls back.
+// The clearance account is stored on the PI so reverse/delete return the
+// money to the account it came from.
+router.post('/:id/cheque-status', requirePerm('purchase-invoice.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const body = req.body || {};
+    const status = body.status || body.cheque_status;
+    if (status !== 'cleared') {
+      return validationError(res, { status: ['Only clearing a purchase-invoice cheque is supported. A cheque purchase stays pending until it is cleared here; to cancel it, reverse the invoice or change its payment method.'] });
+    }
+    const [rows] = await pool.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const result = await withTx(async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Cannot clear the cheque on a reversed invoice.' } };
+      }
+      if ((locked.payment_method || 'cash') !== 'cheque') {
+        return { status: 422, body: { message: 'Only a cheque purchase invoice can be cleared here.' } };
+      }
+      // A posted settle payment owns this invoice's money (SQ5-BUG-02
+      // class): clearing the PI as well would move it twice. Settle +
+      // clear the payment instead.
+      const blocking = await findPostedSettleAllocations(conn, 'purchase_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `This invoice has posted payment ${blocking.map((b) => b.payment_number).join(', ')} against it. Clear the payment instead of the invoice.` } };
+      }
+      const clearAmount = r2(Number(locked.total_paid || 0));
+      if (!(clearAmount > 0)) {
+        return { status: 422, body: { message: 'There is no paid amount to clear on this invoice.' } };
+      }
+      // Already cleared? Any net withdrawal for this PI in the log means
+      // the money already moved (via a previous clear, or via a PUT to a
+      // settled method). A refund deposit (bank -> cheque PUT) nets
+      // positive, so it does not block a later clear.
+      const [movedRows] = await conn.query(
+        `SELECT type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
+          WHERE reference_id = ? AND reference_type IN ('purchase_invoice', 'purchase_invoice_update')
+          GROUP BY type`,
+        [id]);
+      let net = 0;
+      for (const r of movedRows) net += r.type === 'deposit' ? Number(r.s) : -Number(r.s);
+      if (net < -0.009) {
+        return { status: 422, body: { message: 'This purchase invoice cheque has already been cleared (the money already moved).' } };
+      }
+      const clearAccount = await resolveChequeAccount(conn, body.account_id ? Number(body.account_id) : (locked.account_id || null));
+      await withdraw(conn, clearAccount, clearAmount, 'purchase_invoice', id, `Cheque purchase ${locked.posted_number} cleared`, req.user?.id);
+      await conn.query('UPDATE purchase_invoices SET account_id = ? WHERE id = ?', [clearAccount.id, id]);
+      const fresh = await loadInvoice(conn, id);
+      return { status: 200, body: { message: 'Cheque cleared. The purchase amount has been withdrawn from ' + clearAccount.name + '.', invoice: serialize(fresh) } };
     });
     return res.status(result.status).json(result.body);
   } catch (e) {

@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/SaleDetailReport.jsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -47,9 +48,11 @@ const fmtCurrency = (v) =>
   n(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function SaleDetailReport() {
-  // Default date range: Yesterday → Today
-  const [fromDate, setFromDate] = useState(yesterdayStr());
-  const [toDate, setToDate] = useState(todayStr());
+  // Default date range: Yesterday → Today (SQ7-BUG-04: init from ?from=/?to= when present)
+  const [fromDate, setFromDate, toDate, setToDate, hadUrlParams] = useReportDateParams(
+    yesterdayStr(),
+    todayStr()
+  );
 
   // Filters
   const [customerValue, setCustomerValue] = useState(null);
@@ -159,6 +162,12 @@ export default function SaleDetailReport() {
       setLoading(false);
     }
   };
+
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   const [editingInvoiceId, setEditingInvoiceId] = useState(null);
   const [editDoctor, setEditDoctor] = useState("");

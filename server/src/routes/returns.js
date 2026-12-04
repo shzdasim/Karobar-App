@@ -29,7 +29,7 @@
 //   equivalent here because there are no account transactions to reconcile.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
 
@@ -1023,7 +1023,15 @@ function validateReturnHeader(body, kind, isUpdate) {
   const partyField = kind === 'sale' ? 'customer_id' : 'supplier_id';
   const partyId = Number(body[partyField]);
   if (!body[partyField] || !Number.isInteger(partyId)) errors[partyField] = [`The ${partyField} field is required.`];
-  if (!body.date || !/^\d{4}-\d{2}-\d{2}$/.test(String(body.date))) errors.date = ['The date field is required.'];
+  if (!body.date) errors.date = ['The date field is required.'];
+  // SQ12-BUG-01: the old format-only regex accepted impossible calendar
+  // dates (2026-02-30, 2026-04-31) and stored them verbatim — and a
+  // cash-refund sale return actually paid money out on that date. Same
+  // strict isCalendarDate contract as adjustment/disposal/PO/expense dates
+  // (SQ9-BUG-03/04). Serves both kinds, create and update — one place
+  // fixes all four paths. No slice: the old regex required exactly
+  // YYYY-MM-DD, so datetime strings stay rejected as before.
+  else if (!isCalendarDate(String(body.date))) errors.date = ['The date is not a valid date.'];
   if (isUpdate && !body.posted_number) errors.posted_number = ['The posted number field is required.'];
   if (body.settlement_mode !== undefined && body.settlement_mode !== null && body.settlement_mode !== ''
     && !SETTLEMENT_MODES.includes(String(body.settlement_mode))) errors.settlement_mode = ['The selected settlement mode is invalid.'];
@@ -1066,6 +1074,13 @@ router.get('/sale-returns', requirePerm('sale-return.view'), async (req, res, ne
     if (String(req.query.customer || '').trim() !== '') {
       where.push(`EXISTS (SELECT 1 FROM customers c WHERE c.id = sale_returns.customer_id AND c.name LIKE ?)`);
       params.push(`%${String(req.query.customer).trim()}%`);
+    }
+    // SQ2-BUG-01: ?search= was silently ignored (total = all rows). Match the
+    // return number, the customer name, or the linked sale invoice number.
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push(`(posted_number LIKE ? OR EXISTS (SELECT 1 FROM customers c WHERE c.id = sale_returns.customer_id AND c.name LIKE ?) OR EXISTS (SELECT 1 FROM sale_invoices si WHERE si.id = sale_returns.sale_invoice_id AND si.posted_number LIKE ?))`);
+      params.push(s, s, s);
     }
     const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
     const paging = req.query.per_page ? pageParams(req, 25, 200) : null;
@@ -1281,6 +1296,13 @@ router.get('/purchase-returns', requirePerm('purchase-return.view'), async (req,
     if (String(req.query.supplier || '').trim() !== '') {
       where.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_returns.supplier_id AND s.name LIKE ?)`);
       params.push(`%${String(req.query.supplier).trim()}%`);
+    }
+    // SQ2-BUG-01: ?search= was silently ignored (total = all rows). Match the
+    // return number, the supplier name, or the linked purchase invoice number.
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push(`(posted_number LIKE ? OR EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_returns.supplier_id AND s.name LIKE ?) OR EXISTS (SELECT 1 FROM purchase_invoices pi WHERE pi.id = purchase_returns.purchase_invoice_id AND (pi.invoice_number LIKE ? OR pi.posted_number LIKE ?)))`);
+      params.push(s, s, s, s);
     }
     const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
     const paging = req.query.per_page ? pageParams(req, 25, 200) : null;

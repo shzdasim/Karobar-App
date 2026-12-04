@@ -1,0 +1,14 @@
+-- SQ6-BUG-01 (fix run 6): deleting a user silently cascade-deleted their
+-- sale invoices (+lines), sale returns, invoice drafts and cash-drawer
+-- sessions — user_id was ON DELETE CASCADE on all four tables while every
+-- sibling user FK is ON DELETE SET NULL. The user delete route now 422s
+-- while the user owns any of those rows (R18-BUG-02 precedent).
+--
+-- NOTE: this migration is intentionally a NO-OP on SQLite. SQLite cannot
+-- ALTER a foreign key in place (it would need a full table rebuild of four
+-- history tables), so the route guard IS the protection for existing SQLite
+-- databases. Fresh SQLite databases get SET NULL + nullable user_id from
+-- schema.sqlite.sql. Do not add ALTERs here — the migrator must not fail
+-- on them. The MySQL twin (migrations/2026-12-04-user-delete-set-null.sql)
+-- performs the real DROP/ADD FK for existing MySQL databases.
+-- (No statements below by design.)

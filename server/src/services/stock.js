@@ -586,7 +586,8 @@ async function customerNetBalance(conn, customerId) {
   const [[pay]] = await conn.query(
     `SELECT COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS s
      FROM customer_ledgers cl LEFT JOIN payments pay ON pay.id = cl.payment_id
-     WHERE cl.customer_id = ? AND cl.entry_type = 'payment'`,
+     WHERE cl.customer_id = ? AND cl.entry_type = 'payment'
+       AND (pay.status IS NULL OR pay.status != 'reversed')`,
     [customerId]);
   const net = (Number(agg.total_invoiced) - Number(agg.received_on_inv)) - Number(pay.s);
   return net > 0 ? r2(net) : 0;
@@ -690,6 +691,46 @@ async function detachInvoiceAllocations(conn, invoiceType, invoiceId) {
   return totalDetached;
 }
 
+// SQ5-BUG-02 (fix run 5): reversing a settled invoice left its settle
+// payment POSTED — the allocation was detached and the money became
+// spendable unapplied credit, so one payment could fund two invoices in
+// sequence and the operator reversing the sale had no idea the payment
+// survived. The reversal (and delete) handlers must BLOCK while a posted
+// payment that was made to settle THIS invoice is still allocated to it —
+// the operator reverses the payment first, explicitly, instead of the
+// reversal silently keeping it as credit (R17-BUG-01 precedent: block,
+// don't silently unwind third-party money; also the PUT guard's
+// "Detach or reverse payments first").
+//
+// Only "settle-origin" allocations block: a payment created at/after the
+// invoice itself was necessarily made against this invoice (a settle, or a
+// direct payment with allocations, can only be created once the invoice
+// exists). Older credit consumed via apply-credits / allocate-payment is
+// EXCLUDED on purpose: that money predates the invoice and correctly
+// returns to unapplied on detach — blocking it would make reversing a sale
+// paid with stored credit require reversing a historical payment.
+// KNOWN LIMITATION: `created_at` is second-granularity CURRENT_TIMESTAMP
+// on both drivers, so a payment created and consumed within the SAME second
+// as the invoice cannot be told apart from a settle payment and the
+// reversal 422s naming the payment. A human operator never hits this
+// (seconds pass between steps); a scripted flow that does must reverse the
+// payment first — the money stays exact either way. The `>=` (not `>`)
+// comparison is deliberate: a settle issued in the same second as the
+// invoice create must still block, or the orphan would survive in fast
+// flows. `created_at` is second-granularity CURRENT_TIMESTAMP on both
+// drivers, so the comparison is a plain string comparison.
+async function findPostedSettleAllocations(conn, invoiceType, invoiceId) {
+  const invTable = invoiceType === 'sale_invoice' ? 'sale_invoices' : 'purchase_invoices';
+  const [rows] = await conn.query(
+    `SELECT p.id AS payment_id, p.payment_number, pa.amount FROM payment_allocations pa
+     JOIN payments p ON p.id = pa.payment_id
+     JOIN ${invTable} inv ON inv.id = pa.invoice_id
+     WHERE pa.invoice_type = ? AND pa.invoice_id = ? AND p.status = 'posted'
+       AND p.created_at >= inv.created_at`,
+    [invoiceType, invoiceId]);
+  return rows;
+}
+
 async function getOpenInvoicesForCustomer(conn, customerId) {
   const [rows] = await conn.query(
     `SELECT id, posted_number, date, due_date, total, total_receive FROM sale_invoices
@@ -752,5 +793,6 @@ module.exports = {
   deleteCustomerInvoiceLedger, deleteSupplierInvoiceLedger,
   customerNetBalance, supplierNetBalance,
   getAllocatedAmountForInvoice, detachInvoiceAllocations,
+  findPostedSettleAllocations,
   getOpenInvoicesForCustomer, getOpenInvoicesForSupplier, getAvailableCreditsForParty,
 };

@@ -1,25 +1,64 @@
 // Payment recording / reversal / allocation — port of
 // App\Services\PaymentService.
 //
-// CASH IN HAND (2026-12-03, Malik's decision): cash payments move the
-// resolved financial account. Only CASH moves here, plus a CHEQUE once it is
-// CLEARED. bank_transfer / card / mobile_wallet / other do not move any
-// account (they are not cash in hand, and there is no account of that type
-// configured to receive them — wiring those methods is a follow-up once the
-// shop configures bank/card/wallet accounts). credit_note is not money and
+// CASH IN HAND (2026-12-03, Malik's decision) + SQ14-BUG-01: settled
+// payments move the resolved financial account. Cash always moves; a
+// CHEQUE moves only once it is CLEARED; a settled non-cash method
+// (bank_transfer / card / mobile_wallet / other) moves the account the
+// operator names (explicit account_id required — no default-bank fallback,
+// same contract as the PI path, SQ10-BUG-01). credit_note is not money and
 // never moves cash. A pending or deposited cheque moves nothing until it
 // clears; a bounced cheque reverses the payment (and the cash, if it moved).
 //
 // The resolved account is the payment's explicit account_id when given and
 // valid, else the default account for the payment method (for cash: the
-// default Cash in Hand account). Cash movements are posted with
+// default Cash in Hand account). Money movements are posted with
 // reference_type customer_payment / supplier_payment (reference_id =
 // payment id) and reversed with reference_type payment_reversal — the same
 // convention the old Laravel data uses. Descriptions are truncated at the
 // source by deposit()/withdraw() (txnDesc, 255).
+const crypto = require('crypto');
 const { vfail, fail, r2 } = require('./invoiceCalc');
 const { toNum, todayStr, getAllocatedAmountForInvoice, detachInvoiceAllocations } = require('./stock');
-const { deposit, withdraw, resolveAccount } = require('../routes/accounts');
+const { deposit, withdraw, resolveAccount, resolveChequeAccount, resolvePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
+
+// SQ6-BUG-07 (fix run 6, mirrors SQ5-BUG-01 for sales): the idempotency
+// key alone is not an identity — the same key with a different amount /
+// party / method returned the FIRST payment with 201. The canonical
+// payload hash binds a key to ONE payment: party, amount, method, date,
+// reference/cheque fields and allocations (order-insensitive). Notes are
+// deliberately NOT part of it — a retry that corrects a note is still the
+// same payment. Computed from the server-normalised values (the same
+// normalisation the INSERT below applies), never from client totals.
+// Stored in payments.idempotency_payload_hash at insert.
+function paymentPayloadHash(partyType, partyId, data) {
+  const payMethod = data.payment_method || 'cash';
+  const isCheque = payMethod === 'cheque';
+  const paymentDate = data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr();
+  const chequeDateRaw = data.cheque_date ? String(data.cheque_date).slice(0, 10) : null;
+  const canonical = {
+    party_type: partyType,
+    party_id: Number(partyId),
+    amount: r2(Number(data.amount) || 0),
+    payment_method: payMethod,
+    payment_date: paymentDate,
+    reference: data.reference ?? (data.cheque_number ?? null),
+    cheque_number: isCheque ? (data.cheque_number ?? data.reference ?? null) : null,
+    bank_name: isCheque ? (data.bank_name ?? null) : null,
+    cheque_date: isCheque ? (chequeDateRaw || paymentDate) : null,
+    cheque_status: chequeStatusFor(data),
+    account_id: data.account_id ? Number(data.account_id) : null,
+    allocations: (Array.isArray(data.allocations) ? data.allocations : [])
+      .map((a) => ({
+        invoice_type: partyType === 'customer' ? 'sale_invoice' : 'purchase_invoice',
+        invoice_id: Number(a?.invoice_id) || 0,
+        amount: r2(Number(a?.amount) || 0),
+      }))
+      .filter((a) => a.amount > 0 && a.invoice_id > 0)
+      .sort((a, b) => a.invoice_id - b.invoice_id),
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
 
 async function generatePaymentNumber(conn, partyType) {
   const prefix = partyType === 'customer' ? 'CR' : 'SD';
@@ -45,26 +84,41 @@ function chequeStatusFor(data) {
 }
 
 // Does this payment move money right now? Cash always does; a cheque only
-// once cleared; credit notes and every non-cash method do not.
-function isCashEffective(payment) {
+// once cleared; a settled non-cash method (bank_transfer / card /
+// mobile_wallet / other) does, on the named account (SQ14-BUG-01 —
+// previously these returned false and moved nothing). Credit notes never do.
+function isMoneyEffective(payment) {
   if (!payment) return false;
   if (payment.payment_method === 'credit_note') return false;
   if (payment.payment_method === 'cheque') return payment.cheque_status === 'cleared';
-  return payment.payment_method === 'cash';
+  if (payment.payment_method === 'cash') return true;
+  return SETTLED_NONCASH_METHODS.includes(payment.payment_method);
 }
 
-// Post the cash movement for a payment that is effective now: a customer
+// Post the money movement for a payment that is effective now: a customer
 // payment deposits into the resolved account, a supplier payment withdraws
 // from it (the withdraw guard applies — a supplier payment larger than the
-// account balance 422s and the whole payment rolls back). Called from
-// recordPayment (cash at record time, or a cheque recorded already cleared)
-// and from updateChequeStatus (a pending/deposited cheque clearing).
+// account balance 422s and the whole payment rolls back). A settled
+// non-cash payment with no (or a nonexistent) account_id 422s the same way
+// (resolvePaymentAccount — no default-bank fallback). Called from
+// recordPayment (cash at record time, a cheque recorded already cleared, or
+// a settled non-cash payment) and from updateChequeStatus (a
+// pending/deposited cheque clearing).
 async function postPaymentCashMovement(conn, payment, user) {
-  if (!isCashEffective(payment)) return null;
+  if (!isMoneyEffective(payment)) return null;
   const amount = r2(Number(payment.amount));
   if (!(amount > 0)) return null;
-  const account = await resolveAccount(conn, payment.account_id || null, payment.payment_method || 'cash');
-  const methodLabel = payment.payment_method === 'cheque' ? 'cheque' : 'cash';
+  // SQ1-BUG-04: cheque cash must never fall back to an arbitrary bank
+  // account — explicit account, else the single configured default bank,
+  // else 422 (rolls the payment back). SQ14-BUG-01: a settled non-cash
+  // payment likewise needs its named account (resolvePaymentAccount 422s
+  // without one); cash keeps the default Cash in Hand drawer.
+  const account = payment.payment_method === 'cheque'
+    ? await resolveChequeAccount(conn, payment.account_id || null)
+    : payment.payment_method === 'cash'
+      ? await resolveAccount(conn, payment.account_id || null, payment.payment_method || 'cash')
+      : await resolvePaymentAccount(conn, payment.account_id || null, payment.payment_method);
+  const methodLabel = piMethodLabel(payment.payment_method).toLowerCase();
   const refType = payment.party_type === 'customer' ? 'customer_payment' : 'supplier_payment';
   const desc = payment.party_type === 'customer'
     ? `Customer ${methodLabel} payment ${payment.payment_number} received`
@@ -78,7 +132,7 @@ async function postPaymentCashMovement(conn, payment, user) {
 // Reverse the cash movement for a payment, if one was ever posted for it.
 // Finds the original customer_payment / supplier_payment txn by payment id
 // and posts the opposite movement (reference_type payment_reversal). No-op
-// when no cash ever moved (pending cheque, non-cash method, credit note, or
+// when no money ever moved (pending cheque, credit note, or
 // a payment recorded before this change). Safe to call at most once per
 // payment: reversePayment refuses an already-reversed payment.
 async function reversePaymentCashMovement(conn, payment, user) {
@@ -108,10 +162,31 @@ async function reversePaymentCashMovement(conn, payment, user) {
 // be inside a transaction. Returns the created payment row (with allocations).
 async function recordPayment(conn, partyType, partyId, data, user) {
   if (data.idempotency_key) {
-    const [ex] = await conn.query('SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
+    const [ex] = await conn.query(
+      'SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
     if (ex.length) {
-      const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [ex[0].id]);
-      return { ...ex[0], allocations: allocs };
+      const row = ex[0];
+      if (row.status === 'reversed') {
+        // SQ6-BUG-07 (SQ5-BUG-01 second half): a reversed payment releases
+        // its key — a retry after reversal must create a fresh payment,
+        // not return the reversed one. Free the key in-transaction and
+        // fall through to create below.
+        await conn.query(
+          'UPDATE payments SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
+      } else {
+        // SQ6-BUG-07: same key + different payload is a key collision,
+        // not a retry — 409. A pre-fix row carries no stored hash: fall
+        // back to the old key-only answer for those.
+        const hash = paymentPayloadHash(partyType, partyId, data);
+        if (row.idempotency_payload_hash && row.idempotency_payload_hash !== hash) {
+          fail(409, {
+            message: `Idempotency key already used with a different payment payload. The key already recorded ${row.payment_number || `#${row.id}`} — use a new key instead of retrying with different details.`,
+            id: row.id, payment_number: row.payment_number, already_posted: true, payload_mismatch: true,
+          });
+        }
+        const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [row.id]);
+        return { ...row, allocations: allocs, _idempotentReplay: true };
+      }
     }
   }
   const amount = r2(Number(data.amount));
@@ -172,13 +247,15 @@ async function recordPayment(conn, partyType, partyId, data, user) {
 
   const [ins] = await conn.query(
     `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
-       unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id,
+       unapplied_amount, payment_method, reference, status, notes, idempotency_key, idempotency_payload_hash, created_by_id,
        cheque_number, bank_name, cheque_date, cheque_status, cleared_at, account_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [paymentNumber, partyType, partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(),
      amount, totalAllocated, unapplied, payMethod,
      data.reference ?? (data.cheque_number ?? null), data.notes ?? null,
-     data.idempotency_key ?? null, user ? user.id : null,
+     data.idempotency_key ?? null,
+     data.idempotency_key ? paymentPayloadHash(partyType, partyId, data) : null,
+     user ? user.id : null,
      isCheque ? (data.cheque_number ?? data.reference ?? null) : null,
      isCheque ? (data.bank_name ?? null) : null,
      isCheque ? (chequeDate || (data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr())) : null,
@@ -225,9 +302,9 @@ async function recordPayment(conn, partyType, partyId, data, user) {
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [paymentId]);
   const [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ?', [paymentId]);
   const created = { ...rows[0], allocations: allocs };
-  // Cash in Hand: a cash payment (or a cheque recorded already cleared)
-  // moves the resolved account now; a pending/deposited cheque, a
-  // credit note, or any non-cash method moves nothing yet.
+  // Cash in Hand (SQ14-BUG-01): a cash payment, a cheque recorded already
+  // cleared, or a settled non-cash payment moves the resolved account now;
+  // a pending/deposited cheque or a credit note moves nothing yet.
   await postPaymentCashMovement(conn, created, user);
   return created;
 }
@@ -250,20 +327,54 @@ async function reversePayment(conn, payment, reason, user) {
     }
   }
   const isCreditNote = payment.payment_method === 'credit_note';
+  // SQ6-BUG-05 (S3, R18-BUG-02 audit-history class): the old code DELETEd
+  // the original customer/supplier ledger rows here, so the party's
+  // statement lost all trace of the payment (and the customer delete guard
+  // — 422 while ledger rows exist — was silently defeated: the customer
+  // became deletable). Post an offsetting (negative) ledger entry and keep
+  // the original rows, exactly like account_transactions already does for
+  // the cash side (reversePaymentCashMovement posts the opposite movement).
+  // entry_type stays 'payment' (the CHECK constraint allows only
+  // invoice/payment/manual) with a negated amount: the statement math
+  // (running -= credited/debited) nets the pair to zero, the summary
+  // totals net to zero, and the aging/receivables queries clamp each row
+  // with GREATEST(0, ...) so the reversal row contributes 0 there.
+  // A customer whose payment was reversed therefore correctly STAYS
+  // undeletable (rows exist, netted to zero) — do not weaken that guard.
   if (payment.party_type === 'customer') {
-    await conn.query('DELETE FROM customer_ledgers WHERE payment_id = ?', [payment.id]);
+    const [orig] = await conn.query(
+      "SELECT * FROM customer_ledgers WHERE payment_id = ? AND entry_type = 'payment' ORDER BY id ASC", [payment.id]);
+    for (const row of orig) {
+      const amt = r2(Number(row.credited_amount ?? payment.amount ?? 0));
+      await conn.query(
+        `INSERT INTO customer_ledgers (customer_id, entry_date, entry_type, is_manual, credited_amount, payment_ref, payment_id, description, created_by)
+         VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
+        [row.customer_id, todayStr(), -amt, row.payment_ref ?? payment.payment_number,
+         payment.id, `Reversal of payment ${payment.payment_number}`, user ? user.id : null]);
+    }
   } else {
-    await conn.query('DELETE FROM supplier_ledgers WHERE payment_id = ?', [payment.id]);
+    const [orig] = await conn.query(
+      "SELECT * FROM supplier_ledgers WHERE payment_id = ? AND entry_type = 'payment' ORDER BY id ASC", [payment.id]);
+    for (const row of orig) {
+      const amt = r2(Number(row.debited_amount ?? payment.amount ?? 0));
+      await conn.query(
+        `INSERT INTO supplier_ledgers (supplier_id, entry_date, entry_type, is_manual, debited_amount, payment_ref, payment_id, description, created_by)
+         VALUES (?, ?, 'payment', 0, ?, ?, ?, ?, ?)`,
+        [row.supplier_id, todayStr(), -amt, row.payment_ref ?? payment.payment_number,
+         payment.id, `Reversal of payment ${payment.payment_number}`, user ? user.id : null]);
+    }
   }
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
   await conn.query(
-    'UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?',
+    // SQ6-BUG-07 (SQ5-BUG-01 second half): a reversed payment releases its
+    // idempotency key so a retry creates a fresh payment.
+    "UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ?, idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?",
     ['reversed', now, user ? user.id : null, reason, payment.id]);
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
   const reversed = { ...rows[0], allocations: allocs };
-  // Cash in Hand: reverse the cash movement too, if one was posted for this
-  // payment (no-op for pending cheques, non-cash methods, credit notes, and
-  // payments recorded before this change). Runs inside the same transaction,
+  // Cash in Hand: reverse the money movement too, if one was posted for
+  // this payment (no-op for pending cheques, credit notes, and payments
+  // recorded before this change). Runs inside the same transaction,
   // so a guard failure rolls the whole reversal back.
   await reversePaymentCashMovement(conn, reversed, user);
   return reversed;

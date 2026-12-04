@@ -18,6 +18,7 @@
 // server/migrations/2026-12-01-narcotics-register.sql).
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -68,9 +69,9 @@ const TABS = [
 export default function NarcoticsReport() {
   const { theme } = useTheme();
 
-  // Filters
-  const [from, setFrom] = useState(firstDayOfMonthStr());
-  const [to, setTo] = useState(todayStr());
+  // Filters (SQ7-BUG-04: init from ?from=/?to= when present; the mount
+  // fetch below already loads with these dates)
+  const [from, setFrom, to, setTo] = useReportDateParams(firstDayOfMonthStr(), todayStr());
   const [selectedProduct, setSelectedProduct] = useState("");
   const [doctorValue, setDoctorValue] = useState(null);
   const [doctorSearchOpen, setDoctorSearchOpen] = useState(false);

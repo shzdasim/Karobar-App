@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/ProductComprehensiveReport.jsx
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -52,9 +53,9 @@ const fmtDate = (v) => {
 };
 
 export default function ProductComprehensiveReport() {
-  // Filters
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  // Filters (SQ7-BUG-04: init from ?from=/?to= when present; no auto-fetch
+  // — a product must be picked first, and links cannot carry one)
+  const [fromDate, setFromDate, toDate, setToDate] = useReportDateParams("", "");
   const [productValue, setProductValue] = useState(null);
   const [productId, setProductId] = useState("");
   const [products, setProducts] = useState([]);

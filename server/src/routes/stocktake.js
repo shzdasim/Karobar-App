@@ -10,9 +10,10 @@
 // src/routes/stockAdjustments.js.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
+const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 
 const router = express.Router();
@@ -35,6 +36,20 @@ async function withTx(fn) {
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+
+// SQ9-BUG-02: the count endpoint admitted products outside the session
+// scope, and finalize then posted adjustments for them. A 'full' session
+// covers everything; a 'cycle' session covers only its scope (category /
+// brand / supplier). The snapshot is derived from the same scope, so a
+// scope check is the session's contract — a product added after the
+// snapshot that matches the scope still counts; one outside it never does.
+function productInScope(session, product) {
+  if (!session || session.session_type === 'full') return true;
+  if (session.scope_type === 'category') return Number(product.category_id) === Number(session.scope_id);
+  if (session.scope_type === 'brand') return Number(product.brand_id) === Number(session.scope_id);
+  if (session.scope_type === 'supplier') return Number(product.supplier_id) === Number(session.scope_id);
+  return true;
+}
 
 function fail422(message) {
   const e = new Error(message);
@@ -211,7 +226,10 @@ router.get('/stocktake-sessions/new-code', requirePerm('stocktake.create'), asyn
 router.get('/stocktake-sessions', requirePerm('stocktake.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 50, 100);
-    const q = String(req.query.q || '').trim();
+    // SQ7-BUG-05 sweep: ?search= was silently ignored (only ?q= worked —
+    // the pre-fix sweep missed it because the table was empty at the time).
+    // Accept search as an alias of q.
+    const q = String(req.query.q || req.query.search || '').trim();
     const where = [];
     const params = [];
     if (req.query.status) { where.push('s.status = ?'); params.push(req.query.status); }
@@ -253,6 +271,10 @@ router.post('/stocktake-sessions', requirePerm('stocktake.create'), async (req, 
       errors.notes = ['The notes must not be greater than 2000 characters.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // SQ7-BUG-03 audit: reference_no is VARCHAR(255) and was stored
+    // unchecked (same SQ1-BUG-02 class as adjustments). notes is TEXT with
+    // its own 2000-char check above.
+    if (await checkStringLengths(res, 'stocktake_sessions', { reference_no: data.reference_no })) return;
     const referenceNo = data.reference_no || await generateReferenceNo(pool);
     const [ins] = await pool.query(
       `INSERT INTO stocktake_sessions
@@ -361,6 +383,12 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [item.product_id]);
         const product = pRows[0];
         if (!product) fail422(`Product #${item.product_id} not found.`);
+        // SQ9-BUG-02 (defense in depth): an item counted before the
+        // count-endpoint fix — or slipped in any other way — must never
+        // move stock at finalize. Skip it entirely: no adjustment row,
+        // no batch/product change, and no snapshot refresh for it. The
+        // session still finalizes; the stray row stays inert.
+        if (!productInScope(session, product)) continue;
         let batch = null;
         let liveSystemQty;
         if (item.batch_number) {
@@ -561,6 +589,13 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
     const data = req.body || {};
     const errors = {};
     if (!data.product_id) errors.product_id = ['The product id field is required.'];
+    // SQ12 sweep: a supplied expiry_date is stored on the counted item and
+    // finalize creates a batch with that expiry verbatim when no batch
+    // matches — 2026-02-30 became a real batch expiry_date. Same strict
+    // calendar contract. Only when supplied; empty stays allowed (the
+    // batch's own expiry is resolved at finalize).
+    if (data.expiry_date !== undefined && data.expiry_date !== null && String(data.expiry_date).trim() !== ''
+      && !isCalendarDate(String(data.expiry_date).slice(0, 10))) errors.expiry_date = ['The expiry date is not a valid date.'];
     if (data.counted_qty !== undefined && data.counted_qty !== null && data.counted_qty !== ''
       && (Number.isNaN(Number(data.counted_qty)) || Number(data.counted_qty) < 0)) {
       errors.counted_qty = ['The counted qty must be at least 0.'];
@@ -570,8 +605,17 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
     const [pRows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [data.product_id]);
     if (!pRows.length) return res.status(404).json({ message: 'Not found' });
     const product = pRows[0];
+    // SQ9-BUG-02: 422 a product outside the session scope (same contract
+    // as the nonexistent-product 404 / negative-qty 422). Checked before
+    // any item is created or an existing snapshot row is (re)counted.
+    if (!productInScope(session, product)) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors: { product_id: ['This product is outside the stocktake session scope.'] } });
+    }
     const batchNumber = data.batch_number && String(data.batch_number).trim() !== '' ? String(data.batch_number).trim() : null;
     const expiryDate = data.expiry_date ? String(data.expiry_date).slice(0, 10) : null;
+    // SQ7-BUG-03 audit: batch_number is VARCHAR(255) in stocktake_items
+    // and was stored unchecked. discrepancy_reason is TEXT (no column cap).
+    if (await checkStringLengths(res, 'stocktake_items', { batch_number: batchNumber })) return;
     const item = await withTx(async (conn) => {
       let exRows = [];
       const itemId = data.stocktake_item_id ?? data.item_id ?? null;
@@ -594,6 +638,28 @@ router.post('/stocktake-sessions/:id/items', requirePerm('stocktake.update'), as
       }
       if (exRows.length) {
         const existing = exRows[0];
+        // SQ13-BUG-01: this branch only updated counted_qty, so a supplied
+        // expiry_date was silently dropped — the 201 returned the row with
+        // its old (or null) expiry. A snapshot row's expiry IS the expiry
+        // of the batch it was snapshotted from, so a supplied expiry that
+        // disagrees with a stored non-null expiry is a conflict: 422
+        // rather than re-pointing the count at a different batch at
+        // finalize (finalize matches by (batch_number, expiry_date)
+        // first, so storing a different expiry could land the count on
+        // another batch sharing the batch_number). When the stored expiry
+        // is null (unbatched rows, or a batch with no expiry) there is
+        // nothing to contradict, so store the supplied expiry — same as
+        // the new-row path below.
+        if (expiryDate) {
+          const storedExp = existing.expiry_date ? String(existing.expiry_date).slice(0, 10) : null;
+          if (storedExp && storedExp !== expiryDate) {
+            fail422('The supplied expiry date does not match the expiry date of the counted item.');
+          }
+          if (!storedExp) {
+            await conn.query('UPDATE stocktake_items SET expiry_date = ? WHERE id = ?', [expiryDate, existing.id]);
+            existing.expiry_date = expiryDate;
+          }
+        }
         if (data.counted_qty !== undefined && data.counted_qty !== null && data.counted_qty !== '') {
           return recordCountTx(conn, existing, Number(data.counted_qty),
             data.discrepancy_reason ?? existing.discrepancy_reason, req.user.id);
@@ -665,6 +731,12 @@ router.patch('/stocktake-items/:id', requirePerm('stocktake.update'), async (req
       errors.counted_qty = ['The counted qty field is required and must be at least 0.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // SQ9-BUG-02: PATCH is the other count path — an out-of-scope item
+    // already sitting in the session must not be (re)counted through it.
+    const [ppRows] = await pool.query('SELECT * FROM products WHERE id = ? LIMIT 1', [item.product_id]);
+    if (ppRows.length && !productInScope(session, ppRows[0])) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors: { product_id: ['This product is outside the stocktake session scope.'] } });
+    }
     const updated = await withTx(async (conn) =>
       recordCountTx(conn, item, Number(data.counted_qty), data.discrepancy_reason ?? null, req.user.id));
     const [loaded] = await pool.query(
