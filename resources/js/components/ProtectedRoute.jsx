@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Toaster } from "react-hot-toast";
 import { useLicense } from "../context/LicenseContext.jsx";
 import { useSaleSystem } from "../context/SaleSystemContext.jsx";
 import { usePermissions } from "../api/usePermissions.js";
@@ -141,9 +142,17 @@ export default function ProtectedRoute({
 
   const content = children ?? <Outlet />;
 
-  // While checking license status, show children
+  // While checking license status, show children (with the fullscreen
+  // Toaster mounted — see SQ6-BUG-03 note at the final return).
   if (licenseLoading) {
-    return content;
+    return fullScreen ? (
+      <>
+        {content}
+        <Toaster position="top-right" reverseOrder={false} />
+      </>
+    ) : (
+      content
+    );
   }
 
   // Only gate explicit license-only routes when unlicensed; do not block the entire UI
@@ -154,6 +163,23 @@ export default function ProtectedRoute({
   // Redirect to the First-Login Genie Setup Wizard (/setup) if store onboarding has not been completed yet
   if (!saleSystemLoading && isSetupCompleted === false && location.pathname !== "/setup") {
     return <Navigate to="/setup" replace />;
+  }
+
+  // SQ6-BUG-03: the app's only <Toaster> lives in DashboardLayout, but
+  // fullscreen routes (POS terminal, setup wizard) render OUTSIDE that
+  // shell — every toast.* call on the POS page was silently dead, so a
+  // server 409 (payload mismatch naming the recorded invoice), a "Barcode
+  // not found" 404 and all other POS feedback never surfaced. Mount a
+  // Toaster in the fullscreen shell so those toasts render. (Only one
+  // Toaster may be mounted per page — DashboardLayout's covers the
+  // dashboard shell; this one covers fullscreen routes.)
+  if (fullScreen) {
+    return (
+      <>
+        {content}
+        <Toaster position="top-right" reverseOrder={false} />
+      </>
+    );
   }
 
   return content;

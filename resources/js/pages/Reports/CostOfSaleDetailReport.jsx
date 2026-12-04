@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/CostOfSaleDetailReport.jsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -39,13 +40,11 @@ const fmtCurrency = (v) =>
   n(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export default function CostOfSaleDetailReport() {
-  // Default date range: Current month
-  const [fromDate, setFromDate] = useState(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().split("T")[0];
-  });
-  const [toDate, setToDate] = useState(todayStr());
+  // Default date range: Current month (SQ7-BUG-04: init from ?from=/?to= when present)
+  const [fromDate, setFromDate, toDate, setToDate, hadUrlParams] = useReportDateParams(
+    new Date(new Date().setDate(1)).toISOString().split("T")[0],
+    todayStr()
+  );
 
   // Search modal state
   const [searchOpen, setSearchOpen] = useState(false);
@@ -183,6 +182,12 @@ export default function CostOfSaleDetailReport() {
       setLoading(false);
     }
   };
+
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   /* ============ Export PDF ============ */
   const exportPdf = async () => {

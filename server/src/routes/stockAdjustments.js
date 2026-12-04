@@ -5,8 +5,9 @@
 // skipped for the same reason (those tables do not exist yet).
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { checkStringLengths } = require('../crud');
 const { bulkUpdate, bulkInsert } = require('../services/stock');
 const { r2 } = require('../services/invoiceCalc');
 const { createSystemExpenseTx, deleteSystemExpenseByRefTx } = require('../services/expenseHelper');
@@ -87,12 +88,23 @@ router.get('/new-code', requirePerm('stock-adjustment.create'), async (req, res,
 router.get('/', requirePerm('stock-adjustment.view'), async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim();
+    const search = String(req.query.search || '').trim();
     const { perPage, page, offset } = pageParams(req, 50, 200);
     const where = [];
     const params = [];
     if (q !== '') {
       where.push('(posted_number LIKE ? OR note LIKE ?)');
       params.push(`%${q}%`, `%${q}%`);
+    }
+    // SQ7-BUG-05: ?search= was silently ignored (total = all rows) — the
+    // behaviour behind Incident I-1. Match posted number, note, or product
+    // name, consistent with the SQ2-BUG-01 returns fix.
+    if (search !== '') {
+      const s = `%${search}%`;
+      where.push(`(posted_number LIKE ? OR note LIKE ?
+        OR EXISTS (SELECT 1 FROM stock_adjustment_items sai JOIN products p ON p.id = sai.product_id
+                   WHERE sai.stock_adjustment_id = stock_adjustments.id AND p.name LIKE ?))`);
+      params.push(s, s, s);
     }
     const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
     const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM stock_adjustments${whereSql}`, params);
@@ -135,7 +147,12 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
       const [dup] = await pool.query('SELECT id FROM stock_adjustments WHERE posted_number = ? LIMIT 1', [data.posted_number]);
       if (dup.length) errors.posted_number = ['The posted number has already been taken.'];
     }
+    // SQ9-BUG-03: the old presence-only check stored any string verbatim
+    // (2026-02-30, 'not-a-date'). Same strict isCalendarDate contract as
+    // PI posted_date / HR dates. PUT is 405 (immutable), so POST is the
+    // only date path here.
     if (!data.posted_date) errors.posted_date = ['The posted date field is required.'];
+    else if (!isCalendarDate(String(data.posted_date))) errors.posted_date = ['The posted date is not a valid date.'];
     if (!data.note || String(data.note).trim() === '') errors.note = ['The note field is required.'];
     else if (String(data.note).length > 2000) errors.note = ['The note must not be greater than 2000 characters.'];
     if (!Array.isArray(data.items) || data.items.length < 1) {
@@ -144,9 +161,22 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
       data.items.forEach((it, i) => {
         if (!it || it.product_id === undefined || it.product_id === null) errors[`items.${i}.product_id`] = ['The items.' + i + '.product id field is required.'];
         if (!it || it.actual_qty === undefined || it.actual_qty === null || Number(it.actual_qty) < 0) errors[`items.${i}.actual_qty`] = ['The items.' + i + '.actual qty field is required and must be at least 0.'];
+        // SQ12 sweep: a supplied item expiry creates a batch with that
+        // expiry verbatim when the batch does not exist yet — 2026-02-30
+        // became a real batch expiry_date. Same strict calendar contract.
+        // Only when supplied; empty expiry stays allowed (existing batch
+        // resolves it, or the new-batch check below 422s without one).
+        if (it && it.expiry !== undefined && it.expiry !== null && String(it.expiry).trim() !== ''
+          && !isCalendarDate(String(it.expiry).slice(0, 10))) errors[`items.${i}.expiry`] = ['The items.' + i + '.expiry is not a valid date.'];
       });
     }
     if (Object.keys(errors).length) return validationError(res, errors);
+    // SQ7-BUG-03: this route never called checkStringLengths (SQ1-BUG-02
+    // class) — a 300-char batch_number was accepted into VARCHAR(255).
+    if (await checkStringLengths(res, 'stock_adjustments', { posted_number: data.posted_number, note: data.note })) return;
+    for (const it of data.items) {
+      if (await checkStringLengths(res, 'stock_adjustment_items', { batch_number: it.batch_number })) return;
+    }
     const result = await withTx(async (conn) => {
       const [ins] = await conn.query(
         'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id) VALUES (?, ?, ?, 0, ?)',

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext";
@@ -56,8 +57,9 @@ export default function NetProfitReport() {
   const btnSecondary = getButtonClasses.secondary;
   const btnTertiary = getButtonClasses.tertiary;
 
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(today());
+  // SQ7-BUG-04: init from ?from=/?to= when present; the mount fetch below
+  // already loads with these dates.
+  const [from, setFrom, to, setTo] = useReportDateParams(monthStart(), today());
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState(null);
 

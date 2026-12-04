@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/PurchaseDetailReport.jsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -44,9 +45,11 @@ const fmtCurrency = (v) =>
 
 /* ------------------ Component ------------------ */
 export default function PurchaseDetailReport() {
-  // Default: yesterday → today
-  const [fromDate, setFromDate] = useState(yesterdayStr());
-  const [toDate, setToDate] = useState(todayStr());
+  // Default: yesterday → today (SQ7-BUG-04: init from ?from=/?to= when present)
+  const [fromDate, setFromDate, toDate, setToDate, hadUrlParams] = useReportDateParams(
+    yesterdayStr(),
+    todayStr()
+  );
   const [supplierId, setSupplierId] = useState("");
   const [supplierValue, setSupplierValue] = useState(null);
   const [productId, setProductId] = useState("");
@@ -151,6 +154,12 @@ export default function PurchaseDetailReport() {
       setLoading(false);
     }
   };
+
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   const exportPdf = async () => {
     if (!can.export) return toast.error("You don't have permission to export PDF.");

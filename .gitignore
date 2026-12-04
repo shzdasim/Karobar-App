@@ -47,3 +47,12 @@ Thumbs.db
 # Node.js backend (Phase 1)
 /server/node_modules
 /server/.env
+server/karobar.sqlite
+server/*.sqlite
+server/*.sqlite-wal
+server/*.sqlite-shm
+
+# SQLite-port runtime artifacts (never commit)
+/bootstrap/
+/database/
+/server/src/storage/

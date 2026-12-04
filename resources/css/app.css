@@ -586,10 +586,6 @@ body:has(.workspace-shell) { transform: none; }
   justify-content: flex-start;
   cursor: pointer;
 }
-@media (min-width: 1024px) {
-  .workspace-dock-trigger { display: flex; }
-  .workspace-dock-floating { display: block; }
-}
 .workspace-dock-pill {
   width: 5px;
   height: 76px;
@@ -623,6 +619,14 @@ body:has(.workspace-shell) { transform: none; }
     transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 220ms ease-out;
   transition-timing-function: var(--dock-spring-easing), ease-out;
+}
+/* SQ1-BUG-08: this lg block MUST stay after the base .workspace-dock-floating
+   rule above — same specificity, so the later rule wins. When it sat before
+   the base rule, the base `display: none` won at every width and the dock
+   (and its Pin button) could never appear at desktop widths. */
+@media (min-width: 1024px) {
+  .workspace-dock-trigger { display: flex; }
+  .workspace-dock-floating { display: block; }
 }
 .workspace-dock-floating.is-open {
   pointer-events: auto;

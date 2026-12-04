@@ -24,6 +24,19 @@ export default function CreateSaleInvoiceWholesale() {
     }
     try {
       const { data } = await axios.post("/api/sale-invoices", payload);
+      // SQ4-BUG-01: a concurrent identical submit is deduped server-side
+      // (already_posted) — say so plainly and show the invoice that actually
+      // exists, instead of a success toast for a sale that was never created.
+      const isDuplicate =
+        data?.already_posted === true || /already created/i.test(String(data?.message || ""));
+      if (isDuplicate) {
+        toast.error(
+          `This identical sale was already created as ${data?.posted_number || `#${data?.id}`} — no new sale was created.`,
+          { duration: 6000 }
+        );
+        if (data?.id) navigate(`/sale-invoices/${data.id}`);
+        return data;
+      }
       toast.success("Wholesale sale invoice created");
       navigate("/sale-invoices");
       return data;

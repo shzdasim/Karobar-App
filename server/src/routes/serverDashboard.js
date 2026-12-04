@@ -38,6 +38,11 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { serialize, validationError } = require('../helpers');
 
+// SQ2-BUG-05: the dashboard labelled the database "MySQL" even on SQLite
+// (driver + hints hardcoded). Report the real driver, like db.js does.
+const DB_DRIVER = (process.env.DB_DRIVER || 'sqlite').toLowerCase();
+const DB_LABEL = DB_DRIVER === 'mysql' ? 'MySQL' : 'SQLite';
+
 const router = express.Router();
 router.use(authMiddleware);
 
@@ -135,7 +140,7 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
     let dbStatus = 'ok';
     let dbLatencyMs = 0;
     let dbVersion = 'unknown';
-    let dbHint = 'MySQL connection healthy.';
+    let dbHint = `${DB_LABEL} connection healthy.`;
     let tables = 0;
     let approxRows = 0;
     let dbSizeBytes = 0;
@@ -201,10 +206,10 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
     const checks = [
       {
         id: 'database',
-        title: 'Database Engine (MySQL)',
+        title: `Database Engine (${DB_LABEL})`,
         status: dbStatus,
         latency_ms: dbLatencyMs,
-        summary: `MySQL ${dbVersion} (${dbLatencyMs} ms • ${tables} tables • ~${approxRows.toLocaleString()} rows • ${formatBytes(dbSizeBytes)})`,
+        summary: `${DB_LABEL} ${dbVersion} (${dbLatencyMs} ms • ${tables} tables • ~${approxRows.toLocaleString()} rows • ${formatBytes(dbSizeBytes)})`,
         hint: dbHint,
       },
       {
@@ -213,7 +218,7 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
         status: runtimeStatus,
         latency_ms: 0,
         summary: `${process.version} • uptime ${Math.floor(uptimeSec / 3600)}h ${Math.floor((uptimeSec % 3600) / 60)}m • heap ${heapMb} / ${heapTotalMb} MB • PID ${process.pid}`,
-        hint: 'Express + MySQL backend serving the React SPA on port ' + PORT + '.',
+        hint: `Express + ${DB_LABEL} backend serving the React SPA on port ${PORT}.`,
       },
       {
         id: 'storage',
@@ -248,7 +253,7 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
         heap_used_formatted: formatBytes(mem.heapUsed),
       },
       database: {
-        driver: 'mysql', name: DB_NAME, status: dbStatus, latency_ms: dbLatencyMs,
+        driver: DB_DRIVER, name: DB_NAME, status: dbStatus, latency_ms: dbLatencyMs,
         version: dbVersion, tables, approx_rows: approxRows, size_bytes: dbSizeBytes,
         size_formatted: formatBytes(dbSizeBytes),
       },
@@ -337,7 +342,7 @@ router.get('/terminals', requirePerm('server.view'), async (req, res, next) => {
         os_family: os.platform(),
         os_release: os.release(),
         node_version: process.version,
-        db_driver: 'mysql',
+        db_driver: DB_DRIVER,
         db_name: DB_NAME,
         port: PORT,
         store_name: await storeName(),

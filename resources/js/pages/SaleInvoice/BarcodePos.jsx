@@ -11,6 +11,7 @@ import {
   PlusIcon,
   MinusIcon,
   CheckCircleIcon,
+  ExclamationTriangleIcon,
   SpeakerWaveIcon,
   SpeakerXMarkIcon,
   ArrowPathIcon,
@@ -99,6 +100,18 @@ export default function BarcodePos() {
 
   // Post-checkout success modal
   const [completedSale, setCompletedSale] = useState(null);
+  // SQ4-BUG-01: idempotency key for this cart's checkout (payments precedent:
+  // RecordPaymentModal generates `pay-…` per payment). One fresh key per
+  // cart; a retry of the same cart reuses it so the server dedups it, while
+  // the next customer's cart gets a new key and always creates a new sale.
+  // Regenerated when the cart is cleared after a completed sale.
+  const posIdemKeyRef = useRef(null);
+  const getPosIdemKey = () => {
+    if (!posIdemKeyRef.current) {
+      posIdemKeyRef.current = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return posIdemKeyRef.current;
+  };
   const [shareSaleId, setShareSaleId] = useState(null);
 
   // Load initial Walk-in customer on mount
@@ -503,6 +516,11 @@ export default function BarcodePos() {
       setDiscountAmount(0);
       setRemarks("");
       setLastScanned(null);
+      // SQ5-BUG-01: clearing abandons the submission — the next cart is a
+      // new sale and must get a fresh idempotency key. Without this, a cart
+      // cleared after a 409 (key already recorded a different sale) would
+      // keep reusing the stale key and 409 on every new sale.
+      posIdemKeyRef.current = null;
       toast("Cart cleared");
     }
   };
@@ -632,6 +650,10 @@ export default function BarcodePos() {
     setDiscountAmount(0);
     setRemarks("");
     setLastScanned(null);
+    // SQ5-BUG-01: parking abandons the current cart as a submission — same
+    // as clearing, the next cart gets a fresh idempotency key (see
+    // handleClearCart).
+    posIdemKeyRef.current = null;
     toast.success("Cart parked & synced to server drafts! Waiting for next customer.");
   };
 
@@ -745,6 +767,7 @@ export default function BarcodePos() {
       const payload = {
         sale_type: "retail",
         invoice_type: invoiceType,
+        idempotency_key: getPosIdemKey(),
         customer_id: selectedCustomerId,
         date: new Date().toISOString().split("T")[0],
         payment_method: paymentMethod === "split" ? "cash" : paymentMethod,
@@ -775,9 +798,23 @@ export default function BarcodePos() {
 
       const { data } = await axios.post("/api/sale-invoices", payload);
       const saleId = data?.id;
-
-      posSound.playSuccess();
-      toast.success("Sale completed successfully!");
+      // SQ4-BUG-01: a concurrent identical submit is deduped server-side
+      // (already_posted) — it must NOT look like a completed sale. Warn
+      // clearly, do not play the success sound, and show the modal in its
+      // duplicate variant (same invoice, no second sale created). The cart
+      // is still cleared: the sale IS recorded, under the first invoice.
+      const isDuplicate =
+        data?.already_posted === true || /already created/i.test(String(data?.message || ""));
+      if (isDuplicate) {
+        posSound.playError();
+        toast.error(
+          `This sale was already recorded as ${data?.posted_number || `INV-${saleId}`} — no second sale was created.`,
+          { duration: 6000 }
+        );
+      } else {
+        posSound.playSuccess();
+        toast.success("Sale completed successfully!");
+      }
 
       // Set completed sale modal
       setCompletedSale({
@@ -787,6 +824,7 @@ export default function BarcodePos() {
         cash_given: paymentMethod === "cash" ? (Number(cashGiven) || netAfterCredit) : totalReceive + creditToApply,
         change_due: paymentMethod === "cash" ? totals.changeDue : 0,
         payment_method: paymentMethod,
+        duplicate: isDuplicate,
       });
 
       // Clear current cart
@@ -802,6 +840,10 @@ export default function BarcodePos() {
       if (creditToApply > 0) {
         setAvailableCreditTotal((prev) => Math.max(0, prev - creditToApply));
       }
+      // Cart cleared (completed or deduped) — the next cart is a new
+      // submission and gets a fresh idempotency key (SQ4-BUG-01). A failed
+      // submit keeps the key, so a retry dedups instead of double-posting.
+      posIdemKeyRef.current = null;
     } catch (err) {
       posSound.playError();
       const msg = err?.response?.data?.message || "Failed to complete sale";
@@ -2016,15 +2058,33 @@ export default function BarcodePos() {
               isDark ? "bg-slate-900 border-slate-700 text-white" : "bg-white border-slate-200 text-slate-900"
             }`}
           >
-            <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-500 mx-auto flex items-center justify-center ring-8 ring-emerald-500/10">
-              <CheckCircleIcon className="w-10 h-10" />
+            <div
+              className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center ring-8 ${
+                completedSale.duplicate
+                  ? "bg-amber-500/20 text-amber-500 ring-amber-500/10"
+                  : "bg-emerald-500/20 text-emerald-500 ring-emerald-500/10"
+              }`}
+            >
+              {completedSale.duplicate ? (
+                <ExclamationTriangleIcon className="w-10 h-10" />
+              ) : (
+                <CheckCircleIcon className="w-10 h-10" />
+              )}
             </div>
 
             <div className="space-y-1">
-              <h3 className="text-lg font-black">Sale Successfully Completed!</h3>
+              <h3 className="text-lg font-black">
+                {completedSale.duplicate ? "Sale Already Recorded" : "Sale Successfully Completed!"}
+              </h3>
               <p className={`text-xs font-mono ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                 Invoice Reference: {completedSale.posted_number}
               </p>
+              {completedSale.duplicate && (
+                <p className={`text-xs font-semibold ${isDark ? "text-amber-400" : "text-amber-700"}`}>
+                  This identical sale was already completed as {completedSale.posted_number}. No second
+                  sale was created — no extra cash or stock was recorded.
+                </p>
+              )}
             </div>
 
             {/* Total & Change Breakdown */}

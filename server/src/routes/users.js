@@ -23,6 +23,26 @@ async function withTx(fn) {
   }
 }
 
+// SQ6-BUG-01: history a user owns that a user delete would cascade-destroy
+// (ON DELETE CASCADE on user_id in these four tables). Returns e.g.
+// ['2 sale invoice(s)', '1 invoice draft(s)'], or [] when the user owns none.
+async function userOwnedHistory(db, userId) {
+  const checks = [
+    ['sale_invoices', 'sale invoice(s)', ''],
+    ['sale_returns', 'sale return(s)', ''],
+    // Draft deletes are soft deletes (status='discarded', deleted_at set):
+    // a discarded draft is already gone, so only live drafts block.
+    ['invoice_drafts', 'invoice draft(s)', ' AND deleted_at IS NULL'],
+    ['cash_drawer_sessions', 'cash-drawer session(s)', ''],
+  ];
+  const owned = [];
+  for (const [table, label, extra] of checks) {
+    const [[row]] = await db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?${extra}`, [userId]);
+    if (Number(row?.n || 0) > 0) owned.push(`${Number(row.n)} ${label}`);
+  }
+  return owned;
+}
+
 const router = express.Router();
 router.use(authMiddleware);
 
@@ -115,6 +135,17 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
     if (action === 'delete') {
       const deleteIds = targetIds.filter((id) => id !== Number(req.user.id));
       if (deleteIds.length) {
+        // SQ6-BUG-01: same guard as the single delete — a bulk delete must
+        // not cascade-destroy any target's invoices/returns/drafts/sessions.
+        // All-or-nothing: if any target is blocked, delete none.
+        const blocked = [];
+        for (const id of deleteIds) {
+          const owned = await userOwnedHistory(pool, id);
+          if (owned.length) blocked.push(`user ${id} owns ${owned.join(', ')}`);
+        }
+        if (blocked.length) {
+          return res.status(422).json({ message: `Cannot delete: ${blocked.join('; ')}.` });
+        }
         const ph = deleteIds.map(() => '?').join(',');
         await withTx(async (conn) => {
           await conn.query(`DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id IN (${ph})`, ['App\\Models\\User', 'AppModelsUser', ...deleteIds]);
@@ -175,9 +206,14 @@ router.get('/users', requirePerm('user.view'), async (req, res, next) => {
 });
 
 async function syncUserRolesAndPerms(conn, userId, body, actor) {
-  // R13-BUG-07: accept the singular `role` field as an alias for `roles`,
-  // mirroring the POST /api/users normalization — PUT silently dropped it.
-  const rawRoles = body.roles ?? body.role_ids ?? (body.role !== undefined ? [body.role] : undefined);
+  // R13-BUG-07 + SQ8-BUG-02: accept the singular `role` / `role_id` fields
+  // as aliases for `roles`, mirroring the POST /api/users normalization —
+  // PUT silently dropped them, and POST silently dropped `role_id` (a caller
+  // passing role_id: 1 got a 201 with roles: []). Unknown ids/names still
+  // 422 via resolveRoleIds — never silently dropped.
+  const rawRoles = body.roles ?? body.role_ids
+    ?? (body.role_id !== undefined && body.role_id !== null && body.role_id !== '' ? [body.role_id] : undefined)
+    ?? (body.role !== undefined ? [body.role] : undefined);
   if (Array.isArray(rawRoles) && can(actor, 'user.assign.roles')) {
     const roleIds = await resolveRoleIds(conn, rawRoles);
     await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', userId]);
@@ -307,6 +343,18 @@ router.delete('/users/:user', requirePerm('user.delete'), async (req, res, next)
     if (userId === Number(req.user.id)) {
       return res.status(422).json({ message: 'You cannot delete your own account.' });
     }
+    // SQ6-BUG-01 (S1): user_id is ON DELETE CASCADE on sale_invoices,
+    // sale_returns, invoice_drafts and cash_drawer_sessions, so deleting a
+    // user silently destroyed their posted financial history (a draft was
+    // live-proved gone; invoices/returns/sessions follow from the identical
+    // clause with FK enforcement ON). R18-BUG-02 precedent: 422 while the
+    // user owns any of those rows. The route guard is the real protection
+    // for existing DBs — SQLite cannot ALTER an FK in place (the schema
+    // files now say SET NULL + nullable user_id for fresh DBs).
+    const owned = await userOwnedHistory(pool, userId);
+    if (owned.length) {
+      return res.status(422).json({ message: `Cannot delete: user owns ${owned.join(', ')}.` });
+    }
     const deleted = await withTx(async (conn) => {
       await conn.query('DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
       await conn.query('DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
@@ -323,7 +371,12 @@ router.put('/users/:user/roles', requirePerm('user.assign.roles'), async (req, r
   try {
     const [uRows] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [req.params.user]);
     if (!uRows.length) return res.status(404).json({ message: 'User not found' });
-    const rawList = Array.isArray(req.body?.roles) ? req.body.roles : (Array.isArray(req.body?.role_ids) ? req.body.role_ids : []);
+    // SQ8-BUG-02 (sibling): singular `role_id` / `role` were silently
+    // ignored here too — an empty list cleared the user's roles instead.
+    const rawList = Array.isArray(req.body?.roles) ? req.body.roles
+      : (Array.isArray(req.body?.role_ids) ? req.body.role_ids
+        : (req.body?.role_id !== undefined && req.body?.role_id !== null && req.body?.role_id !== '' ? [req.body.role_id]
+          : (req.body?.role !== undefined ? [req.body.role] : [])));
     await withTx(async (conn) => {
       const roleIds = await resolveRoleIds(conn, rawList);
       await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', req.params.user]);

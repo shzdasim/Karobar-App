@@ -141,6 +141,19 @@ function todayStr() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// Strict calendar-date check: YYYY-MM-DD that is a real calendar date.
+// SQ3-BUG-01 / SQ8-BUG-01: Date.parse rolls impossible dates over
+// (2026-02-30 parses as Mar-02, 2026-02-29 parses in a non-leap year), so a
+// format-only or Date.parse check accepts them. Verify the parsed components
+// match the input. Same logic as reports.js isDateStr, shared so HR and any
+// other route can use the one contract: impossible dates -> 422.
+function isCalendarDate(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(dt.getTime()) && dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
 module.exports = {
   toISO,
   serialize,
@@ -150,4 +163,5 @@ module.exports = {
   validateBody,
   sendCsv,
   todayStr,
+  isCalendarDate,
 };

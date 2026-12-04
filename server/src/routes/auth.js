@@ -137,6 +137,11 @@ router.put('/profile', authMiddleware, async (req, res, next) => {
     if (changingPassword && password !== password_confirmation) {
       return validationError(res, { password: ['The password field confirmation does not match.'] });
     }
+    // SQ7-BUG-01: password-change paths must enforce the same >= 6 minimum
+    // as user create/update (users.js) — a 1-char password was accepted here.
+    if (changingPassword && String(password).length < 6) {
+      return validationError(res, { password: ['The password field must be at least 6 characters.'] });
+    }
     // Email uniqueness
     if (changingEmail) {
       const [dup] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1', [email, user.id]);
@@ -234,6 +239,10 @@ router.post('/reset-password', async (req, res, next) => {
     }
     if (password !== password_confirmation) {
       return validationError(res, { password: ['The password field confirmation does not match.'] });
+    }
+    // SQ7-BUG-01: same >= 6 minimum as user create/update (users.js).
+    if (String(password).length < 6) {
+      return validationError(res, { password: ['The password field must be at least 6 characters.'] });
     }
     await ensureResetTable();
     const hashedToken = crypto.createHash('sha256').update(String(token)).digest('hex');

@@ -26,7 +26,12 @@ async function varcharLengths(table) {
       [table]);
     for (const r of rows) map.set(r.COLUMN_NAME, Number(r.CHARACTER_MAXIMUM_LENGTH));
   } catch (e) {
-    map = new Map(); // fail open: fall back to no length check, never break CRUD
+    // Fail CLOSED (SQ1-BUG-02): a silent empty map disabled length
+    // validation across 56 call sites for the whole of Run SQL-1. If the
+    // schema cannot be read, surface the 500 loudly instead of storing
+    // overlong values.
+    console.error(`[varcharLengths] cannot read lengths for table ${table}:`, e && e.message ? e.message : e);
+    throw e;
   }
   varcharLengthsCache.set(table, map);
   return map;

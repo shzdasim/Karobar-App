@@ -1,10 +1,20 @@
-// Run schema.sql against the karobar MySQL DB.
+// Run schema.sql against the karobar database.
+//
+// Two drivers (DB_DRIVER env, default 'sqlite' on the `sqlite` branch):
+// - mysql: the original MySQL path (create DB, apply schema.sql, migrations).
+// - sqlite: open/create the SQLite file (SQLITE_PATH, default
+//   server/karobar.sqlite), apply schema.sqlite.sql, then the ported
+//   migrations in server/migrations-sqlite/*.sql, idempotently.
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
 const fs = require('fs');
 const path = require('path');
-const mysql = require('mysql2/promise');
 
-async function main() {
+const DRIVER = (process.env.DB_DRIVER || 'sqlite').toLowerCase();
+const SQLITE_PATH =
+  process.env.SQLITE_PATH || path.join(__dirname, '..', 'karobar.sqlite');
+
+async function mainMysql() {
+  const mysql = require('mysql2/promise');
   const sql = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
   const conn = await mysql.createConnection({
     host: process.env.DB_HOST || 'localhost',
@@ -49,11 +59,84 @@ async function main() {
   await conn.end();
 }
 
+function mainSqlite() {
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = path.dirname(SQLITE_PATH);
+  if (dir && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(SQLITE_PATH);
+  // Run DDL with FK enforcement off (tables may reference tables created
+  // later in the file); the app's connections enforce FKs at runtime.
+  db.exec('PRAGMA foreign_keys = OFF');
+  const schemaPath = path.join(__dirname, '..', 'schema.sqlite.sql');
+  const schema = fs.readFileSync(schemaPath, 'utf8');
+  try {
+    db.exec(schema);
+  } catch (err) {
+    // SQ4-BUG-01: a CREATE INDEX in the schema can reference a column that
+    // only a later migration adds (sale_invoices.idempotency_key). The single
+    // exec aborts on that statement, so re-apply statement-by-statement,
+    // skipping just those index statements — the migration creates the index
+    // itself once the column exists. Any other failure still throws.
+    if (!/no such column/i.test(err.message)) throw err;
+    console.log(`schema bulk apply hit "${err.message}"; retrying statement-by-statement (index-only skips)`);
+    for (const stmt of splitSqlStatements(schema)) {
+      try {
+        db.exec(stmt);
+      } catch (e2) {
+        if (/^CREATE\s+(UNIQUE\s+)?INDEX\b/i.test(stmt) && /no such column/i.test(e2.message)) {
+          console.log(`  skipped (column arrives via migration): ${stmt.split('\n')[0].slice(0, 120)}`);
+          continue;
+        }
+        throw new Error(`schema.sqlite.sql failed: ${e2.message}`);
+      }
+    }
+  }
+  console.log(`schema.sqlite.sql applied to ${SQLITE_PATH}`);
+
+  // Ported incremental migrations, idempotently. SQLite's "already exists"
+  // errors are matched by message (there are no MySQL errnos here).
+  const migDir = path.join(__dirname, '..', 'migrations-sqlite');
+  if (fs.existsSync(migDir)) {
+    const files = fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort();
+    for (const file of files) {
+      const raw = fs.readFileSync(path.join(migDir, file), 'utf8');
+      const stmts = splitSqlStatements(raw);
+      for (const stmt of stmts) {
+        try {
+          db.exec(stmt);
+        } catch (err) {
+          if (/already exists|duplicate column name/i.test(err.message)) continue;
+          throw new Error(`Migration ${file} failed: ${err.message}`);
+        }
+      }
+      console.log(`migration ${file} applied`);
+    }
+  }
+
+  db.exec('PRAGMA foreign_keys = ON');
+  const violations = db
+    .prepare('PRAGMA foreign_key_check')
+    .all();
+  if (violations.length) {
+    console.warn(`WARNING: ${violations.length} foreign-key violations in fresh schema (should be 0)`);
+  }
+  const tables = db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    )
+    .get();
+  console.log(`schema applied, ${tables.n} tables in ${SQLITE_PATH}`);
+  db.close();
+}
+
 function splitSqlStatements(sql) {
   const lines = sql.split(/\r?\n/);
   const stmts = [];
   let delim = ';';
   let buf = '';
+  // CREATE TRIGGER ... BEGIN ... END; blocks contain ';' inside the body —
+  // do not split until the closing END; line.
+  let inTrigger = false;
   for (const line of lines) {
     const trimmed = line.trim();
     if (/^DELIMITER\s+(\S+)/i.test(trimmed)) {
@@ -63,7 +146,18 @@ function splitSqlStatements(sql) {
       continue;
     }
     if (trimmed.startsWith('--') || trimmed === '') continue;
+    if (/^CREATE\s+TRIGGER\b/i.test(trimmed)) inTrigger = true;
     buf += line + '\n';
+    if (inTrigger) {
+      if (/^END\s*;?\s*$/.test(trimmed)) {
+        const body = buf.trim();
+        const cleaned = body.endsWith(';') ? body.slice(0, -1).trim() : body;
+        if (cleaned) stmts.push(cleaned);
+        buf = '';
+        inTrigger = false;
+      }
+      continue;
+    }
     if (trimmed.endsWith(delim)) {
       const body = buf.trim();
       const cleaned = body.slice(0, body.length - delim.length).trim();
@@ -74,4 +168,10 @@ function splitSqlStatements(sql) {
   if (buf.trim()) stmts.push(buf.trim());
   return stmts;
 }
+
+async function main() {
+  if (DRIVER === 'mysql') return mainMysql();
+  return mainSqlite();
+}
+
 main().catch((e) => { console.error(e); process.exit(1); });

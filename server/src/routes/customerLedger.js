@@ -6,7 +6,7 @@
 // Note: this schema has no sale_return_id column, so that field is null.
 const express = require('express');
 const { pool } = require('../db');
-const { validationError, serialize } = require('../helpers');
+const { validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
@@ -224,6 +224,10 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
     const errors = {};
     if (!data.customer_id) errors.customer_id = ['The customer id field is required.'];
     if (!data.entry_date) errors.entry_date = ['The entry date field is required.'];
+    // SQ12 sweep: presence-only check stored any string verbatim (sliced
+    // to 10 chars on insert), so 2026-02-30 became a real ledger date.
+    // Same strict calendar contract.
+    else if (!isCalendarDate(String(data.entry_date).slice(0, 10))) errors.entry_date = ['The entry date is not a valid date.'];
     if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'customer_ledgers', { description: data.description, payment_ref: data.payment_ref, posted_number: data.posted_number })) return;
@@ -259,6 +263,8 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
     rows.forEach((r, i) => {
       if (!r || !r.id) errors[`rows.${i}.id`] = ['The rows.' + i + '.id field is required.'];
       if (!r || !r.entry_date) errors[`rows.${i}.entry_date`] = ['The rows.' + i + '.entry date field is required.'];
+      // SQ12 sweep: bulk PUT wrote entry_date verbatim too. Same contract.
+      else if (!isCalendarDate(String(r.entry_date).slice(0, 10))) errors[`rows.${i}.entry_date`] = ['The rows.' + i + '.entry date is not a valid date.'];
     });
     if (Object.keys(errors).length) return validationError(res, errors);
     for (const r of rows) {
@@ -433,6 +439,16 @@ router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, 
 router.post('/settle-invoice', requirePerm('customer-ledger.update'), async (req, res, next) => {
   try {
     const data = req.body || {};
+    // SQ3-BUG-02: any payment_method string was accepted and stored verbatim
+    // (recordPayment gets data.payment_method || 'cash' below). Same enum as
+    // POST /api/payments (fix run 2); credit_note is created internally only.
+    if (data.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(data.payment_method)) return validationError(res, { payment_method: ['The selected payment method is invalid.'] });
+    // SQ11-BUG-02 (same shape as the supplier settle): the settle call
+    // used to drop cheque_status/cheque_date, so a cheque settled as
+    // pending was stored cleared and moved the money at once. Pass them
+    // through; an invalid status 422s (same enum as POST /api/payments).
+    // Absent, the default is unchanged.
+    if (data.cheque_status && !['pending', 'deposited', 'cleared'].includes(data.cheque_status)) return validationError(res, { cheque_status: ['The selected cheque status is invalid.'] });
     if (!data.sale_invoice_id) return validationError(res, { sale_invoice_id: ['The sale invoice id field is required.'] });
     const [invRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
     if (!invRows.length) return res.status(404).json({ message: 'Not found' });
@@ -477,6 +493,8 @@ router.post('/settle-invoice', requirePerm('customer-ledger.update'), async (req
           amount: cashToPay,
           payment_method: data.payment_method || 'cash',
           account_id: data.account_id || null,
+          cheque_status: data.cheque_status ?? null,
+          cheque_date: data.cheque_date ? String(data.cheque_date).slice(0, 10) : null,
           reference: 'Inv #' + postedNumber,
           notes: 'Settled Sale Invoice ' + postedNumber,
           allocations: [{ invoice_id: invoice.id, amount: cashToPay }],

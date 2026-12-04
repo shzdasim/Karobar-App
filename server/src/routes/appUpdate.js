@@ -52,6 +52,23 @@ function execFileAsync(cmd, args, opts) {
   });
 }
 
+// Local checkout branch, read dynamically (SQ1-BUG-07): the hardcoded
+// 'nodejs' was wrong on the `sqlite` branch. Cached; falls back to BRANCH
+// (the remote/update branch) when git is unavailable (e.g. an Electron
+// build with no .git checkout).
+let localBranchCache = null;
+async function readLocalBranch() {
+  if (localBranchCache !== null) return localBranchCache;
+  try {
+    const out = await execFileAsync('git', ['-C', APP_ROOT, 'rev-parse', '--abbrev-ref', 'HEAD']);
+    const b = String(out).trim();
+    localBranchCache = /^[A-Za-z0-9/_.-]+$/.test(b) ? b : BRANCH;
+  } catch {
+    localBranchCache = BRANCH;
+  }
+  return localBranchCache;
+}
+
 // Local version: the snapshot file's latest_head FIRST, then git log.
 // The snapshot is authoritative here: pushes go through the GitHub connector,
 // so the local branch HEAD is stale (it still points at f5004e8) while the
@@ -159,7 +176,7 @@ router.get('/system/version', async (req, res, next) => {
       app_name: 'Karobar-App',
       runtime: 'node',
       repository: REPO,
-      branch: BRANCH,
+      branch: await readLocalBranch(),
       current_commit: local.commit_sha,
       current_commit_short: local.commit_short,
       commit_sha: local.commit_sha,
@@ -186,7 +203,7 @@ router.get('/system/check-update', authMiddleware, requirePerm('system.view'), a
       app_name: 'Karobar-App',
       runtime: 'node',
       repository: REPO,
-      branch: BRANCH,
+      branch: await readLocalBranch(),
       current_commit: local.commit_sha,
       current_commit_short: local.commit_short,
       latest_commit: remote.ok ? remote.commit_sha : null,

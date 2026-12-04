@@ -106,6 +106,145 @@ async function resolveAccount(conn, accountId, fallbackMethod = 'cash') {
   return getDefaultAccount(conn, fallbackMethod);
 }
 
+// SQ10-BUG-01: a settled non-cash purchase payment (bank_transfer, card,
+// mobile_wallet, other) must move money out of the account the operator
+// names — exactly like a paid cash purchase moves Cash in Hand — and never
+// out of an arbitrary account. The account must be named explicitly and
+// must exist; with no (or a nonexistent) account_id the create/receive
+// 422s and the whole transaction rolls back. There is deliberately no
+// default-account fallback here: unlike cheque clearance
+// (resolveChequeAccount, SQ1-BUG-04) there is no "single configured
+// default" — the PI already carries the account the operator chose, and
+// silently picking a bank would hide which account was charged. Cash
+// keeps resolveAccount (the single Cash in Hand drawer). Cheques never
+// move at PI level: a cheque moves money only once cleared (see
+// services/payments.js isCashEffective), and a PI carries no clearance
+// lifecycle — a cheque PI stays unmoved, as a cheque sale does.
+const SETTLED_NONCASH_METHODS = ['bank_transfer', 'card', 'mobile_wallet', 'other'];
+const PI_METHOD_LABELS = {
+  cash: 'Cash',
+  bank_transfer: 'Bank transfer',
+  card: 'Card',
+  mobile_wallet: 'Mobile wallet',
+  cheque: 'Cheque',
+  other: 'Other',
+};
+function piMethodLabel(method) {
+  return PI_METHOD_LABELS[method] || 'Cash';
+}
+async function resolvePurchasePaymentAccount(conn, accountId, method) {
+  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
+  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
+  if (!accountId) {
+    throw Object.assign(
+      new Error(`A ${piMethodLabel(method).toLowerCase()} purchase must name the account it is paid from. Please select the account.`),
+      { status: 422 }
+    );
+  }
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+  if (!rows.length) {
+    throw Object.assign(
+      new Error(`The selected account (${accountId}) does not exist.`),
+      { status: 422 }
+    );
+  }
+  return rows[0];
+}
+
+// SQ14-BUG-01: a settled non-cash *payment* (bank_transfer, card,
+// mobile_wallet, other) must move money on the account the operator names
+// — exactly like the PI path (resolvePurchasePaymentAccount, SQ10-BUG-01).
+// The account must be named explicitly and must exist; with no (or a
+// nonexistent) account_id the payment/settle 422s and the whole transaction
+// rolls back. Deliberately no default-account fallback: silently picking a
+// bank would hide which account was charged. Cash keeps resolveAccount
+// (the single Cash in Hand drawer); cheques keep resolveChequeAccount
+// (SQ1-BUG-04). credit_note never reaches here (isMoneyEffective excludes it).
+async function resolvePaymentAccount(conn, accountId, method) {
+  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
+  if (method === 'cheque') return resolveChequeAccount(conn, accountId);
+  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
+  if (!accountId) {
+    throw Object.assign(
+      new Error(`A ${piMethodLabel(method).toLowerCase()} payment must name the account it is paid from or received into. Please select the account.`),
+      { status: 422 }
+    );
+  }
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+  if (!rows.length) {
+    throw Object.assign(
+      new Error(`The selected account (${accountId}) does not exist.`),
+      { status: 422 }
+    );
+  }
+  return rows[0];
+}
+
+// Non-cash *sales* (Malik's decision 2026-12-04, dedicated fix run): a
+// settled non-cash sale (bank_transfer, card, mobile_wallet, other) must
+// move money into the account the operator names — exactly like the PI
+// path (resolvePurchasePaymentAccount, SQ10-BUG-01) and the payments path
+// (resolvePaymentAccount, SQ14-BUG-01). The account must be named
+// explicitly and must exist; with no (or a nonexistent) account_id the
+// create/PUT 422s and the whole transaction rolls back. Deliberately no
+// default-bank fallback: silently picking a bank would hide which account
+// was credited. Cash keeps resolveAccount (the single Cash in Hand drawer,
+// or the sale's explicit cash account). Cheques never move at sale level
+// until cleared (POST /sale-invoices/:id/cheque-status, mirroring the PI
+// clearance route, SQ11-BUG-03); credit_note never moves.
+async function resolveSalePaymentAccount(conn, accountId, method) {
+  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
+  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
+  if (!accountId) {
+    throw Object.assign(
+      new Error(`A ${piMethodLabel(method).toLowerCase()} sale must name the account it is received into. Please select the account.`),
+      { status: 422 }
+    );
+  }
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+  if (!rows.length) {
+    throw Object.assign(
+      new Error(`The selected account (${accountId}) does not exist.`),
+      { status: 422 }
+    );
+  }
+  return rows[0];
+}
+
+// The account a PI's paid money actually lives on, for reverse/delete/PUT:
+// the stored account_id resolved by the PI's own method. A legacy PI that
+// never moved money (a pre-SQ10-BUG-01 bank PI, or a cheque PI) resolves
+// tolerantly — the account_transactions log read on that account is 0, so
+// the reversal deposits nothing back, exactly as before.
+async function resolveInvoiceMoneyAccount(conn, invoice) {
+  const method = invoice.payment_method || 'cash';
+  try {
+    const acc = await resolvePurchasePaymentAccount(conn, invoice.account_id || null, method);
+    if (acc) return acc;
+  } catch (_) { /* legacy unresolvable PI: fall through to the log-safe fallback */ }
+  return resolveAccount(conn, invoice.account_id || null, 'cash');
+}
+
+// SQ1-BUG-04: a cheque clearance must NEVER land in an arbitrary bank
+// account. With no explicit account_id, only a single *configured* default
+// bank account (is_default = 1) may be used; otherwise the caller must
+// supply one (422). This matches the go-live rule: configure exactly one
+// intended default bank account, or none.
+async function resolveChequeAccount(conn, accountId) {
+  if (accountId) {
+    const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+    if (rows.length) return rows[0];
+  }
+  const [defaults] = await conn.query(
+    "SELECT * FROM accounts WHERE is_active = 1 AND type = 'bank' AND is_default = 1"
+  );
+  if (defaults.length === 1) return defaults[0];
+  throw Object.assign(
+    new Error('No default bank account is configured for cheque clearance. Please select the bank account for this cheque.'),
+    { status: 422 }
+  );
+}
+
 // Deposit into an account inside an existing transaction (locks the row).
 async function deposit(conn, account, amount, refType, refId, description, userId) {
   const amt = Math.round(Number(amount) * 100) / 100;
@@ -280,6 +419,16 @@ router.get('/', requirePerm('account.view', 'sale-invoice.create', 'sale-invoice
     if (req.query.active_only === 'true' || req.query.active_only === '1') {
       summary.accounts = summary.accounts.filter((a) => a.is_active);
       summary.total_balance = Math.round(summary.accounts.reduce((s, a) => s + Number(a.current_balance), 0) * 100) / 100;
+    }
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match account name,
+    // bank, or account number (in-memory, like the active_only filter).
+    if (String(req.query.search || '').trim() !== '') {
+      const s = String(req.query.search).trim().toLowerCase();
+      summary.accounts = summary.accounts.filter((a) =>
+        String(a.name || '').toLowerCase().includes(s)
+        || String(a.bank_name || a.bank || '').toLowerCase().includes(s)
+        || String(a.account_number || '').toLowerCase().includes(s));
+      summary.total_balance = Math.round(summary.accounts.reduce((t, a) => t + Number(a.current_balance), 0) * 100) / 100;
     }
     res.json(summary);
   } catch (e) { next(e); }
@@ -552,6 +701,29 @@ async function invoiceCashMoved(conn, accountId, refTypes, refId) {
   return Math.round(net * 100) / 100;
 }
 
+// Net money an invoice has actually moved, per account, read from the
+// account_transactions log itself (the source of truth). Same basis as
+// invoiceCashMoved, but grouped by account: a split sale's legs live on
+// different accounts (cash on the drawer, card on the bank) and the legs
+// are not stored on the row, so a single-account read cannot return them.
+// Returns a Map<accountId, net> where net is deposits minus withdrawals
+// (positive = money the invoice put into the account). A pre-fix row reads
+// 0 everywhere — reversing one returns nothing, exactly as before (manual
+// review on a live DB, no backfill).
+async function invoiceMoneyMovedByAccount(conn, refTypes, refId) {
+  const [rows] = await conn.query(
+    `SELECT account_id, type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
+      WHERE reference_id = ? AND reference_type IN (${refTypes.map(() => '?').join(',')})
+      GROUP BY account_id, type`,
+    [refId, ...refTypes]);
+  const byAccount = new Map();
+  for (const r of rows) {
+    const cur = byAccount.get(Number(r.account_id)) || 0;
+    byAccount.set(Number(r.account_id), Math.round((cur + (r.type === 'deposit' ? Number(r.s) : -Number(r.s))) * 100) / 100);
+  }
+  return byAccount;
+}
+
 module.exports = router;
 // Shared treasury helpers for the accounting + expenses routers (same module, no new files).
 module.exports.withTx = withTx;
@@ -562,8 +734,16 @@ module.exports.transferAccounts = transferAccounts;
 module.exports.syncCashDrawer = syncCashDrawer;
 module.exports.getDefaultAccount = getDefaultAccount;
 module.exports.resolveAccount = resolveAccount;
+module.exports.resolveChequeAccount = resolveChequeAccount;
+module.exports.resolvePurchasePaymentAccount = resolvePurchasePaymentAccount;
+module.exports.resolvePaymentAccount = resolvePaymentAccount;
+module.exports.resolveSalePaymentAccount = resolveSalePaymentAccount;
+module.exports.resolveInvoiceMoneyAccount = resolveInvoiceMoneyAccount;
+module.exports.piMethodLabel = piMethodLabel;
+module.exports.SETTLED_NONCASH_METHODS = SETTLED_NONCASH_METHODS;
 module.exports.isDefaultCashDrawerAccount = isDefaultCashDrawerAccount;
 module.exports.serializeAccount = serializeAccount;
 module.exports.getSummary = getSummary;
 module.exports.invoiceCashMoved = invoiceCashMoved;
+module.exports.invoiceMoneyMovedByAccount = invoiceMoneyMovedByAccount;
 module.exports.METHOD_TYPE_MAP = METHOD_TYPE_MAP;

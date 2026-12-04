@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -126,8 +127,8 @@ export default function MissingReports({ type }) {
   const { loading: permissionsLoading, has } = usePermissions();
   const permitted = report?.permission ? has(report.permission) : false;
   const canExport = report?.exportPermission ? has(report.exportPermission) : permitted;
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(today());
+  // SQ7-BUG-04: init from ?from=/?to= when present (asOf is not URL-synced)
+  const [from, setFrom, to, setTo, hadUrlParams] = useReportDateParams(monthStart(), today());
   const [asOf, setAsOf] = useState(today());
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -148,6 +149,14 @@ export default function MissingReports({ type }) {
     setWorkQueuePayload(null);
   }, [type]);
 
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions
+  // resolve — dated reports only (aging uses as_of, reorder needs a supplier).
+  // Placed before the early return below: hooks must run on every render.
+  useEffect(() => {
+    if (hadUrlParams && !permissionsLoading && permitted && report?.dated) loadReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permissionsLoading]);
+
   const selectedPartyType = partyType;
   const rows = useMemo(() => {
     if (type === "outstanding-aging") {
@@ -156,7 +165,13 @@ export default function MissingReports({ type }) {
       }
       return payload?.[selectedPartyType] || [];
     }
-    return payload?.rows || [];
+    // SQ7-BUG-04 follow-up (pre-existing, found while verifying the shared
+    // link): the dated endpoints return a Laravel-style paginator object
+    // { data: [...] } for rows, not a bare array — unwrap it, or rows.length
+    // is undefined, the table renders its empty state and the subtitle reads
+    // "undefined records" even though the KPIs load.
+    const raw = payload?.rows;
+    return Array.isArray(raw) ? raw : raw?.data || [];
   }, [payload, workQueuePayload, selectedPartyType, type, agingTab]);
 
   // Compute work queue summary KPIs (must be before any early return to follow Rules of Hooks)
@@ -205,7 +220,8 @@ export default function MissingReports({ type }) {
                 : undefined,
         });
         setPayload(data);
-        if (!(data?.rows?.length || data?.customers?.length || data?.suppliers?.length)) {
+        const rowCount = Array.isArray(data?.rows) ? data.rows.length : data?.rows?.data?.length || 0;
+        if (!(rowCount || data?.customers?.length || data?.suppliers?.length)) {
           toast("No data found for the selected report.");
         }
       }

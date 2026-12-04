@@ -7,7 +7,7 @@
 // are still deferred — payments do not write cash_drawer_transactions.
 const express = require('express');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, allocatePayment, applyPartyCredits, updateChequeStatus } = require('../services/payments');
@@ -197,7 +197,16 @@ router.post('/', requirePerm('payment.create'), async (req, res, next) => {
     if (!data.party_id) errors.party_id = ['The party id field is required.'];
     if (data.amount === undefined || data.amount === null || data.amount === '' || Number(data.amount) < 0.01) errors.amount = ['The amount field is required and must be at least 0.01.'];
     if (!data.payment_date) errors.payment_date = ['The payment date field is required.'];
+    // SQ12 sweep: presence-only check stored any string verbatim (sliced
+    // to 10 chars by recordPayment), so 2026-02-30 became a real payment
+    // date feeding ledger/report periods. Same strict calendar contract.
+    else if (!isCalendarDate(String(data.payment_date).slice(0, 10))) errors.payment_date = ['The payment date is not a valid date.'];
     if (!data.payment_method) errors.payment_method = ['The payment method field is required.'];
+    // SQ2-BUG-04: any string (e.g. 'barter') was accepted and stored verbatim,
+    // then sat as spendable unapplied credit. Same enum as the sale route
+    // (saleInvoices.js); credit_note rows are created internally by returns.js
+    // via SQL, never through this endpoint, so it is not in the list.
+    if (data.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(data.payment_method)) errors.payment_method = ['The selected payment method is invalid.'];
     if (data.cheque_status && !['pending', 'deposited', 'cleared'].includes(data.cheque_status)) errors.cheque_status = ['The selected cheque status is invalid.'];
     if (Array.isArray(data.allocations)) {
       data.allocations.forEach((a, i) => {
@@ -233,6 +242,12 @@ router.post('/', requirePerm('payment.create'), async (req, res, next) => {
         result = await withTx(async (conn) => {
           const created = await recordPayment(conn, data.party_type, Number(data.party_id), data, req.user);
           const full = await loadPayment(conn, created.id);
+          // SQ6-BUG-07: a same-key + same-payload retry is a replay, not a
+          // new payment — answer 200 already_posted (sales precedent),
+          // never a second 201.
+          if (created._idempotentReplay) {
+            return { status: 200, body: { message: 'Payment already posted', payment: serialize(full), already_posted: true } };
+          }
           return { status: 201, body: { message: 'Payment posted successfully', payment: serialize(full) } };
         });
         break;

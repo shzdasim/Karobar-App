@@ -1,6 +1,7 @@
 // resources/js/pages/Reports/StockAdjustmentReport.jsx
 import { useEffect, useState, useMemo } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { useReportDateParams } from "./useReportDateParams.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -52,9 +53,8 @@ const fmtDate = (v) => {
    ====================== */
 
 export default function StockAdjustmentReport() {
-  // Filters
-  const [fromDate, setFromDate] = useState("");
-  const [toDate, setToDate] = useState("");
+  // Filters (SQ7-BUG-04: init from ?from=/?to= when present)
+  const [fromDate, setFromDate, toDate, setToDate, hadUrlParams] = useReportDateParams("", "");
 
   // Data + States
   const [data, setData] = useState({ rows: [], summary: {} });
@@ -187,6 +187,12 @@ export default function StockAdjustmentReport() {
   };
 
   /* ============ Export PDF ============ */
+  // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
+
   const exportPdf = async () => {
     if (!can.export) return toast.error("You don't have permission to export PDF.");
     setPdfLoading(true);

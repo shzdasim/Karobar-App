@@ -348,7 +348,15 @@ router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, 
 router.get('/cash-drawer/history', requirePerm('cash-drawer.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 15, 100);
-    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM cash_drawer_sessions');
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match the session
+    // user's name or the session notes.
+    const searchSql = String(req.query.search || '').trim() !== ''
+      ? ` WHERE (u.name LIKE ? OR s.notes LIKE ?)` : '';
+    const searchParams = String(req.query.search || '').trim() !== ''
+      ? [`%${String(req.query.search).trim()}%`, `%${String(req.query.search).trim()}%`] : [];
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM cash_drawer_sessions s LEFT JOIN users u ON u.id = s.user_id${searchSql}`,
+      searchParams);
     const [rows] = await pool.query(
       `SELECT s.*, u.id AS u_id, u.name AS u_name,
               (SELECT COUNT(*) FROM cash_drawer_transactions t WHERE t.session_id = s.id) AS transactions_count,
@@ -357,8 +365,9 @@ router.get('/cash-drawer/history', requirePerm('cash-drawer.view'), async (req, 
               (SELECT COALESCE(SUM(t.amount), 0) FROM cash_drawer_transactions t
                 WHERE t.session_id = s.id AND t.type IN ('cash_purchase','supplier_payment','cash_return','expense','cash_out')) AS total_cash_out
        FROM cash_drawer_sessions s LEFT JOIN users u ON u.id = s.user_id
+       ${searchSql}
        ORDER BY s.id DESC LIMIT ? OFFSET ?`,
-      [perPage, offset]);
+      [...searchParams, perPage, offset]);
     const out = rows.map((r) => ({
       ...r,
       user: r.u_id ? { id: r.u_id, name: r.u_name } : null,

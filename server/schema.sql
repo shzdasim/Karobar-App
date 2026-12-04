@@ -499,7 +499,7 @@ CREATE TABLE IF NOT EXISTS doctors (
 
 CREATE TABLE IF NOT EXISTS sale_invoices (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
-  user_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
   customer_id BIGINT UNSIGNED NOT NULL,
   posted_number VARCHAR(255) NOT NULL,
   date DATE NOT NULL,
@@ -535,7 +535,10 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   due_date DATE NULL,
   account_id BIGINT UNSIGNED NULL,
   salesman_id BIGINT UNSIGNED NULL,
+  idempotency_key VARCHAR(100) NULL,
+  idempotency_payload_hash VARCHAR(64) NULL,
   UNIQUE KEY sale_invoices_posted_number_unique (posted_number),
+  UNIQUE KEY sale_invoices_idempotency_key_unique (idempotency_key),
   KEY sale_invoices_status_index (status),
   KEY sale_invoices_account_id_index (account_id),
   KEY sale_invoices_salesman_id_index (salesman_id),
@@ -551,7 +554,7 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   KEY idx_sale_inv_doctor_id (doctor_id),
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
-  CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_reversed_by_id_fk FOREIGN KEY (reversed_by_id) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -669,7 +672,7 @@ CREATE TABLE IF NOT EXISTS purchase_invoice_items (
 CREATE TABLE IF NOT EXISTS sale_returns (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   sale_invoice_id BIGINT UNSIGNED NULL,
-  user_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
   customer_id BIGINT UNSIGNED NOT NULL,
   posted_number VARCHAR(255) NOT NULL,
   date DATE NOT NULL,
@@ -694,7 +697,7 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   KEY idx_sr_date (date),
   KEY idx_sr_settlement_mode (settlement_mode),
   CONSTRAINT sale_returns_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL,
-  CONSTRAINT sale_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+  CONSTRAINT sale_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -784,6 +787,7 @@ CREATE TABLE IF NOT EXISTS payments (
   status VARCHAR(20) NOT NULL DEFAULT 'posted',
   notes TEXT NULL,
   idempotency_key VARCHAR(100) NULL,
+  idempotency_payload_hash VARCHAR(64) NULL,
   created_by_id BIGINT UNSIGNED NULL,
   reversed_at DATETIME NULL,
   reversed_by_id BIGINT UNSIGNED NULL,
@@ -911,7 +915,7 @@ CREATE TABLE IF NOT EXISTS stock_adjustment_items (
 CREATE TABLE IF NOT EXISTS invoice_drafts (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   uuid VARCHAR(36) NOT NULL,
-  user_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
   type VARCHAR(32) NOT NULL,
   title VARCHAR(255) NULL,
   party_name VARCHAR(255) NULL,
@@ -930,7 +934,7 @@ CREATE TABLE IF NOT EXISTS invoice_drafts (
   KEY invoice_drafts_status_index (status),
   KEY invoice_drafts_posted_invoice_id_index (posted_invoice_id),
   KEY idx_drafts_user_type_status (user_id, type, status),
-  CONSTRAINT invoice_drafts_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  CONSTRAINT invoice_drafts_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS customer_whole_sale_prices (
@@ -1365,7 +1369,7 @@ CREATE TABLE IF NOT EXISTS payroll_items (
 -- ---------- Cash drawer ----------
 CREATE TABLE IF NOT EXISTS cash_drawer_sessions (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  user_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
   opened_at DATETIME NOT NULL,
   closed_at DATETIME NULL,
   status ENUM('open','closed') NOT NULL DEFAULT 'open',
@@ -1381,7 +1385,7 @@ CREATE TABLE IF NOT EXISTS cash_drawer_sessions (
   KEY idx_cash_drawer_sessions_opened_at (opened_at),
   KEY idx_cash_drawer_sessions_closed_at (closed_at),
   KEY idx_cash_drawer_sessions_status (status),
-  CONSTRAINT fk_cash_drawer_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+  CONSTRAINT fk_cash_drawer_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS cash_drawer_transactions (

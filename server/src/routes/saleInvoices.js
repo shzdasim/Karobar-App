@@ -9,8 +9,9 @@
 // handling are fully implemented.
 const express = require('express');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { pool } = require('../db');
-const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
+const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const {
   calculateAndValidateSale, canOverrideCredit, canOverrideExpired,
@@ -20,9 +21,10 @@ const {
   toNum, bulkInsert, validateSaleAvailability, applySaleDeltas,
   createCustomerInvoiceLedger, deleteCustomerInvoiceLedger,
   customerNetBalance, getAllocatedAmountForInvoice, detachInvoiceAllocations,
+  findPostedSettleAllocations,
 } = require('../services/stock');
 const { applyPartyCredits } = require('../services/payments');
-const { deposit, withdraw, resolveAccount, invoiceCashMoved } = require('../routes/accounts');
+const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSalePaymentAccount, resolveChequeAccount, isDefaultCashDrawerAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { checkStringLengths } = require('../crud');
 
 const router = express.Router();
@@ -37,6 +39,100 @@ router.param('id', (req, res, next, val) => {
   }
   next();
 });
+
+// SQ4-BUG-01 (fix run 4): the double-submit guard used to dedup ANY identical
+// sale created within 5 seconds of the first — including a legitimate second
+// sale entered sequentially (two walk-in customers buying the same item). A
+// time window cannot tell those apart: on this stack (synchronous node:sqlite,
+// every await a microtask) "concurrent" requests execute strictly one after
+// another, so an in-flight-only guard never sees overlap either (proven by
+// fix-run-4 probe F5: 5 simultaneous identical POSTs all created under the
+// in-flight map). The guard is therefore keyed on a CLIENT-SUPPLIED
+// idempotency key, following the payments precedent (payments.idempotency_key
+// + unique index, generated per checkout in RecordPaymentModal): the POS and
+// the sale forms send a fresh key per checkout/invoice and reuse it only on
+// retry, so a retry dedups while a distinct sequential sale always creates.
+// No-key requests are never deduped. The key lives in the DB column
+// (sale_invoices.idempotency_key, unique index) — the durable record — plus
+// two in-process maps: in-flight keys (a concurrent same-key submit waits
+// for the first and is answered with its invoice) and completed keys (a
+// sequential same-key retry within the TTL is answered from memory without
+// re-running the sale). The maps are a fast path only; the DB lookup inside
+// the transaction is authoritative, and the unique index is the backstop.
+const IDEM_TTL_MS = 10 * 60 * 1000;
+const inFlightIdemKeys = new Map(); // idemKey -> { promise, resolve }
+const completedIdemKeys = new Map(); // idemKey -> { id, posted_number, expiresAt }
+const IDEM_WAIT_MS = 15000; // longer than the GET_LOCK(10s) wait + tx time
+function waitForInFlightIdem(entry) {
+  return Promise.race([
+    entry.promise,
+    new Promise((resolve) => setTimeout(() => resolve({ timedOut: true }), IDEM_WAIT_MS)),
+  ]);
+}
+function completedIdemLookup(idemKey) {
+  const hit = completedIdemKeys.get(idemKey);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) { completedIdemKeys.delete(idemKey); return null; }
+  return hit;
+}
+
+// SQ5-BUG-01 (fix run 5): the key alone is not an identity. The canonical
+// payload hash binds a key to ONE submission: customer, invoice/sale type,
+// date, items (product/qty/bonus/price/sub-total, order-insensitive) and
+// the computed money (gross/discounts/tax/total/received) plus the payment
+// method. Batch numbers, expiry, remarks and doctor/patient metadata are
+// deliberately NOT part of it — a retry that re-picks a batch or corrects
+// a remark is still the same sale. The hash is computed from the
+// server-validated payload (calc items), never from client-supplied
+// totals, so two requests hash equal exactly when they describe the same
+// sale. Stored in sale_invoices.idempotency_payload_hash at insert.
+function idempotencyPayloadHash(d, items) {
+  const canonical = {
+    customer_id: Number(d.customer_id || 0),
+    invoice_type: d.invoice_type || 'debit',
+    sale_type: d.sale_type || 'retail',
+    wholesale_type: d.wholesale_type || 'unit',
+    date: String(d.date).slice(0, 10),
+    items: (items || []).map((it) => ({
+      product_id: Number(it.product_id),
+      quantity: Number(it.quantity) || 0,
+      bonus: Number(it.bonus) || 0,
+      price: r2(Number(it.price) || 0),
+      sub_total: r2(Number(it.sub_total) || 0),
+    })).sort((a, b) => a.product_id - b.product_id || a.price - b.price || a.quantity - b.quantity),
+    gross_amount: r2(Number(d.gross_amount) || 0),
+    item_discount: r2(Number(d.item_discount) || 0),
+    discount_amount: r2(Number(d.discount_amount) || 0),
+    tax_amount: r2(Number(d.tax_amount) || 0),
+    total: r2(Number(d.total) || 0),
+    total_receive: r2(Number(d.total_receive) || 0),
+    payment_method: d.payment_method || 'cash',
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+// SQ5-BUG-01: a reversed sale releases its key (the reverse handler NULLs
+// the key+hash on the row), so the in-memory maps must forget it too —
+// otherwise a retry within the 10-min TTL would still be answered with
+// the reversed sale from memory. The maps are keyed `idem:<userId>:<key>`;
+// evict by raw-key suffix so a reversal by any user/admin clears it.
+function evictIdemKey(rawKey) {
+  if (!rawKey) return;
+  const suffix = `:${String(rawKey)}`;
+  for (const [k] of completedIdemKeys) if (k.endsWith(suffix)) completedIdemKeys.delete(k);
+  for (const [k] of inFlightIdemKeys) if (k.endsWith(suffix)) inFlightIdemKeys.delete(k);
+}
+
+// 409 body for a key reused with a different payload: the caller reused a
+// key for a different sale. Naming the original invoice lets the client
+// tell a true retry (200) from a key collision (409) — and, on the POS, the
+// operator can see the sale that already exists instead of re-ringing it.
+function idemMismatchBody(row) {
+  return {
+    message: `Idempotency key already used with a different sale payload. The key already recorded ${row.posted_number || `#${row.id}`} — start a new sale instead of retrying this one.`,
+    id: row.id, posted_number: row.posted_number, already_posted: true, payload_mismatch: true,
+  };
+}
 
 // ---- Printable invoice page (opened from print-url in a new window, no
 // bearer header is sent there, so this one route is intentionally public —
@@ -234,33 +330,62 @@ function resolveTotalReceive(data, calc, body) {
   return totalReceive;
 }
 
-// ---------- Cash in Hand (2026-12-03, Malik's decision) ----------
-// A cash sale deposits the cash received into the resolved account (the
-// invoice's explicit account_id, else the default Cash in Hand account).
-// Only payment_method 'cash' moves money: card / bank_transfer /
-// mobile_wallet sales do not touch Cash in Hand, and a cheque sale has no
-// clearance lifecycle, so it moves nothing either. Split sales carry
-// per-leg methods — only the cash legs move (the invoice-level method is
-// 'cash' for split sales, so the header alone cannot be trusted). The
-// direct cash received is total_receive less allocated credit: cash that
-// arrived later as a payment moves through recordPayment, not here.
-async function postSaleCashReceipt(conn, data, invoiceId, postedNumber, userId) {
-  const legs = Array.isArray(data.split_payments) && data.split_payments.length ? data.split_payments : null;
-  if (legs) {
-    for (const leg of legs) {
-      if ((leg.payment_method || 'cash') !== 'cash') continue;
+// ---------- Sale receipts (2026-12-03, Malik's decision; non-cash wired
+// 2026-12-04, dedicated fix run — same treatment as PIs/payments) ----------
+// A sale's direct receipt, as (account, amount, method) legs. Split sales
+// carry per-leg methods — each settled leg moves on its own named account
+// (a cash leg into Cash in Hand, a card leg into the named bank). A
+// single-method sale has one leg. Cheque and credit_note legs move nothing
+// at receipt time (cheque: only once cleared via POST /:id/cheque-status;
+// credit_note: not money). `headerAccountId` is the fallback account for
+// legs that name none (the sale-level account_id). Resolution 422s inside
+// the caller's transaction, so the whole create/edit rolls back — a settled
+// non-cash leg with no (or a nonexistent) account never creates a sale
+// that claims paid money with no movement. Amounts of 0 move nothing and
+// resolve nothing (same amount gate as the PI/payment paths).
+async function resolveSaleReceiptLegs(conn, data, headerAccountId, receivedAmount) {
+  const legs = [];
+  const split = Array.isArray(data.split_payments) && data.split_payments.length ? data.split_payments : null;
+  if (split) {
+    for (const leg of split) {
+      const method = leg.payment_method || 'cash';
       const amt = r2(Number(leg.amount) || 0);
       if (amt <= 0) continue;
-      const account = await resolveAccount(conn, leg.account_id || data.account_id || null, 'cash');
-      await deposit(conn, account, amt, 'sale_invoice', invoiceId, `Cash sale ${postedNumber} received`, userId);
+      if (method === 'cash') {
+        legs.push({ account: await resolveAccount(conn, leg.account_id || headerAccountId || null, 'cash'), amount: amt, method });
+      } else if (SETTLED_NONCASH_METHODS.includes(method)) {
+        legs.push({ account: await resolveSalePaymentAccount(conn, leg.account_id || headerAccountId || null, method), amount: amt, method });
+      }
+      // cheque / credit_note / anything else: no movement at receipt time.
     }
-    return;
+    return legs;
   }
-  if ((data.payment_method || 'cash') !== 'cash') return;
-  const amt = r2(Number(data.total_receive || 0));
-  if (amt <= 0) return;
-  const account = await resolveAccount(conn, data.account_id || null, 'cash');
-  await deposit(conn, account, amt, 'sale_invoice', invoiceId, `Cash sale ${postedNumber} received`, userId);
+  const method = data.payment_method || 'cash';
+  const amt = r2(Number(receivedAmount || 0));
+  if (amt <= 0) return legs;
+  if (method === 'cash') {
+    legs.push({ account: await resolveAccount(conn, headerAccountId || null, 'cash'), amount: amt, method });
+  } else if (SETTLED_NONCASH_METHODS.includes(method)) {
+    legs.push({ account: await resolveSalePaymentAccount(conn, headerAccountId || null, method), amount: amt, method });
+  }
+  return legs;
+}
+
+// A sale deposits the money received into the resolved account(s) — the
+// invoice's explicit account_id (per leg for split sales), else the
+// default Cash in Hand account for cash. Settled non-cash methods
+// (bank_transfer / card / mobile_wallet / other) deposit into the named
+// account, exactly like a cash sale deposits into Cash in Hand; a cheque
+// sale has no clearance lifecycle at receipt, so it moves nothing until
+// cleared. The direct receipt is total_receive less allocated credit: cash
+// that arrived later as a payment moves through recordPayment, not here
+// (at create, applyPartyCredits runs before this call and total_receive
+// is the direct receipt only).
+async function postSaleReceipt(conn, data, invoiceId, postedNumber, userId) {
+  const legs = await resolveSaleReceiptLegs(conn, data, data.account_id || null, data.total_receive);
+  for (const leg of legs) {
+    await deposit(conn, leg.account, leg.amount, 'sale_invoice', invoiceId, `${piMethodLabel(leg.method)} sale ${postedNumber} received`, userId);
+  }
 }
 
 // Port of SaleInvoiceController::validateCreditLimits.
@@ -517,6 +642,13 @@ router.get('/', requirePerm('sale-invoice.view'), async (req, res, next) => {
       where.push('EXISTS (SELECT 1 FROM customers c WHERE c.id = si.customer_id AND c.name LIKE ?)');
       params.push(`%${qCustomer}%`);
     }
+    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match the invoice
+    // number or the customer name (same class as the SQ2-BUG-01 returns fix).
+    if (String(req.query.search || '').trim() !== '') {
+      const s = `%${String(req.query.search).trim()}%`;
+      where.push(`(si.posted_number LIKE ? OR EXISTS (SELECT 1 FROM customers c WHERE c.id = si.customer_id AND c.name LIKE ?))`);
+      params.push(s, s);
+    }
     // Optional date range (superset of Laravel, which has no date filter
     // here — direct range on the indexed date column, never DATE()).
     if (req.query.from) { where.push('si.date >= ?'); params.push(String(req.query.from).slice(0, 10)); }
@@ -549,6 +681,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
   try {
     const body = req.body || {};
     const data = { ...body };
+    // SQ4-BUG-01: idempotency key (body `idempotency_key`, else the
+    // `Idempotency-Key` header), following the payments precedent. A fresh
+    // key per checkout/invoice; retries reuse it. Empty/absent = no dedup.
+    // Normalised here so the length check below (VARCHAR(100)) covers both
+    // sources, and the insert below stores exactly this value.
+    const rawIdem = body.idempotency_key ?? req.headers['idempotency-key'];
+    data.idempotency_key = (rawIdem === undefined || rawIdem === null || String(rawIdem).trim() === '')
+      ? null : String(rawIdem).trim().slice(0, 1000);
     // Auto-fallback to the walk-in customer (or lowest-id) for debit sales.
     if (!data.customer_id && (data.invoice_type || 'debit') !== 'credit') {
       const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
@@ -566,6 +706,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         return vfail({ date: ['The date is not a valid date (expected YYYY-MM-DD).'] });
       }
     }
+    // SQ12 sweep: due_date was stored verbatim (resolveDueDate slices it
+    // with no validation), so 2026-02-30 became a real due date feeding
+    // aging/overdue reports. Same strict calendar contract as date.
+    if (data.due_date !== undefined && data.due_date !== null && data.due_date !== ''
+      && !isCalendarDate(String(data.due_date).slice(0, 10))) {
+      return vfail({ due_date: ['The due date is not a valid date (expected YYYY-MM-DD).'] });
+    }
     if (data.remarks !== undefined && data.remarks !== null && String(data.remarks).length > 255) {
       return vfail({ remarks: ['The remarks field must not be greater than 255 characters.'] });
     }
@@ -577,6 +724,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       doctor_name: data.doctor_name, doctor_pmdc: data.doctor_pmdc, doctor_hospital: data.doctor_hospital,
       patient_name: data.patient_name, prescription_no: data.prescription_no, patient_cnic: data.patient_cnic,
       patient_address: data.patient_address, pharmacist_name: data.pharmacist_name,
+      idempotency_key: data.idempotency_key,
     })) return;
     await validateSalePayload(pool, data, false, null);
     const calc = await calculateAndValidateSale(data, req.user, req.body?.discount_override === true);
@@ -591,15 +739,62 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const applyCredit = r2(Number(data.apply_credit_amount || 0));
     if (applyCredit > 0) data.invoice_type = 'credit';
     data.total_receive = resolveTotalReceive(data, calc, body);
+    // SQ5-BUG-01: bind the key to the canonical payload (hash of the
+    // server-validated payload). Computed here — after calc + total_receive
+    // are final — so every dedup point below compares the same value.
+    if (data.idempotency_key) data.idempotency_payload_hash = idempotencyPayloadHash(data, calc.items);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
     const dueDate = await resolveDueDate(pool, data);
 
     const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
-    const lockConn = await pool.getConnection();
+    // SQ4-BUG-01: idempotency-key dedup (payments precedent). The key is
+    // scoped per user in the maps; the DB lookup below is by key alone
+    // (keys are client-generated UUID-style values). No key = no dedup:
+    // every POST creates, however identical or fast — a distinct sequential
+    // sale is a new sale. A sequential retry with the same key returns the
+    // original invoice (200 already_posted); a concurrent same-key submit
+    // waits for the in-flight create and is answered with its invoice.
+    const idemKey = data.idempotency_key ? `idem:${req.user.id}:${data.idempotency_key}` : null;
+    if (idemKey) {
+      const done = completedIdemLookup(idemKey);
+      if (done) {
+        // SQ5-BUG-01: same key + different payload is a key collision, not
+        // a retry — 409. (A NULL stored hash predates the fix: fall back to
+        // the old key-only answer.)
+        if (done.hash && done.hash !== data.idempotency_payload_hash) {
+          return res.status(409).json(idemMismatchBody(done));
+        }
+        return res.status(200).json({ message: 'Sale Invoice already created', id: done.id, posted_number: done.posted_number, already_posted: true });
+      }
+      const existing = inFlightIdemKeys.get(idemKey);
+      if (existing) {
+        // SQ5-BUG-01: a waiter with a different payload must not be
+        // answered with the first request's invoice — 409 at once, without
+        // waiting for a sale that isn't theirs.
+        if (existing.hash && existing.hash !== data.idempotency_payload_hash) {
+          return res.status(409).json({ message: 'Idempotency key already used with a different sale payload.', already_posted: false, payload_mismatch: true });
+        }
+        const outcome = await waitForInFlightIdem(existing);
+        if (outcome && outcome.id && !outcome.timedOut) {
+          return res.status(200).json({ message: 'Sale Invoice already created', id: outcome.id, posted_number: outcome.posted_number, already_posted: true });
+        }
+        // First create failed, timed out, or did not create (draft re-post):
+        // fall through and create normally.
+      }
+    }
+    let idemResolve = null;
+    let idemEntry = null;
+    if (idemKey) {
+      const idemPromise = new Promise((resolve) => { idemResolve = resolve; });
+      idemEntry = { promise: idemPromise, resolve: idemResolve, hash: data.idempotency_payload_hash };
+      inFlightIdemKeys.set(idemKey, idemEntry);
+    }
+    let lockConn = null;
     let result;
     try {
+      lockConn = await pool.getConnection();
       await lockConn.query('SELECT GET_LOCK(?, 10)', [lockKey]);
       const createTx = async (conn) => {
       await validateCreditLimits(conn, data, req.user, null);
@@ -611,30 +806,34 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           return { status: 200, body: { message: 'Sale Invoice already created', id: draft.posted_invoice_id, posted_number: posted[0]?.posted_number } };
         }
       }
-      // Double-submit guard: serialized by GET_LOCK + FOR UPDATE so concurrent double-clicks cannot both insert
-      // R14-BUG-02: a reversed invoice must not count as a live duplicate, and
-      // the guard must not match across invoice_type (a credit sale re-entered
-      // as debit is a different transaction). Without both filters, reversing
-      // a sale and immediately re-entering it (or posting the matching draft)
-      // returned 200 "already created" pointing at the reversed invoice.
-      const [recentRows] = await conn.query(
-        `SELECT id, posted_number FROM sale_invoices
-         WHERE user_id = ? AND COALESCE(customer_id, 0) = ? AND date = ? AND ABS(total - ?) < 0.01
-           AND invoice_type = ? AND (status IS NULL OR status != 'reversed')
-           AND created_at >= DATE_SUB(NOW(), INTERVAL 5 SECOND)
-         ORDER BY id DESC LIMIT 5 FOR UPDATE`,
-        [req.user.id, Number(data.customer_id || 0), String(data.date).slice(0, 10), Number(data.total || 0), data.invoice_type || 'debit']
-      );
-      if (recentRows.length) {
-        const reqSig = calc.items.map((i) => `${i.product_id}:${i.quantity}:${i.bonus}`).sort().join('|');
-        for (const cand of recentRows) {
-          const [cItems] = await conn.query(
-            'SELECT product_id, quantity, bonus FROM sale_invoice_items WHERE sale_invoice_id = ?',
-            [cand.id]
-          );
-          const candSig = cItems.map((i) => `${i.product_id}:${Number(i.quantity)}:${Number(i.bonus)}`).sort().join('|');
-          if (candSig === reqSig) {
-            return { status: 200, body: { message: 'Sale Invoice already created', id: cand.id, posted_number: cand.posted_number, already_posted: true } };
+      // SQ4-BUG-01: idempotency-key lookup (payments precedent) — the
+      // authoritative dedup. The old 5-second DB window is gone, so a
+      // sequential identical sale with no key (or a different key) inserts
+      // normally. The GET_LOCK above still serializes identical-payload
+      // creates, and the retry loop still handles the posted-number race
+      // for different-total concurrent creates (R17-BUG-02 / R18-BUG-03).
+      // A same-key retry that reaches here (e.g. after a restart cleared
+      // the in-memory maps) is answered with the original invoice.
+      if (idemKey) {
+        const [keyRows] = await conn.query(
+          'SELECT id, posted_number, status, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
+          [data.idempotency_key]
+        );
+        if (keyRows.length) {
+          const row = keyRows[0];
+          if (row.status === 'reversed') {
+            // SQ5-BUG-01: a reversed sale releases its key. The reverse
+            // handler NULLs it; a row that still carries it predates the
+            // fix (or the clear raced) — free the key in-transaction and
+            // create a fresh sale below.
+            await conn.query('UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
+          } else if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+            // Same key, different payload: a key collision, not a retry.
+            return { status: 409, body: idemMismatchBody(row) };
+          } else {
+            // Same key + same payload (or a pre-fix row with no stored
+            // hash): the original invoice.
+            return { status: 200, body: { message: 'Sale Invoice already created', id: row.id, posted_number: row.posted_number, already_posted: true } };
           }
         }
       }
@@ -673,13 +872,14 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       insCols.push('patient_name', 'prescription_no', 'patient_cnic', 'patient_address', 'pharmacist_name',
         'discount_percentage', 'discount_amount',
         'tax_percentage', 'tax_amount', 'item_discount', 'gross_amount', 'total', 'total_receive',
-        'payment_method', 'account_id', 'salesman_id');
+        'payment_method', 'account_id', 'salesman_id', 'idempotency_key', 'idempotency_payload_hash');
       insVals.push(data.patient_name ?? null, data.prescription_no ?? null,
         data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
         data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
         data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
-        data.salesman_id ? Number(data.salesman_id) : null);
+        data.salesman_id ? Number(data.salesman_id) : null, data.idempotency_key ?? null,
+        data.idempotency_payload_hash ?? null);
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
         insVals);
@@ -726,8 +926,8 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           await applyPartyCredits(conn, 'customer', Number(data.customer_id), [{ invoice_id: invoiceId, amount: creditToApply }], req.user);
         }
       }
-      // Cash in Hand: a cash sale deposits the cash received now.
-      await postSaleCashReceipt(conn, data, invoiceId, posted, req.user.id);
+      // Cash in Hand: a sale deposits the money received now.
+      await postSaleReceipt(conn, data, invoiceId, posted, req.user.id);
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
@@ -735,9 +935,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // payloads — two concurrent creates with different totals compute the
       // same number and the loser 500s on the unique key. Retry the whole
       // transaction (the number is regenerated from MAX+1, which then sees
-      // the winner's row). The named lock stays held across retries, and
-      // the double-submit guard re-checks after a rollback, so a retry
-      // cannot double-post. Up to 3 attempts.
+      // the winner's row). The named lock stays held across retries, and the
+      // in-flight entry stays registered across retries (SQ4-BUG-01), so a
+      // concurrent identical submit waits on it and a retry cannot
+      // double-post. Up to 3 attempts.
       // R18-BUG-03: the deadlock fires at the double-submit guard's
       // FOR UPDATE select and validateSaleAvailability, not at the number
       // — so ER_DUP_ENTRY alone was never enough. Retry ER_LOCK_DEADLOCK
@@ -750,12 +951,61 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         } catch (e) {
           const isTransient = e.code === 'ER_LOCK_DEADLOCK'
             || (e.code === 'ER_DUP_ENTRY' && String(e.message || '').includes('sale_invoices_posted_number_unique'));
-          if (!isTransient || attempt === 3) throw e;
+          if (!isTransient || attempt === 3) {
+            // SQ4-BUG-01: same-key race — two requests with the same key
+            // both passed the lookup and the second hit the unique index on
+            // insert. SQ5-BUG-01: that is a dedup ONLY when the payloads
+            // match — a different payload is a 409, and a reversed original
+            // frees the key (clear it and retry the create).
+            if (idemKey && e.code === 'ER_DUP_ENTRY'
+              && String(e.message || '').includes('sale_invoices_idempotency_key_unique')) {
+              const [keyRows] = await pool.query(
+                'SELECT id, posted_number, status, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
+                [data.idempotency_key]
+              );
+              if (keyRows.length) {
+                const row = keyRows[0];
+                if (row.status === 'reversed') {
+                  await pool.query('UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
+                  if (attempt < 3) continue;
+                } else if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+                  result = { status: 409, body: idemMismatchBody(row) };
+                  break;
+                } else {
+                  result = { status: 200, body: { message: 'Sale Invoice already created', id: row.id, posted_number: row.posted_number, already_posted: true } };
+                  break;
+                }
+              }
+            }
+            throw e;
+          }
         }
       }
     } finally {
-      await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
-      lockConn.release();
+      if (lockConn) {
+        await lockConn.query('SELECT RELEASE_LOCK(?)', [lockKey]).catch(() => {});
+        lockConn.release();
+      }
+      // SQ4-BUG-01: settle the in-flight idempotency entry — waiters dedup
+      // only on a real 201 create; anything else lets them create fresh.
+      // Delete only if this entry is still the current one (a timed-out
+      // waiter may have replaced it). A 201 also records the key as
+      // completed (10-min TTL fast path for sequential retries).
+      if (idemKey) {
+        if (inFlightIdemKeys.get(idemKey) === idemEntry) inFlightIdemKeys.delete(idemKey);
+        const created = result && result.status === 201
+          ? { id: result.body.id, posted_number: result.body.posted_number, hash: data.idempotency_payload_hash } : null;
+        if (created) {
+          completedIdemKeys.set(idemKey, { ...created, expiresAt: Date.now() + IDEM_TTL_MS });
+          if (completedIdemKeys.size > 5000) {
+            for (const [k, v] of completedIdemKeys) {
+              if (v.expiresAt <= Date.now()) completedIdemKeys.delete(k);
+              if (completedIdemKeys.size <= 5000) break;
+            }
+          }
+        }
+        idemResolve(created || { error: true });
+      }
     }
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
@@ -783,6 +1033,17 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         const [first] = await pool.query('SELECT id FROM customers ORDER BY id ASC LIMIT 1');
         if (first.length) data.customer_id = first[0].id;
       }
+    }
+    // SQ12 sweep: the create path strict-checks date (inline, above) but
+    // the update path had no check at all — PUT with 2026-02-30 stored it
+    // verbatim. Same contract as POST, for date and due_date alike.
+    if (data.date !== undefined && data.date !== null && data.date !== ''
+      && !isCalendarDate(String(data.date).slice(0, 10))) {
+      return vfail({ date: ['The date is not a valid date (expected YYYY-MM-DD).'] });
+    }
+    if (data.due_date !== undefined && data.due_date !== null && data.due_date !== ''
+      && !isCalendarDate(String(data.due_date).slice(0, 10))) {
+      return vfail({ due_date: ['The due date is not a valid date (expected YYYY-MM-DD).'] });
     }
     await validateSalePayload(pool, data, true, id);
     // R14-BUG-01 (sibling): the update path writes remarks + doctor fields
@@ -860,6 +1121,64 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
            AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
+      // Sale money moves with the edit (dedicated non-cash-sales fix run,
+      // Malik's decision 2026-12-04 — same treatment as PIs/payments, fix
+      // runs 10/11/14). Old money is what this invoice actually moved,
+      // per account, read from the account_transactions log
+      // (invoiceMoneyMovedByAccount) — not total_receive less allocated,
+      // which cannot tell a split sale's cash leg from its card leg (the
+      // legs are not stored) and would count money a pre-fix sale never
+      // deposited. New money is the same measure after the edit (per-leg
+      // accounts for split sales, the named account for a settled single
+      // method). A method/account change moves old→new with the withdraw
+      // guard; the whole edit rolls back if the guard fires. Resolution
+      // happens BEFORE the UPDATE so the stored account_id moves with the
+      // money. Cash resolves to the drawer when the method changes to cash
+      // or no account is named (never to the old bank — the pre-fix PUT
+      // deposited the cash delta into the stored bank account); a cash
+      // sale edited in place keeps its stored cash account.
+      const oldSaleMethod = locked.payment_method || 'cash';
+      const newSaleMethod = data.payment_method || locked.payment_method || 'cash';
+      const isSplitPut = Array.isArray(data.split_payments) && data.split_payments.length > 0;
+      const oldSaleMoney = await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id);
+      let saleHeaderAccountId;
+      if (isSplitPut) {
+        saleHeaderAccountId = data.account_id !== undefined ? data.account_id : null;
+      } else if (newSaleMethod === 'cash') {
+        saleHeaderAccountId = data.account_id !== undefined ? data.account_id : (oldSaleMethod === 'cash' ? locked.account_id : null);
+      } else {
+        saleHeaderAccountId = data.account_id !== undefined ? data.account_id : locked.account_id;
+      }
+      const newSaleLegs = (isSplitPut || newSaleMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newSaleMethod))
+        ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null, Math.max(0, r2(submittedReceive - allocated)))
+        : [];
+      const newSaleMoney = new Map(); // accountId -> { account, amount, method }
+      for (const leg of newSaleLegs) {
+        const cur = newSaleMoney.get(leg.account.id);
+        if (cur) cur.amount = r2(cur.amount + leg.amount);
+        else newSaleMoney.set(leg.account.id, { account: leg.account, amount: leg.amount, method: leg.method });
+      }
+      let storedSaleAccountId;
+      if (isSplitPut) {
+        storedSaleAccountId = data.account_id !== undefined ? (data.account_id ? Number(data.account_id) : null) : (locked.account_id ?? null);
+      } else if (newSaleMethod === 'cash') {
+        const cashLeg = [...newSaleMoney.values()][0];
+        storedSaleAccountId = cashLeg
+          ? (isDefaultCashDrawerAccount(cashLeg.account) ? null : cashLeg.account.id)
+          : (saleHeaderAccountId ? Number(saleHeaderAccountId) : null);
+      } else if (SETTLED_NONCASH_METHODS.includes(newSaleMethod)) {
+        const leg = [...newSaleMoney.values()][0];
+        storedSaleAccountId = leg ? leg.account.id : (saleHeaderAccountId ? Number(saleHeaderAccountId) : null);
+      } else {
+        // cheque (or anything else that moves no money at sale level):
+        // the stored id is the cheque's bank when the body names one,
+        // else the previously stored one — the clearance route
+        // (POST /:id/cheque-status) uses it.
+        storedSaleAccountId = data.account_id !== undefined
+          ? (data.account_id ? Number(data.account_id) : null)
+          : (locked.account_id ?? null);
+      }
+
       const updSets = [
         'customer_id = ?', 'invoice_type = ?', 'sale_type = ?', 'wholesale_type = ?',
         'posted_number = ?', 'date = ?', 'due_date = ?', 'remarks = ?', 'doctor_name = ?',
@@ -878,7 +1197,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         // validated on create but never written on create or PUT.
         'patient_cnic = ?', 'patient_address = ?', 'pharmacist_name = ?',
         'discount_percentage = ?', 'discount_amount = ?', 'tax_percentage = ?', 'tax_amount = ?', 'item_discount = ?',
-        'gross_amount = ?', 'total = ?', 'total_receive = ?', 'payment_method = ?'
+        'gross_amount = ?', 'total = ?', 'total_receive = ?', 'payment_method = ?', 'account_id = ?'
       );
       updVals.push(
         data.patient_name ?? null, data.prescription_no ?? null,
@@ -886,39 +1205,34 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         data.discount_percentage ?? 0, data.discount_amount ?? 0,
         data.tax_percentage ?? 0, data.tax_amount ?? 0, data.item_discount ?? 0,
         data.gross_amount, data.total, submittedReceive,
-        data.payment_method || locked.payment_method || 'cash', id
+        data.payment_method || locked.payment_method || 'cash', storedSaleAccountId, id
       );
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
 
-      // Cash in Hand: the received cash moves with the edit. Old cash is
-      // what this invoice actually moved, read from the account_transactions
-      // log (invoiceCashMoved) — not total_receive less allocated, which
-      // cannot tell a split sale's cash leg from its card leg (the legs are
-      // not stored) and would count cash a pre-change sale never deposited.
-      // New cash is the same measure after the edit (cash split legs only,
-      // when the new payload splits the payment). A method change
-      // cash<->card moves the difference. The account cannot change on PUT
-      // (account_id is not in updSets), so a single delta on the invoice's
-      // account is exact.
-      const newMethod = data.payment_method || locked.payment_method || 'cash';
-      const oldCashAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
-      const oldCash = Math.max(0, await invoiceCashMoved(conn, oldCashAccount.id, ['sale_invoice', 'sale_invoice_update'], id));
-      let newCash = 0;
-      if (newMethod === 'cash') {
-        if (Array.isArray(data.split_payments) && data.split_payments.length) {
-          newCash = r2(data.split_payments.filter((l) => (l.payment_method || 'cash') === 'cash')
-            .reduce((s, l) => s + (Number(l.amount) || 0), 0));
+      // Per-account delta: each account the invoice's money lives on (or
+      // moves to) is settled independently — old money is returned to its
+      // account first when the method/account changes, the withdraw guard
+      // applies, and the whole edit rolls back on 422. A deposit leg is
+      // described by its own (new) method; a withdrawal leg by the old
+      // header method when the old money sat on one account, else
+      // neutrally (split sales have no single old method on file).
+      const saleMoneyAccounts = new Set([...oldSaleMoney.keys(), ...newSaleMoney.keys()]);
+      const oldSalePositive = [...oldSaleMoney.values()].filter((v) => v > 0.009).length;
+      for (const accountId of saleMoneyAccounts) {
+        const oldAmt = Math.max(0, oldSaleMoney.get(accountId) || 0);
+        const next = newSaleMoney.get(accountId);
+        const newAmt = next ? next.amount : 0;
+        const saleDelta = r2(newAmt - oldAmt);
+        if (saleDelta === 0) continue;
+        if (saleDelta > 0) {
+          await deposit(conn, next.account, saleDelta, 'sale_invoice_update', id, `${piMethodLabel(next.method)} sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
         } else {
-          newCash = Math.max(0, r2(submittedReceive - allocated));
-        }
-      }
-      const cashDelta = r2(newCash - oldCash);
-      if (cashDelta !== 0) {
-        const cashAccount = oldCashAccount;
-        if (cashDelta > 0) {
-          await deposit(conn, cashAccount, cashDelta, 'sale_invoice_update', id, `Cash sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
-        } else {
-          await withdraw(conn, cashAccount, -cashDelta, 'sale_invoice_update', id, `Cash sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
+          const [[oldRow]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+          if (!oldRow) continue;
+          const desc = oldSalePositive === 1
+            ? `${piMethodLabel(oldSaleMethod)} sale ${data.posted_number || locked.posted_number} updated`
+            : `Sale ${data.posted_number || locked.posted_number} updated`;
+          await withdraw(conn, oldRow, -saleDelta, 'sale_invoice_update', id, desc, req.user.id);
         }
       }
 
@@ -990,35 +1304,129 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
-      // Cash in Hand: reversing a cash sale returns the cash received —
-      // exactly what this invoice actually moved, read from the
-      // account_transactions log (invoiceCashMoved). The log is the source
-      // of truth: it holds only the cash leg of a split sale (the legs are
-      // not stored on the row) and nothing at all for a pre-change sale,
-      // so the reversal can neither over-withdraw a card leg nor withdraw
-      // money a pre-change sale never deposited. Cash that arrived later
-      // as a payment stays in the account via the still-posted payment,
-      // now unapplied, so only the invoice's own direct cash comes back.
-      const revAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
-      const revCash = Math.max(0, await invoiceCashMoved(conn, revAccount.id, ['sale_invoice', 'sale_invoice_update'], id));
+      // SQ5-BUG-02: a posted payment made to settle this invoice must not
+      // survive the reversal as spendable unapplied credit (one payment
+      // would fund two invoices in sequence). Block until the operator
+      // reverses the payment first — an explicit refund — instead of the
+      // reversal silently keeping it as credit. Older credit consumed via
+      // apply-credits is excluded by findPostedSettleAllocations.
+      const blocking = await findPostedSettleAllocations(conn, 'sale_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `Cannot reverse this invoice because payment ${blocking.map((b) => b.payment_number).join(', ')} is still posted against it. Reverse the payment first.` } };
+      }
+      // Sale money: reversing a sale returns the money received — exactly
+      // what this invoice actually moved, per account, read from the
+      // account_transactions log (invoiceMoneyMovedByAccount). The log is
+      // the source of truth: it holds every leg of a split sale on its own
+      // account (the legs are not stored on the row) and nothing at all
+      // for a pre-fix sale, so the reversal can neither over-withdraw a
+      // card leg nor withdraw money a pre-fix sale never deposited. The
+      // withdraw guard applies per account (same as the cash path): if
+      // the money was already spent, the reversal 422s instead of driving
+      // the account negative. Cash that arrived later as a settle payment
+      // is handled by the SQ5-BUG-02 block above (the operator reverses
+      // the payment first); older credit consumed via apply-credits stays
+      // posted and unapplied, so only the invoice's own direct receipt
+      // comes back here.
+      const revSaleMoney = await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id);
+      const revSalePositive = [...revSaleMoney.entries()].filter(([, v]) => v > 0.009);
       const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
       await applySaleDeltas(conn, itemRows.map((it) => ({
         product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
         delta: (Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0),
       })));
       await detachInvoiceAllocations(conn, 'sale_invoice', id);
-      if (revCash > 0) {
-        await withdraw(conn, revAccount, revCash, 'sale_invoice_reversal', id, `Reversal of cash sale ${locked.posted_number}`, req.user.id);
+      for (const [accountId, amt] of revSalePositive) {
+        const [[revRow]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+        if (!revRow) continue;
+        const desc = revSalePositive.length === 1
+          ? `Reversal of ${piMethodLabel(locked.payment_method || 'cash').toLowerCase()} sale ${locked.posted_number}`
+          : `Reversal of sale ${locked.posted_number}`;
+        await withdraw(conn, revRow, amt, 'sale_invoice_reversal', id, desc, req.user.id);
       }
       if ((locked.invoice_type || 'debit') === 'credit') {
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
       }
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       await conn.query(
-        "UPDATE sale_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
+        "UPDATE sale_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ?, idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?",
         [now, req.user.id, reason, id]);
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: { message: 'Sale invoice reversed successfully.', invoice: serialize(fresh) } };
+    });
+    if (result) {
+      // SQ5-BUG-01: a reversed sale releases its idempotency key — forget
+      // the in-memory dedup entries so a retry creates a fresh sale.
+      if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
+      return res.status(result.status).json(result.body);
+    }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
+});
+
+// POST /api/sale-invoices/:id/cheque-status — dedicated non-cash-sales fix
+// run (Malik's decision 2026-12-04): the clearance flow for cheque sales,
+// mirroring POST /api/purchase-invoices/:id/cheque-status (SQ11-BUG-03).
+// A cheque sale moves nothing at creation (pending until cleared); clearing
+// deposits total_receive into the clearance account exactly once. No schema
+// change: sale_invoices has no cheque_status column, and clearance state is
+// derived from the account_transactions log — the same source reverse/delete
+// already trust (invoiceMoneyMovedByAccount). Only 'cleared' is supported:
+// 'pending'/'deposited' move nothing and there is no column to record
+// them; 'bounced' means the cheque never clears — reverse the sale (or PUT
+// it to another method). The clearance account is the body's account_id,
+// else the sale's stored account_id, else the single configured default
+// bank (resolveChequeAccount, the SQ1-BUG-04 rule — never an arbitrary
+// bank). The clearance account is stored on the sale so reverse/delete
+// return the money to the account it came from.
+router.post('/:id/cheque-status', requirePerm('sale-invoice.update'), async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const body = req.body || {};
+    const status = body.status || body.cheque_status;
+    if (status !== 'cleared') {
+      return validationError(res, { status: ['Only clearing a sale-invoice cheque is supported. A cheque sale stays pending until it is cleared here; to cancel it, reverse the invoice or change its payment method.'] });
+    }
+    const [rows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const result = await withTx(res, next, async (conn) => {
+      const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
+      const locked = lockedRows[0];
+      if (!locked) return { status: 404, body: { message: 'Not found' } };
+      if (locked.status === 'reversed') {
+        return { status: 422, body: { message: 'Cannot clear the cheque on a reversed invoice.' } };
+      }
+      if ((locked.payment_method || 'cash') !== 'cheque') {
+        return { status: 422, body: { message: 'Only a cheque sale invoice can be cleared here.' } };
+      }
+      // A posted settle payment owns this invoice's money (SQ5-BUG-02
+      // class): clearing the sale as well would move it twice. Settle +
+      // clear the payment instead.
+      const blocking = await findPostedSettleAllocations(conn, 'sale_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `This invoice has posted payment ${blocking.map((b) => b.payment_number).join(', ')} against it. Clear the payment instead of the invoice.` } };
+      }
+      const clearAmount = r2(Number(locked.total_receive || 0));
+      if (!(clearAmount > 0)) {
+        return { status: 422, body: { message: 'There is no received amount to clear on this invoice.' } };
+      }
+      // Already cleared? Any net deposit for this sale in the log means the
+      // money already moved (via a previous clear, or via a PUT to a
+      // settled method). A refund withdrawal (settled -> cheque PUT) nets
+      // the log back to ~0, so it does not block a later clear.
+      const moved = await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id);
+      let net = 0;
+      for (const v of moved.values()) net = r2(net + v);
+      if (net > 0.009) {
+        return { status: 422, body: { message: 'This sale invoice cheque has already been cleared (the money already moved).' } };
+      }
+      const clearAccount = await resolveChequeAccount(conn, body.account_id ? Number(body.account_id) : (locked.account_id || null));
+      await deposit(conn, clearAccount, clearAmount, 'sale_invoice', id, `Cheque sale ${locked.posted_number} cleared`, req.user.id);
+      await conn.query('UPDATE sale_invoices SET account_id = ? WHERE id = ?', [clearAccount.id, id]);
+      const fresh = await loadInvoice(conn, id);
+      return { status: 200, body: { message: 'Cheque cleared. The sale amount has been deposited into ' + clearAccount.name + '.', invoice: serialize(fresh) } };
     });
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
@@ -1047,24 +1455,37 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      // SQ5-BUG-02 (same as the reverse handler): deleting a settled
+      // invoice would orphan its settle payment as spendable unapplied
+      // credit — block until the operator reverses the payment first.
+      const blocking = await findPostedSettleAllocations(conn, 'sale_invoice', id);
+      if (blocking.length) {
+        return { status: 422, body: { message: `Cannot delete this invoice because payment ${blocking.map((b) => b.payment_number).join(', ')} is still posted against it. Reverse the payment first.` } };
+      }
       if (locked.status !== 'reversed') {
-        // Cash in Hand: deleting a cash sale returns the cash received —
-        // unless the mode converts it to store credit (the shop keeps the
-        // cash and owes the customer credit instead). The amount is what
-        // this invoice actually moved, read from the account_transactions
-        // log (invoiceCashMoved) — exact for split sales and 0 for
-        // pre-change sales, which never deposited anything.
-        const delAccount = await resolveAccount(conn, locked.account_id || null, 'cash');
-        const delCash = mode !== 'credit'
-          ? Math.max(0, await invoiceCashMoved(conn, delAccount.id, ['sale_invoice', 'sale_invoice_update'], id)) : 0;
+        // Sale money: deleting a sale returns the money received — unless
+        // the mode converts it to store credit (the shop keeps the money
+        // and owes the customer credit instead). The amount is what this
+        // invoice actually moved, per account, read from the
+        // account_transactions log (invoiceMoneyMovedByAccount) — exact
+        // for split sales and 0 for pre-fix sales, which never deposited
+        // anything. The withdraw guard applies per account.
+        const delSaleMoney = mode !== 'credit'
+          ? await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id) : new Map();
+        const delSalePositive = [...delSaleMoney.entries()].filter(([, v]) => v > 0.009);
         const [itemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
         await applySaleDeltas(conn, itemRows.map((it) => ({
           product_id: it.product_id, batch_number: it.batch_number, expiry: it.expiry,
           delta: (Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0),
         })));
         await detachInvoiceAllocations(conn, 'sale_invoice', id);
-        if (delCash > 0) {
-          await withdraw(conn, delAccount, delCash, 'sale_invoice_deletion', id, `Cash sale ${locked.posted_number} deleted`, req.user.id);
+        for (const [accountId, amt] of delSalePositive) {
+          const [[delRow]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+          if (!delRow) continue;
+          const desc = delSalePositive.length === 1
+            ? `${piMethodLabel(locked.payment_method || 'cash')} sale ${locked.posted_number} deleted`
+            : `Sale ${locked.posted_number} deleted`;
+          await withdraw(conn, delRow, amt, 'sale_invoice_deletion', id, desc, req.user.id);
         }
         if ((locked.invoice_type || 'debit') === 'credit') {
           const received = Number(locked.total_receive || 0);
@@ -1082,7 +1503,12 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
       return { status: 200, body: { message: 'Sale Invoice deleted' } };
     });
-    if (result) return res.status(result.status).json(result.body);
+    if (result) {
+      // SQ5-BUG-01: the deleted row takes its key with it — forget the
+      // in-memory dedup entries so the key can be reused cleanly.
+      if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
+      return res.status(result.status).json(result.body);
+    }
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
