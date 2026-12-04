@@ -56,3 +56,4 @@ server/*.sqlite-shm
 /bootstrap/
 /database/
 /server/src/storage/
+/server/src/services/storage/
