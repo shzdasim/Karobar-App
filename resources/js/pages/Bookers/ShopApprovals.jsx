@@ -223,7 +223,10 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-amber-400/50 transition ${statusFilter === "pending" ? "ring-2 ring-amber-500/40" : ""}`}
+          onClick={() => { setStatusFilter("pending"); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Pending Approval</span>
             <BuildingStorefrontIcon className="w-4 h-4 text-amber-500" />
@@ -235,7 +238,10 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
             Shops waiting for a decision
           </div>
         </GlassCard>
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-emerald-400/50 transition ${statusFilter === "approved" ? "ring-2 ring-emerald-500/40" : ""}`}
+          onClick={() => { setStatusFilter("approved"); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Approved</span>
             <CheckCircleIcon className="w-4 h-4 text-emerald-500" />
@@ -247,7 +253,10 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
             Shops added to booker routes
           </div>
         </GlassCard>
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-blue-400/50 transition ${statusFilter === "" ? "ring-2 ring-blue-500/40" : ""}`}
+          onClick={() => { setStatusFilter(""); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Showing</span>
             <CheckCircleIcon className="w-4 h-4 text-blue-500" />

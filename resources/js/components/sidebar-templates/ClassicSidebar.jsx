@@ -261,6 +261,12 @@ export default function ClassicSidebar({
             icon: <QrCodeIcon className="w-5 h-5" />,
             permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.manage"],
           },
+          {
+            name: "Routes & Areas",
+            path: "/bookers/routes",
+            icon: <TruckIcon className="w-5 h-5" />,
+            permAny: ["booker.routes.view", "booker.routes.manage", "booker.manage"],
+          },
         ],
       },
       {

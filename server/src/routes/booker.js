@@ -313,6 +313,9 @@ router.delete(
         await conn.beginTransaction();
         await conn.query('DELETE FROM booker_pairing_codes WHERE booker_user_id = ?', [userId]);
         await conn.query('DELETE FROM booker_shop_assignments WHERE booker_user_id = ?', [userId]);
+        // Routes: drop their area assignments; clear them as a delivery assignee.
+        await conn.query('DELETE FROM booker_area_assignments WHERE booker_user_id = ?', [userId]);
+        await conn.query('UPDATE booker_areas SET delivery_user_id = NULL WHERE delivery_user_id = ?', [userId]);
         await conn.query("DELETE FROM operator_pins WHERE owner_type = 'user' AND owner_id = ?", [userId]);
         await conn.query('DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
         await conn.query('DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
@@ -729,10 +732,7 @@ router.get('/sync/state', bookerAuth, async (req, res, next) => {
     const [catRows] = await pool.query(
       'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM products'
     );
-    const [shopRows] = await pool.query(
-      'SELECT COUNT(*) AS n FROM booker_shop_assignments WHERE booker_user_id = ?',
-      [req.bookerUser.id]
-    );
+    const routeIds = await routeShopIds(req.bookerUser.id);
     const [schemeRows] = await pool.query(
       'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM trade_schemes'
     );
@@ -745,15 +745,36 @@ router.get('/sync/state', bookerAuth, async (req, res, next) => {
        WHERE requested_by_booker_id = ? AND status = 'pending'`,
       [req.bookerUser.id]
     );
+    // The booker's route areas (with booking + delivery days) and a stamp so
+    // the phone can tell when its cached route changed. The phone stores this
+    // on every sync — see api-contract.md §4.2.
+    const [areaRows] = await pool.query(
+      `SELECT ar.id, ar.name, aa.booking_days, ar.delivery_days
+       FROM booker_area_assignments aa
+       JOIN booker_areas ar ON ar.id = aa.area_id
+       WHERE aa.booker_user_id = ? ORDER BY ar.name ASC`,
+      [req.bookerUser.id]
+    );
+    const [routeVer] = await pool.query(
+      'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM booker_area_assignments WHERE booker_user_id = ?',
+      [req.bookerUser.id]
+    );
     const businessName = await getBusinessName();
     res.json(serialize({
       business_name: businessName,
       booker: { id: req.bookerUser.id, name: req.bookerUser.name },
       catalogue_version: `${catRows[0].n}:${catRows[0].m || 'none'}`,
-      shops_version: `${shopRows[0].n}`,
+      shops_version: `${routeIds.size}`,
       schemes_version: `${schemeRows[0].n}:${schemeRows[0].m || 'none'}`,
       orders_version: `${orderRows[0].n}:${orderRows[0].m || 'none'}`,
       pending_shops_version: `${pendingRows[0].n}`,
+      routes_version: `${routeVer[0].n}:${routeVer[0].m || 'none'}`,
+      areas: areaRows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        booking_days: parseDaysJson(r.booking_days),
+        delivery_days: parseDaysJson(r.delivery_days),
+      })),
       stock_as_of: new Date().toISOString(),
     }));
   } catch (e) { next(e); }
@@ -780,14 +801,98 @@ const {
   loadSaleInvoiceLink,
 } = bookerOrders;
 
-// Is this customer on this booker's fixed route? (Q1/D7 — the booker's shop
-// list is exactly booker_shop_assignments, nothing else.)
-async function isShopOnRoute(bookerUserId, customerId) {
+// Routes & areas (2026-12-05): a booker's fixed route (Q1/D7) is their directly
+// assigned shops (booker_shop_assignments) OR the shops in areas assigned to
+// them (booker_area_assignments + booker_area_shops). One shop belongs to at
+// most one area; one area has at most one booker in v1.
+const ROUTE_WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+
+// Validate a weekday list: array, JSON array string, or comma list → the
+// validated subset in Mon..Sun order, or null when the input is unusable.
+function parseWeekdays(value) {
+  let list = value;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { list = list.split(','); }
+  }
+  if (!Array.isArray(list)) return null;
+  const days = [];
+  for (const d of list) {
+    const day = String(d || '').trim().toLowerCase();
+    if (day === '') continue;
+    // An unrecognised day is a client error, not a silent drop — the desk
+    // would otherwise show "no days" for a typo like "funday".
+    if (!ROUTE_WEEKDAYS.includes(day)) return null;
+    if (!days.includes(day)) days.push(day);
+  }
+  return ROUTE_WEEKDAYS.filter((d) => days.includes(d));
+}
+
+// Days stored as JSON text on a row (booking_days / delivery_days) → array.
+function parseDaysJson(text) {
+  if (!text) return [];
+  const days = parseWeekdays(text);
+  return days === null ? [] : days;
+}
+
+// All customer ids on this booker's route (direct assignment OR via an area
+// assigned to them), as a Set of numbers.
+async function routeShopIds(bookerUserId) {
+  const [direct] = await pool.query(
+    'SELECT customer_id FROM booker_shop_assignments WHERE booker_user_id = ?',
+    [bookerUserId]
+  );
+  const [viaArea] = await pool.query(
+    `SELECT s.customer_id FROM booker_area_shops s
+     JOIN booker_area_assignments a ON a.area_id = s.area_id
+     WHERE a.booker_user_id = ?`,
+    [bookerUserId]
+  );
+  return new Set([...direct, ...viaArea].map((r) => Number(r.customer_id)));
+}
+
+// Who owns this shop's route, if anyone: { booker_user_id, booker_name, via }
+// with via 'direct' or 'area'. Direct assignment wins when both exist.
+async function routeOwnerOfShop(customerId) {
+  const [direct] = await pool.query(
+    `SELECT a.booker_user_id, u.name AS booker_name FROM booker_shop_assignments a
+     LEFT JOIN users u ON u.id = a.booker_user_id WHERE a.customer_id = ? LIMIT 1`,
+    [customerId]
+  );
+  if (direct.length) return { booker_user_id: direct[0].booker_user_id, booker_name: direct[0].booker_name, via: 'direct' };
+  const [viaArea] = await pool.query(
+    `SELECT aa.booker_user_id, u.name AS booker_name FROM booker_area_shops s
+     JOIN booker_area_assignments aa ON aa.area_id = s.area_id
+     LEFT JOIN users u ON u.id = aa.booker_user_id WHERE s.customer_id = ? LIMIT 1`,
+    [customerId]
+  );
+  if (viaArea.length) return { booker_user_id: viaArea[0].booker_user_id, booker_name: viaArea[0].booker_name, via: 'area' };
+  return null;
+}
+
+// The area a shop belongs to, if any: { area_id, area_name }.
+async function areaOfShop(customerId) {
   const [rows] = await pool.query(
+    `SELECT ar.id AS area_id, ar.name AS area_name FROM booker_area_shops s
+     JOIN booker_areas ar ON ar.id = s.area_id WHERE s.customer_id = ? LIMIT 1`,
+    [customerId]
+  );
+  return rows.length ? { area_id: rows[0].area_id, area_name: rows[0].area_name } : null;
+}
+
+// Is this customer on this booker's fixed route? (Q1/D7.)
+async function isShopOnRoute(bookerUserId, customerId) {
+  const [direct] = await pool.query(
     'SELECT id FROM booker_shop_assignments WHERE booker_user_id = ? AND customer_id = ? LIMIT 1',
     [bookerUserId, customerId]
   );
-  return rows.length > 0;
+  if (direct.length) return true;
+  const [viaArea] = await pool.query(
+    `SELECT s.id FROM booker_area_shops s
+     JOIN booker_area_assignments a ON a.area_id = s.area_id
+     WHERE a.booker_user_id = ? AND s.customer_id = ? LIMIT 1`,
+    [bookerUserId, customerId]
+  );
+  return viaArea.length > 0;
 }
 
 function parseOrderIdParam(req, res, notFound = 'Order request not found') {
@@ -922,8 +1027,10 @@ router.get('/catalogue', bookerAuth, async (req, res, next) => {
 });
 
 // Serialize one shop for the phone: safe fields only — never credit limits,
-// credit status, tax or refill data (plan §4.1).
-function shopRow(c, status, assignedAt, lastOrder) {
+// credit status, tax or refill data (plan §4.1). `area` (when the shop sits
+// in an area on this booker's route) is { area_id, area_name, booking_days }
+// with booking_days as the stored JSON text.
+function shopRow(c, status, assignedAt, lastOrder, area = null) {
   return {
     id: c.id,
     name: c.name,
@@ -933,6 +1040,9 @@ function shopRow(c, status, assignedAt, lastOrder) {
     longitude: c.longitude === null || c.longitude === undefined ? null : Number(c.longitude),
     status,
     assigned_at: assignedAt || null,
+    area_id: area ? area.area_id : null,
+    area_name: area ? area.area_name : null,
+    booking_days: area ? parseDaysJson(area.booking_days) : [],
     last_order: lastOrder ? {
       reference: lastOrder.reference,
       status: lastOrder.status,
@@ -948,17 +1058,34 @@ function shopRow(c, status, assignedAt, lastOrder) {
 router.get('/shops', bookerAuth, async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
+    // Assigned = direct assignment OR a shop in an area assigned to this
+    // booker (route membership, Q1). A directly assigned shop is listed once
+    // (the area branch excludes it).
     const [assigned] = await pool.query(
-      `SELECT c.*, a.assigned_at FROM customers c
+      `SELECT c.*, a.assigned_at, ar.id AS area_id, ar.name AS area_name, aa.booking_days
+       FROM customers c
        JOIN booker_shop_assignments a ON a.customer_id = c.id
-       WHERE a.booker_user_id = ? ORDER BY c.name ASC`,
-      [req.bookerUser.id]
+       LEFT JOIN booker_area_shops s ON s.customer_id = c.id
+       LEFT JOIN booker_areas ar ON ar.id = s.area_id
+       LEFT JOIN booker_area_assignments aa ON aa.area_id = ar.id AND aa.booker_user_id = ?
+       WHERE a.booker_user_id = ?
+       UNION ALL
+       SELECT c.*, aa.assigned_at, ar.id AS area_id, ar.name AS area_name, aa.booking_days
+       FROM customers c
+       JOIN booker_area_shops s ON s.customer_id = c.id
+       JOIN booker_areas ar ON ar.id = s.area_id
+       JOIN booker_area_assignments aa ON aa.area_id = ar.id
+       WHERE aa.booker_user_id = ?
+         AND NOT EXISTS (SELECT 1 FROM booker_shop_assignments a2 WHERE a2.customer_id = c.id AND a2.booker_user_id = ?)
+       ORDER BY name ASC`,
+      [req.bookerUser.id, req.bookerUser.id, req.bookerUser.id, req.bookerUser.id]
     );
     const [pending] = await pool.query(
       `SELECT c.*, NULL AS assigned_at FROM customers c
        JOIN shop_approval_requests sar ON sar.customer_id = c.id
        WHERE sar.requested_by_booker_id = ? AND sar.status = 'pending'
          AND NOT EXISTS (SELECT 1 FROM booker_shop_assignments a2 WHERE a2.customer_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM booker_area_shops s2 JOIN booker_area_assignments aa2 ON aa2.area_id = s2.area_id WHERE s2.customer_id = c.id)
        ORDER BY c.name ASC`,
       [req.bookerUser.id]
     );
@@ -970,7 +1097,8 @@ router.get('/shops', bookerAuth, async (req, res, next) => {
     );
     const lastByCustomer = new Map(lastOrders.map((o) => [Number(o.customer_id), o]));
     const shops = [
-      ...assigned.map((c) => shopRow(c, 'active', c.assigned_at, lastByCustomer.get(Number(c.id)) || null)),
+      ...assigned.map((c) => shopRow(c, 'active', c.assigned_at, lastByCustomer.get(Number(c.id)) || null,
+        c.area_id ? { area_id: c.area_id, area_name: c.area_name, booking_days: c.booking_days } : null)),
       ...pending.map((c) => shopRow(c, 'pending_approval', null, lastByCustomer.get(Number(c.id)) || null)),
     ];
     const total = shops.length;
@@ -986,11 +1114,8 @@ router.get('/shops', bookerAuth, async (req, res, next) => {
 // 0 schemes in the test DB returns [] — correct, not an error.
 router.get('/schemes', bookerAuth, async (req, res, next) => {
   try {
-    const [assigned] = await pool.query(
-      'SELECT customer_id FROM booker_shop_assignments WHERE booker_user_id = ?',
-      [req.bookerUser.id]
-    );
-    const customerIds = assigned.map((r) => Number(r.customer_id));
+    // Schemes match the booker's whole route (direct + area shops).
+    const customerIds = [...(await routeShopIds(req.bookerUser.id))];
     const [schemes] = await pool.query(
       `SELECT * FROM trade_schemes
        WHERE is_active = 1
@@ -1380,13 +1505,12 @@ router.post('/shops', bookerAuth, async (req, res, next) => {
     };
 
     if (existing) {
-      const [assigned] = await pool.query(
-        'SELECT * FROM booker_shop_assignments WHERE customer_id = ? LIMIT 1', [existing.id]
-      );
-      if (assigned.length && Number(assigned[0].booker_user_id) === Number(req.bookerUser.id)) {
+      // Route ownership covers direct assignment AND area membership.
+      const owner = await routeOwnerOfShop(existing.id);
+      if (owner && Number(owner.booker_user_id) === Number(req.bookerUser.id)) {
         return res.status(200).json(await shopResponse(existing, null));
       }
-      if (assigned.length) {
+      if (owner) {
         return res.status(422).json({
           message: 'That shop is already on another booker\'s route.',
           errors: { name: ['That shop is already on another booker\'s route.'] },
@@ -1483,8 +1607,14 @@ router.get(
       const { perPage, page, offset } = pageParams(req, 25, 100);
       const where = ['1 = 1'];
       const params = [];
-      const status = String(req.query.status || '').trim();
-      if (status !== '') { where.push('o.status = ?'); params.push(status); }
+      // Comma-separated statuses (e.g. the "Awaiting Action" KPI card sends
+      // "received,under_review"); a single value behaves exactly as before.
+      const statuses = String(req.query.status || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (statuses.length === 1) { where.push('o.status = ?'); params.push(statuses[0]); }
+      else if (statuses.length > 1) {
+        where.push(`o.status IN (${statuses.map(() => '?').join(',')})`);
+        params.push(...statuses);
+      }
       const bookerId = Number(req.query.booker_user_id);
       if (Number.isInteger(bookerId) && bookerId > 0) { where.push('o.booker_user_id = ?'); params.push(bookerId); }
       const customerId = Number(req.query.customer_id);
@@ -1764,6 +1894,12 @@ router.post(
       const [[inv]] = await pool.query('SELECT id, posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [saleInvoiceId]);
       if (!inv) return res.status(404).json({ message: 'Sale invoice not found.' });
 
+      // Link both ways (plan §7), mirroring convert-to-invoice: the invoice
+      // row carries order_request_id, the order carries sale_invoice_id.
+      await pool.query(
+        'UPDATE sale_invoices SET order_request_id = ? WHERE id = ? AND (order_request_id IS NULL OR order_request_id = ?)',
+        [orderId, saleInvoiceId, orderId]
+      );
       await pool.query(
         "UPDATE order_requests SET status = 'invoiced', sale_invoice_id = ?, invoiced_at = COALESCE(invoiced_at, NOW()), updated_at = NOW() WHERE id = ?",
         [saleInvoiceId, orderId]
@@ -1963,6 +2099,11 @@ router.post(
       if (assigned.length) {
         return res.status(422).json({ message: 'That shop is already assigned to a booker.' });
       }
+      // D7 via areas: the shop may sit in an area assigned to another booker.
+      const areaOwner = await routeOwnerOfShop(approval.customer_id);
+      if (areaOwner) {
+        return res.status(422).json({ message: `That shop is already on ${areaOwner.booker_name || 'another booker'}'s route via an area.` });
+      }
       const conn = await pool.getConnection();
       try {
         await conn.beginTransaction();
@@ -2032,6 +2173,453 @@ router.post(
         detail: { approval_id: approvalId, customer_id: approval.customer_id, reason },
       });
       res.json(serialize({ approval: { id: approvalId, status: 'rejected', customer_id: approval.customer_id, rejected_reason: reason } }));
+    } catch (e) { next(e); }
+  }
+);
+
+// ---- Desk: routes & areas -------------------------------------------------
+// Logical areas group shops; one area has one booker in v1 (booking days live
+// on the area+booker assignment); delivery days + delivery assignee live on
+// the area itself — there is no delivery-person role yet, so delivery_user_id
+// may hold any user id. A booker's route = directly assigned shops OR shops in
+// areas assigned to them (see routeShopIds/isShopOnRoute).
+
+async function loadArea(areaId, res) {
+  const [rows] = await pool.query('SELECT * FROM booker_areas WHERE id = ? LIMIT 1', [areaId]);
+  if (!rows.length) {
+    res.status(404).json({ message: 'Area not found' });
+    return null;
+  }
+  return rows[0];
+}
+
+async function loadBookerRoleUser(userId) {
+  const [rows] = await pool.query(
+    `SELECT u.id, u.name, u.email FROM users u
+     JOIN model_has_roles mhr ON mhr.role_id = (SELECT id FROM roles WHERE name = 'Booker' AND guard_name = 'sanctum')
+       AND mhr.model_type IN ('App\\\\Models\\\\User', 'AppModelsUser') AND mhr.model_id = u.id
+     WHERE u.id = ? LIMIT 1`,
+    [userId]
+  );
+  return rows.length ? rows[0] : null;
+}
+
+async function serializeArea(area) {
+  const [shops] = await pool.query(
+    `SELECT c.id, c.name, c.phone, c.address FROM booker_area_shops s
+     JOIN customers c ON c.id = s.customer_id WHERE s.area_id = ? ORDER BY c.name ASC`,
+    [area.id]
+  );
+  const [assign] = await pool.query(
+    `SELECT aa.*, u.name AS booker_name, u.email AS booker_email
+     FROM booker_area_assignments aa LEFT JOIN users u ON u.id = aa.booker_user_id
+     WHERE aa.area_id = ? LIMIT 1`,
+    [area.id]
+  );
+  const [deliveryUsers] = area.delivery_user_id
+    ? await pool.query('SELECT id, name, email FROM users WHERE id = ? LIMIT 1', [area.delivery_user_id])
+    : [[]];
+  return serialize({
+    id: area.id,
+    name: area.name,
+    description: area.description,
+    booking_days: assign.length ? parseDaysJson(assign[0].booking_days) : [],
+    delivery_days: parseDaysJson(area.delivery_days),
+    delivery_user: deliveryUsers[0] ? { id: deliveryUsers[0].id, name: deliveryUsers[0].name, email: deliveryUsers[0].email } : null,
+    booker: assign.length ? { id: assign[0].booker_user_id, name: assign[0].booker_name, email: assign[0].booker_email } : null,
+    shops,
+    shop_count: shops.length,
+    created_at: area.created_at,
+    updated_at: area.updated_at,
+  });
+}
+
+// GET /api/booker/desk/routes/areas — all areas with their booker, days and counts.
+router.get(
+  '/desk/routes/areas',
+  authMiddleware,
+  requirePerm('booker.routes.view', 'booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const [areas] = await pool.query('SELECT * FROM booker_areas ORDER BY name ASC');
+      const out = [];
+      for (const a of areas) out.push(await serializeArea(a));
+      res.json(serialize({ data: out, total: out.length }));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/routes/areas — create an area.
+router.post(
+  '/desk/routes/areas',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const name = String((req.body || {}).name || '').trim();
+      const description = String((req.body || {}).description || '').trim() || null;
+      if (!name) {
+        return res.status(422).json({ message: 'Area name is required.', errors: { name: ['Area name is required.'] } });
+      }
+      if (name.length > 100) {
+        return res.status(422).json({ message: 'Area name is too long (max 100).', errors: { name: ['Area name is too long (max 100).'] } });
+      }
+      let ins;
+      try {
+        [ins] = await pool.query(
+          'INSERT INTO booker_areas (name, description, created_by_user_id) VALUES (?, ?, ?)',
+          [name, description, req.user.id]
+        );
+      } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') {
+          return res.status(422).json({ message: 'An area with this name already exists.', errors: { name: ['An area with this name already exists.'] } });
+        }
+        throw e;
+      }
+      const area = await loadArea(ins.insertId, res);
+      await audit('route.area.create', { actorUserId: req.user.id, detail: { area_id: area.id, name } });
+      res.status(201).json(await serializeArea(area));
+    } catch (e) { next(e); }
+  }
+);
+
+// GET /api/booker/desk/routes/areas/:id — one area with shops + booker + days.
+router.get(
+  '/desk/routes/areas/:id',
+  authMiddleware,
+  requirePerm('booker.routes.view', 'booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      res.json(await serializeArea(area));
+    } catch (e) { next(e); }
+  }
+);
+
+// PUT /api/booker/desk/routes/areas/:id — rename / change description.
+router.put(
+  '/desk/routes/areas/:id',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const name = String((req.body || {}).name ?? area.name).trim();
+      const description = (req.body || {}).description === undefined
+        ? area.description
+        : (String((req.body || {}).description || '').trim() || null);
+      if (!name) {
+        return res.status(422).json({ message: 'Area name is required.', errors: { name: ['Area name is required.'] } });
+      }
+      try {
+        await pool.query('UPDATE booker_areas SET name = ?, description = ?, updated_at = NOW() WHERE id = ?', [name, description, areaId]);
+      } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') {
+          return res.status(422).json({ message: 'An area with this name already exists.', errors: { name: ['An area with this name already exists.'] } });
+        }
+        throw e;
+      }
+      await audit('route.area.update', { actorUserId: req.user.id, detail: { area_id: areaId, name } });
+      res.json(await serializeArea(await loadArea(areaId, res)));
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/desk/routes/areas/:id — delete an area. Its shops are
+// unassigned (never deleted) and its booker assignment is dropped.
+router.delete(
+  '/desk/routes/areas/:id',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const conn = await pool.getConnection();
+      let unassigned = 0;
+      try {
+        await conn.beginTransaction();
+        const [shops] = await conn.query('SELECT COUNT(*) AS n FROM booker_area_shops WHERE area_id = ?', [areaId]);
+        unassigned = Number(shops[0]?.n || 0);
+        await conn.query('DELETE FROM booker_area_shops WHERE area_id = ?', [areaId]);
+        await conn.query('DELETE FROM booker_area_assignments WHERE area_id = ?', [areaId]);
+        await conn.query('DELETE FROM booker_areas WHERE id = ?', [areaId]);
+        await conn.commit();
+      } catch (e) {
+        await conn.rollback();
+        throw e;
+      } finally {
+        conn.release();
+      }
+      await audit('route.area.delete', { actorUserId: req.user.id, detail: { area_id: areaId, name: area.name, unassigned_shops: unassigned } });
+      res.json({ deleted: true, area_id: areaId, unassigned_shops: unassigned });
+    } catch (e) { next(e); }
+  }
+);
+
+// PUT /api/booker/desk/routes/areas/:id/shops — set the area's shops (replace).
+// Shops owned by another booker (directly or via another area) are skipped
+// and reported as conflicts; the rest are assigned. Shops left out of the
+// list are unassigned from this area.
+router.put(
+  '/desk/routes/areas/:id/shops',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const raw = (req.body || {}).customer_ids;
+      if (!Array.isArray(raw)) {
+        return res.status(422).json({ message: 'customer_ids must be an array of shop ids.', errors: { customer_ids: ['customer_ids must be an array of shop ids.'] } });
+      }
+      const wanted = [...new Set(raw.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v > 0))];
+      const [assignRows] = await pool.query('SELECT booker_user_id FROM booker_area_assignments WHERE area_id = ? LIMIT 1', [areaId]);
+      const areaBookerId = assignRows.length ? Number(assignRows[0].booker_user_id) : null;
+      const assigned = [];
+      const conflicts = [];
+      for (const customerId of wanted) {
+        const [cust] = await pool.query('SELECT id, name FROM customers WHERE id = ? LIMIT 1', [customerId]);
+        if (!cust.length) {
+          conflicts.push({ customer_id: customerId, name: null, reason: 'Shop not found.' });
+          continue;
+        }
+        const owner = await routeOwnerOfShop(customerId);
+        if (owner && areaBookerId !== null && Number(owner.booker_user_id) !== areaBookerId) {
+          conflicts.push({ customer_id: customerId, name: cust[0].name, reason: `Already on ${owner.booker_name || 'another booker'}'s route.` });
+          continue;
+        }
+        if (owner && areaBookerId === null && owner.via === 'direct') {
+          // No booker on this area yet — a directly assigned shop may join;
+          // it stays on its booker's route and joins the area as well.
+        }
+        const otherArea = await areaOfShop(customerId);
+        if (otherArea && Number(otherArea.area_id) !== Number(areaId)) {
+          conflicts.push({ customer_id: customerId, name: cust[0].name, reason: `Already in area ${otherArea.area_name}.` });
+          continue;
+        }
+        assigned.push(customerId);
+      }
+      const conn = await pool.getConnection();
+      let removed = [];
+      try {
+        await conn.beginTransaction();
+        const [current] = await conn.query('SELECT customer_id FROM booker_area_shops WHERE area_id = ?', [areaId]);
+        removed = current.map((r) => Number(r.customer_id)).filter((id) => !assigned.includes(id));
+        await conn.query('DELETE FROM booker_area_shops WHERE area_id = ?', [areaId]);
+        for (const customerId of assigned) {
+          await conn.query(
+            'INSERT INTO booker_area_shops (area_id, customer_id, assigned_by_user_id) VALUES (?, ?, ?)',
+            [areaId, customerId, req.user.id]
+          );
+        }
+        await conn.commit();
+      } catch (e) {
+        await conn.rollback();
+        throw e;
+      } finally {
+        conn.release();
+      }
+      await audit('route.area.shops.set', {
+        actorUserId: req.user.id,
+        detail: { area_id: areaId, assigned, removed, conflicts: conflicts.map((c) => c.customer_id) },
+      });
+      res.json(serialize({ area_id: areaId, assigned, removed, conflicts }));
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/desk/routes/areas/:id/shops/:customerId — unassign one shop.
+router.delete(
+  '/desk/routes/areas/:id/shops/:customerId',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const customerId = Number(req.params.customerId);
+      if (!Number.isInteger(customerId) || customerId <= 0) {
+        return res.status(404).json({ message: 'Shop not found' });
+      }
+      const [del] = await pool.query('DELETE FROM booker_area_shops WHERE area_id = ? AND customer_id = ?', [areaId, customerId]);
+      if (del.affectedRows === 0) {
+        return res.status(404).json({ message: 'That shop is not in this area.' });
+      }
+      await audit('route.area.shop.unassign', { actorUserId: req.user.id, detail: { area_id: areaId, customer_id: customerId } });
+      res.json({ unassigned: true, area_id: areaId, customer_id: customerId });
+    } catch (e) { next(e); }
+  }
+);
+
+// PUT /api/booker/desk/routes/areas/:id/booker — assign (or replace) the
+// area's booker + booking days. One area, one booker in v1. Refused when the
+// area holds shops owned by another booker — move those shops out first.
+router.put(
+  '/desk/routes/areas/:id/booker',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const bookerUserId = Number((req.body || {}).booker_user_id);
+      if (!Number.isInteger(bookerUserId) || bookerUserId <= 0) {
+        return res.status(422).json({ message: 'booker_user_id is required.', errors: { booker_user_id: ['booker_user_id is required.'] } });
+      }
+      const booker = await loadBookerRoleUser(bookerUserId);
+      if (!booker) {
+        return res.status(422).json({ message: 'That user is not a booker.', errors: { booker_user_id: ['That user is not a booker.'] } });
+      }
+      const days = parseWeekdays((req.body || {}).booking_days ?? []);
+      if (days === null) {
+        return res.status(422).json({ message: 'booking_days must be weekday names (mon..sun).', errors: { booking_days: ['booking_days must be weekday names (mon..sun).'] } });
+      }
+      const [shops] = await pool.query(
+        `SELECT c.id, c.name FROM booker_area_shops s JOIN customers c ON c.id = s.customer_id WHERE s.area_id = ?`,
+        [areaId]
+      );
+      const conflicts = [];
+      for (const shop of shops) {
+        const owner = await routeOwnerOfShop(Number(shop.id));
+        if (owner && Number(owner.booker_user_id) !== bookerUserId && owner.via === 'direct') {
+          conflicts.push({ customer_id: Number(shop.id), name: shop.name, booker_name: owner.booker_name });
+        }
+      }
+      if (conflicts.length) {
+        return res.status(422).json({
+          message: 'These shops are already on another booker\'s route — move them out of this area first.',
+          errors: { booker_user_id: ['These shops are already on another booker\'s route.'] },
+          conflicts,
+        });
+      }
+      await pool.query(
+        `INSERT INTO booker_area_assignments (area_id, booker_user_id, booking_days, assigned_by_user_id)
+         VALUES (?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE booker_user_id = VALUES(booker_user_id), booking_days = VALUES(booking_days), assigned_by_user_id = VALUES(assigned_by_user_id), updated_at = NOW()`,
+        [areaId, bookerUserId, JSON.stringify(days), req.user.id]
+      );
+      await audit('route.area.booker.assign', {
+        bookerUserId,
+        actorUserId: req.user.id,
+        detail: { area_id: areaId, booking_days: days },
+      });
+      res.json(await serializeArea(await loadArea(areaId, res)));
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/desk/routes/areas/:id/booker — remove the area's booker.
+// Its shops leave that booker's route unless directly assigned to them.
+router.delete(
+  '/desk/routes/areas/:id/booker',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const [del] = await pool.query('DELETE FROM booker_area_assignments WHERE area_id = ?', [areaId]);
+      if (del.affectedRows === 0) {
+        return res.status(404).json({ message: 'This area has no booker assigned.' });
+      }
+      await audit('route.area.booker.unassign', { actorUserId: req.user.id, detail: { area_id: areaId } });
+      res.json(await serializeArea(await loadArea(areaId, res)));
+    } catch (e) { next(e); }
+  }
+);
+
+// PUT /api/booker/desk/routes/areas/:id/delivery — set the area's delivery
+// days + delivery assignee (any user id; null clears the assignee).
+router.put(
+  '/desk/routes/areas/:id/delivery',
+  authMiddleware,
+  requirePerm('booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const areaId = parseOrderIdParam(req, res, 'Area not found');
+      if (areaId === null) return;
+      const area = await loadArea(areaId, res);
+      if (!area) return;
+      const days = parseWeekdays((req.body || {}).delivery_days ?? []);
+      if (days === null) {
+        return res.status(422).json({ message: 'delivery_days must be weekday names (mon..sun).', errors: { delivery_days: ['delivery_days must be weekday names (mon..sun).'] } });
+      }
+      const rawAssignee = (req.body || {}).delivery_user_id;
+      const deliveryUserId = rawAssignee === null || rawAssignee === undefined || rawAssignee === ''
+        ? null
+        : Number(rawAssignee);
+      if (deliveryUserId !== null && (!Number.isInteger(deliveryUserId) || deliveryUserId <= 0)) {
+        return res.status(422).json({ message: 'delivery_user_id must be a user id or null.', errors: { delivery_user_id: ['delivery_user_id must be a user id or null.'] } });
+      }
+      if (deliveryUserId !== null) {
+        const [users] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [deliveryUserId]);
+        if (!users.length) {
+          return res.status(422).json({ message: 'That delivery user does not exist.', errors: { delivery_user_id: ['That delivery user does not exist.'] } });
+        }
+      }
+      await pool.query('UPDATE booker_areas SET delivery_days = ?, delivery_user_id = ?, updated_at = NOW() WHERE id = ?', [JSON.stringify(days), deliveryUserId, areaId]);
+      await audit('route.area.delivery.update', {
+        actorUserId: req.user.id,
+        detail: { area_id: areaId, delivery_days: days, delivery_user_id: deliveryUserId },
+      });
+      res.json(await serializeArea(await loadArea(areaId, res)));
+    } catch (e) { next(e); }
+  }
+);
+
+// GET /api/booker/desk/routes/shops — shop picker for area assignment:
+// every customer with its area + route owner, searchable by name/phone.
+router.get(
+  '/desk/routes/shops',
+  authMiddleware,
+  requirePerm('booker.routes.view', 'booker.routes.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const { perPage, page, offset } = pageParams(req, 25, 100);
+      const search = String(req.query.search || '').trim();
+      const where = ['1 = 1'];
+      const params = [];
+      if (search !== '') {
+        where.push('(c.name LIKE ? OR c.phone LIKE ?)');
+        params.push(`${search}%`, `${search}%`);
+      }
+      const [[cnt]] = await pool.query(`SELECT COUNT(*) AS n FROM customers c WHERE ${where.join(' AND ')}`, params);
+      const [rows] = await pool.query(
+        `SELECT c.id, c.name, c.phone, c.address FROM customers c
+         WHERE ${where.join(' AND ')} ORDER BY c.name ASC LIMIT ? OFFSET ?`,
+        [...params, perPage, offset]
+      );
+      const out = [];
+      for (const c of rows) {
+        const area = await areaOfShop(Number(c.id));
+        const owner = await routeOwnerOfShop(Number(c.id));
+        out.push(serialize({
+          id: c.id, name: c.name, phone: c.phone, address: c.address,
+          area_id: area ? area.area_id : null,
+          area_name: area ? area.area_name : null,
+          route_booker_id: owner ? owner.booker_user_id : null,
+          route_booker_name: owner ? owner.booker_name : null,
+          route_via: owner ? owner.via : null,
+        }));
+      }
+      res.json(paginate(req, Number(cnt.n), out, perPage, page));
     } catch (e) { next(e); }
   }
 );

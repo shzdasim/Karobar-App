@@ -12,6 +12,7 @@ import CustomerSearch from "../../components/CustomerSearch.jsx";
 import DoctorSearch from "../../components/DoctorSearch.jsx";
 import { fetchBonusForLine } from "@/Formula/TradeScheme.js";
 import { recalcWholesaleItem, recalcFooter } from "../../Formula/SaleInvoice.js";
+import { mapDeskOrderToInvoiceRequest } from "../Bookers/orderRequestInvoiceItems.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -411,48 +412,63 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       await Promise.all([fetchCustomers(), fetchProducts()]);
       if (saleId) {
         await fetchSale();
-      } else if (location.state?.fromOrderRequest) {
-        const reqData = location.state.fromOrderRequest;
-        orderRequestIdRef.current = reqData.order_request_id || null;
-        if (reqData.customer?.id) {
-          setCustomers((prev) => {
-            const exists = prev.some((c) => String(c.id) === String(reqData.customer.id));
-            return exists ? prev : [reqData.customer, ...prev];
-          });
+      } else if (location.state?.fromOrderRequest || new URLSearchParams(window.location.search).get("order_request_id")) {
+        // PO-receive mirror: the order lines normally arrive in location.state
+        // (OrderRequests handleConvert), but a refresh loses state — then
+        // refetch the order by ?order_request_id= and map its `lines` the
+        // same way, exactly like PurchaseInvoice/Create refetches a PO receipt.
+        let reqData = location.state?.fromOrderRequest || null;
+        if (!reqData) {
+          const orderId = new URLSearchParams(window.location.search).get("order_request_id");
+          try {
+            const { data } = await axios.get(`/api/booker/desk/order-requests/${orderId}`);
+            reqData = mapDeskOrderToInvoiceRequest(data);
+          } catch (e) {
+            toast.error("Could not load the order request — the invoice opened blank.");
+          }
         }
-        const loaded = normalizeFormLoaded({
-          invoice_type: "credit",
-          sale_type: "wholesale",
-          wholesale_type: "pack",
-          customer_id: reqData.customer_id || "",
-          date: new Date().toISOString().split("T")[0],
-          remarks: reqData.notes
-            ? `Order ${reqData.reference || ""} — ${reqData.notes}`.trim()
-            : reqData.reference
-              ? `Order ${reqData.reference}`
-              : "",
-          items: Array.isArray(reqData.items) && reqData.items.length ? reqData.items : [createEmptyRow()],
-        });
-        if (loaded.customer_id) {
-          fetchCustomerWholesalePrices(loaded.customer_id);
-        }
-        await ensureProductsForItems(loaded.items);
-        const batchMap = await ensureBatchesForItems(loaded.items);
-        loaded.items = loaded.items.map((it) => {
-          if (!it.product_id) return it;
-          const bList = batchMap[String(it.product_id)] || [];
-          const picked = bList.find((b) => b.is_fefo_recommended) || bList[0] || null;
-          if (!picked) return it;
-          return recalcWholesaleItem({
-            ...it,
-            batch_number: picked.is_unbatched ? "" : (picked.batch_number || ""),
-            is_unbatched: Boolean(picked.is_unbatched),
-            expiry: picked.expiry || picked.expiry_date || "",
-            current_quantity: String(picked.available_units ?? ""),
+        if (reqData) {
+          orderRequestIdRef.current = reqData.order_request_id || null;
+          if (reqData.customer?.id) {
+            setCustomers((prev) => {
+              const exists = prev.some((c) => String(c.id) === String(reqData.customer.id));
+              return exists ? prev : [reqData.customer, ...prev];
+            });
+          }
+          const loaded = normalizeFormLoaded({
+            invoice_type: "credit",
+            sale_type: "wholesale",
+            wholesale_type: "pack",
+            customer_id: reqData.customer_id || "",
+            date: new Date().toISOString().split("T")[0],
+            remarks: reqData.notes
+              ? `Order ${reqData.reference || ""} — ${reqData.notes}`.trim()
+              : reqData.reference
+                ? `Order ${reqData.reference}`
+                : "",
+            items: Array.isArray(reqData.items) && reqData.items.length ? reqData.items : [createEmptyRow()],
           });
-        });
-        setForm(recalcFooter(loaded));
-        focusedOnce.current = true;
+          if (loaded.customer_id) {
+            fetchCustomerWholesalePrices(loaded.customer_id);
+          }
+          await ensureProductsForItems(loaded.items);
+          const batchMap = await ensureBatchesForItems(loaded.items);
+          loaded.items = loaded.items.map((it) => {
+            if (!it.product_id) return it;
+            const bList = batchMap[String(it.product_id)] || [];
+            const picked = bList.find((b) => b.is_fefo_recommended) || bList[0] || null;
+            if (!picked) return it;
+            return recalcWholesaleItem({
+              ...it,
+              batch_number: picked.is_unbatched ? "" : (picked.batch_number || ""),
+              is_unbatched: Boolean(picked.is_unbatched),
+              expiry: picked.expiry || picked.expiry_date || "",
+              current_quantity: String(picked.available_units ?? ""),
+            });
+          });
+          setForm(recalcFooter(loaded));
+          focusedOnce.current = true;
+        }
       }
       // focus first product on brand new form (unless resuming a draft from URL)
       setTimeout(() => {

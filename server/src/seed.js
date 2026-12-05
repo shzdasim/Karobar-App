@@ -24,6 +24,8 @@ const PERMISSIONS = [
   "booker.orders.view",
   "booker.pairing.manage",
   "booker.pairing.view",
+  "booker.routes.manage",
+  "booker.routes.view",
   "booker.view",
   "cash-drawer.close",
   "cash-drawer.open",

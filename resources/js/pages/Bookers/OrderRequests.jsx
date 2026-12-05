@@ -33,6 +33,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
+import { mapDeskOrderToInvoiceRequest } from "./orderRequestInvoiceItems.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 
 const STATUS_FILTERS = [
@@ -245,31 +246,13 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
       navigate(`/wholesale-invoices/${selected.sale_invoice.id}`);
       return;
     }
-    const items = (selected.items || []).map((it) => ({
-      product_id: it.product_id,
-      product_name: it.product_name || "",
-      pack_size: Number(it.pack_size || 1),
-      pack_quantity: Number(it.pack_quantity || 0),
-      unit_quantity: Number(it.unit_quantity || 0),
-      quantity: Number(it.total_units || 0),
-      pack_price: Number(it.pack_price || 0),
-      price:
-        Number(it.pack_size || 1) > 0
-          ? Number(it.pack_price || 0) / Number(it.pack_size || 1)
-          : Number(it.pack_price || 0),
-      is_custom_price: Boolean(it.is_custom_price),
-    }));
-    navigate("/sale-invoices/create/wholesale", {
-      state: {
-        fromOrderRequest: {
-          order_request_id: selected.id,
-          reference: selected.reference,
-          customer_id: selected.shop?.id || selected.customer_id,
-          customer: selected.shop || null,
-          notes: selected.notes || "",
-          items,
-        },
-      },
+    // The desk API returns the order lines as `lines` (serializeOrder) — the
+    // old code read `selected.items`, which is never present, so the form
+    // opened with no products. Mirror the PO receive flow: carry the lines in
+    // location.state AND in ?order_request_id= so the form can refetch them
+    // if the state is lost (refresh).
+    navigate(`/sale-invoices/create/wholesale?order_request_id=${selected.id}`, {
+      state: { fromOrderRequest: mapDeskOrderToInvoiceRequest(selected) },
     });
   };
 
@@ -358,7 +341,10 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-amber-400/50 transition ${statusFilter === "received,under_review" ? "ring-2 ring-amber-500/40" : ""}`}
+          onClick={() => { setStatusFilter("received,under_review"); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Awaiting Action</span>
             <ClockIcon className="w-4 h-4 text-amber-500" />
@@ -370,7 +356,10 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
             Received + under review
           </div>
         </GlassCard>
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-emerald-400/50 transition ${statusFilter === "accepted" ? "ring-2 ring-emerald-500/40" : ""}`}
+          onClick={() => { setStatusFilter("accepted"); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Accepted</span>
             <CheckCircleIcon className="w-4 h-4 text-emerald-500" />
@@ -382,7 +371,10 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
             Ready to pack / convert
           </div>
         </GlassCard>
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-violet-400/50 transition ${statusFilter === "invoiced" ? "ring-2 ring-violet-500/40" : ""}`}
+          onClick={() => { setStatusFilter("invoiced"); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Invoiced</span>
             <DocumentTextIcon className="w-4 h-4 text-violet-500" />
@@ -394,7 +386,10 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
             Converted to sale invoices
           </div>
         </GlassCard>
-        <GlassCard className="p-4">
+        <GlassCard
+          className={`p-4 cursor-pointer hover:border-blue-400/50 transition ${statusFilter === "" ? "ring-2 ring-blue-500/40" : ""}`}
+          onClick={() => { setStatusFilter(""); setPage(1); }}
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Total Requests</span>
             <ClipboardDocumentListIcon className="w-4 h-4 text-blue-500" />
