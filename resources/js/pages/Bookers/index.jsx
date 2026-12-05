@@ -21,6 +21,8 @@ import {
   BookOpenIcon,
   SignalIcon,
   UserGroupIcon,
+  PencilIcon,
+  TrashIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -75,6 +77,16 @@ export default function BookersIndex() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [creating, setCreating] = useState(false);
+
+  // Edit Booker modal
+  const [editBooker, setEditBooker] = useState(null);
+  const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+
+  // Delete Booker confirm modal
+  const [deleteBooker, setDeleteBooker] = useState(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // Set PIN modal
   const [pinBooker, setPinBooker] = useState(null);
@@ -194,6 +206,56 @@ export default function BookersIndex() {
       if (res.data?.pin_code) setPinInput(String(res.data.pin_code));
     } catch {
       toast.error("Could not suggest a PIN");
+    }
+  };
+
+  const openEdit = (b) => {
+    setEditBooker(b);
+    setEditName(b.name || "");
+    setEditEmail(b.email || "");
+  };
+
+  const handleSaveEdit = async (e) => {
+    e?.preventDefault();
+    if (!editBooker) return;
+    if (!editName.trim() || !editEmail.trim()) {
+      toast.error("A booker name and email are required.");
+      return;
+    }
+    setEditSaving(true);
+    try {
+      await axios.put(`/api/booker/bookers/${editBooker.id}`, {
+        name: editName.trim(),
+        email: editEmail.trim(),
+      });
+      toast.success(`Booker ${editName.trim()} updated.`);
+      setEditBooker(null);
+      fetchBookers();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to update booker");
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleDeleteBooker = async () => {
+    if (!deleteBooker) return;
+    setDeleteBusy(true);
+    try {
+      const res = await axios.delete(`/api/booker/bookers/${deleteBooker.id}`);
+      toast.success(
+        `Booker ${deleteBooker.name} deleted.` +
+          (res.data?.revoked_pairings
+            ? ` Their paired phone was disconnected.`
+            : "")
+      );
+      setDeleteBooker(null);
+      fetchBookers();
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to delete booker");
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -730,6 +792,18 @@ export default function BookersIndex() {
                             Revoke
                           </GlassBtn>
                         )}
+                        <GlassBtn disabled={!canManage} onClick={() => openEdit(b)}>
+                          <PencilIcon className="w-3.5 h-3.5" />
+                          Edit
+                        </GlassBtn>
+                        <GlassBtn
+                          disabled={!canManage}
+                          onClick={() => setDeleteBooker(b)}
+                          className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                        >
+                          <TrashIcon className="w-3.5 h-3.5" />
+                          Delete
+                        </GlassBtn>
                       </div>
                     </td>
                   </tr>
@@ -1329,6 +1403,136 @@ export default function BookersIndex() {
                 </GlassBtn>
               )}
               <GlassBtn onClick={() => setQr(null)}>Close</GlassBtn>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EDIT BOOKER */}
+      {editBooker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !editSaving) setEditBooker(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                  <PencilIcon className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white">Edit Booker</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !editSaving && setEditBooker(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-slate-200"
+              >
+                <XMarkIcon className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="space-y-3">
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300">
+                  Full Name
+                </label>
+                <GlassInput
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="e.g. Ahmed Raza"
+                  disabled={!canManage || editSaving}
+                  className="w-full"
+                  autoFocus
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300">
+                  Email Address
+                </label>
+                <GlassInput
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="e.g. ahmed@example.com"
+                  disabled={!canManage || editSaving}
+                  className="w-full"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <GlassBtn type="button" onClick={() => setEditBooker(null)} disabled={editSaving}>
+                  Cancel
+                </GlassBtn>
+                <GlassBtn type="submit" variant="primary" disabled={!canManage || editSaving}>
+                  {editSaving ? "Saving…" : "Save Changes"}
+                </GlassBtn>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DELETE BOOKER — confirm what will be revoked */}
+      {deleteBooker && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleteBusy) setDeleteBooker(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <TrashIcon className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white">Delete Booker</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deleteBusy && setDeleteBooker(null)}
+                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-slate-200"
+              >
+                <XMarkIcon className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-sm text-gray-700 dark:text-slate-300">
+              <p>
+                Delete <span className="font-semibold text-gray-900 dark:text-white">{deleteBooker.name}</span>{" "}
+                <span className="text-gray-500 dark:text-slate-400">({deleteBooker.email})</span>?
+                This cannot be undone.
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-xs text-gray-600 dark:text-slate-400">
+                {deleteBooker.active_pairing ? (
+                  <li>
+                    Paired phone <span className="font-mono font-semibold">{deleteBooker.active_pairing.device_id}</span> will
+                    be disconnected at once — the phone signs out and must re-pair if this booker is ever
+                    re-created.
+                  </li>
+                ) : (
+                  <li>No phone is currently paired (0 paired phones).</li>
+                )}
+                <li>Their 4-digit PIN and shop assignments will be removed.</li>
+                <li>Any unclaimed pairing codes for this booker will be deleted.</li>
+              </ul>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <GlassBtn type="button" onClick={() => setDeleteBooker(null)} disabled={deleteBusy}>
+                Cancel
+              </GlassBtn>
+              <GlassBtn
+                type="button"
+                onClick={handleDeleteBooker}
+                disabled={!canManage || deleteBusy}
+                className="bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/25"
+              >
+                {deleteBusy ? "Deleting…" : "Delete Booker"}
+              </GlassBtn>
             </div>
           </div>
         </div>

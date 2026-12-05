@@ -189,6 +189,156 @@ router.post(
   }
 );
 
+// Load a user and confirm they are a Booker-role user. 404 when the user
+// does not exist, 422 when they exist but are not a booker (never an
+// Admin — the booker endpoints must not be usable to edit/delete staff).
+async function loadBookerUser(userId) {
+  const [rows] = await pool.query('SELECT id, name, email, status FROM users WHERE id = ? LIMIT 1', [userId]);
+  if (!rows.length) {
+    const err = new Error('Booker not found');
+    err.status = 404;
+    throw err;
+  }
+  const [roleRows] = await pool.query(
+    `SELECT r.name FROM roles r
+     JOIN model_has_roles mhr ON mhr.role_id = r.id
+     WHERE mhr.model_type IN ('App\\\\Models\\\\User', 'AppModelsUser') AND mhr.model_id = ? AND r.name = 'Booker'`,
+    [userId]
+  );
+  if (!roleRows.length) {
+    const err = new Error('User is not a Booker (missing the Booker role)');
+    err.status = 422;
+    throw err;
+  }
+  return rows[0];
+}
+
+// Same guard as the users admin delete (users.js): a user who owns posted
+// financial history cannot be deleted, or the delete would cascade away
+// invoices/returns/drafts/sessions. Bookers never create those by design,
+// but the guard is the real protection if one ever does.
+async function bookerOwnedHistory(userId) {
+  const checks = [
+    ['sale_invoices', 'sale invoice(s)', ''],
+    ['sale_returns', 'sale return(s)', ''],
+    ['invoice_drafts', 'invoice draft(s)', ' AND deleted_at IS NULL'],
+    ['cash_drawer_sessions', 'cash-drawer session(s)', ''],
+  ];
+  const owned = [];
+  for (const [table, label, extra] of checks) {
+    const [[row]] = await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?${extra}`, [userId]);
+    if (Number(row?.n || 0) > 0) owned.push(`${Number(row.n)} ${label}`);
+  }
+  return owned;
+}
+
+// PUT /api/booker/bookers/:id — edit a booker (name + email only).
+router.put(
+  '/bookers/:id',
+  authMiddleware,
+  requirePerm('booker.manage'),
+  async (req, res, next) => {
+    try {
+      const userId = Number(req.params.id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(404).json({ message: 'Booker not found' });
+      }
+      const booker = await loadBookerUser(userId);
+      const body = req.body || {};
+      const name = body.name === undefined ? booker.name : String(body.name || '').trim();
+      const email = body.email === undefined ? booker.email : String(body.email || '').trim().toLowerCase();
+      if (!name || name.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255) {
+        return res.status(422).json({
+          message: 'A booker name and a valid email are required.',
+          errors: { email: ['A booker name and a valid email are required.'] },
+        });
+      }
+      const [dup] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1', [email, userId]);
+      if (dup.length) {
+        return res.status(422).json({
+          message: 'A user with this email already exists.',
+          errors: { email: ['A user with this email already exists.'] },
+        });
+      }
+      await pool.query('UPDATE users SET name = ?, email = ? WHERE id = ?', [name, email, userId]);
+      await audit('booker.update', {
+        bookerUserId: userId,
+        actorUserId: req.user.id,
+        detail: { name, email, previous: { name: booker.name, email: booker.email } },
+      });
+      res.json(serialize({ id: userId, name, email, status: booker.status }));
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ message: e.message });
+      next(e);
+    }
+  }
+);
+
+// DELETE /api/booker/bookers/:id — delete a booker and revoke everything
+// tied to them: active pairings first (each revoke deletes its device
+// token, so the phone 401s at once), then pairing codes, shop
+// assignments, PINs and role rows, then the user row. Audit rows are kept
+// as the trail (no FK on booker_audit_log). A second delete 404s because
+// the user is gone.
+router.delete(
+  '/bookers/:id',
+  authMiddleware,
+  requirePerm('booker.manage'),
+  async (req, res, next) => {
+    try {
+      const userId = Number(req.params.id);
+      if (!Number.isInteger(userId) || userId <= 0) {
+        return res.status(404).json({ message: 'Booker not found' });
+      }
+      if (userId === Number(req.user.id)) {
+        return res.status(422).json({ message: 'You cannot delete your own account.' });
+      }
+      const booker = await loadBookerUser(userId);
+      const owned = await bookerOwnedHistory(userId);
+      if (owned.length) {
+        return res.status(422).json({ message: `Cannot delete: booker owns ${owned.join(', ')}.` });
+      }
+      const [activePairings] = await pool.query(
+        'SELECT id FROM booker_pairings WHERE booker_user_id = ? AND revoked_at IS NULL',
+        [userId]
+      );
+      let revoked = 0;
+      for (const p of activePairings) {
+        if (await revokePairing(p.id, req.user.id)) revoked += 1;
+      }
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query('DELETE FROM booker_pairing_codes WHERE booker_user_id = ?', [userId]);
+        await conn.query('DELETE FROM booker_shop_assignments WHERE booker_user_id = ?', [userId]);
+        await conn.query("DELETE FROM operator_pins WHERE owner_type = 'user' AND owner_id = ?", [userId]);
+        await conn.query('DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
+        await conn.query('DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?', ['App\\Models\\User', 'AppModelsUser', userId]);
+        const [del] = await conn.query('DELETE FROM users WHERE id = ?', [userId]);
+        if (del.affectedRows === 0) {
+          await conn.rollback();
+          return res.status(404).json({ message: 'Booker not found' });
+        }
+        await conn.commit();
+      } catch (e) {
+        await conn.rollback();
+        throw e;
+      } finally {
+        conn.release();
+      }
+      await audit('booker.delete', {
+        bookerUserId: userId,
+        actorUserId: req.user.id,
+        detail: { name: booker.name, email: booker.email, revoked_pairings: revoked },
+      });
+      res.json({ deleted: true, booker: { name: booker.name, email: booker.email }, revoked_pairings: revoked });
+    } catch (e) {
+      if (e.status) return res.status(e.status).json({ message: e.message });
+      next(e);
+    }
+  }
+);
+
 // ---- Desk: pairing --------------------------------------------------------
 
 // POST /api/booker/pairing/generate — fresh 10-minute single-use code + QR
