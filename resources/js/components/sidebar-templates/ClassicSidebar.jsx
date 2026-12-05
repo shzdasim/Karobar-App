@@ -65,6 +65,7 @@ const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v2";
 const SECTION_CONFIG = {
   favorites: { key: "primary" },
   items: { key: "primary" },
+  bookers: { key: "secondary" },
   invoices: { key: "secondary" },
   returns: { key: "tertiary" },
   inventory: { key: "primary" },
@@ -121,6 +122,7 @@ export default function ClassicSidebar({
     return {
       favorites: true,
       items: true,
+      bookers: true,
       invoices: true,
       returns: true,
       inventory: false,
@@ -134,6 +136,7 @@ export default function ClassicSidebar({
   const [hiddenPanels, setHiddenPanels] = useState(() => ({
     favorites: !expandedSections.favorites,
     items: !expandedSections.items,
+    bookers: !expandedSections.bookers,
     invoices: !expandedSections.invoices,
     returns: !expandedSections.returns,
     inventory: !expandedSections.inventory,
@@ -162,7 +165,8 @@ export default function ClassicSidebar({
 
   // Cleanly grouped, domain-sorted menu definition:
   // 1. Items & Masters (all item & party creation in one tab)
-  // 2. Invoices (all invoices, orders & POS in one tab)
+  // 2. Bookers & Schemes (trade schemes, order requests, new shop approvals, bookers)
+  // 3. Invoices (all invoices, orders & POS in one tab)
   // 3. Returns (all returns in one tab)
   // 4. Stock & Inventory (batch/expiry, demands, adjustments, stocktake, disposal)
   // 5. Finance & Ledgers (customer/supplier ledgers, payments, cash drawer, accounts, expenses, GL)
@@ -230,6 +234,19 @@ export default function ClassicSidebar({
             quickCreateLabel: "Add Doctor",
           },
           {
+            name: "Barcode Studio",
+            path: "/barcode-labels",
+            icon: <QrCodeIcon className="w-5 h-5" />,
+            permAny: ["barcode.view", "barcode.print"],
+          },
+        ],
+      },
+      {
+        key: "bookers",
+        name: "Bookers & Schemes",
+        icon: <BuildingStorefrontIcon className="w-4 h-4" />,
+        items: [
+          {
             name: "Trade Schemes",
             path: "/trade-schemes",
             icon: <TagIcon className="w-5 h-5" />,
@@ -242,25 +259,7 @@ export default function ClassicSidebar({
             name: "Bookers",
             path: "/bookers",
             icon: <QrCodeIcon className="w-5 h-5" />,
-            perm: "booker.view",
-          },
-          {
-            name: "Order Requests",
-            path: "/bookers/order-requests",
-            icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
-            permAny: ["booker.orders.view", "booker.orders.manage"],
-          },
-          {
-            name: "New Shop Approvals",
-            path: "/bookers/shop-approvals",
-            icon: <BuildingStorefrontIcon className="w-5 h-5" />,
-            permAny: ["booker.orders.view", "booker.orders.manage", "booker.manage"],
-          },
-          {
-            name: "Barcode Studio",
-            path: "/barcode-labels",
-            icon: <QrCodeIcon className="w-5 h-5" />,
-            permAny: ["barcode.view", "barcode.print"],
+            permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.manage"],
           },
         ],
       },

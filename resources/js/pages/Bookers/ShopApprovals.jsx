@@ -57,7 +57,7 @@ function StatusBadge({ status }) {
   );
 }
 
-export default function BookerShopApprovals() {
+export default function BookerShopApprovals({ embedded = false } = {}) {
   const { loading: permsLoading, has } = usePermissions();
   const canView =
     !permsLoading &&
@@ -111,8 +111,8 @@ export default function BookerShopApprovals() {
   }, [fetchRequests, fetchPendingCount, statusFilter, page]);
 
   useEffect(() => {
-    document.title = "New Shop Approvals - Karobar App";
-  }, []);
+    if (!embedded) document.title = "New Shop Approvals - Karobar App";
+  }, [embedded]);
 
   useEffect(() => {
     if (canView) refresh();
@@ -192,29 +192,31 @@ export default function BookerShopApprovals() {
   return (
     <div className="w-full max-w-none space-y-5">
       {/* Header */}
-      <GlassCard className="p-4 sm:p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 bg-blue-500/15 text-blue-600 dark:text-blue-400">
-              <BuildingStorefrontIcon className="w-6 h-6" />
+      {!embedded && (
+        <GlassCard className="p-4 sm:p-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                <BuildingStorefrontIcon className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">
+                  New Shop Approvals
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-500 dark:text-slate-400 mt-0.5">
+                  Shops a booker asked to add to their route. Approving adds the shop to that booker&apos;s route; rejecting needs a reason.
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">
-                New Shop Approvals
-              </h1>
-              <p className="text-xs sm:text-sm text-gray-500 dark:text-slate-400 mt-0.5">
-                Shops a booker asked to add to their route. Approving adds the shop to that booker&apos;s route; rejecting needs a reason.
-              </p>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <GlassBtn onClick={refresh} disabled={loading}>
+                <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+                Refresh
+              </GlassBtn>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <GlassBtn onClick={refresh} disabled={loading}>
-              <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </GlassBtn>
-          </div>
-        </div>
-      </GlassCard>
+        </GlassCard>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

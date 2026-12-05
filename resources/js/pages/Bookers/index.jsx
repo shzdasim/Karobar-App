@@ -2,6 +2,7 @@
 // Order Booker desk page: manage booker users, 4-digit phone PINs,
 // QR device pairing, paired phones, and per-shop Firebase mailbox config.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -23,9 +24,13 @@ import {
   UserGroupIcon,
   PencilIcon,
   TrashIcon,
+  ClipboardDocumentListIcon,
+  BuildingStorefrontIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
+import BookerOrderRequests from "./OrderRequests.jsx";
+import BookerShopApprovals from "./ShopApprovals.jsx";
 
 const FIRESTORE_RULES = `rules_version = '2';
 service cloud.firestore {
@@ -57,13 +62,44 @@ function formatDateTime(v) {
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
 }
 
-export default function BookersIndex() {
+const VALID_TABS = ["bookers", "order-requests", "shop-approvals", "devices", "firebase"];
+
+export default function BookersIndex({ initialTab = null } = {}) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { loading: permsLoading, has } = usePermissions();
   const canManage = !permsLoading && has("booker.manage");
   const canPair = !permsLoading && has("booker.pairing.manage");
-  const canView = !permsLoading && has("booker.view");
+  const canViewBookers = !permsLoading && has("booker.view");
+  const canViewOrders = !permsLoading && (has("booker.orders.view") || has("booker.orders.manage"));
+  const canViewShops =
+    !permsLoading &&
+    (has("booker.orders.view") || has("booker.orders.manage") || has("booker.manage"));
+  const canView = canViewBookers || canViewOrders || canViewShops;
 
-  const [activeTab, setActiveTab] = useState("bookers"); // 'bookers' | 'devices' | 'firebase'
+  const urlTab = searchParams.get("tab");
+  const activeTab = VALID_TABS.includes(urlTab)
+    ? urlTab
+    : VALID_TABS.includes(initialTab)
+      ? initialTab
+      : "bookers";
+
+  const setActiveTab = useCallback(
+    (next) => {
+      setSearchParams(
+        (prev) => {
+          const p = new URLSearchParams(prev);
+          if (next === "bookers") p.delete("tab");
+          else p.set("tab", next);
+          return p;
+        },
+        { replace: true }
+      );
+    },
+    [setSearchParams]
+  );
+
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(null);
+  const [pendingShopsCount, setPendingShopsCount] = useState(null);
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState("all"); // 'all' | 'paired' | 'unpaired' | 'no_pin'
 
@@ -148,11 +184,36 @@ export default function BookersIndex() {
     }
   }, []);
 
+  const fetchTabBadges = useCallback(async () => {
+    if (canViewOrders) {
+      try {
+        const [r1, r2] = await Promise.all([
+          axios.get("/api/booker/desk/order-requests", { params: { per_page: 1, status: "received" } }),
+          axios.get("/api/booker/desk/order-requests", { params: { per_page: 1, status: "under_review" } }),
+        ]);
+        setPendingOrdersCount(Number(r1.data?.total || 0) + Number(r2.data?.total || 0));
+      } catch {
+        /* ignore */
+      }
+    }
+    if (canViewShops) {
+      try {
+        const sRes = await axios.get("/api/booker/desk/shops", { params: { per_page: 1, status: "pending" } });
+        setPendingShopsCount(Number(sRes.data?.total || 0));
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [canViewOrders, canViewShops]);
+
   const refreshAll = useCallback(() => {
-    fetchBookers();
-    fetchStatus();
-    fetchFbStatus();
-  }, [fetchBookers, fetchStatus, fetchFbStatus]);
+    if (canViewBookers) {
+      fetchBookers();
+      fetchStatus();
+      fetchFbStatus();
+    }
+    fetchTabBadges();
+  }, [canViewBookers, fetchBookers, fetchStatus, fetchFbStatus, fetchTabBadges]);
 
   useEffect(() => {
     document.title = "Bookers - Karobar App";
@@ -619,6 +680,58 @@ export default function BookersIndex() {
 
         <button
           type="button"
+          onClick={() => setActiveTab("order-requests")}
+          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+            activeTab === "order-requests"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <ClipboardDocumentListIcon className="w-4 h-4" />
+          Order Requests
+          {pendingOrdersCount !== null && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                activeTab === "order-requests"
+                  ? "bg-white/20 text-white"
+                  : pendingOrdersCount > 0
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-300"
+              }`}
+            >
+              {pendingOrdersCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("shop-approvals")}
+          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+            activeTab === "shop-approvals"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <BuildingStorefrontIcon className="w-4 h-4" />
+          New Shop Approvals
+          {pendingShopsCount !== null && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                activeTab === "shop-approvals"
+                  ? "bg-white/20 text-white"
+                  : pendingShopsCount > 0
+                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    : "bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-300"
+              }`}
+            >
+              {pendingShopsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("devices")}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "devices"
@@ -655,6 +768,12 @@ export default function BookersIndex() {
           )}
         </button>
       </div>
+
+      {/* TAB: ORDER REQUESTS */}
+      {activeTab === "order-requests" && <BookerOrderRequests embedded />}
+
+      {/* TAB: NEW SHOP APPROVALS */}
+      {activeTab === "shop-approvals" && <BookerShopApprovals embedded />}
 
       {/* TAB 1: BOOKERS */}
       {activeTab === "bookers" && (

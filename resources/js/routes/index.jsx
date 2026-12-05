@@ -250,8 +250,8 @@ export default function AppRoutes() {
           <Route path="/doctors/:id/edit" element={<EditDoctor />} />
           <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
           <Route path="/bookers" element={<BookersIndex />} />
-          <Route path="/bookers/order-requests" element={<BookerOrderRequests />} />
-          <Route path="/bookers/shop-approvals" element={<BookerShopApprovals />} />
+          <Route path="/bookers/order-requests" element={<Navigate to="/bookers?tab=order-requests" replace />} />
+          <Route path="/bookers/shop-approvals" element={<Navigate to="/bookers?tab=shop-approvals" replace />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />
