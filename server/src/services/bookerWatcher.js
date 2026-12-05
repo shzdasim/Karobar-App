@@ -14,6 +14,7 @@
 const { FieldValue } = require('firebase-admin/firestore');
 const { ensureDb } = require('./bookerFirebase');
 const { processClaim, audit } = require('./bookerPairing');
+const bookerMailboxApi = require('./bookerMailboxApi');
 
 const CLAIMS_COLLECTION = 'booker_pairing_claims';
 
@@ -87,6 +88,11 @@ async function startBookerWatcher() {
     });
   started = true;
   console.log('[booker] pairing-claim watcher started (collection booker_pairing_claims)');
+  // Mailbox API transport (Correction 1): the same mailbox now also carries
+  // the phone's post-pairing calls (PIN, sync, catalogue, orders). It is a
+  // separate listener on the same Firestore handle — a claim that arrives
+  // during a reconnect gap still waits as 'pending' either way.
+  await bookerMailboxApi.startBookerMailboxApi();
   return true;
 }
 
@@ -96,6 +102,7 @@ function stopBookerWatcher() {
     unsubscribe = null;
   }
   started = false;
+  bookerMailboxApi.stopBookerMailboxApi();
 }
 
 function isWatcherStarted() {

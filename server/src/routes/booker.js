@@ -25,6 +25,8 @@ const {
 } = require('../auth');
 const bookerFirebase = require('../services/bookerFirebase');
 const bookerWatcher = require('../services/bookerWatcher');
+const bookerMailboxApi = require('../services/bookerMailboxApi');
+const bookerOrders = require('../services/bookerOrders');
 const {
   DEVICE_TOKEN_UNUSED_DAYS,
   BOOKER_PIN_MODULE,
@@ -459,6 +461,9 @@ function firebaseStatusResponse(status) {
       started: bookerWatcher.isWatcherStarted(),
       error: bookerFirebase.getInitError(),
     },
+    mailbox_api: {
+      started: bookerMailboxApi.isMailboxApiStarted(),
+    },
     last_test: status.last_test,
   });
 }
@@ -646,7 +651,9 @@ router.post('/auth/pin', bookerAuth, async (req, res, next) => {
 
 // GET /api/booker/sync/state — version stamps the phone stores and sends
 // back on the next sync (Stage 2 implements the deltas; Stage 1 proves the
-// call authenticates and the stamps are stable).
+// call authenticates and the stamps are stable). The Stage 1 stamp fields
+// are unchanged; Stage 2 adds orders_version (the booker's own orders) and
+// pending_shops_version (their new-shop requests still awaiting approval).
 router.get('/sync/state', bookerAuth, async (req, res, next) => {
   try {
     const [catRows] = await pool.query(
@@ -659,6 +666,15 @@ router.get('/sync/state', bookerAuth, async (req, res, next) => {
     const [schemeRows] = await pool.query(
       'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM trade_schemes'
     );
+    const [orderRows] = await pool.query(
+      'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM order_requests WHERE booker_user_id = ?',
+      [req.bookerUser.id]
+    );
+    const [pendingRows] = await pool.query(
+      `SELECT COUNT(*) AS n FROM shop_approval_requests
+       WHERE requested_by_booker_id = ? AND status = 'pending'`,
+      [req.bookerUser.id]
+    );
     const businessName = await getBusinessName();
     res.json(serialize({
       business_name: businessName,
@@ -666,9 +682,1247 @@ router.get('/sync/state', bookerAuth, async (req, res, next) => {
       catalogue_version: `${catRows[0].n}:${catRows[0].m || 'none'}`,
       shops_version: `${shopRows[0].n}`,
       schemes_version: `${schemeRows[0].n}:${schemeRows[0].m || 'none'}`,
+      orders_version: `${orderRows[0].n}:${orderRows[0].m || 'none'}`,
+      pending_shops_version: `${pendingRows[0].n}`,
       stock_as_of: new Date().toISOString(),
     }));
   } catch (e) { next(e); }
 });
+
+// ---- Booker phone: catalogue / shops / schemes / orders (Stage 2) -------
+// All behind bookerAuth (device token, own booker only). The phone NEVER
+// creates an invoice, takes a payment or deducts stock — the only
+// money/stock effect in this whole section is the desk's convert-to-invoice
+// below, through the existing sale-invoice create path.
+
+const {
+  r2: bookerR2,
+  r4: bookerR4,
+  EDITABLE_STATUSES,
+  STAGE_AT_COLUMN,
+  todayStr: bookerTodayStr,
+  orderPayloadHash,
+  nextOrderReference,
+  availableStockForProducts,
+  validateAndPriceLines,
+  loadOrder,
+  serializeOrder,
+  loadSaleInvoiceLink,
+} = bookerOrders;
+
+// Is this customer on this booker's fixed route? (Q1/D7 — the booker's shop
+// list is exactly booker_shop_assignments, nothing else.)
+async function isShopOnRoute(bookerUserId, customerId) {
+  const [rows] = await pool.query(
+    'SELECT id FROM booker_shop_assignments WHERE booker_user_id = ? AND customer_id = ? LIMIT 1',
+    [bookerUserId, customerId]
+  );
+  return rows.length > 0;
+}
+
+function parseOrderIdParam(req, res, notFound = 'Order request not found') {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(404).json({ message: notFound });
+    return null;
+  }
+  return id;
+}
+
+// Serialize one catalogue row (derived-table row — see GET /catalogue).
+function catalogueRow(row, stockAsOf) {
+  const onHand = Number(row.on_hand) || 0;
+  const expiredQty = Number(row.expired_qty) || 0;
+  const availableUnits = Math.max(0, onHand - expiredQty);
+  const packSize = Math.max(1, Number(row.pack_size) || 1);
+  return {
+    id: row.id,
+    name: row.name,
+    product_code: row.product_code,
+    barcode: row.barcode,
+    formulation: row.formulation,
+    category: row.category_id ? { id: row.category_id, name: row.category_name } : null,
+    brand: row.brand_id ? { id: row.brand_id, name: row.brand_name } : null,
+    pack_size: packSize,
+    pack_sale_price: row.pack_sale_price === null ? null : Number(row.pack_sale_price),
+    whole_sale_pack_price: row.whole_sale_pack_price === null ? null : Number(row.whole_sale_pack_price),
+    // The booker price for this shop (PRICE RULE, bookerOrders.js): customer
+    // override, else wholesale pack price, else retail pack price.
+    pack_price: row.pack_price === null ? null : Number(row.pack_price),
+    price_source: row.price_source,
+    available_units: availableUnits,
+    available_packs: Math.floor(availableUnits / packSize),
+    stock_as_of: stockAsOf,
+    // products.image is a stored path, not a served URL, and 0 products in
+    // the test DB have one — return null, never invent a URL (D11).
+    image: null,
+    updated_at: row.updated_at,
+  };
+}
+
+// GET /api/booker/catalogue — products the business sells, paginated
+// (existing paginator style, default 25, max 100). ?search= (prefix over
+// name/code/barcode/formulation/brand, mirroring GET /api/products),
+// ?category_id=, ?in_stock=1 (available_packs > 0), ?customer_id= (prices
+// resolve for that shop — must be on the booker's route), ?since= /
+// ?updated_since= (delta: only rows with updated_at after the stamp — the
+// phone sends its stored catalogue_version's max updated_at).
+// Delta coverage: changed/added rows only. deleted_ids is always [] —
+// products are never deleted and have no soft-delete column, so there is
+// nothing to report as deleted. Full-catalogue pull: page through until
+// next_page_url is null; ordering is stable (id ASC).
+router.get('/catalogue', bookerAuth, async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const customerId = req.query.customer_id !== undefined && req.query.customer_id !== null && req.query.customer_id !== ''
+      ? Number(req.query.customer_id) : null;
+    if (customerId !== null && (!Number.isInteger(customerId) || customerId <= 0)) {
+      return res.status(422).json({ message: 'customer_id is invalid.', errors: { customer_id: ['customer_id is invalid.'] } });
+    }
+    if (customerId !== null && !(await isShopOnRoute(req.bookerUser.id, customerId))) {
+      return res.status(422).json({ message: 'That shop is not on your route.', errors: { customer_id: ['That shop is not on your route.'] } });
+    }
+    const search = String(req.query.search || req.query.q || '').trim();
+    const categoryId = req.query.category_id !== undefined && req.query.category_id !== null && req.query.category_id !== ''
+      ? Number(req.query.category_id) : null;
+    const inStock = req.query.in_stock === '1' || req.query.in_stock === 'true';
+    const sinceRaw = String(req.query.since || req.query.updated_since || '').trim();
+    const since = sinceRaw ? sinceRaw.replace('T', ' ').slice(0, 19) : null;
+    const stockAsOf = new Date().toISOString();
+    const priceCustomerId = customerId || 0;
+
+    // Derived table: per-product expired-batch qty + the booker price for
+    // this shop, so the outer query can filter/sort on computed columns.
+    const derived = `
+      SELECT p.id, p.product_code, p.barcode, p.name, p.formulation,
+             p.pack_size, p.pack_sale_price, p.whole_sale_pack_price,
+             p.category_id, c.name AS category_name, p.brand_id, br.name AS brand_name,
+             COALESCE(p.quantity, 0) AS on_hand,
+             (SELECT COALESCE(SUM(b.quantity), 0) FROM batches b
+              WHERE b.product_id = p.id AND b.expiry_date < CURDATE()) AS expired_qty,
+             COALESCE(cwp.pack_price, p.whole_sale_pack_price, p.pack_sale_price) AS pack_price,
+             CASE WHEN cwp.pack_price IS NOT NULL THEN 'customer'
+                  WHEN p.whole_sale_pack_price IS NOT NULL THEN 'wholesale'
+                  ELSE 'retail' END AS price_source,
+             p.updated_at
+      FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id
+      LEFT JOIN brands br ON br.id = p.brand_id
+      LEFT JOIN customer_whole_sale_prices cwp
+        ON cwp.product_id = p.id AND cwp.customer_id = ?`;
+    const where = [];
+    const params = [priceCustomerId];
+    if (search !== '') {
+      const pat = search + '%';
+      where.push('(t.name LIKE ? OR t.product_code LIKE ? OR t.barcode LIKE ? OR t.formulation LIKE ? OR t.brand_name LIKE ?)');
+      params.push(pat, pat, pat, '%' + search + '%', pat);
+    }
+    if (categoryId !== null && Number.isInteger(categoryId) && categoryId > 0) {
+      where.push('t.category_id = ?');
+      params.push(categoryId);
+    }
+    if (inStock) {
+      where.push('(t.on_hand - t.expired_qty) >= t.pack_size');
+    }
+    if (since) {
+      where.push('t.updated_at > ?');
+      params.push(since);
+    }
+    const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM (${derived}) t${whereSql}`, params
+    );
+    const total = Number(cnt.n);
+    const [rows] = await pool.query(
+      `SELECT * FROM (${derived}) t${whereSql} ORDER BY t.id ASC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]
+    );
+    const [catRows] = await pool.query(
+      'SELECT COUNT(*) AS n, MAX(updated_at) AS m FROM products'
+    );
+    const out = paginate(req, total, rows.map((r) => catalogueRow(r, stockAsOf)), perPage, page);
+    res.json({
+      ...out,
+      stock_as_of: stockAsOf,
+      catalogue_version: `${catRows[0].n}:${catRows[0].m || 'none'}`,
+      customer_id: customerId,
+      deleted_ids: [],
+    });
+  } catch (e) { next(e); }
+});
+
+// Serialize one shop for the phone: safe fields only — never credit limits,
+// credit status, tax or refill data (plan §4.1).
+function shopRow(c, status, assignedAt, lastOrder) {
+  return {
+    id: c.id,
+    name: c.name,
+    phone: c.phone,
+    address: c.address,
+    latitude: c.latitude === null || c.latitude === undefined ? null : Number(c.latitude),
+    longitude: c.longitude === null || c.longitude === undefined ? null : Number(c.longitude),
+    status,
+    assigned_at: assignedAt || null,
+    last_order: lastOrder ? {
+      reference: lastOrder.reference,
+      status: lastOrder.status,
+      created_at: lastOrder.created_at,
+    } : null,
+  };
+}
+
+// GET /api/booker/shops — exactly the booker's assigned shops, plus their
+// own pending new-shop requests (status 'pending_approval'). Nothing else.
+// last_order is the booker's latest order request for that shop, where one
+// exists — cheap (one query over the booker's own orders).
+router.get('/shops', bookerAuth, async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const [assigned] = await pool.query(
+      `SELECT c.*, a.assigned_at FROM customers c
+       JOIN booker_shop_assignments a ON a.customer_id = c.id
+       WHERE a.booker_user_id = ? ORDER BY c.name ASC`,
+      [req.bookerUser.id]
+    );
+    const [pending] = await pool.query(
+      `SELECT c.*, NULL AS assigned_at FROM customers c
+       JOIN shop_approval_requests sar ON sar.customer_id = c.id
+       WHERE sar.requested_by_booker_id = ? AND sar.status = 'pending'
+         AND NOT EXISTS (SELECT 1 FROM booker_shop_assignments a2 WHERE a2.customer_id = c.id)
+       ORDER BY c.name ASC`,
+      [req.bookerUser.id]
+    );
+    const [lastOrders] = await pool.query(
+      `SELECT o.* FROM order_requests o
+       WHERE o.booker_user_id = ?
+         AND o.id IN (SELECT MAX(id) FROM order_requests WHERE booker_user_id = ? GROUP BY customer_id)`,
+      [req.bookerUser.id, req.bookerUser.id]
+    );
+    const lastByCustomer = new Map(lastOrders.map((o) => [Number(o.customer_id), o]));
+    const shops = [
+      ...assigned.map((c) => shopRow(c, 'active', c.assigned_at, lastByCustomer.get(Number(c.id)) || null)),
+      ...pending.map((c) => shopRow(c, 'pending_approval', null, lastByCustomer.get(Number(c.id)) || null)),
+    ];
+    const total = shops.length;
+    const pageRows = shops.slice(offset, offset + perPage);
+    res.json(paginate(req, total, pageRows, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/schemes — trade schemes applicable to the booker's shops
+// (same matching rules as resolveAutoTradeBonus: active, in date window,
+// sale_type 'all' or wholesale, customer NULL-or-one-of-the-route). Display
+// data only — the phone never computes a bonus; the invoice path does.
+// 0 schemes in the test DB returns [] — correct, not an error.
+router.get('/schemes', bookerAuth, async (req, res, next) => {
+  try {
+    const [assigned] = await pool.query(
+      'SELECT customer_id FROM booker_shop_assignments WHERE booker_user_id = ?',
+      [req.bookerUser.id]
+    );
+    const customerIds = assigned.map((r) => Number(r.customer_id));
+    const [schemes] = await pool.query(
+      `SELECT * FROM trade_schemes
+       WHERE is_active = 1
+         AND (start_date IS NULL OR start_date <= CURDATE())
+         AND (end_date IS NULL OR end_date >= CURDATE())
+         AND (sale_type = 'all' OR sale_type = ?)
+         AND (customer_id IS NULL ${customerIds.length ? `OR customer_id IN (${customerIds.map(() => '?').join(',')})` : ''})
+       ORDER BY priority DESC, id ASC`,
+      ['wholesale', ...customerIds]
+    );
+    const out = [];
+    for (const s of schemes) {
+      let targetName = null;
+      try {
+        if (s.target_type === 'product') {
+          const [r] = await pool.query('SELECT name FROM products WHERE id = ? LIMIT 1', [s.target_id]);
+          targetName = r[0]?.name || null;
+        } else if (s.target_type === 'brand') {
+          const [r] = await pool.query('SELECT name FROM brands WHERE id = ? LIMIT 1', [s.target_id]);
+          targetName = r[0]?.name || null;
+        } else if (s.target_type === 'category') {
+          const [r] = await pool.query('SELECT name FROM categories WHERE id = ? LIMIT 1', [s.target_id]);
+          targetName = r[0]?.name || null;
+        }
+      } catch { /* name stays null */ }
+      const [slabs] = await pool.query(
+        'SELECT * FROM trade_scheme_slabs WHERE trade_scheme_id = ? ORDER BY min_qty ASC, id ASC',
+        [s.id]
+      );
+      const slabRows = [];
+      for (const sl of slabs) {
+        let bonusProductName = null;
+        if (sl.bonus_product_id) {
+          const [r] = await pool.query('SELECT name FROM products WHERE id = ? LIMIT 1', [sl.bonus_product_id]);
+          bonusProductName = r[0]?.name || null;
+        }
+        slabRows.push({
+          id: sl.id,
+          min_qty: Number(sl.min_qty),
+          max_qty: sl.max_qty === null ? null : Number(sl.max_qty),
+          bonus_qty: Number(sl.bonus_qty),
+          bonus_product_id: sl.bonus_product_id,
+          bonus_product_name: bonusProductName,
+        });
+      }
+      out.push({
+        id: s.id,
+        name: s.name,
+        scheme_type: s.scheme_type,
+        target_type: s.target_type,
+        target_id: s.target_id,
+        target_name: targetName,
+        bonus_type: s.bonus_type,
+        customer_id: s.customer_id,
+        sale_type: s.sale_type,
+        start_date: s.start_date,
+        end_date: s.end_date,
+        priority: s.priority,
+        notes: s.notes,
+        slabs: slabRows,
+      });
+    }
+    res.json(serialize({ data: out }));
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/order-requests — the booker sends an order request.
+// Body: idempotency_key (REQUIRED, phone UUID — a retry returns the
+// original order, never a duplicate), customer_id, lines [{product_id,
+// pack_quantity | unit_quantity, pack_price (snapshot)}], delivery_note.
+// The server re-validates everything: shop on the route, products exist,
+// pack-or-unit quantities, prices re-resolved server-side (a moved price
+// is a 409 conflict with old/new values, never a silent rewrite), stock
+// re-checked (over-stock accepted WITH needs_stock_confirmation, never
+// clamped). Transactional save. Returns the server reference + received.
+router.post('/order-requests', bookerAuth, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const idemKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+    if (!idemKey || idemKey.length > 100) {
+      return res.status(422).json({
+        message: 'idempotency_key is required (phone-generated UUID).',
+        errors: { idempotency_key: ['idempotency_key is required (phone-generated UUID).'] },
+      });
+    }
+    const customerId = Number(body.customer_id);
+    if (!Number.isInteger(customerId) || customerId <= 0) {
+      return res.status(422).json({
+        message: 'customer_id is required.',
+        errors: { customer_id: ['customer_id is required.'] },
+      });
+    }
+    const deliveryNote = body.delivery_note !== undefined && body.delivery_note !== null
+      ? String(body.delivery_note).slice(0, 1000) : null;
+    const lines = Array.isArray(body.lines) ? body.lines : [];
+
+    // Idempotent retry: same key + same payload returns the original
+    // order (200); same key + different payload is a 409 (SQ5-BUG-01).
+    const [existing] = await pool.query(
+      'SELECT * FROM order_requests WHERE idempotency_key = ? AND booker_user_id = ? LIMIT 1',
+      [idemKey, req.bookerUser.id]
+    );
+    if (existing.length) {
+      const payloadHash = orderPayloadHash(customerId, lines, deliveryNote);
+      if (existing[0].payload_hash && existing[0].payload_hash !== payloadHash) {
+        return res.status(409).json({
+          message: `Idempotency key already used for a different order (${existing[0].reference}) — start a new order instead of retrying this one.`,
+          id: existing[0].id, reference: existing[0].reference, already_submitted: true, payload_mismatch: true,
+        });
+      }
+      const loaded = await loadOrder(pool, existing[0].id);
+      const invoice = await loadSaleInvoiceLink(pool, existing[0].sale_invoice_id);
+      return res.status(200).json(serialize({
+        ...serializeOrder(loaded.order, loaded.items, invoice),
+        already_submitted: true,
+      }));
+    }
+    if (!(await isShopOnRoute(req.bookerUser.id, customerId))) {
+      return res.status(422).json({
+        message: 'That shop is not on your route.',
+        errors: { customer_id: ['That shop is not on your route.'] },
+      });
+    }
+
+    const conn = await pool.getConnection();
+    try {
+      const priced = await validateAndPriceLines(conn, customerId, lines);
+      if (Object.keys(priced.errors).length) {
+        return res.status(422).json({ message: 'The given data was invalid.', errors: priced.errors });
+      }
+      if (priced.conflicts.length) {
+        return res.status(409).json({
+          message: 'Prices have changed since you synced. Review the new prices and submit again.',
+          price_conflicts: priced.conflicts,
+        });
+      }
+      const payloadHash = orderPayloadHash(customerId, lines, deliveryNote);
+      let created = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await conn.beginTransaction();
+          const reference = await nextOrderReference(conn);
+          const [ins] = await conn.query(
+            `INSERT INTO order_requests
+               (reference, booker_user_id, customer_id, status, delivery_note,
+                estimated_total, idempotency_key, payload_hash, received_at)
+             VALUES (?, ?, ?, 'received', ?, ?, ?, ?, NOW())`,
+            [reference, req.bookerUser.id, customerId, deliveryNote,
+             priced.estimated_total, idemKey, payloadHash]
+          );
+          const orderId = ins.insertId;
+          for (const l of priced.lines) {
+            await conn.query(
+              `INSERT INTO order_request_items
+                 (order_request_id, product_id, pack_size, pack_quantity, unit_quantity,
+                  pack_price, needs_stock_confirmation, trade_scheme_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [orderId, l.product_id, l.pack_size, l.pack_quantity, l.unit_quantity,
+               l.pack_price, l.needs_stock_confirmation ? 1 : 0, l.trade_scheme_id]
+            );
+          }
+          await conn.commit();
+          created = orderId;
+          break;
+        } catch (e) {
+          await conn.rollback().catch(() => {});
+          const isRefCollision = e.code === 'ER_DUP_ENTRY'
+            && String(e.message || '').includes('order_requests_reference_unique');
+          if (!isRefCollision || attempt === 3) throw e;
+        }
+      }
+      const loaded = await loadOrder(pool, created);
+      await audit('order_request.submit', {
+        bookerUserId: req.bookerUser.id,
+        deviceId: req.deviceId,
+        detail: { order_id: created, reference: loaded.order.reference, customer_id: customerId, lines: priced.lines.length, estimated_total: priced.estimated_total },
+      });
+      res.status(201).json(serialize(serializeOrder(loaded.order, loaded.items, null)));
+    } finally {
+      conn.release();
+    }
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/order-requests — the booker's own orders, server status +
+// stage timestamps, paginated. ?status= / ?customer_id= filters.
+router.get('/order-requests', bookerAuth, async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const where = ['o.booker_user_id = ?'];
+    const params = [req.bookerUser.id];
+    const status = String(req.query.status || '').trim();
+    if (status !== '') { where.push('o.status = ?'); params.push(status); }
+    const customerId = Number(req.query.customer_id);
+    if (Number.isInteger(customerId) && customerId > 0) { where.push('o.customer_id = ?'); params.push(customerId); }
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM order_requests o WHERE ${where.join(' AND ')}`, params
+    );
+    const [rows] = await pool.query(
+      `SELECT o.* FROM order_requests o WHERE ${where.join(' AND ')}
+       ORDER BY o.id DESC LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]
+    );
+    const out = [];
+    for (const row of rows) {
+      const loaded = await loadOrder(pool, row.id);
+      const invoice = await loadSaleInvoiceLink(pool, row.sale_invoice_id);
+      out.push(serializeOrder(loaded.order, loaded.items, invoice));
+    }
+    res.json(paginate(req, Number(cnt.n), out, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/order-requests/:id — one order + stage timeline (server
+// timestamps only). Another booker's order is a 404, never a leak.
+router.get('/order-requests/:id', bookerAuth, async (req, res, next) => {
+  try {
+    const orderId = parseOrderIdParam(req, res);
+    if (orderId === null) return;
+    const loaded = await loadOrder(pool, orderId);
+    if (!loaded || Number(loaded.order.booker_user_id) !== Number(req.bookerUser.id)) {
+      return res.status(404).json({ message: 'Order request not found' });
+    }
+    const invoice = await loadSaleInvoiceLink(pool, loaded.order.sale_invoice_id);
+    res.json(serialize(serializeOrder(loaded.order, loaded.items, invoice)));
+  } catch (e) { next(e); }
+});
+
+// PUT /api/booker/order-requests/:id — edit lines, only while received /
+// under_review (Q9). After the desk accepts: 422 "Contact the order desk".
+// Lines are re-validated and re-priced exactly like a fresh submit
+// (price conflict → 409, no order change).
+router.put('/order-requests/:id', bookerAuth, async (req, res, next) => {
+  try {
+    const orderId = parseOrderIdParam(req, res);
+    if (orderId === null) return;
+    const loaded = await loadOrder(pool, orderId);
+    if (!loaded || Number(loaded.order.booker_user_id) !== Number(req.bookerUser.id)) {
+      return res.status(404).json({ message: 'Order request not found' });
+    }
+    if (!EDITABLE_STATUSES.includes(loaded.order.status)) {
+      return res.status(422).json({ message: 'This order can no longer be edited. Contact the order desk.' });
+    }
+    const body = req.body || {};
+    const lines = Array.isArray(body.lines) ? body.lines : null;
+    const deliveryNote = body.delivery_note !== undefined
+      ? (body.delivery_note === null ? null : String(body.delivery_note).slice(0, 1000))
+      : loaded.order.delivery_note;
+    if (lines === null && body.delivery_note === undefined) {
+      return res.status(422).json({ message: 'Nothing to update.', errors: { lines: ['Send lines and/or delivery_note.'] } });
+    }
+    const conn = await pool.getConnection();
+    try {
+      let priced = null;
+      if (lines !== null) {
+        priced = await validateAndPriceLines(conn, loaded.order.customer_id, lines);
+        if (Object.keys(priced.errors).length) {
+          return res.status(422).json({ message: 'The given data was invalid.', errors: priced.errors });
+        }
+        if (priced.conflicts.length) {
+          return res.status(409).json({
+            message: 'Prices have changed since you synced. Review the new prices and submit again.',
+            price_conflicts: priced.conflicts,
+          });
+        }
+      }
+      await conn.beginTransaction();
+      if (priced !== null) {
+        await conn.query('DELETE FROM order_request_items WHERE order_request_id = ?', [orderId]);
+        for (const l of priced.lines) {
+          await conn.query(
+            `INSERT INTO order_request_items
+               (order_request_id, product_id, pack_size, pack_quantity, unit_quantity,
+                pack_price, needs_stock_confirmation, trade_scheme_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [orderId, l.product_id, l.pack_size, l.pack_quantity, l.unit_quantity,
+             l.pack_price, l.needs_stock_confirmation ? 1 : 0, l.trade_scheme_id]
+          );
+        }
+      }
+      const payloadHash = priced !== null
+        ? orderPayloadHash(loaded.order.customer_id, lines, deliveryNote)
+        : loaded.order.payload_hash;
+      await conn.query(
+        `UPDATE order_requests SET delivery_note = ?, estimated_total = ?,
+           payload_hash = ?, updated_at = NOW() WHERE id = ?`,
+        [deliveryNote, priced !== null ? priced.estimated_total : loaded.order.estimated_total,
+         payloadHash, orderId]
+      );
+      await conn.commit();
+      const reloaded = await loadOrder(pool, orderId);
+      await audit('order_request.edit', {
+        bookerUserId: req.bookerUser.id,
+        deviceId: req.deviceId,
+        detail: { order_id: orderId, reference: reloaded.order.reference },
+      });
+      res.json(serialize(serializeOrder(reloaded.order, reloaded.items, null)));
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/order-requests/:id/cancel — same window as edit (Q9).
+router.post('/order-requests/:id/cancel', bookerAuth, async (req, res, next) => {
+  try {
+    const orderId = parseOrderIdParam(req, res);
+    if (orderId === null) return;
+    const loaded = await loadOrder(pool, orderId);
+    if (!loaded || Number(loaded.order.booker_user_id) !== Number(req.bookerUser.id)) {
+      return res.status(404).json({ message: 'Order request not found' });
+    }
+    if (!EDITABLE_STATUSES.includes(loaded.order.status)) {
+      return res.status(422).json({ message: 'This order can no longer be cancelled. Contact the order desk.' });
+    }
+    await pool.query(
+      "UPDATE order_requests SET status = 'cancelled', cancelled_at = NOW(), updated_at = NOW() WHERE id = ?",
+      [orderId]
+    );
+    const reloaded = await loadOrder(pool, orderId);
+    await audit('order_request.cancel', {
+      bookerUserId: req.bookerUser.id,
+      deviceId: req.deviceId,
+      detail: { order_id: orderId, reference: reloaded.order.reference },
+    });
+    res.json(serialize(serializeOrder(reloaded.order, reloaded.items, null)));
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/shops — request a new shop (Q2). Creates a pending
+// customer + a shop_approval_requests row; the shop joins the booker's
+// route only after a manager approves (desk). Duplicate check on name /
+// phone via server query: an existing shop is returned for the booker to
+// open instead of silently duplicating. lat/lng are saved when provided
+// (the generic POST /api/customers cannot save them — CUSTOMER_FIELDS
+// omits latitude/longitude).
+router.post('/shops', bookerAuth, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    const phone = String(body.phone || '').trim();
+    const address = String(body.address || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    const latitude = body.latitude !== undefined && body.latitude !== null && body.latitude !== ''
+      ? Number(body.latitude) : null;
+    const longitude = body.longitude !== undefined && body.longitude !== null && body.longitude !== ''
+      ? Number(body.longitude) : null;
+    const errors = {};
+    if (!name || name.length > 255) errors.name = ['The shop name is required.'];
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.email = ['The email must be a valid email address.'];
+    if (latitude !== null && (Number.isNaN(latitude) || latitude < -90 || latitude > 90)) errors.latitude = ['Latitude must be between -90 and 90.'];
+    if (longitude !== null && (Number.isNaN(longitude) || longitude < -180 || longitude > 180)) errors.longitude = ['Longitude must be between -180 and 180.'];
+    if (Object.keys(errors).length) {
+      return res.status(422).json({ message: 'The given data was invalid.', errors });
+    }
+
+    // Duplicate check: same name (UNIQUE) or same phone.
+    let existing = null;
+    const [byName] = await pool.query('SELECT * FROM customers WHERE name = ? LIMIT 1', [name]);
+    if (byName.length) existing = byName[0];
+    else if (phone !== '') {
+      const [byPhone] = await pool.query('SELECT * FROM customers WHERE phone = ? LIMIT 1', [phone]);
+      if (byPhone.length) existing = byPhone[0];
+    }
+    if (email !== '') {
+      const [byEmail] = await pool.query('SELECT * FROM customers WHERE email = ? LIMIT 1', [email]);
+      if (byEmail.length && (!existing || Number(byEmail[0].id) !== Number(existing.id))) {
+        return res.status(422).json({
+          message: 'A customer with this email already exists.',
+          errors: { email: ['A customer with this email already exists.'] },
+        });
+      }
+    }
+
+    const shopResponse = async (customer, approval) => {
+      const lastByCustomer = null;
+      return serialize({
+        shop: shopRow(customer, approval && approval.status === 'pending' ? 'pending_approval' : 'active', null, lastByCustomer),
+        approval: approval ? {
+          id: approval.id, status: approval.status,
+          requested_at: approval.requested_at, decided_at: approval.decided_at,
+        } : null,
+      });
+    };
+
+    if (existing) {
+      const [assigned] = await pool.query(
+        'SELECT * FROM booker_shop_assignments WHERE customer_id = ? LIMIT 1', [existing.id]
+      );
+      if (assigned.length && Number(assigned[0].booker_user_id) === Number(req.bookerUser.id)) {
+        return res.status(200).json(await shopResponse(existing, null));
+      }
+      if (assigned.length) {
+        return res.status(422).json({
+          message: 'That shop is already on another booker\'s route.',
+          errors: { name: ['That shop is already on another booker\'s route.'] },
+        });
+      }
+      const [pend] = await pool.query(
+        "SELECT * FROM shop_approval_requests WHERE customer_id = ? AND status = 'pending' LIMIT 1",
+        [existing.id]
+      );
+      if (pend.length) {
+        if (Number(pend[0].requested_by_booker_id) === Number(req.bookerUser.id)) {
+          return res.status(200).json(await shopResponse(existing, pend[0]));
+        }
+        return res.status(422).json({
+          message: 'That shop is already waiting for approval from another booker.',
+          errors: { name: ['That shop is already waiting for approval from another booker.'] },
+        });
+      }
+      const [ins] = await pool.query(
+        'INSERT INTO shop_approval_requests (customer_id, requested_by_booker_id, status) VALUES (?, ?, \'pending\')',
+        [existing.id, req.bookerUser.id]
+      );
+      const [approval] = await pool.query('SELECT * FROM shop_approval_requests WHERE id = ? LIMIT 1', [ins.insertId]);
+      await audit('shop_request.create', {
+        bookerUserId: req.bookerUser.id,
+        deviceId: req.deviceId,
+        detail: { customer_id: existing.id, name: existing.name, existing_customer: true },
+      });
+      return res.status(201).json(await shopResponse(existing, approval[0]));
+    }
+
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [ins] = await conn.query(
+        'INSERT INTO customers (name, email, phone, address, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)',
+        [name, email || null, phone || null, address || null, latitude, longitude]
+      );
+      const customerId = ins.insertId;
+      const [appr] = await conn.query(
+        'INSERT INTO shop_approval_requests (customer_id, requested_by_booker_id, status) VALUES (?, ?, \'pending\')',
+        [customerId, req.bookerUser.id]
+      );
+      await conn.commit();
+      const [cust] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
+      const [approval] = await pool.query('SELECT * FROM shop_approval_requests WHERE id = ? LIMIT 1', [appr.insertId]);
+      await audit('shop_request.create', {
+        bookerUserId: req.bookerUser.id,
+        deviceId: req.deviceId,
+        detail: { customer_id: customerId, name, existing_customer: false },
+      });
+      res.status(201).json(await shopResponse(cust[0], approval[0]));
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+  } catch (e) { next(e); }
+});
+
+// ---- Desk: order queue + shop approvals (Stage 2, API only) --------------
+// Minimal desk UI is OUT of scope for this stage (API only). Desk calls use
+// the admin web token + booker.orders.* permissions (booker.manage for shop
+// approvals — booker administration). The desk user also needs
+// sale-invoice.create for convert-to-invoice: the conversion calls the
+// existing POST /api/sale-invoices path with the caller's own token.
+
+const DESK_ORDER_QUEUE_ORDER = `CASE o.status
+  WHEN 'received' THEN 0 WHEN 'under_review' THEN 1 WHEN 'accepted' THEN 2
+  WHEN 'packing' THEN 3 WHEN 'invoiced' THEN 4 WHEN 'dispatched' THEN 5
+  WHEN 'delivered' THEN 6 WHEN 'rejected' THEN 7 ELSE 8 END, o.id DESC`;
+
+async function serializeDeskOrder(row) {
+  const loaded = await loadOrder(pool, row.id);
+  const invoice = await loadSaleInvoiceLink(pool, row.sale_invoice_id);
+  const base = serializeOrder(loaded.order, loaded.items, invoice);
+  return {
+    ...base,
+    booker: row.booker_name ? { id: row.booker_user_id, name: row.booker_name, email: row.booker_email || null } : null,
+    shop: row.shop_name ? { id: row.customer_id, name: row.shop_name, phone: row.shop_phone || null } : null,
+    lines_count: loaded.items.length,
+  };
+}
+
+// GET /api/booker/desk/order-requests — the desk queue: received /
+// under-review first, with booker, shop, totals, over-stock flags.
+router.get(
+  '/desk/order-requests',
+  authMiddleware,
+  requirePerm('booker.orders.view', 'booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const { perPage, page, offset } = pageParams(req, 25, 100);
+      const where = ['1 = 1'];
+      const params = [];
+      const status = String(req.query.status || '').trim();
+      if (status !== '') { where.push('o.status = ?'); params.push(status); }
+      const bookerId = Number(req.query.booker_user_id);
+      if (Number.isInteger(bookerId) && bookerId > 0) { where.push('o.booker_user_id = ?'); params.push(bookerId); }
+      const customerId = Number(req.query.customer_id);
+      if (Number.isInteger(customerId) && customerId > 0) { where.push('o.customer_id = ?'); params.push(customerId); }
+      const [[cnt]] = await pool.query(
+        `SELECT COUNT(*) AS n FROM order_requests o WHERE ${where.join(' AND ')}`, params
+      );
+      const [rows] = await pool.query(
+        `SELECT o.*, u.name AS booker_name, u.email AS booker_email,
+                c.name AS shop_name, c.phone AS shop_phone
+         FROM order_requests o
+         LEFT JOIN users u ON u.id = o.booker_user_id
+         LEFT JOIN customers c ON c.id = o.customer_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY ${DESK_ORDER_QUEUE_ORDER} LIMIT ? OFFSET ?`,
+        [...params, perPage, offset]
+      );
+      const out = [];
+      for (const row of rows) out.push(await serializeDeskOrder(row));
+      res.json(paginate(req, Number(cnt.n), out, perPage, page));
+    } catch (e) { next(e); }
+  }
+);
+
+// GET /api/booker/desk/order-requests/:id — one order for the desk.
+router.get(
+  '/desk/order-requests/:id',
+  authMiddleware,
+  requirePerm('booker.orders.view', 'booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const [rows] = await pool.query(
+        `SELECT o.*, u.name AS booker_name, u.email AS booker_email,
+                c.name AS shop_name, c.phone AS shop_phone
+         FROM order_requests o
+         LEFT JOIN users u ON u.id = o.booker_user_id
+         LEFT JOIN customers c ON c.id = o.customer_id
+         WHERE o.id = ? LIMIT 1`,
+        [orderId]
+      );
+      if (!rows.length) return res.status(404).json({ message: 'Order request not found' });
+      res.json(serialize(await serializeDeskOrder(rows[0])));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/order-requests/:id/accept — received/under_review
+// → accepted.
+router.post(
+  '/desk/order-requests/:id/accept',
+  authMiddleware,
+  requirePerm('booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const loaded = await loadOrder(pool, orderId);
+      if (!loaded) return res.status(404).json({ message: 'Order request not found' });
+      if (!['received', 'under_review'].includes(loaded.order.status)) {
+        return res.status(422).json({ message: `Only a received or under-review order can be accepted (current: ${loaded.order.status}).` });
+      }
+      await pool.query(
+        "UPDATE order_requests SET status = 'accepted', accepted_at = NOW(), updated_at = NOW() WHERE id = ?",
+        [orderId]
+      );
+      const reloaded = await loadOrder(pool, orderId);
+      await audit('order_request.accept', {
+        bookerUserId: reloaded.order.booker_user_id,
+        actorUserId: req.user.id,
+        detail: { order_id: orderId, reference: reloaded.order.reference },
+      });
+      res.json(serialize(serializeOrder(reloaded.order, reloaded.items, null)));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/order-requests/:id/reject — received/under_review
+// → rejected. A reason is required.
+router.post(
+  '/desk/order-requests/:id/reject',
+  authMiddleware,
+  requirePerm('booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const reason = String((req.body || {}).rejected_reason || '').trim();
+      if (!reason) {
+        return res.status(422).json({
+          message: 'A rejection reason is required.',
+          errors: { rejected_reason: ['A rejection reason is required.'] },
+        });
+      }
+      const loaded = await loadOrder(pool, orderId);
+      if (!loaded) return res.status(404).json({ message: 'Order request not found' });
+      if (!['received', 'under_review'].includes(loaded.order.status)) {
+        return res.status(422).json({ message: `Only a received or under-review order can be rejected (current: ${loaded.order.status}).` });
+      }
+      await pool.query(
+        "UPDATE order_requests SET status = 'rejected', rejected_reason = ?, rejected_at = NOW(), updated_at = NOW() WHERE id = ?",
+        [reason, orderId]
+      );
+      const reloaded = await loadOrder(pool, orderId);
+      await audit('order_request.reject', {
+        bookerUserId: reloaded.order.booker_user_id,
+        actorUserId: req.user.id,
+        detail: { order_id: orderId, reference: reloaded.order.reference, reason },
+      });
+      res.json(serialize(serializeOrder(reloaded.order, reloaded.items, null)));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/order-requests/:id/stage — packing / dispatched /
+// delivered transitions (packer/shipper actions), plus under_review from
+// received (the desk marking an order as being reviewed). The phone only
+// ever reads these, with the server's timestamp.
+const DESK_STAGE_TRANSITIONS = {
+  received: ['under_review'],
+  accepted: ['packing'],
+  invoiced: ['dispatched'],
+  dispatched: ['delivered'],
+};
+router.post(
+  '/desk/order-requests/:id/stage',
+  authMiddleware,
+  requirePerm('booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const stage = String((req.body || {}).stage || '').trim();
+      const loaded = await loadOrder(pool, orderId);
+      if (!loaded) return res.status(404).json({ message: 'Order request not found' });
+      const allowed = DESK_STAGE_TRANSITIONS[loaded.order.status] || [];
+      if (!allowed.includes(stage)) {
+        return res.status(422).json({
+          message: `Cannot move an order from ${loaded.order.status} to ${stage || '(none)'}. Allowed from ${loaded.order.status}: ${allowed.join(', ') || 'none'}.`,
+          errors: { stage: [`Cannot move an order from ${loaded.order.status} to ${stage || '(none)'}.`] },
+        });
+      }
+      const atColumn = STAGE_AT_COLUMN[stage];
+      await pool.query(
+        `UPDATE order_requests SET status = ?, ${atColumn} = NOW(), updated_at = NOW() WHERE id = ?`,
+        [stage, orderId]
+      );
+      const reloaded = await loadOrder(pool, orderId);
+      await audit('order_request.stage', {
+        bookerUserId: reloaded.order.booker_user_id,
+        actorUserId: req.user.id,
+        detail: { order_id: orderId, reference: reloaded.order.reference, stage },
+      });
+      res.json(serialize(serializeOrder(reloaded.order, reloaded.items, null)));
+    } catch (e) { next(e); }
+  }
+);
+
+// Allocate one order line's units across unbatched stock first, then
+// non-expired batches in FEFO order (earliest expiry first). The existing
+// sale-invoice validator rejects an unbatched item when the unbatched
+// balance is short even though batched stock exists ("Please select a
+// batch"), so the conversion must name batches — this allocation is what
+// makes convert work for batched products. Returns invoice items
+// [{product_id, pack_size, pack_quantity, unit_quantity, quantity,
+// pack_price, price, sale_type, is_custom_price, batch_number, expiry}]
+// or { shortfall: [...] } when the sellable stock cannot cover a line
+// (the desk must confirm stock first — an over-stock order converts only
+// once the stock is actually there).
+async function allocateConvertItems(conn, orderItems) {
+  const productIds = [...new Set(orderItems.map((i) => Number(i.product_id)))];
+  const [products] = await conn.query(
+    `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds
+  );
+  const productById = new Map(products.map((p) => [Number(p.id), p]));
+  const [batchRows] = await conn.query(
+    `SELECT * FROM batches WHERE product_id IN (${productIds.map(() => '?').join(',')})
+     ORDER BY expiry_date ASC, id ASC`,
+    productIds
+  );
+  const batchesByProduct = new Map();
+  for (const b of batchRows) {
+    if (!batchesByProduct.has(Number(b.product_id))) batchesByProduct.set(Number(b.product_id), []);
+    batchesByProduct.get(Number(b.product_id)).push(b);
+  }
+  const stock = await availableStockForProducts(conn, productIds);
+  const today = bookerTodayStr();
+  const isExpiredBatch = (b) => String(b.expiry_date || '').slice(0, 10) < today;
+
+  // Aggregate units per product across the order's lines (duplicate product
+  // lines are merged for allocation; the price is per product+customer).
+  const unitsByProduct = new Map();
+  for (const it of orderItems) {
+    const units = Math.round(Number(it.pack_quantity) * Number(it.pack_size)) + Math.round(Number(it.unit_quantity));
+    unitsByProduct.set(Number(it.product_id), (unitsByProduct.get(Number(it.product_id)) || 0) + units);
+  }
+
+  const shortfall = [];
+  const invoiceItems = [];
+  for (const [productId, units] of unitsByProduct) {
+    const product = productById.get(productId);
+    const avail = stock.get(productId);
+    const sellable = avail ? avail.available_units : 0;
+    if (units > sellable) {
+      shortfall.push({ product_id: productId, product_name: product?.name || null, requested_units: units, available_units: sellable });
+      continue;
+    }
+    const line = orderItems.find((i) => Number(i.product_id) === productId);
+    const packSize = Math.max(1, Number(line.pack_size) || Number(product.pack_size) || 1);
+    const packPrice = bookerR2(Number(line.pack_price));
+    const unitPrice = bookerR4(packPrice / packSize);
+    const batches = (batchesByProduct.get(productId) || []).filter((b) => !isExpiredBatch(b) && Number(b.quantity) > 0);
+    const totalBatched = (batchesByProduct.get(productId) || []).reduce((s, b) => s + (Number(b.quantity) || 0), 0);
+    let unbatchedAvailable = Math.max(0, (Number(product.quantity) || 0) - totalBatched);
+    let remaining = units;
+    const pushItem = (qty, batchNumber, expiry) => {
+      if (qty <= 0) return;
+      invoiceItems.push({
+        product_id: productId,
+        pack_size: packSize,
+        pack_quantity: bookerR2(qty / packSize),
+        unit_quantity: qty,
+        quantity: qty,
+        pack_price: packPrice,
+        price: unitPrice,
+        sale_type: 'wholesale',
+        is_custom_price: false,
+        batch_number: batchNumber || null,
+        expiry: expiry || null,
+      });
+    };
+    const unbatchedTake = Math.min(remaining, unbatchedAvailable);
+    pushItem(unbatchedTake, null, null);
+    remaining -= unbatchedTake;
+    for (const b of batches) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, Number(b.quantity));
+      pushItem(take, b.batch_number, String(b.expiry_date).slice(0, 10));
+      remaining -= take;
+    }
+    if (remaining > 0) {
+      shortfall.push({ product_id: productId, product_name: product?.name || null, requested_units: units, available_units: sellable });
+    }
+  }
+  if (shortfall.length) return { shortfall };
+  return { invoiceItems };
+}
+
+// POST /api/booker/desk/order-requests/:id/convert-to-invoice — the ONLY
+// place a booker order becomes a sale invoice. Calls the existing
+// POST /api/sale-invoices path (same server, loopback, with the desk
+// caller's own Authorization header, so its permissions and the invoice
+// path's pricing/stock/ledger rules all apply unchanged) with
+// idempotency_key = the order's key — converting twice returns the same
+// invoice, never a second one. The invoice is a CREDIT invoice (the shop
+// owes the distributor; nothing is received at conversion) with
+// sale_type wholesale. Only accepted/packing orders convert; an over-stock
+// order converts only once the stock is actually there (422 otherwise).
+router.post(
+  '/desk/order-requests/:id/convert-to-invoice',
+  authMiddleware,
+  requirePerm('booker.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const loaded = await loadOrder(pool, orderId);
+      if (!loaded) return res.status(404).json({ message: 'Order request not found' });
+      const order = loaded.order;
+      // Already converted: return the same invoice, never a second one.
+      if (order.sale_invoice_id) {
+        const invoice = await loadSaleInvoiceLink(pool, order.sale_invoice_id);
+        return res.status(200).json(serialize({
+          ...serializeOrder(order, loaded.items, invoice),
+          already_converted: true,
+          sale_invoice: invoice,
+        }));
+      }
+      if (!['accepted', 'packing'].includes(order.status)) {
+        return res.status(422).json({ message: `Only an accepted or packing order can be converted to an invoice (current: ${order.status}).` });
+      }
+      const allocated = await allocateConvertItems(pool, loaded.items);
+      if (allocated.shortfall) {
+        return res.status(422).json({
+          message: 'Not enough stock to convert this order. Confirm stock availability first.',
+          errors: { stock: ['Not enough stock to convert this order.'] },
+          shortfall: allocated.shortfall,
+        });
+      }
+      // Re-resolve prices at conversion time: a customer override set since
+      // submit wins (is_custom_price=1 keeps it in customer_whole_sale_prices).
+      const priced = await validateAndPriceLines(pool, order.customer_id, loaded.items.map((it) => ({
+        product_id: it.product_id,
+        pack_quantity: Number(it.pack_quantity),
+        unit_quantity: Number(it.unit_quantity),
+        pack_price: Number(it.pack_price),
+      })));
+      if (Object.keys(priced.errors).length) {
+        return res.status(422).json({ message: 'The given data was invalid.', errors: priced.errors });
+      }
+      const priceByProduct = new Map(priced.lines.map((l) => [Number(l.product_id), l]));
+      for (const it of allocated.invoiceItems) {
+        const p = priceByProduct.get(Number(it.product_id));
+        if (p) {
+          it.pack_price = p.pack_price;
+          it.price = bookerR4(p.pack_price / Math.max(1, Number(it.pack_size)));
+          it.is_custom_price = p.is_custom_price;
+        }
+      }
+      const port = Number(process.env.PORT || 3001);
+      const saleBody = {
+        customer_id: order.customer_id,
+        date: bookerTodayStr(),
+        sale_type: 'wholesale',
+        wholesale_type: 'pack',
+        invoice_type: 'credit',
+        total_receive: 0,
+        payment_method: 'cash',
+        remarks: `Order ${order.reference} (booker)`,
+        idempotency_key: order.idempotency_key,
+        items: allocated.invoiceItems,
+      };
+      let saleRes;
+      try {
+        saleRes = await fetch(`http://127.0.0.1:${port}/api/sale-invoices`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: req.headers.authorization || '',
+          },
+          body: JSON.stringify(saleBody),
+          signal: AbortSignal.timeout(60000),
+        });
+      } catch (e) {
+        return res.status(502).json({ message: `Could not reach the sale-invoice service: ${e.message}` });
+      }
+      const saleJson = await saleRes.json().catch(() => ({}));
+      if (!saleRes.ok) {
+        return res.status(saleRes.status).json(saleJson.message ? saleJson : { message: 'Sale invoice creation failed.', errors: saleJson.errors || {} });
+      }
+      const invoiceId = Number(saleJson.id);
+      if (!invoiceId) {
+        return res.status(502).json({ message: 'Sale invoice creation returned no invoice id.' });
+      }
+      // Link both ways (plan §7): invoice -> order_request_id, order ->
+      // sale_invoice_id + invoiced. If a concurrent convert already marked
+      // the order, the WHERE clause matches 0 rows and we return the
+      // already-linked invoice instead of double-marking.
+      await pool.query(
+        'UPDATE sale_invoices SET order_request_id = ? WHERE id = ? AND (order_request_id IS NULL OR order_request_id = ?)',
+        [orderId, invoiceId, orderId]
+      );
+      const [upd] = await pool.query(
+        "UPDATE order_requests SET sale_invoice_id = ?, status = 'invoiced', invoiced_at = NOW(), updated_at = NOW() WHERE id = ? AND status IN ('accepted', 'packing')",
+        [invoiceId, orderId]
+      );
+      const finalLoaded = await loadOrder(pool, orderId);
+      const invoice = await loadSaleInvoiceLink(pool, finalLoaded.order.sale_invoice_id || invoiceId);
+      if (upd.affectedRows === 0 && Number(finalLoaded.order.sale_invoice_id) !== invoiceId) {
+        // A concurrent convert won: the order points at the other invoice.
+        return res.status(200).json(serialize({
+          ...serializeOrder(finalLoaded.order, finalLoaded.items, invoice),
+          already_converted: true,
+          sale_invoice: invoice,
+        }));
+      }
+      await audit('order_request.convert', {
+        bookerUserId: finalLoaded.order.booker_user_id,
+        actorUserId: req.user.id,
+        detail: { order_id: orderId, reference: finalLoaded.order.reference, sale_invoice_id: invoiceId, posted_number: saleJson.posted_number || null },
+      });
+      res.status(201).json(serialize({
+        ...serializeOrder(finalLoaded.order, finalLoaded.items, invoice),
+        already_converted: false,
+        sale_invoice: invoice,
+      }));
+    } catch (e) { next(e); }
+  }
+);
+
+// GET /api/booker/desk/shops — new-shop approval queue (pending first).
+router.get(
+  '/desk/shops',
+  authMiddleware,
+  requirePerm('booker.orders.view', 'booker.orders.manage', 'booker.manage'),
+  async (req, res, next) => {
+    try {
+      const { perPage, page, offset } = pageParams(req, 25, 100);
+      const status = String(req.query.status || '').trim();
+      const where = ['1 = 1'];
+      const params = [];
+      if (status !== '') { where.push('sar.status = ?'); params.push(status); }
+      const [[cnt]] = await pool.query(
+        `SELECT COUNT(*) AS n FROM shop_approval_requests sar WHERE ${where.join(' AND ')}`, params
+      );
+      const [rows] = await pool.query(
+        `SELECT sar.*, c.name AS shop_name, c.phone AS shop_phone, c.address AS shop_address,
+                c.latitude, c.longitude, u.name AS booker_name, u.email AS booker_email,
+                d.name AS decided_by_name
+         FROM shop_approval_requests sar
+         JOIN customers c ON c.id = sar.customer_id
+         JOIN users u ON u.id = sar.requested_by_booker_id
+         LEFT JOIN users d ON d.id = sar.decided_by_user_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY CASE sar.status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, sar.id DESC
+         LIMIT ? OFFSET ?`,
+        [...params, perPage, offset]
+      );
+      res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/shops/:id/approve — approve a new shop: the customer
+// is activated on the route (booker_shop_assignments row for the requesting
+// booker; D7 one shop, one booker — the UNIQUE key is the backstop).
+router.post(
+  '/desk/shops/:id/approve',
+  authMiddleware,
+  requirePerm('booker.manage'),
+  async (req, res, next) => {
+    try {
+      const approvalId = parseOrderIdParam(req, res, 'Shop approval request not found');
+      if (approvalId === null) return;
+      const [rows] = await pool.query('SELECT * FROM shop_approval_requests WHERE id = ? LIMIT 1', [approvalId]);
+      if (!rows.length) return res.status(404).json({ message: 'Shop approval request not found' });
+      const approval = rows[0];
+      if (approval.status !== 'pending') {
+        return res.status(422).json({ message: `This request is already ${approval.status}.` });
+      }
+      const [assigned] = await pool.query(
+        'SELECT * FROM booker_shop_assignments WHERE customer_id = ? LIMIT 1', [approval.customer_id]
+      );
+      if (assigned.length) {
+        return res.status(422).json({ message: 'That shop is already assigned to a booker.' });
+      }
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query(
+          'INSERT INTO booker_shop_assignments (booker_user_id, customer_id, assigned_by_user_id) VALUES (?, ?, ?)',
+          [approval.requested_by_booker_id, approval.customer_id, req.user.id]
+        );
+        await conn.query(
+          "UPDATE shop_approval_requests SET status = 'approved', decided_by_user_id = ?, decided_at = NOW(), updated_at = NOW() WHERE id = ?",
+          [req.user.id, approvalId]
+        );
+        await conn.commit();
+      } catch (e) {
+        await conn.rollback().catch(() => {});
+        if (e.code === 'ER_DUP_ENTRY') {
+          return res.status(422).json({ message: 'That shop is already assigned to a booker.' });
+        }
+        throw e;
+      } finally {
+        conn.release();
+      }
+      const [cust] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [approval.customer_id]);
+      await audit('shop_request.approve', {
+        bookerUserId: approval.requested_by_booker_id,
+        actorUserId: req.user.id,
+        detail: { approval_id: approvalId, customer_id: approval.customer_id, name: cust[0]?.name || null },
+      });
+      res.json(serialize({
+        approval: { id: approvalId, status: 'approved', customer_id: approval.customer_id },
+        shop: shopRow(cust[0], 'active', new Date().toISOString(), null),
+        assigned: true,
+      }));
+    } catch (e) { next(e); }
+  }
+);
+
+// POST /api/booker/desk/shops/:id/reject — reject a new-shop request. A
+// reason is required.
+router.post(
+  '/desk/shops/:id/reject',
+  authMiddleware,
+  requirePerm('booker.manage'),
+  async (req, res, next) => {
+    try {
+      const approvalId = parseOrderIdParam(req, res, 'Shop approval request not found');
+      if (approvalId === null) return;
+      const reason = String((req.body || {}).rejected_reason || '').trim();
+      if (!reason) {
+        return res.status(422).json({
+          message: 'A rejection reason is required.',
+          errors: { rejected_reason: ['A rejection reason is required.'] },
+        });
+      }
+      const [rows] = await pool.query('SELECT * FROM shop_approval_requests WHERE id = ? LIMIT 1', [approvalId]);
+      if (!rows.length) return res.status(404).json({ message: 'Shop approval request not found' });
+      const approval = rows[0];
+      if (approval.status !== 'pending') {
+        return res.status(422).json({ message: `This request is already ${approval.status}.` });
+      }
+      await pool.query(
+        "UPDATE shop_approval_requests SET status = 'rejected', rejected_reason = ?, decided_by_user_id = ?, decided_at = NOW(), updated_at = NOW() WHERE id = ?",
+        [reason, req.user.id, approvalId]
+      );
+      await audit('shop_request.reject', {
+        bookerUserId: approval.requested_by_booker_id,
+        actorUserId: req.user.id,
+        detail: { approval_id: approvalId, customer_id: approval.customer_id, reason },
+      });
+      res.json(serialize({ approval: { id: approvalId, status: 'rejected', customer_id: approval.customer_id, rejected_reason: reason } }));
+    } catch (e) { next(e); }
+  }
+);
 
 module.exports = router;

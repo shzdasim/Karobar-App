@@ -124,6 +124,8 @@ export default function DashboardLayout({ children }) {
     "/customers": "Customers",
     "/customers/create": "Add Customer",
     "/bookers": "Bookers",
+    "/bookers/order-requests": "Order Requests",
+    "/bookers/shop-approvals": "New Shop Approvals",
     "/products": "Products",
     "/products/create": "Add Product",
     "/background-tasks": "Background Tasks & Formulation Report",

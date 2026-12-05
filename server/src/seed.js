@@ -20,6 +20,8 @@ const PERMISSIONS = [
   "batch-expiry.update",
   "batch-expiry.view",
   "booker.manage",
+  "booker.orders.manage",
+  "booker.orders.view",
   "booker.pairing.manage",
   "booker.pairing.view",
   "booker.view",

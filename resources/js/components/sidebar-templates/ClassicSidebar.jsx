@@ -245,6 +245,18 @@ export default function ClassicSidebar({
             perm: "booker.view",
           },
           {
+            name: "Order Requests",
+            path: "/bookers/order-requests",
+            icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
+            permAny: ["booker.orders.view", "booker.orders.manage"],
+          },
+          {
+            name: "New Shop Approvals",
+            path: "/bookers/shop-approvals",
+            icon: <BuildingStorefrontIcon className="w-5 h-5" />,
+            permAny: ["booker.orders.view", "booker.orders.manage", "booker.manage"],
+          },
+          {
             name: "Barcode Studio",
             path: "/barcode-labels",
             icon: <QrCodeIcon className="w-5 h-5" />,
