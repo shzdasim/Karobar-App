@@ -2,7 +2,7 @@ import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../co
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 // /src/pages/sales/SaleInvoiceWholesaleForm.jsx - True B2B Wholesale Sale Invoice Form
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import { TrashIcon, PlusIcon, CheckIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
@@ -235,7 +235,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [discountOverridePrompt, setDiscountOverridePrompt] = useState(null);
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
+  const orderRequestIdRef = useRef(null);
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleStartBlank = () => {
     if (draftHook?.resetToNew) draftHook.resetToNew();
@@ -409,6 +411,48 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       await Promise.all([fetchCustomers(), fetchProducts()]);
       if (saleId) {
         await fetchSale();
+      } else if (location.state?.fromOrderRequest) {
+        const reqData = location.state.fromOrderRequest;
+        orderRequestIdRef.current = reqData.order_request_id || null;
+        if (reqData.customer?.id) {
+          setCustomers((prev) => {
+            const exists = prev.some((c) => String(c.id) === String(reqData.customer.id));
+            return exists ? prev : [reqData.customer, ...prev];
+          });
+        }
+        const loaded = normalizeFormLoaded({
+          invoice_type: "credit",
+          sale_type: "wholesale",
+          wholesale_type: "pack",
+          customer_id: reqData.customer_id || "",
+          date: new Date().toISOString().split("T")[0],
+          remarks: reqData.notes
+            ? `Order ${reqData.reference || ""} — ${reqData.notes}`.trim()
+            : reqData.reference
+              ? `Order ${reqData.reference}`
+              : "",
+          items: Array.isArray(reqData.items) && reqData.items.length ? reqData.items : [createEmptyRow()],
+        });
+        if (loaded.customer_id) {
+          fetchCustomerWholesalePrices(loaded.customer_id);
+        }
+        await ensureProductsForItems(loaded.items);
+        const batchMap = await ensureBatchesForItems(loaded.items);
+        loaded.items = loaded.items.map((it) => {
+          if (!it.product_id) return it;
+          const bList = batchMap[String(it.product_id)] || [];
+          const picked = bList.find((b) => b.is_fefo_recommended) || bList[0] || null;
+          if (!picked) return it;
+          return recalcWholesaleItem({
+            ...it,
+            batch_number: picked.is_unbatched ? "" : (picked.batch_number || ""),
+            is_unbatched: Boolean(picked.is_unbatched),
+            expiry: picked.expiry || picked.expiry_date || "",
+            current_quantity: String(picked.available_units ?? ""),
+          });
+        });
+        setForm(recalcFooter(loaded));
+        focusedOnce.current = true;
       }
       // focus first product on brand new form (unless resuming a draft from URL)
       setTimeout(() => {
@@ -1867,6 +1911,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           dataPayload.idempotency_key = getSaleIdemKey();
           const res = await axios.post("/api/sale-invoices", dataPayload);
           const id = res?.data?.id;
+          if (id && orderRequestIdRef.current) {
+            await axios
+              .post(`/api/booker/desk/order-requests/${orderRequestIdRef.current}/link-invoice`, {
+                sale_invoice_id: id,
+              })
+              .catch(() => {});
+            orderRequestIdRef.current = null;
+          }
           window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
           window.dispatchEvent(new CustomEvent("accounts-changed"));
           try {

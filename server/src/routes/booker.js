@@ -402,8 +402,12 @@ router.get(
          ORDER BY p.paired_at DESC LIMIT 100`
       );
       const [auditRows] = await pool.query(
-        `SELECT id, event, booker_user_id, device_id, actor_user_id, detail, created_at
-         FROM booker_audit_log ORDER BY id DESC LIMIT 20`
+        `SELECT a.id, a.event, a.booker_user_id, a.device_id, a.actor_user_id, a.detail, a.created_at,
+                bu.name AS booker_name, au.name AS actor_name
+         FROM booker_audit_log a
+         LEFT JOIN users bu ON bu.id = a.booker_user_id
+         LEFT JOIN users au ON au.id = a.actor_user_id
+         ORDER BY a.id DESC LIMIT 30`
       );
       res.json(serialize({
         watcher: {
@@ -436,6 +440,72 @@ router.post(
       const revoked = await revokePairing(pairingId, req.user.id);
       if (!revoked) return res.status(404).json({ message: 'Pairing not found or already revoked.' });
       res.json({ revoked: true, pairing_id: pairingId });
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/pairing/revoked — remove all old (revoked) pairing records.
+router.delete(
+  '/pairing/revoked',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const [result] = await pool.query('DELETE FROM booker_pairings WHERE revoked_at IS NOT NULL');
+      res.json({ deleted: Number(result.affectedRows || 0) });
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/pairing/:id — delete a single old (revoked) pairing record.
+router.delete(
+  '/pairing/:id',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const pairingId = Number(req.params.id);
+      if (!Number.isInteger(pairingId) || pairingId <= 0) {
+        return res.status(422).json({ message: 'Invalid pairing id.' });
+      }
+      const [[row]] = await pool.query('SELECT id, revoked_at FROM booker_pairings WHERE id = ? LIMIT 1', [pairingId]);
+      if (!row) return res.status(404).json({ message: 'Pairing not found.' });
+      if (!row.revoked_at) {
+        return res.status(409).json({ message: 'Active pairings must be revoked before deleting.' });
+      }
+      await pool.query('DELETE FROM booker_pairings WHERE id = ?', [pairingId]);
+      res.json({ deleted: true, id: pairingId });
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/audit — clear pairing & booker activity log entries.
+router.delete(
+  '/audit',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const [result] = await pool.query('DELETE FROM booker_audit_log');
+      res.json({ deleted: Number(result.affectedRows || 0) });
+    } catch (e) { next(e); }
+  }
+);
+
+// DELETE /api/booker/audit/:id — delete a single activity log entry.
+router.delete(
+  '/audit/:id',
+  authMiddleware,
+  requirePerm('booker.pairing.manage'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(422).json({ message: 'Invalid activity id.' });
+      }
+      const [result] = await pool.query('DELETE FROM booker_audit_log WHERE id = ?', [id]);
+      if (!result.affectedRows) return res.status(404).json({ message: 'Activity entry not found.' });
+      res.json({ deleted: true, id });
     } catch (e) { next(e); }
   }
 );
@@ -1674,6 +1744,47 @@ async function allocateConvertItems(conn, orderItems) {
 // owes the distributor; nothing is received at conversion) with
 // sale_type wholesale. Only accepted/packing orders convert; an over-stock
 // order converts only once the stock is actually there (422 otherwise).
+// POST /api/booker/desk/order-requests/:id/link-invoice — link a manually
+// saved wholesale invoice from the Wholesale Invoice Form to an accepted/packing
+// booker order request and mark the order as invoiced.
+router.post(
+  '/desk/order-requests/:id/link-invoice',
+  authMiddleware,
+  requirePerm('booker.orders.manage', 'sale-invoice.create'),
+  async (req, res, next) => {
+    try {
+      const orderId = parseOrderIdParam(req, res);
+      if (orderId === null) return;
+      const saleInvoiceId = Number((req.body || {}).sale_invoice_id);
+      if (!Number.isInteger(saleInvoiceId) || saleInvoiceId <= 0) {
+        return res.status(422).json({ message: 'sale_invoice_id is required.' });
+      }
+      const loaded = await loadOrder(pool, orderId);
+      if (!loaded) return res.status(404).json({ message: 'Order request not found' });
+      const [[inv]] = await pool.query('SELECT id, posted_number FROM sale_invoices WHERE id = ? LIMIT 1', [saleInvoiceId]);
+      if (!inv) return res.status(404).json({ message: 'Sale invoice not found.' });
+
+      await pool.query(
+        "UPDATE order_requests SET status = 'invoiced', sale_invoice_id = ?, invoiced_at = COALESCE(invoiced_at, NOW()), updated_at = NOW() WHERE id = ?",
+        [saleInvoiceId, orderId]
+      );
+      await audit('order_request.convert', {
+        bookerUserId: loaded.order.booker_user_id,
+        actorUserId: req.user.id,
+        detail: {
+          order_id: orderId,
+          reference: loaded.order.reference,
+          sale_invoice_id: saleInvoiceId,
+          posted_number: inv.posted_number || null,
+        },
+      });
+      const reloaded = await loadOrder(pool, orderId);
+      const linked = await loadSaleInvoiceLink(pool, saleInvoiceId);
+      res.json(serialize(serializeOrder(reloaded.order, reloaded.items, linked)));
+    } catch (e) { next(e); }
+  }
+);
+
 router.post(
   '/desk/order-requests/:id/convert-to-invoice',
   authMiddleware,

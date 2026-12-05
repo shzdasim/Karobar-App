@@ -26,11 +26,13 @@ import {
   TrashIcon,
   ClipboardDocumentListIcon,
   BuildingStorefrontIcon,
+  TruckIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import BookerOrderRequests from "./OrderRequests.jsx";
 import BookerShopApprovals from "./ShopApprovals.jsx";
+import BookerOutForDelivery from "./OutForDelivery.jsx";
 
 const FIRESTORE_RULES = `rules_version = '2';
 service cloud.firestore {
@@ -59,10 +61,89 @@ function initialsOf(name) {
 function formatDateTime(v) {
   if (!v) return "—";
   const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
+  if (Number.isNaN(d.getTime())) return String(v);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
-const VALID_TABS = ["bookers", "order-requests", "shop-approvals", "devices", "firebase"];
+function formatRelativeTime(v) {
+  if (!v) return "Never";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return String(v);
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 60) return "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return formatDateTime(v);
+}
+
+function formatDeviceLabel(deviceId) {
+  const raw = String(deviceId || "").trim();
+  if (!raw) return "Unknown Phone";
+  if (raw.length <= 14) return raw;
+  return `Phone ••${raw.slice(-6).toUpperCase()}`;
+}
+
+const AUDIT_EVENT_MAP = {
+  "pairing.claim": { label: "Phone Paired", tone: "emerald" },
+  "pairing_code.generate": { label: "Pairing QR Generated", tone: "blue" },
+  "pairing_claim.failed": { label: "Pairing Failed", tone: "rose" },
+  "pairing.revoke": { label: "Phone Revoked", tone: "rose" },
+  "pairing.disconnect": { label: "Phone Disconnected", tone: "amber" },
+  "pairing.pin_verified": { label: "PIN Verified", tone: "emerald" },
+  "booker.create": { label: "Booker Created", tone: "blue" },
+  "booker.update": { label: "Booker Updated", tone: "slate" },
+  "booker.delete": { label: "Booker Removed", tone: "rose" },
+  "firebase.config.save": { label: "Firebase Connected", tone: "emerald" },
+  "firebase.config.test": { label: "Firebase Tested", tone: "blue" },
+  "firebase.config.disconnect": { label: "Firebase Disconnected", tone: "amber" },
+  "order_request.submit": { label: "Order Submitted", tone: "blue" },
+  "order_request.edit": { label: "Order Edited", tone: "slate" },
+  "order_request.cancel": { label: "Order Cancelled", tone: "amber" },
+  "order_request.accept": { label: "Order Accepted", tone: "emerald" },
+  "order_request.reject": { label: "Order Rejected", tone: "rose" },
+  "order_request.stage": { label: "Order Stage Updated", tone: "blue" },
+  "order_request.convert": { label: "Converted to Invoice", tone: "emerald" },
+  "shop_request.create": { label: "New Shop Requested", tone: "blue" },
+  "shop_request.approve": { label: "New Shop Approved", tone: "emerald" },
+  "shop_request.reject": { label: "New Shop Rejected", tone: "rose" },
+};
+
+const TONE_BADGE = {
+  emerald: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25",
+  blue: "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25",
+  amber: "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25",
+  rose: "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25",
+  slate: "bg-gray-500/10 text-gray-700 dark:text-slate-300 border-gray-500/25",
+};
+
+function formatAuditEntry(a) {
+  const meta = AUDIT_EVENT_MAP[a.event] || {
+    label: String(a.event || "Activity")
+      .replace(/[._]/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase()),
+    tone: "slate",
+  };
+  const parts = [];
+  if (a.booker_name) parts.push(a.booker_name);
+  if (a.device_id) parts.push(formatDeviceLabel(a.device_id));
+  if (a.actor_name && a.actor_name !== a.booker_name) parts.push(`by ${a.actor_name}`);
+  return {
+    ...meta,
+    summary: parts.length ? parts.join(" · ") : "System event",
+  };
+}
+
+const VALID_TABS = ["bookers", "order-requests", "out-for-delivery", "shop-approvals", "devices", "firebase"];
 
 export default function BookersIndex({ initialTab = null } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -99,6 +180,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
   );
 
   const [pendingOrdersCount, setPendingOrdersCount] = useState(null);
+  const [outForDeliveryCount, setOutForDeliveryCount] = useState(null);
   const [pendingShopsCount, setPendingShopsCount] = useState(null);
   const [search, setSearch] = useState("");
   const [filterMode, setFilterMode] = useState("all"); // 'all' | 'paired' | 'unpaired' | 'no_pin'
@@ -187,11 +269,13 @@ export default function BookersIndex({ initialTab = null } = {}) {
   const fetchTabBadges = useCallback(async () => {
     if (canViewOrders) {
       try {
-        const [r1, r2] = await Promise.all([
+        const [r1, r2, r3] = await Promise.all([
           axios.get("/api/booker/desk/order-requests", { params: { per_page: 1, status: "received" } }),
           axios.get("/api/booker/desk/order-requests", { params: { per_page: 1, status: "under_review" } }),
+          axios.get("/api/booker/desk/order-requests", { params: { per_page: 1, status: "dispatched" } }),
         ]);
         setPendingOrdersCount(Number(r1.data?.total || 0) + Number(r2.data?.total || 0));
+        setOutForDeliveryCount(Number(r3.data?.total || 0));
       } catch {
         /* ignore */
       }
@@ -383,11 +467,54 @@ export default function BookersIndex({ initialTab = null } = {}) {
     if (!window.confirm(`Revoke the paired phone for ${pairing.booker_name}? The phone will be signed out at once.`)) return;
     try {
       await axios.post("/api/booker/pairing/revoke", { pairing_id: pairing.id });
-      toast.success("Phone revoked.");
+      toast.success("Phone disconnected.");
       fetchStatus();
       fetchBookers();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to revoke pairing");
+    }
+  };
+
+  const handleDeletePairing = async (pairing) => {
+    if (!window.confirm(`Delete this old pairing record for ${pairing.booker_name}?`)) return;
+    try {
+      await axios.delete(`/api/booker/pairing/${pairing.id}`);
+      toast.success("Old pairing deleted.");
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to delete pairing");
+    }
+  };
+
+  const handleClearRevokedPairings = async () => {
+    if (!window.confirm("Delete all old (disconnected) pairing records?")) return;
+    try {
+      const res = await axios.delete("/api/booker/pairing/revoked");
+      toast.success(`Cleared ${res.data?.deleted ?? 0} old pairing(s).`);
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to clear old pairings");
+    }
+  };
+
+  const handleDeleteAudit = async (entry) => {
+    try {
+      await axios.delete(`/api/booker/audit/${entry.id}`);
+      toast.success("Activity entry deleted.");
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to delete activity entry");
+    }
+  };
+
+  const handleClearAudit = async () => {
+    if (!window.confirm("Clear all recent pairing activity entries?")) return;
+    try {
+      const res = await axios.delete("/api/booker/audit");
+      toast.success(`Cleared ${res.data?.deleted ?? 0} activity entries.`);
+      fetchStatus();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to clear activity log");
     }
   };
 
@@ -706,6 +833,32 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
         <button
           type="button"
+          onClick={() => setActiveTab("out-for-delivery")}
+          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+            activeTab === "out-for-delivery"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <TruckIcon className="w-4 h-4" />
+          Out for Delivery
+          {outForDeliveryCount !== null && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                activeTab === "out-for-delivery"
+                  ? "bg-white/20 text-white"
+                  : outForDeliveryCount > 0
+                    ? "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300"
+                    : "bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-300"
+              }`}
+            >
+              {outForDeliveryCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab("shop-approvals")}
           className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "shop-approvals"
@@ -771,6 +924,11 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* TAB: ORDER REQUESTS */}
       {activeTab === "order-requests" && <BookerOrderRequests embedded />}
+
+      {/* TAB: OUT FOR DELIVERY */}
+      {activeTab === "out-for-delivery" && (
+        <BookerOutForDelivery embedded onChanged={fetchTabBadges} />
+      )}
 
       {/* TAB: NEW SHOP APPROVALS */}
       {activeTab === "shop-approvals" && <BookerShopApprovals embedded />}
@@ -961,29 +1119,40 @@ export default function BookersIndex({ initialTab = null } = {}) {
       {activeTab === "devices" && (
         <div className="space-y-4">
           <GlassCard className="p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold text-gray-900 dark:text-white">
                   Paired Phones ({pairings.length})
                 </h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Devices linked to order bookers. Revoking signs the phone out immediately.
+                  Phones linked to order bookers. Disconnecting signs the phone out immediately; old disconnected records can be deleted.
                 </p>
               </div>
-              <GlassBtn onClick={fetchStatus} disabled={statusLoading}>
-                <ArrowPathIcon className={`w-3.5 h-3.5 ${statusLoading ? "animate-spin" : ""}`} />
-                Refresh
-              </GlassBtn>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {pairings.some((p) => p.revoked_at) && canPair && (
+                  <GlassBtn
+                    onClick={handleClearRevokedPairings}
+                    className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                  >
+                    <TrashIcon className="w-3.5 h-3.5" />
+                    Clear Old Pairings
+                  </GlassBtn>
+                )}
+                <GlassBtn onClick={fetchStatus} disabled={statusLoading}>
+                  <ArrowPathIcon className={`w-3.5 h-3.5 ${statusLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </GlassBtn>
+              </div>
             </div>
 
             <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
-                    <th className="px-4 py-3">Device ID</th>
                     <th className="px-4 py-3">Booker</th>
-                    <th className="px-4 py-3">Paired</th>
-                    <th className="px-4 py-3">Last Seen</th>
+                    <th className="px-4 py-3">Phone</th>
+                    <th className="px-4 py-3">Paired On</th>
+                    <th className="px-4 py-3">Last Active</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3 text-right">Action</th>
                   </tr>
@@ -991,37 +1160,76 @@ export default function BookersIndex({ initialTab = null } = {}) {
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
                   {pairings.map((p) => (
                     <tr key={p.id} className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-gray-800 dark:text-slate-200">
-                        {p.device_id}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-gray-900 dark:text-white">
-                        {p.booker_name}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-gray-500 dark:text-slate-400">
-                        {formatDateTime(p.paired_at)}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-gray-500 dark:text-slate-400">
-                        {formatDateTime(p.last_seen_at)}
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 font-bold text-[11px] flex items-center justify-center shrink-0">
+                            {initialsOf(p.booker_name)}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-gray-900 dark:text-white truncate">
+                              {p.booker_name}
+                            </div>
+                            {p.booker_email && (
+                              <div className="text-[11px] text-gray-500 dark:text-slate-400 truncate">
+                                {p.booker_email}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
+                        <span
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-slate-200"
+                          title={p.device_id || ""}
+                        >
+                          <DevicePhoneMobileIcon className="w-4 h-4 text-gray-400 shrink-0" />
+                          {formatDeviceLabel(p.device_id)}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-500 dark:text-slate-400 whitespace-nowrap">
+                        {formatDateTime(p.paired_at)}
+                      </td>
+                      <td
+                        className="px-4 py-3 text-xs text-gray-500 dark:text-slate-400 whitespace-nowrap"
+                        title={p.last_seen_at ? formatDateTime(p.last_seen_at) : "Never"}
+                      >
+                        {formatRelativeTime(p.last_seen_at)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
                         {p.revoked_at ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">
-                            Revoked {formatDateTime(p.revoked_at)}
-                          </span>
+                          <div>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/25">
+                              Disconnected
+                            </span>
+                            <div className="text-[10px] text-gray-400 dark:text-slate-500 mt-0.5">
+                              {formatDateTime(p.revoked_at)}
+                            </div>
+                          </div>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                             Active
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        {!p.revoked_at && (
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        {!p.revoked_at ? (
                           <GlassBtn
                             disabled={!canPair}
                             onClick={() => handleRevoke(p)}
                             className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
                           >
-                            Revoke
+                            Disconnect
+                          </GlassBtn>
+                        ) : (
+                          <GlassBtn
+                            disabled={!canPair}
+                            onClick={() => handleDeletePairing(p)}
+                            className="text-gray-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
+                            title="Delete old pairing"
+                          >
+                            <TrashIcon className="w-3.5 h-3.5" />
+                            Delete
                           </GlassBtn>
                         )}
                       </td>
@@ -1040,28 +1248,64 @@ export default function BookersIndex({ initialTab = null } = {}) {
           </GlassCard>
 
           <GlassCard className="p-4 sm:p-5 space-y-3">
-            <h2 className="text-sm font-bold text-gray-900 dark:text-white">
-              Recent Pairing Activity
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-gray-900 dark:text-white">
+                  Recent Pairing &amp; Booker Activity
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Summary of recent phone pairings, verifications, and booker actions.
+                </p>
+              </div>
+              {recentAudit.length > 0 && canPair && (
+                <GlassBtn
+                  onClick={handleClearAudit}
+                  className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10 shrink-0"
+                >
+                  <TrashIcon className="w-3.5 h-3.5" />
+                  Clear Activity
+                </GlassBtn>
+              )}
+            </div>
             {recentAudit.length > 0 ? (
               <div className="divide-y divide-gray-100 dark:divide-slate-800">
-                {recentAudit.slice(0, 12).map((a) => (
-                  <div key={a.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="px-2 py-0.5 rounded-md bg-gray-100 dark:bg-slate-800 font-mono text-[11px] text-gray-700 dark:text-slate-300">
-                        {a.event}
-                      </span>
-                      {a.device_id && (
-                        <span className="font-mono text-gray-500 dark:text-slate-400 truncate">
-                          {a.device_id}
+                {recentAudit.slice(0, 20).map((a) => {
+                  const info = formatAuditEntry(a);
+                  return (
+                    <div key={a.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            TONE_BADGE[info.tone] || TONE_BADGE.slate
+                          }`}
+                        >
+                          {info.label}
                         </span>
-                      )}
+                        <span className="text-gray-700 dark:text-slate-200 font-medium truncate">
+                          {info.summary}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className="text-gray-400 dark:text-slate-500 whitespace-nowrap"
+                          title={formatDateTime(a.created_at)}
+                        >
+                          {formatRelativeTime(a.created_at)}
+                        </span>
+                        {canPair && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAudit(a)}
+                            className="p-1 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                            title="Delete activity entry"
+                          >
+                            <TrashIcon className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className="text-gray-400 dark:text-slate-500 shrink-0">
-                      {formatDateTime(a.created_at)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <p className="text-xs text-gray-500 dark:text-slate-400">No pairing activity recorded yet.</p>

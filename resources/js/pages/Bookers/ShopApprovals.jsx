@@ -72,6 +72,7 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
   const [lastPage, setLastPage] = useState(1);
   const [loading, setLoading] = useState(false);
   const [pendingCount, setPendingCount] = useState(null);
+  const [approvedCount, setApprovedCount] = useState(null);
 
   // Reject modal
   const [rejectTarget, setRejectTarget] = useState(null);
@@ -94,21 +95,23 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
     }
   }, []);
 
-  const fetchPendingCount = useCallback(async () => {
+  const fetchStatusCounts = useCallback(async () => {
     try {
-      const res = await axios.get("/api/booker/desk/shops", {
-        params: { per_page: 1, status: "pending" },
-      });
-      setPendingCount(Number(res.data?.total || 0));
+      const [pRes, aRes] = await Promise.all([
+        axios.get("/api/booker/desk/shops", { params: { per_page: 1, status: "pending" } }),
+        axios.get("/api/booker/desk/shops", { params: { per_page: 1, status: "approved" } }),
+      ]);
+      setPendingCount(Number(pRes.data?.total || 0));
+      setApprovedCount(Number(aRes.data?.total || 0));
     } catch {
-      // Count is a nicety; the queue still works without it.
+      // Counts are a nicety; the queue still works without them.
     }
   }, []);
 
   const refresh = useCallback(() => {
     fetchRequests(statusFilter, page);
-    fetchPendingCount();
-  }, [fetchRequests, fetchPendingCount, statusFilter, page]);
+    fetchStatusCounts();
+  }, [fetchRequests, fetchStatusCounts, statusFilter, page]);
 
   useEffect(() => {
     if (!embedded) document.title = "New Shop Approvals - Karobar App";
@@ -230,6 +233,18 @@ export default function BookerShopApprovals({ embedded = false } = {}) {
           </div>
           <div className="mt-0.5 text-[11px] text-gray-500 dark:text-slate-400">
             Shops waiting for a decision
+          </div>
+        </GlassCard>
+        <GlassCard className="p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Approved</span>
+            <CheckCircleIcon className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div className="mt-1.5 text-2xl font-extrabold text-gray-900 dark:text-white">
+            {approvedCount === null ? "—" : approvedCount}
+          </div>
+          <div className="mt-0.5 text-[11px] text-gray-500 dark:text-slate-400">
+            Shops added to booker routes
           </div>
         </GlassCard>
         <GlassCard className="p-4">

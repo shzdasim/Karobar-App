@@ -15,6 +15,7 @@
 // Convert is idempotent server-side: a second convert returns the
 // existing invoice with already_converted: true, never a second one.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -51,7 +52,7 @@ const STATUS_FILTERS = [
 const NEXT_STAGE = {
   received: { stage: "under_review", label: "Mark Under Review" },
   accepted: { stage: "packing", label: "Mark Packing" },
-  invoiced: { stage: "dispatched", label: "Mark Dispatched" },
+  invoiced: { stage: "dispatched", label: "Mark Out for Delivery" },
   dispatched: { stage: "delivered", label: "Mark Delivered" },
 };
 
@@ -98,6 +99,7 @@ function StatusBadge({ status }) {
 }
 
 export default function BookerOrderRequests({ embedded = false } = {}) {
+  const navigate = useNavigate();
   const { loading: permsLoading, has } = usePermissions();
   const { formatCurrency } = useCurrency();
   const canView = !permsLoading && (has("booker.orders.view") || has("booker.orders.manage"));
@@ -237,45 +239,38 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
     }
   };
 
-  const handleConvert = async () => {
+  const handleConvert = () => {
     if (!selected || !canManage) return;
-    if (
-      !window.confirm(
-        `Convert order ${selected.reference} to a credit sale invoice? Stock will be deducted and the shop will owe the order total.`
-      )
-    ) {
+    if (selected.sale_invoice?.id) {
+      navigate(`/wholesale-invoices/${selected.sale_invoice.id}`);
       return;
     }
-    setActionBusy("convert");
-    try {
-      const res = await axios.post(
-        `/api/booker/desk/order-requests/${selected.id}/convert-to-invoice`,
-        {}
-      );
-      const invoice = res.data?.sale_invoice;
-      if (res.data?.already_converted) {
-        toast.success(
-          `Already converted — invoice ${invoice?.posted_number || invoice?.id || ""} exists. No second invoice was created.`
-        );
-      } else {
-        toast.success(
-          `Invoice ${invoice?.posted_number || invoice?.id || ""} created from order ${selected.reference}.`
-        );
-      }
-      await afterMutation(res.data);
-    } catch (err) {
-      const data = err?.response?.data;
-      if (data?.shortfall?.length) {
-        const names = data.shortfall
-          .map((s) => `${s.product_name || `Product #${s.product_id}`} (needs ${s.requested_units}, has ${s.available_units})`)
-          .join("; ");
-        toast.error(`Not enough stock to convert: ${names}`);
-      } else {
-        toast.error(data?.message || "Failed to convert order to invoice");
-      }
-    } finally {
-      setActionBusy(null);
-    }
+    const items = (selected.items || []).map((it) => ({
+      product_id: it.product_id,
+      product_name: it.product_name || "",
+      pack_size: Number(it.pack_size || 1),
+      pack_quantity: Number(it.pack_quantity || 0),
+      unit_quantity: Number(it.unit_quantity || 0),
+      quantity: Number(it.total_units || 0),
+      pack_price: Number(it.pack_price || 0),
+      price:
+        Number(it.pack_size || 1) > 0
+          ? Number(it.pack_price || 0) / Number(it.pack_size || 1)
+          : Number(it.pack_price || 0),
+      is_custom_price: Boolean(it.is_custom_price),
+    }));
+    navigate("/sale-invoices/create/wholesale", {
+      state: {
+        fromOrderRequest: {
+          order_request_id: selected.id,
+          reference: selected.reference,
+          customer_id: selected.shop?.id || selected.customer_id,
+          customer: selected.shop || null,
+          notes: selected.notes || "",
+          items,
+        },
+      },
+    });
   };
 
   const handleReject = async (e) => {
@@ -720,7 +715,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
                       onClick={handleConvert}
                     >
                       <DocumentTextIcon className="w-4 h-4" />
-                      {actionBusy === "convert" ? "Converting…" : "Convert to Invoice"}
+                      Send to Wholesale Invoice
                     </GlassBtn>
                   )}
                   {selected.sale_invoice && (
