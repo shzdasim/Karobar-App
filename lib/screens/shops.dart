@@ -1,0 +1,1262 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:go_router/go_router.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../models.dart';
+import '../services/booker_http.dart';
+import '../state/app_state.dart';
+import '../widgets/common.dart';
+
+/// Starts an order for [shop], guarding the shop switch (prompt
+/// §6.1): when the cart belongs to another shop and is non-empty,
+/// the booker chooses save-as-draft / discard / cancel — the cart is
+/// never silently transferred to another customer.
+Future<void> requestStartOrder(
+  BuildContext context,
+  AppState state,
+  Shop shop,
+) async {
+  if (!state.shopSwitchNeedsGuard(shop)) {
+    state.startOrderFor(shop);
+    if (context.mounted) context.push('/catalogue/${shop.id}');
+    return;
+  }
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Switch shops?'),
+      content: Text(
+        'Your cart belongs to ${state.currentShop?.name ?? 'another shop'} '
+        'and has ${state.cartLineCount} line(s). It cannot move to '
+        '${shop.name}.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop('cancel'),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop('discard'),
+          child: const Text('Discard cart'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop('save'),
+          child: const Text('Save as draft'),
+        ),
+      ],
+    ),
+  );
+  if (choice == null || choice == 'cancel' || !context.mounted) return;
+  if (choice == 'save') {
+    await state.saveDraftAndSwitch(shop);
+  } else {
+    state.discardAndSwitch(shop);
+  }
+  if (context.mounted) context.push('/catalogue/${shop.id}');
+}
+
+/// C1 — Shops list. LIVE data only (contract §4.2
+/// `GET /api/booker/shops`): exactly the booker's assigned shops plus
+/// their own pending requests. Searchable (name/phone/address), with a
+/// saved-location indicator and last-order date where the API returns
+/// it. No distances — the server has no distance data.
+class ShopsScreen extends StatefulWidget {
+  const ShopsScreen({super.key});
+
+  @override
+  State<ShopsScreen> createState() => _ShopsScreenState();
+}
+
+class _ShopsScreenState extends State<ShopsScreen> {
+  String _query = '';
+  String _chip = 'All';
+  bool _loading = false;
+  BookerHttpFailure? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureData());
+  }
+
+  Future<void> _ensureData() async {
+    final state = AppStateScope.of(context);
+    if (state.shopsRepo.hasData) return;
+    await _sync();
+  }
+
+  Future<void> _sync() async {
+    final state = AppStateScope.of(context);
+    if (!state.transportConfigured || !state.paired) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      await state.syncShops();
+    } on BookerHttpFailure catch (e) {
+      if (e.code == 'session_expired') {
+        await state.handleSessionExpired();
+      }
+      if (mounted) setState(() => _error = e);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = BookerHttpFailure(
+            'server_error',
+            'Shops could not be synced.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppStateScope.of(context);
+    final repo = state.shopsRepo;
+    final approved = repo.activeShops.length;
+    final pending = repo.pendingShops.length;
+    final searched = repo.search(_query);
+    final filtered = searched.where((shop) {
+      switch (_chip) {
+        case 'Recent':
+          return shop.lastOrder != null;
+        case 'Pending approval':
+          return shop.isPending;
+        case 'With location':
+          return shop.hasLocation;
+        default:
+          return true;
+      }
+    }).toList();
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Shops')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  repo.hasData
+                      ? 'Your assigned shops · $approved approved · '
+                          '$pending pending approval · '
+                          '${state.lastSyncLabel}'
+                      : 'Your assigned shops',
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                // Sticky top action bar (v2.3): Add Shop + Map toggle.
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => context.push('/shops/add'),
+                        icon: const Icon(Icons.add),
+                        label: const Text('Add Shop'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => context.push('/shops/map'),
+                        icon: const Icon(Icons.map_outlined),
+                        label: const Text('Map'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: 'Search name, phone, address…',
+                    prefixIcon: Icon(Icons.search),
+                  ),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      'All',
+                      'Recent',
+                      'Pending approval',
+                      'With location',
+                    ]
+                        .map(
+                          (c) => Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ChoiceChip(
+                              label: Text(c),
+                              selected: _chip == c,
+                              onSelected: (_) =>
+                                  setState(() => _chip = c),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: _body(state, filtered)),
+        ],
+      ),
+    );
+  }
+
+  Widget _body(AppState state, List<Shop> filtered) {
+    if (_loading && !state.shopsRepo.hasData) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && !state.shopsRepo.hasData) {
+      final isSession = _error!.code == 'session_expired';
+      return _ShopsActionState(
+        icon: isSession ? Icons.lock_outline : Icons.cloud_off_outlined,
+        title: isSession ? 'Your session expired' : 'Shops could not sync',
+        body: _error!.message,
+        actionLabel: isSession ? 'Sign in again' : 'Retry sync',
+        onAction: isSession ? () => context.push('/pin') : _sync,
+      );
+    }
+    if (!state.shopsRepo.hasData) {
+      return _ShopsActionState(
+        icon: Icons.store_outlined,
+        title: 'No shops assigned yet',
+        body: 'No shops are assigned to you yet. Ask the order desk to '
+            'assign shops to your route, or add a new shop — it needs '
+            'manager approval before you can order from it.',
+        actionLabel: 'Add Shop',
+        onAction: () => context.push('/shops/add'),
+      );
+    }
+    if (filtered.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Text('No shops match your search.'),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: () => setState(() {
+                _query = '';
+                _chip = 'All';
+              }),
+              child: const Text('Clear search'),
+            ),
+          ],
+        ),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _sync,
+      child: ListView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        itemCount: filtered.length,
+        itemBuilder: (context, i) {
+          final shop = filtered[i];
+          return Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor:
+                    Theme.of(context).colorScheme.primaryContainer,
+                child: Text(
+                  shop.name.isEmpty ? '?' : shop.name[0],
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              title: Text(shop.name),
+              subtitle: Text(
+                '${shop.phone.isEmpty ? 'No phone' : shop.phone}\n'
+                '${shop.area.isEmpty ? 'No address' : shop.area} · '
+                '${shop.hasLocation ? 'Location saved' : 'No location saved'} · '
+                '${shop.lastOrder == null ? 'No orders yet' : 'Last order ${shop.lastOrder}'}',
+              ),
+              isThreeLine: true,
+              trailing: shop.approved
+                  ? const Icon(Icons.chevron_right)
+                  : const StatusPill(
+                      label: 'Pending approval',
+                      icon: Icons.hourglass_empty,
+                      kind: PillKind.warning,
+                    ),
+              onTap: () => context.push('/shops/${shop.id}'),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ShopsActionState extends StatelessWidget {
+  const _ShopsActionState({
+    required this.icon,
+    required this.title,
+    required this.body,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 48),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 8),
+            Text(body, textAlign: TextAlign.center),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 16),
+              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// C2 — Shops map. KEYLESS map (Correction 2, 2026-12-05):
+/// OpenStreetMap via `flutter_map` — no API key, no account, no
+/// billing; the map works for every user out of the box. Markers ONLY
+/// at real saved lat/lng. With 0 located shops the map correctly
+/// shows the empty state.
+class ShopsMapScreen extends StatefulWidget {
+  const ShopsMapScreen({super.key});
+
+  @override
+  State<ShopsMapScreen> createState() => _ShopsMapScreenState();
+}
+
+class _ShopsMapScreenState extends State<ShopsMapScreen> {
+  bool _locationEnabled = false;
+  LatLng? _myLocation;
+  final MapController _mapController = MapController();
+  Shop? _selected;
+  bool _fitted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _requestLocationPermission();
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _requestLocationPermission() async {
+    // Location is requested only when the user opens the map (a
+    // location feature). Denied → the map still works, without the
+    // current-location control.
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      final enabled = permission == LocationPermission.always ||
+          permission == LocationPermission.whileInUse;
+      LatLng? mine;
+      if (enabled) {
+        try {
+          final position = await Geolocator.getCurrentPosition();
+          mine = LatLng(position.latitude, position.longitude);
+        } catch (_) {
+          // Current position unavailable — map works without it.
+        }
+      }
+      if (!mounted) return;
+      setState(() {
+        _locationEnabled = enabled;
+        _myLocation = mine;
+      });
+    } catch (_) {
+      // Location unavailable — map works without it.
+    }
+  }
+
+  List<Marker> _markers(List<Shop> located) {
+    final scheme = Theme.of(context).colorScheme;
+    return located.map((shop) {
+      return Marker(
+        point: LatLng(shop.latitude!, shop.longitude!),
+        width: 44,
+        height: 44,
+        child: GestureDetector(
+          onTap: () => setState(() => _selected = shop),
+          child: Icon(
+            Icons.location_on,
+            color: scheme.primary,
+            size: 40,
+          ),
+        ),
+      );
+    }).toList();
+  }
+
+  LatLngBounds _bounds(List<Shop> located) {
+    var minLat = located.first.latitude!;
+    var maxLat = minLat;
+    var minLng = located.first.longitude!;
+    var maxLng = minLng;
+    for (final s in located) {
+      if (s.latitude! < minLat) minLat = s.latitude!;
+      if (s.latitude! > maxLat) maxLat = s.latitude!;
+      if (s.longitude! < minLng) minLng = s.longitude!;
+      if (s.longitude! > maxLng) maxLng = s.longitude!;
+    }
+    // A zero-area bounds breaks the camera fit; pad single points.
+    if (minLat == maxLat) {
+      minLat -= 0.01;
+      maxLat += 0.01;
+    }
+    if (minLng == maxLng) {
+      minLng -= 0.01;
+      maxLng += 0.01;
+    }
+    return LatLngBounds(
+      LatLng(minLat, minLng),
+      LatLng(maxLat, maxLng),
+    );
+  }
+
+  void _fitToShops(List<Shop> located) {
+    if (_fitted || located.isEmpty) return;
+    _fitted = true;
+    if (located.length == 1) {
+      _mapController.move(
+        LatLng(located.first.latitude!, located.first.longitude!),
+        15,
+      );
+    } else {
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: _bounds(located),
+          padding: const EdgeInsets.all(64),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppStateScope.of(context);
+    final located = state.shopsRepo.locatedShops;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Shops map')),
+      body: Column(
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: const LatLng(33.6844, 73.0479),
+                    initialZoom: 6,
+                    onMapReady: () => _fitToShops(located),
+                    onTap: (_, _) {
+                      if (_selected != null) {
+                        setState(() => _selected = null);
+                      }
+                    },
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'com.karobar.orderbooker',
+                    ),
+                    MarkerLayer(markers: _markers(located)),
+                    if (_myLocation != null)
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            point: _myLocation!,
+                            width: 24,
+                            height: 24,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Theme.of(context).colorScheme.primary,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+                // OpenStreetMap tile usage requires attribution.
+                Positioned(
+                  right: 8,
+                  bottom: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    color: Colors.white70,
+                    child: const Text(
+                      '© OpenStreetMap contributors',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ),
+                ),
+                if (_locationEnabled && _myLocation != null)
+                  Positioned(
+                    right: 16,
+                    top: 16,
+                    child: FloatingActionButton.small(
+                      heroTag: 'my-location',
+                      onPressed: () =>
+                          _mapController.move(_myLocation!, 15),
+                      tooltip: 'My location',
+                      child: const Icon(Icons.my_location),
+                    ),
+                  ),
+                if (located.isEmpty)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    top: 16,
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(
+                          'No shops with saved locations yet. Add a shop '
+                          'with a location (Add Shop → Use current '
+                          'location) and it will appear here.',
+                          style: TextStyle(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_selected != null)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 16,
+                    child: _ShopPreviewCard(
+                      shop: _selected!,
+                      onClose: () => setState(() => _selected = null),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: OutlinedButton.icon(
+              onPressed: () => context.go('/shops'),
+              icon: const Icon(Icons.list),
+              label: const Text('Back to list'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShopPreviewCard extends StatelessWidget {
+  const _ShopPreviewCard({required this.shop, required this.onClose});
+
+  final Shop shop;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppStateScope.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    shop.name,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: onClose,
+                  tooltip: 'Close preview',
+                ),
+              ],
+            ),
+            if (shop.area.isNotEmpty) Text(shop.area),
+            if (shop.phone.isNotEmpty) Text(shop.phone),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => context.push('/shops/${shop.id}'),
+                    child: const Text('Open Shop'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: shop.approved
+                        ? () => requestStartOrder(context, state, shop)
+                        : null,
+                    child: const Text('Start Order'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// C3 — Shop details from the live server record. Unknown id → error
+/// state, never a fallback shop. Pending shops: details viewable,
+/// ordering blocked.
+class ShopDetailsScreen extends StatelessWidget {
+  const ShopDetailsScreen({super.key, required this.shopId});
+
+  final String shopId;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppStateScope.of(context);
+    final shop = state.shopsRepo.shopById(shopId);
+    if (shop == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Shop')),
+        body: const _ShopsActionState(
+          icon: Icons.store_outlined,
+          title: 'Shop not found',
+          body: 'That shop is not on this phone. Sync your shops and '
+              'try again.',
+        ),
+      );
+    }
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: Text(shop.name)),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 28,
+                        backgroundColor: scheme.primaryContainer,
+                        child: Text(
+                          shop.name.isEmpty ? '?' : shop.name[0],
+                          style: TextStyle(
+                            color: scheme.primary,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 20,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              shop.name,
+                              style:
+                                  Theme.of(context).textTheme.titleLarge,
+                            ),
+                            Text(shop.phone.isEmpty ? 'No phone' : shop.phone),
+                            Text(
+                              shop.area.isEmpty ? 'No address' : shop.area,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(Icons.location_on_outlined, size: 18),
+                      const SizedBox(width: 6),
+                      Text('Location: ${shop.locationStatus}'),
+                    ],
+                  ),
+                  if (shop.lastOrder != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Last order: ${shop.lastOrderRef ?? ''} '
+                      '${shop.lastOrder}',
+                    ),
+                  ],
+                  if (!shop.approved) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: KarobarColors.warningBg,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(
+                            Icons.hourglass_empty,
+                            color: KarobarColors.warningText,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Pending approval — the manager has not '
+                              'approved this shop yet. You can view its '
+                              'details, but you cannot order from it.',
+                              style: TextStyle(
+                                color: KarobarColors.warningText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: shop.phone.isEmpty
+                      ? null
+                      : () async {
+                          final uri = Uri(
+                            scheme: 'tel',
+                            path: shop.phone
+                                .replaceAll(RegExp(r'[^0-9+]'), ''),
+                          );
+                          final ok = await launchUrl(uri);
+                          if (!ok && context.mounted) {
+                            showAppSnack(
+                              context,
+                              'Could not open the dialler.',
+                            );
+                          }
+                        },
+                  icon: const Icon(Icons.call_outlined),
+                  label: const Text('Call shop'),
+                ),
+              ),
+              if (shop.hasLocation) ...[
+                const SizedBox(width: 12),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () async {
+                      // Opens the device map app with the real saved
+                      // coordinates (same pattern as "Call shop" dials).
+                      final uri = Uri.parse(
+                        'geo:${shop.latitude},${shop.longitude}'
+                        '?q=${shop.latitude},${shop.longitude}'
+                        '(${Uri.encodeComponent(shop.name)})',
+                      );
+                      final ok = await launchUrl(
+                        uri,
+                        mode: LaunchMode.externalApplication,
+                      );
+                      if (!ok && context.mounted) {
+                        showAppSnack(
+                          context,
+                          'Could not open the map app.',
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.navigation_outlined),
+                    label: const Text('Navigate'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: shop.approved
+                ? () => requestStartOrder(context, state, shop)
+                : null,
+            child: Text(
+              shop.approved
+                  ? 'Start Visit / New Order'
+                  : 'Waiting for manager approval',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// C4 — Add shop. New shops ALWAYS need manager approval (Q2).
+/// Persists through `POST /api/booker/shops` (contract §4.2): the
+/// server's real required fields + validation. No "Shop added" until
+/// the server confirms; entered data is preserved on failure; a
+/// duplicate returns the existing shop instead of creating one.
+class AddShopScreen extends StatefulWidget {
+  const AddShopScreen({super.key});
+
+  @override
+  State<AddShopScreen> createState() => _AddShopScreenState();
+}
+
+class _AddShopScreenState extends State<AddShopScreen> {
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
+  final _email = TextEditingController();
+  final _address = TextEditingController();
+  final _lat = TextEditingController();
+  final _lng = TextEditingController();
+  String? _nameError;
+  String? _phoneError;
+  String? _emailError;
+  String? _addressError;
+  String? _latError;
+  String? _lngError;
+  String? _formError;
+  bool _submitting = false;
+  bool _locating = false;
+  LatLng? _pin;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    _email.dispose();
+    _address.dispose();
+    _lat.dispose();
+    _lng.dispose();
+    super.dispose();
+  }
+
+  double? _parseLatLng(
+    TextEditingController controller,
+    double min,
+    double max,
+  ) {
+    final text = controller.text.trim();
+    if (text.isEmpty) return null;
+    final value = double.tryParse(text);
+    if (value == null || value < min || value > max) return double.nan;
+    return value;
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() {
+      _locating = true;
+      _formError = null;
+    });
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(
+            () => _formError =
+                'Location is turned off on this phone. Turn it on, or '
+                'enter the coordinates manually.',
+          );
+        }
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(
+            () => _formError =
+                'Location permission was denied. Enter the coordinates '
+                'manually, or allow location for this app and try again.',
+          );
+        }
+        return;
+      }
+      final position = await Geolocator.getCurrentPosition();
+      if (!mounted) return;
+      setState(() {
+        _lat.text = position.latitude.toStringAsFixed(7);
+        _lng.text = position.longitude.toStringAsFixed(7);
+        _pin = LatLng(position.latitude, position.longitude);
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _formError =
+              'Could not read the current location. Enter the coordinates '
+              'manually.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _locating = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    var ok = true;
+    String? nameError;
+    String? latError;
+    String? lngError;
+    if (_name.text.trim().isEmpty) {
+      nameError = 'Shop name is required.';
+      ok = false;
+    }
+    final lat = _parseLatLng(_lat, -90, 90);
+    final lng = _parseLatLng(_lng, -180, 180);
+    if (lat != null && lat.isNaN) {
+      latError = 'Latitude must be between -90 and 90.';
+      ok = false;
+    }
+    if (lng != null && lng.isNaN) {
+      lngError = 'Longitude must be between -180 and 180.';
+      ok = false;
+    }
+    setState(() {
+      _nameError = nameError;
+      _latError = latError;
+      _lngError = lngError;
+      _phoneError = null;
+      _emailError = null;
+      _addressError = null;
+      _formError = null;
+    });
+    if (!ok) return;
+
+    setState(() => _submitting = true);
+    try {
+      final state = AppStateScope.of(context);
+      final result = await state.createShop(
+        name: _name.text.trim(),
+        phone: _phone.text.trim().isEmpty ? null : _phone.text.trim(),
+        address:
+            _address.text.trim().isEmpty ? null : _address.text.trim(),
+        email: _email.text.trim().isEmpty ? null : _email.text.trim(),
+        latitude: lat,
+        longitude: lng,
+      );
+      if (!mounted) return;
+      if (result.alreadyExists) {
+        // Duplicate: the server returned the existing shop. Show it
+        // and offer to open it — never create a second record.
+        showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Shop already exists'),
+            content: Text(
+              '"${result.shop.name}" is already on your route'
+              '${result.shop.isPending ? ' (pending approval)' : ''}. '
+              'Open the existing shop instead of creating a duplicate.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Keep editing'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                  context.push('/shops/${result.shop.id}');
+                },
+                child: const Text('Open shop'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      showAppSnack(
+        context,
+        'Sent for approval — the manager will review this shop',
+      );
+      context.pop();
+    } on BookerHttpFailure catch (e) {
+      if (!mounted) return;
+      // Server validation errors go next to the field they belong to.
+      final errors = e.errors ?? {};
+      String? first(String field) {
+        final v = errors[field];
+        if (v is List && v.isNotEmpty) return v.first.toString();
+        if (v is String) return v;
+        return null;
+      }
+
+      setState(() {
+        _nameError = first('name');
+        _phoneError = first('phone');
+        _emailError = first('email');
+        _addressError = first('address');
+        _latError = first('latitude');
+        _lngError = first('longitude');
+        _formError = errors.isEmpty ? e.message : null;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _formError =
+              'Could not reach the shop computer. Your entries are kept — '
+              'try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Add Shop')),
+      body: Column(
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                TextField(
+                  controller: _name,
+                  decoration: InputDecoration(
+                    labelText: 'Shop name *',
+                    errorText: _nameError,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _phone,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: 'Mobile',
+                    errorText: _phoneError,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _email,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: InputDecoration(
+                    labelText: 'Email (optional)',
+                    errorText: _emailError,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _address,
+                  decoration: InputDecoration(
+                    labelText: 'Address',
+                    errorText: _addressError,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  'Shop location',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _lat,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          signed: true,
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Latitude',
+                          errorText: _latError,
+                        ),
+                        onChanged: (_) => _syncPinFromFields(),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _lng,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          signed: true,
+                          decimal: true,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: 'Longitude',
+                          errorText: _lngError,
+                        ),
+                        onChanged: (_) => _syncPinFromFields(),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: _locating ? null : _useCurrentLocation,
+                  icon: const Icon(Icons.my_location_outlined),
+                  label: Text(
+                    _locating ? 'Reading location…' : 'Use current location',
+                  ),
+                ),
+                // Keyless map picker (Correction 2): OpenStreetMap —
+                // no key needed, shown for every user. Tap to move
+                // the pin; the coordinates stay in sync with the
+                // fields above.
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 220,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: FlutterMap(
+                      options: MapOptions(
+                        initialCenter:
+                            _pin ?? const LatLng(33.6844, 73.0479),
+                        initialZoom: _pin == null ? 6 : 15,
+                        onTap: (_, point) {
+                          setState(() {
+                            _pin = point;
+                            _lat.text =
+                                point.latitude.toStringAsFixed(7);
+                            _lng.text =
+                                point.longitude.toStringAsFixed(7);
+                          });
+                        },
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.karobar.orderbooker',
+                        ),
+                        if (_pin != null)
+                          MarkerLayer(
+                            markers: [
+                              Marker(
+                                point: _pin!,
+                                width: 44,
+                                height: 44,
+                                child: Icon(
+                                  Icons.location_on,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .primary,
+                                  size: 40,
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const Text(
+                  'Tap the map to move the pin. © OpenStreetMap '
+                  'contributors',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'New shops need manager approval before you can order '
+                  'from them. Location is optional — a shop can be added '
+                  'without GPS.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                if (_formError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _formError!,
+                      style: TextStyle(
+                        color:
+                            Theme.of(context).colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          // Sticky bottom CTA (v2.3).
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: FilledButton(
+              onPressed: _submitting ? null : _submit,
+              child: Text(
+                _submitting ? 'Sending…' : 'Submit for approval',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _syncPinFromFields() {
+    final lat = double.tryParse(_lat.text.trim());
+    final lng = double.tryParse(_lng.text.trim());
+    if (lat != null && lng != null && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+      setState(() => _pin = LatLng(lat, lng));
+    }
+  }
+}
