@@ -29,6 +29,7 @@ class ReviewScreen extends StatelessWidget {
                 if (shop != null)
                   Card(
                     child: ListTile(
+                      leading: const Icon(Icons.store_outlined),
                       title: Text(shop.name),
                       subtitle: Text(
                         [
@@ -36,10 +37,11 @@ class ReviewScreen extends StatelessWidget {
                           if (shop.area.isNotEmpty) shop.area,
                         ].join(' · '),
                       ),
-                      trailing: TextButton(
+                      trailing: TextButton.icon(
                         onPressed: () =>
                             context.push('/shops/${shop.id}'),
-                        child: const Text('View shop'),
+                        icon: const Icon(Icons.store_outlined, size: 18),
+                        label: const Text('View shop'),
                       ),
                     ),
                   ),
@@ -63,15 +65,26 @@ class ReviewScreen extends StatelessWidget {
                 ),
                 Align(
                   alignment: Alignment.centerRight,
-                  child: TextButton(
+                  child: TextButton.icon(
                     onPressed: () => context.pop(),
-                    child: const Text('Edit order'),
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('Edit order'),
                   ),
                 ),
                 if (warnings.isNotEmpty) ...[
-                  const Text(
-                    'Stock warnings',
-                    style: TextStyle(fontWeight: FontWeight.w600),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 20,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'Stock warnings',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 8),
                   ...warnings.map(
@@ -138,6 +151,7 @@ class ReviewScreen extends StatelessWidget {
                 TextField(
                   decoration: const InputDecoration(
                     labelText: 'Delivery note (for the order desk)',
+                    prefixIcon: Icon(Icons.edit_note_outlined),
                   ),
                   maxLines: 2,
                   onChanged: (v) => state.setOrderNote(v),
@@ -162,12 +176,14 @@ class ReviewScreen extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: FilledButton(
+            // Gesture-bar safe (2026-12-05 audit).
+            padding: bottomActionPadding(context),
+            child: FilledButton.icon(
               onPressed: state.cartLineCount == 0
                   ? null
                   : () => context.push('/review/confirm'),
-              child: const Text('Submit Order Request →'),
+              icon: const Icon(Icons.send_outlined),
+              label: const Text('Submit Order Request'),
             ),
           ),
         ],
@@ -302,7 +318,13 @@ class _ConfirmSubmitScreenState extends State<ConfirmSubmitScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Submit this order request?')),
       body: Padding(
-        padding: const EdgeInsets.all(16),
+        // Gesture-bar safe (2026-12-05 audit).
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.of(context).viewPadding.bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -335,9 +357,10 @@ class _ConfirmSubmitScreenState extends State<ConfirmSubmitScreen> {
               child: Text(_submitting ? 'Submitting…' : 'Confirm & Submit'),
             ),
             const SizedBox(height: 12),
-            OutlinedButton(
+            OutlinedButton.icon(
               onPressed: _submitting ? null : () => context.pop(),
-              child: const Text('← Go back and edit'),
+              icon: const Icon(Icons.arrow_back),
+              label: const Text('Go back and edit'),
             ),
           ],
         ),
@@ -445,7 +468,13 @@ class _ResultScreenState extends State<ResultScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Order result')),
       body: Padding(
-        padding: const EdgeInsets.all(16),
+        // Gesture-bar safe (2026-12-05 audit).
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.of(context).viewPadding.bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

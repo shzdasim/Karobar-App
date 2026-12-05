@@ -1,7 +1,9 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+
 import '../state/app_state.dart';
 import '../utils/test_environment.dart';
 import '../widgets/common.dart';
@@ -128,22 +130,32 @@ class WelcomeScreen extends StatelessWidget {
                   color: scheme.surfaceContainerHigh,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: const Text(
-                  'The app receives only the business data required for '
-                  'order booking.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'The app receives only the business data required '
+                        'for order booking.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const Spacer(),
-              FilledButton(
+              FilledButton.icon(
                 onPressed: () => context.push('/pair/qr'),
-                child: const Text('Connect to Karobar-App'),
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Connect to Karobar-App'),
               ),
               const SizedBox(height: 12),
-              OutlinedButton(
+              OutlinedButton.icon(
                 onPressed: () => context.push('/pin'),
-                child: const Text('I already connected'),
+                icon: const Icon(Icons.lock_open_outlined),
+                label: const Text('I already connected'),
               ),
               const SizedBox(height: 8),
             ],
@@ -219,8 +231,16 @@ class _QrScanScreenState extends State<QrScanScreen> {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Scan pairing QR')),
+      // Gesture-bar safe (2026-12-05 audit): the bottom button never
+      // hides behind the Android gesture navigation bar. Visual-only
+      // padding change — no logic touched.
       body: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          24 + MediaQuery.of(context).viewPadding.bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -268,10 +288,7 @@ class _QrScanScreenState extends State<QrScanScreen> {
                       width: 220,
                       height: 220,
                       decoration: BoxDecoration(
-                        border: Border.all(
-                          color: scheme.primary,
-                          width: 3,
-                        ),
+                        border: Border.all(color: scheme.primary, width: 3),
                         borderRadius: BorderRadius.circular(16),
                       ),
                     ),
@@ -294,9 +311,18 @@ class _QrScanScreenState extends State<QrScanScreen> {
                   color: scheme.errorContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  _scanError!,
-                  style: TextStyle(color: scheme.onErrorContainer),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.error_outline, color: scheme.onErrorContainer),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _scanError!,
+                        style: TextStyle(color: scheme.onErrorContainer),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -326,14 +352,16 @@ class _QrScanScreenState extends State<QrScanScreen> {
               maxLength: 6,
               decoration: InputDecoration(
                 hintText: '6-digit code',
+                prefixIcon: const Icon(Icons.dialpad_outlined),
                 errorText: _codeError,
                 counterText: '',
               ),
             ),
             const SizedBox(height: 12),
-            FilledButton(
+            FilledButton.icon(
               onPressed: _submitCode,
-              child: const Text('Continue with code'),
+              icon: const Icon(Icons.arrow_forward),
+              label: const Text('Continue with code'),
             ),
           ],
         ),
@@ -383,14 +411,12 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _progressSub ??= AppStateScope.of(context)
-        .pairing
-        .progressMessages
+    _progressSub ??= AppStateScope.of(context).pairing.progressMessages
         .listen((step) {
-      if (mounted && _claiming) {
-        setState(() => _statusText = step);
-      }
-    });
+          if (mounted && _claiming) {
+            setState(() => _statusText = step);
+          }
+        });
   }
 
   @override
@@ -489,8 +515,16 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
     final business = pairing.confirmationBusiness();
     return Scaffold(
       appBar: AppBar(title: const Text('Connect business')),
+      // Gesture-bar safe (2026-12-05 audit): the pinned Connect
+      // button never hides behind the Android gesture navigation
+      // bar. Visual-only padding change — no logic touched.
       body: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          24 + MediaQuery.of(context).viewPadding.bottom,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -540,7 +574,7 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
                                     business.name.isNotEmpty
                                         ? 'Karobar-App business'
                                         : 'The shop computer confirms the '
-                                            'business when you connect.',
+                                              'business when you connect.',
                                     style: const TextStyle(fontSize: 13),
                                   ),
                                 ],
@@ -560,10 +594,7 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
                     ),
                     const SizedBox(height: 8),
                     for (final item in business.scope)
-                      _ScopeRow(
-                        icon: Icons.check_circle_outline,
-                        text: item,
-                      ),
+                      _ScopeRow(icon: Icons.check_circle_outline, text: item),
                     const SizedBox(height: 12),
                     Container(
                       padding: const EdgeInsets.all(12),
@@ -571,9 +602,21 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
                         color: scheme.surfaceContainerHigh,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Text(
-                        'It does NOT ${business.scopeDoesNotInclude.join(', ').toLowerCase()}.',
-                        style: const TextStyle(fontSize: 14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.block_outlined,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'It does NOT ${business.scopeDoesNotInclude.join(', ').toLowerCase()}.',
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     if (_error != null) ...[
@@ -587,10 +630,23 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              _error!,
-                              style:
-                                  TextStyle(color: scheme.onErrorContainer),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.error_outline,
+                                  color: scheme.onErrorContainer,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _error!,
+                                    style: TextStyle(
+                                      color: scheme.onErrorContainer,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             if (_errorDetails != null) ...[
                               const SizedBox(height: 8),
@@ -683,7 +739,14 @@ class _PairingConfirmScreenState extends State<PairingConfirmScreen> {
                         Text('Connecting…'),
                       ],
                     )
-                  : const Text('Connect this business'),
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: const [
+                        Icon(Icons.link_outlined),
+                        SizedBox(width: 12),
+                        Text('Connect this business'),
+                      ],
+                    ),
             ),
             const SizedBox(height: 12),
             TextButton(
@@ -722,10 +785,9 @@ class _ScopeRow extends StatelessWidget {
 
 /// A5 — Booker sign-in (PIN). 4-digit pad; 4th digit auto-advances.
 /// The PIN is issued by the manager (the desk sets it, api-contract.md
-/// §4.1) and verified through PairingService — server-side
-/// (`POST /api/booker/auth/pin`) when a server address is configured,
-/// otherwise against the local demo stand-in. Wrong PIN clears the
-/// dots; 5 failures in 2 minutes locks the PIN for 60 seconds.
+/// §4.1) and verified through PairingService over the Firebase mailbox
+/// (Correction 1: no server address is ever typed or stored). Wrong PIN
+/// clears the dots; 5 failures in 2 minutes locks the PIN for 60 seconds.
 class PinScreen extends StatefulWidget {
   const PinScreen({super.key, this.next = '/home'});
 
@@ -775,6 +837,18 @@ class _PinScreenState extends State<PinScreen> {
         _error = e.message;
         _pin = '';
       });
+    } catch (_) {
+      // Any other failure (e.g. a raw mailbox error that escaped the
+      // transport) must never leave the screen stuck: before this
+      // catch-all the PIN stayed at 4 filled dots, the pad ignored
+      // every tap, and there was no error and no way forward
+      // (real phone, 2026-12-05). Show the failure and clear the PIN
+      // so the booker can try again.
+      if (!mounted) return;
+      setState(() {
+        _error = 'Could not check the PIN — try again.';
+        _pin = '';
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -790,50 +864,81 @@ class _PinScreenState extends State<PinScreen> {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Enter your PIN')),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [
-            Text(
-              'Enter your PIN',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Your 4-digit PIN is issued by your manager.',
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 28),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(4, (i) {
-                final filled = i < _pin.length;
-                return Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 8),
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: filled ? scheme.primary : Colors.transparent,
-                    border: Border.all(
-                      color: scheme.primary,
-                      width: 2,
-                    ),
-                  ),
-                );
-              }),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 12),
+      body: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            children: [
               Text(
-                _error!,
-                style: TextStyle(color: scheme.error),
+                'Enter your PIN',
+                style: Theme.of(context).textTheme.headlineMedium,
               ),
+              const SizedBox(height: 8),
+              const Text(
+                'Your 4-digit PIN is issued by your manager.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 28),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(4, (i) {
+                  final filled = i < _pin.length;
+                  return Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 8),
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: filled ? scheme.primary : Colors.transparent,
+                      border: Border.all(color: scheme.primary, width: 2),
+                    ),
+                  );
+                }),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.error_outline, size: 18, color: scheme.error),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: scheme.error),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 24),
+              _pinPad(),
+              const SizedBox(height: 16),
+              // Explicit way forward: the pad auto-submits on the 4th
+              // digit, but a visible Continue button must always exist —
+              // without one a failed check left the booker staring at 4
+              // filled dots with nothing to tap (real phone, 2026-12-05).
+              if (_busy)
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 12),
+                    Text('Checking PIN…'),
+                  ],
+                )
+              else
+                FilledButton(
+                  onPressed: _pin.length == 4 ? () => _submitPin(_pin) : null,
+                  child: const Text('Continue'),
+                ),
+              const SizedBox(height: 16),
             ],
-            const Spacer(),
-            _pinPad(),
-            const SizedBox(height: 16),
-          ],
+          ),
         ),
       ),
     );
@@ -857,8 +962,7 @@ class _PinScreenState extends State<PinScreen> {
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: InkWell(
-                    onTap: () =>
-                        d == '⌫' ? _backspace() : _press(d),
+                    onTap: () => d == '⌫' ? _backspace() : _press(d),
                     borderRadius: BorderRadius.circular(36),
                     child: Container(
                       width: 72,

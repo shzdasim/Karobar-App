@@ -73,16 +73,28 @@ class DiagnosticsScreen extends StatelessWidget {
             label: 'Mailbox connected to',
             value: mailbox.currentProjectId ?? 'Not connected',
           ),
-          _Row(label: 'Mailbox status', value: availabilityLabel),
+          _Row(
+            label: 'Mailbox status',
+            value: availabilityLabel,
+            icon: mailbox.availability == MailboxAvailability.online
+                ? Icons.cloud_done_outlined
+                : Icons.cloud_off_outlined,
+          ),
           _Row(
             label: 'Signed in anonymously',
             value: mailbox.anonymousUid != null ? 'Yes' : 'No',
+            icon: mailbox.anonymousUid != null
+                ? Icons.check_circle_outline
+                : Icons.cancel_outlined,
           ),
           _Row(
             label: 'Last error',
             value: failure == null
                 ? 'None — last connection worked, or none attempted'
                 : '${failure.detailsLine}\n${failure.technicalMessage}',
+            icon: failure == null
+                ? Icons.check_circle_outline
+                : Icons.error_outline,
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -142,28 +154,46 @@ class DiagnosticsScreen extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row({required this.label, required this.value});
+  const _Row({required this.label, required this.value, this.icon});
 
   final String label;
   final String value;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+            if (icon != null) ...[
+              Icon(
+                icon,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    value,
+                    style: const TextStyle(fontSize: 15),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 4),
-            SelectableText(value, style: const TextStyle(fontSize: 15)),
           ],
         ),
       ),

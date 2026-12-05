@@ -101,7 +101,54 @@ class MailboxTransport extends BookerHttpClient {
   /// mailbox is offline / the watcher does not answer in time,
   /// `session_expired` when there is no device token, `server_error`
   /// when the watcher could not process the request).
+  ///
+  /// No other exception ever escapes: the Firestore gateway throws
+  /// raw platform errors (e.g. `permission-denied` when the shop's
+  /// project never got the `booker_api_requests` rules — every
+  /// mailbox call then fails at the write, before the watcher can
+  /// answer). Callers only catch [BookerHttpFailure]/[PairingFailure],
+  /// so a raw escape used to leave the PIN screen stuck with 4 filled
+  /// dots and the Add Shop / Sync screens on their generic fallbacks
+  /// (2026-12-05, real phone on karobar-app-de9cc). [_rawErrorMessage]
+  /// turns those into a diagnosable failure instead.
   Future<({int status, Map<String, dynamic> body})> _request({
+    required String type,
+    Map<String, String> params = const {},
+    Map<String, dynamic> body = const {},
+    String? tokenOverride,
+  }) async {
+    try {
+      return await _requestInner(
+        type: type,
+        params: params,
+        body: body,
+        tokenOverride: tokenOverride,
+      );
+    } on BookerHttpFailure {
+      rethrow;
+    } catch (e) {
+      throw BookerHttpFailure(
+        BookerErrorCodes.serverError,
+        _rawErrorMessage(e),
+      );
+    }
+  }
+
+  /// Plain-language cause for a raw (non-HTTP) failure from the
+  /// mailbox layer. A denied write means the shop's Firebase project
+  /// is missing the `booker_api_requests` rules — the desk publishes
+  /// them in the Firebase console and the calls start working.
+  static String _rawErrorMessage(Object e) {
+    if (e.toString().contains('permission-denied')) {
+      return 'The shop’s mailbox refused the request. The shop’s '
+          'Firebase rules need the latest update — ask the order desk '
+          'to publish the updated rules in the Firebase console, then '
+          'try again.';
+    }
+    return 'The shop computer could not process the request. Try again.';
+  }
+
+  Future<({int status, Map<String, dynamic> body})> _requestInner({
     required String type,
     Map<String, String> params = const {},
     Map<String, dynamic> body = const {},
@@ -199,7 +246,7 @@ class MailboxTransport extends BookerHttpClient {
         message.isNotEmpty
             ? message
             : 'The shop computer could not process the request. '
-                'Try again.',
+                  'Try again.',
       );
     }
     if (status != MailboxStatus.done) {
@@ -224,8 +271,7 @@ class MailboxTransport extends BookerHttpClient {
   /// 422) keep working unchanged.
   (http.Response, Map<String, dynamic>) _asResponse(
     ({int status, Map<String, dynamic> body}) result,
-  ) =>
-      (http.Response(jsonEncode(result.body), result.status), result.body);
+  ) => (http.Response(jsonEncode(result.body), result.status), result.body);
 
   @override
   Future<PinVerification> verifyPin({
@@ -239,8 +285,9 @@ class MailboxTransport extends BookerHttpClient {
     );
     if (result.status == 200) {
       final booker = result.body['booker'];
-      final bookerMap =
-          booker is Map ? Map<String, dynamic>.from(booker) : const {};
+      final bookerMap = booker is Map
+          ? Map<String, dynamic>.from(booker)
+          : const {};
       return PinVerification(
         valid: result.body['valid'] == true,
         bookerId: bookerMap['id'] is int ? bookerMap['id'] as int : null,
@@ -268,9 +315,7 @@ class MailboxTransport extends BookerHttpClient {
   }
 
   @override
-  Future<SyncStateStamps> fetchSyncState({
-    required String deviceToken,
-  }) async {
+  Future<SyncStateStamps> fetchSyncState({required String deviceToken}) async {
     final result = await _request(
       type: MailboxRequestTypes.syncState,
       tokenOverride: deviceToken,
@@ -370,10 +415,7 @@ class MailboxTransport extends BookerHttpClient {
     }
     final orderId = _orderIdFrom(path);
     if (orderId != null) {
-      return (
-        type: MailboxRequestTypes.orderGet,
-        params: {'id': orderId},
-      );
+      return (type: MailboxRequestTypes.orderGet, params: {'id': orderId});
     }
     throw BookerHttpFailure(
       BookerErrorCodes.serverError,
@@ -398,10 +440,7 @@ class MailboxTransport extends BookerHttpClient {
     if (path.endsWith('/cancel')) {
       final orderId = _orderIdFrom(path.substring(0, path.length - 7));
       if (orderId != null) {
-        return (
-          type: MailboxRequestTypes.orderCancel,
-          params: {'id': orderId},
-        );
+        return (type: MailboxRequestTypes.orderCancel, params: {'id': orderId});
       }
     }
     throw BookerHttpFailure(
@@ -414,10 +453,7 @@ class MailboxTransport extends BookerHttpClient {
   ({String type, Map<String, String> params}) _putRoute(String path) {
     final orderId = _orderIdFrom(path);
     if (orderId != null) {
-      return (
-        type: MailboxRequestTypes.orderEdit,
-        params: {'id': orderId},
-      );
+      return (type: MailboxRequestTypes.orderEdit, params: {'id': orderId});
     }
     throw BookerHttpFailure(
       BookerErrorCodes.serverError,

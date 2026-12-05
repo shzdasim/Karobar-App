@@ -1,6 +1,65 @@
 import 'package:material_ui/material_ui.dart';
 import '../models.dart';
 
+/// Bottom padding for sticky bottom action bars: 16dp plus the
+/// system gesture-bar inset, so the primary button never hides
+/// behind the Android gesture navigation bar (2026-12-05 audit:
+/// bars padded with a fixed 16dp sat under the gesture bar on some
+/// devices). Use for every bottom-anchored action bar.
+EdgeInsets bottomActionPadding(BuildContext context) {
+  return EdgeInsets.fromLTRB(
+    16,
+    16,
+    16,
+    16 + MediaQuery.of(context).viewPadding.bottom,
+  );
+}
+
+/// Same idea for full-page columns whose content is pinned to the
+/// bottom with a Spacer (24dp base instead of 16dp).
+EdgeInsets bottomPagePadding(BuildContext context) {
+  return EdgeInsets.fromLTRB(
+    24,
+    24,
+    24,
+    24 + MediaQuery.of(context).viewPadding.bottom,
+  );
+}
+
+/// Section header: leading icon + title (+ optional trailing
+/// action). Every section header in the app uses this so headers
+/// are never bare text.
+class SectionHeader extends StatelessWidget {
+  const SectionHeader({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(icon, size: 20, color: scheme.primary),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+        ),
+        if (trailing case final Widget t) t,
+      ],
+    );
+  }
+}
+
 /// Shared small widgets: status pills, scheme badges, shop rows, snackbars.
 
 /// Lifecycle / status pill — verbatim wording lives in the callers

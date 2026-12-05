@@ -293,6 +293,7 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
                     Expanded(
                       child: DropdownButtonFormField<String>(
                         initialValue: _brand,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Brand',
                           isDense: true,
@@ -300,12 +301,18 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
                         items: [
                           const DropdownMenuItem<String>(
                             value: null,
-                            child: Text('All brands'),
+                            child: Text(
+                              'All brands',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           ...repo.brands.map(
                             (b) => DropdownMenuItem<String>(
                               value: b.name,
-                              child: Text(b.name),
+                              child: Text(
+                                b.name,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ],
@@ -316,6 +323,7 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
                     Expanded(
                       child: DropdownButtonFormField<StockFilter>(
                         initialValue: _stock,
+                        isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Stock',
                           isDense: true,
@@ -323,19 +331,31 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
                         items: const [
                           DropdownMenuItem(
                             value: StockFilter.all,
-                            child: Text('All stock'),
+                            child: Text(
+                              'All stock',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           DropdownMenuItem(
                             value: StockFilter.inStock,
-                            child: Text('In stock'),
+                            child: Text(
+                              'In stock',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           DropdownMenuItem(
                             value: StockFilter.lowStock,
-                            child: Text('Low stock'),
+                            child: Text(
+                              'Low stock',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                           DropdownMenuItem(
                             value: StockFilter.outOfStock,
-                            child: Text('Out of stock'),
+                            child: Text(
+                              'Out of stock',
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ],
                         onChanged: (v) =>
@@ -357,8 +377,9 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
           ),
           Expanded(child: _body(state, shop, results)),
           // Bottom bar: lines/packs + Estimated total + Review.
+          // Gesture-bar safe (2026-12-05 audit).
           Container(
-            padding: const EdgeInsets.all(16),
+            padding: bottomActionPadding(context),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surface,
               border: Border(
@@ -378,9 +399,10 @@ class _CatalogueScreenState extends State<CatalogueScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                FilledButton(
+                FilledButton.icon(
                   onPressed: () => context.push('/cart'),
-                  child: const Text('Review Order →'),
+                  icon: const Icon(Icons.arrow_forward),
+                  label: const Text('Review Order'),
                 ),
               ],
             ),
@@ -582,26 +604,32 @@ class _ActionState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Scrollable: on a short viewport (or with large text scaling)
+    // the icon + title + body + button do not fit the Expanded
+    // above the bottom bar — scroll instead of overflowing
+    // (2026-12-05 audit: the error state overflowed by 105px).
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 48),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(body, textAlign: TextAlign.center),
-            if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 16),
-              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(body, textAlign: TextAlign.center),
+              if (actionLabel != null && onAction != null) ...[
+                const SizedBox(height: 16),
+                FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -688,11 +716,12 @@ class _ProductRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                FilledButton(
+                FilledButton.icon(
                   onPressed: canOrder
                       ? () => showQuantitySheet(context, product)
                       : null,
-                  child: Text(
+                  icon: const Icon(Icons.add),
+                  label: Text(
                     !product.hasValidPack
                         ? 'No pack info'
                         : product.inStock
@@ -808,18 +837,15 @@ class ProductDetailScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-          FilledButton(
+          // 2026-12-05 audit: the screen had TWO buttons doing the
+          // identical thing ("Open quantity sheet" + "Go to quantity
+          // entry"). One button only.
+          FilledButton.icon(
             onPressed: canOrder
                 ? () => showQuantitySheet(context, product)
                 : null,
-            child: const Text('Open quantity sheet'),
-          ),
-          const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: canOrder
-                ? () => showQuantitySheet(context, product)
-                : null,
-            child: const Text('Go to quantity entry'),
+            icon: const Icon(Icons.add_shopping_cart_outlined),
+            label: const Text('Open quantity sheet'),
           ),
         ],
       ),
@@ -872,7 +898,12 @@ class _QuantitySheetState extends State<QuantitySheet> {
         left: 20,
         right: 20,
         top: 12,
-        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+        // Keyboard inset + gesture-bar inset: the sheet's buttons
+        // never hide behind the Android gesture navigation bar
+        // (2026-12-05 audit).
+        bottom: MediaQuery.of(context).viewInsets.bottom +
+            MediaQuery.of(context).viewPadding.bottom +
+            20,
       ),
       child: SingleChildScrollView(
         child: Column(
@@ -1037,7 +1068,11 @@ class _QuantitySheetState extends State<QuantitySheet> {
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size(72, 48),
                     ),
-                    child: Text(d, style: const TextStyle(fontSize: 18)),
+                    // Backspace is a real icon, not a text glyph
+                    // (2026-12-05 audit).
+                    child: d == '⌫'
+                        ? const Icon(Icons.backspace_outlined)
+                        : Text(d, style: const TextStyle(fontSize: 18)),
                   ),
                 );
               }).toList(),

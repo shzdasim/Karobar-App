@@ -45,7 +45,7 @@ class HomeScreen extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            'Good morning, ${state.business?.bookerName ?? 'Booker'}',
+            '${greetingForHour(DateTime.now().hour)}, ${state.business?.bookerName ?? 'Booker'}',
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 2),
@@ -57,13 +57,29 @@ class HomeScreen extends StatelessWidget {
           // Summary cards — each opens E1 on that tab.
           Row(
             children: [
-              _summaryCard(context, '${state.draftCount}', 'Drafts', 'drafts'),
+              _summaryCard(
+                context,
+                '${state.draftCount}',
+                'Drafts',
+                'drafts',
+                Icons.edit_outlined,
+              ),
               const SizedBox(width: 8),
               _summaryCard(
-                  context, '${state.submittedCount}', 'Submitted', 'submitted'),
+                context,
+                '${state.submittedCount}',
+                'Submitted',
+                'submitted',
+                Icons.send_outlined,
+              ),
               const SizedBox(width: 8),
-              _summaryCard(context, '${state.waitingToSyncCount}',
-                  'Waiting to sync', 'waiting'),
+              _summaryCard(
+                context,
+                '${state.waitingToSyncCount}',
+                'Waiting to sync',
+                'waiting',
+                Icons.cloud_upload_outlined,
+              ),
             ],
           ),
           const SizedBox(height: 16),
@@ -87,19 +103,32 @@ class HomeScreen extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
           // Continue where you left off — the newest saved draft, or
           // an honest empty state (never a sample draft).
-          Text(
-            'Continue where you left off',
-            style: Theme.of(context).textTheme.titleLarge,
+          const SectionHeader(
+            icon: Icons.history_outlined,
+            title: 'Continue where you left off',
           ),
           const SizedBox(height: 8),
           if (draft == null)
-            const Card(
+            Card(
               child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('No saved drafts yet. Start a new order from a shop.'),
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.inbox_outlined,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'No saved drafts yet. Start a new order from a shop.',
+                      ),
+                    ),
+                  ],
+                ),
               ),
             )
           else
@@ -142,27 +171,34 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
           // Previous orders — the newest real server order, or an
           // honest empty state.
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Previous orders',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              TextButton(
-                onPressed: () => context.go('/orders'),
-                child: const Text('View all orders →'),
-              ),
-            ],
+          SectionHeader(
+            icon: Icons.receipt_long_outlined,
+            title: 'Previous orders',
+            trailing: TextButton.icon(
+              onPressed: () => context.go('/orders'),
+              icon: const Icon(Icons.arrow_forward, size: 18),
+              label: const Text('View all orders'),
+            ),
           ),
           if (latest == null)
-            const Card(
+            Card(
               child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('No orders submitted yet.'),
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.receipt_long_outlined,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text('No orders submitted yet.'),
+                    ),
+                  ],
+                ),
               ),
             )
           else
@@ -209,10 +245,10 @@ class HomeScreen extends StatelessWidget {
                 ),
               ),
             ),
-          const SizedBox(height: 24),
-          Text(
-            'My route',
-            style: Theme.of(context).textTheme.titleLarge,
+          const SizedBox(height: 16),
+          const SectionHeader(
+            icon: Icons.route_outlined,
+            title: 'My route',
           ),
           const SizedBox(height: 8),
           ...state.shops.where((s) => s.approved).map(
@@ -221,7 +257,7 @@ class HomeScreen extends StatelessWidget {
                     leading: CircleAvatar(
                       backgroundColor: scheme.primaryContainer,
                       child: Text(
-                        shop.name[0],
+                        shop.name.isEmpty ? '?' : shop.name[0],
                         style: TextStyle(
                           color: scheme.primary,
                           fontWeight: FontWeight.w700,
@@ -252,22 +288,43 @@ class HomeScreen extends StatelessWidget {
   }
 
   Widget _summaryCard(
-      BuildContext context, String count, String label, String tab) {
+    BuildContext context,
+    String count,
+    String label,
+    String tab,
+    IconData icon,
+  ) {
     return Expanded(
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onTap: () => context.go('/orders?tab=$tab'),
           child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
             child: Column(
               children: [
-                Text(
-                  count,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                  ),
+                // Icon inline with the count, not stacked above it:
+                // a stacked icon made the cards ~30px taller and
+                // pushed 'Previous orders' below the fold on a
+                // 600px-tall phone (2026-12-05 audit regression —
+                // flow_test's Home empty-state expects it visible).
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 20,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      count,
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -357,6 +414,14 @@ class _ActivityRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Time-of-day greeting (2026-12-05 audit: the greeting was
+/// hardcoded "Good morning" at every hour of the day).
+String greetingForHour(int hour) {
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 /// Today's date label (e.g. "Sat 5 Dec 2026") — never a hardcoded date.

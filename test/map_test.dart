@@ -50,6 +50,9 @@ class _FakeTileHttpClient extends Fake implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async =>
       _FakeTileHttpRequest();
+
+  @override
+  void close({bool force = false}) {}
 }
 
 class _FakeTileHttpRequest extends Fake implements HttpClientRequest {
@@ -118,19 +121,29 @@ AppState _testAppState() {
   );
 }
 
-Future<AppState> _stateWithShops(List<Shop> shops) async {
-  final dir = await Directory.systemTemp.createTemp('orderbooker-map-test-');
-  final store = SyncStore(directory: dir);
-  await store.saveShops(shops);
-  final state = _testAppState();
-  // Rebuild with the seeded store so loadCachedData reads the shops.
-  final seeded = AppState(
-    mailbox: state.mailbox,
-    pairing: state.pairing,
-    sync: state.sync,
-    syncStore: store,
-  );
-  await seeded.loadCachedData();
+/// Seeds shops through the real [SyncStore] cache and loads them,
+/// exactly like flow_test's fixtures. Real async file IO inside a
+/// widget test must run in [WidgetTester.runAsync] — awaiting it
+/// directly hangs before the first pump.
+Future<AppState> _stateWithShops(
+  WidgetTester tester,
+  List<Shop> shops,
+) async {
+  late final AppState seeded;
+  await tester.runAsync(() async {
+    final dir = await Directory.systemTemp.createTemp('orderbooker-map-test-');
+    final store = SyncStore(directory: dir);
+    await store.saveShops(shops);
+    final state = _testAppState();
+    // Rebuild with the seeded store so loadCachedData reads the shops.
+    seeded = AppState(
+      mailbox: state.mailbox,
+      pairing: state.pairing,
+      sync: state.sync,
+      syncStore: store,
+    );
+    await seeded.loadCachedData();
+  });
   return seeded;
 }
 
@@ -178,6 +191,16 @@ Widget _wrap(AppState state, Widget child) => MaterialApp(
       home: AppStateScope(state: state, child: child),
     );
 
+/// Bounded pumping: `pumpAndSettle` never returns against a live
+/// tile layer (tile loads keep scheduling frames), so the map tests
+/// advance a few frames instead. Markers and the picker pin render
+/// synchronously and do not depend on tiles.
+Future<void> _pumpFrames(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 200));
+  await tester.pump(const Duration(milliseconds: 200));
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -190,9 +213,9 @@ void main() {
 
   testWidgets('map renders one marker per located shop, no key needed',
       (tester) async {
-    final state = await _stateWithShops([_located1, _located2, _unlocated]);
+    final state = await _stateWithShops(tester, [_located1, _located2, _unlocated]);
     await tester.pumpWidget(_wrap(state, const ShopsMapScreen()));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     // Two located shops → two shop markers. The unlocated shop has none.
     expect(find.byIcon(Icons.location_on), findsNWidgets(2));
     // No key-gated state anywhere.
@@ -204,9 +227,9 @@ void main() {
 
   testWidgets('map shows the empty state with no located shops',
       (tester) async {
-    final state = await _stateWithShops([_unlocated]);
+    final state = await _stateWithShops(tester, [_unlocated]);
     await tester.pumpWidget(_wrap(state, const ShopsMapScreen()));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     expect(find.byIcon(Icons.location_on), findsNothing);
     expect(
       find.textContaining('No shops with saved locations yet'),
@@ -216,11 +239,11 @@ void main() {
 
   testWidgets('tapping a marker opens the shop preview card',
       (tester) async {
-    final state = await _stateWithShops([_located1, _located2]);
+    final state = await _stateWithShops(tester, [_located1, _located2]);
     await tester.pumpWidget(_wrap(state, const ShopsMapScreen()));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     await tester.tap(find.byIcon(Icons.location_on).first);
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     expect(find.text('Al-Madina Medical Store'), findsWidgets);
     expect(find.text('Open Shop'), findsOneWidget);
     expect(find.text('Start Order'), findsOneWidget);
@@ -230,13 +253,17 @@ void main() {
       (tester) async {
     final state = _testAppState();
     await tester.pumpWidget(_wrap(state, const AddShopScreen()));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     // The picker is always shown — no key, no "no map key" fallback.
     expect(find.byType(FlutterMap), findsOneWidget);
     expect(find.textContaining('No map key'), findsNothing);
     expect(find.byIcon(Icons.location_on), findsNothing);
+    // The map sits below the fold in the test viewport; scroll it
+    // into view before tapping.
+    await tester.ensureVisible(find.byType(FlutterMap));
+    await _pumpFrames(tester);
     await tester.tap(find.byType(FlutterMap));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     // A pin marker appeared and the lat/lng fields filled in.
     expect(find.byIcon(Icons.location_on), findsOneWidget);
     expect(find.textContaining('33.'), findsWidgets);
@@ -246,7 +273,7 @@ void main() {
   testWidgets('settings has no map key field', (tester) async {
     final state = _testAppState();
     await tester.pumpWidget(_wrap(state, const SettingsScreen()));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     expect(find.textContaining('Google Maps API key'), findsNothing);
     expect(find.textContaining('Save map key'), findsNothing);
     expect(find.textContaining('OpenStreetMap'), findsOneWidget);

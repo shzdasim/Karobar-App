@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import '../models.dart';
 import '../state/app_state.dart';
 import '../services/booker_http.dart';
+import '../widgets/common.dart';
 
 /// G1 — More menu.
 class MoreScreen extends StatelessWidget {
@@ -30,6 +31,7 @@ class MoreScreen extends StatelessWidget {
               leading: CircleAvatar(child: Text(initials)),
               title: Text(bookerName.isEmpty ? 'Booker' : bookerName),
               subtitle: Text('Booker · $businessName'),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/more/settings'),
             ),
           ),
@@ -43,6 +45,7 @@ class MoreScreen extends StatelessWidget {
                     ? 'Not paired yet'
                     : 'Online · ${state.lastSyncLabel}',
               ),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/more/business'),
             ),
           ),
@@ -53,6 +56,7 @@ class MoreScreen extends StatelessWidget {
               subtitle: Text(
                 '${state.waitingToSyncCount} orders waiting to sync',
               ),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/sync'),
             ),
           ),
@@ -61,6 +65,7 @@ class MoreScreen extends StatelessWidget {
               leading: const Icon(Icons.settings_outlined),
               title: const Text('App settings'),
               subtitle: const Text('Theme · Language · Notifications'),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/more/settings'),
             ),
           ),
@@ -69,6 +74,7 @@ class MoreScreen extends StatelessWidget {
               leading: const Icon(Icons.help_outline),
               title: const Text('Help and support'),
               subtitle: const Text('Guides and error messages'),
+              trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/more/help'),
             ),
           ),
@@ -171,9 +177,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text(
-            'Connection',
-            style: Theme.of(context).textTheme.titleLarge,
+          const SectionHeader(
+            icon: Icons.link_outlined,
+            title: 'Connection',
           ),
           const SizedBox(height: 4),
           const Text(
@@ -186,11 +192,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Row(
             children: [
               Expanded(
-                child: OutlinedButton(
+                child: OutlinedButton.icon(
                   onPressed: _testingConnection || !state.paired
                       ? null
                       : _testConnection,
-                  child: Text(
+                  icon: const Icon(Icons.wifi_outlined),
+                  label: Text(
                     _testingConnection ? 'Testing…' : 'Test connection',
                   ),
                 ),
@@ -199,20 +206,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           if (_connectionStatus != null) ...[
             const SizedBox(height: 8),
-            Text(
-              _connectionStatus!,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.primary,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.check_circle_outline,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _connectionStatus!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
           if (_connectionError != null) ...[
             const SizedBox(height: 8),
-            Text(
-              _connectionError!,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.error,
-              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.error_outline,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _connectionError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
           if (!state.paired) ...[
@@ -224,9 +257,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
           const SizedBox(height: 24),
-          Text(
-            'Map',
-            style: Theme.of(context).textTheme.titleLarge,
+          const SectionHeader(
+            icon: Icons.map_outlined,
+            title: 'Map',
           ),
           const SizedBox(height: 4),
           const Text(
@@ -236,9 +269,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: TextStyle(fontSize: 13),
           ),
           const SizedBox(height: 24),
-          Text(
-            'Appearance — Karobar Blue (one theme)',
-            style: Theme.of(context).textTheme.titleLarge,
+          const SectionHeader(
+            icon: Icons.palette_outlined,
+            title: 'Appearance — Karobar Blue (one theme)',
           ),
           const SizedBox(height: 8),
           SegmentedButton<ThemeMode>(
@@ -275,6 +308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           Card(
             child: SwitchListTile(
+              secondary: const Icon(Icons.notifications_outlined),
               title: const Text('Notifications'),
               value: _notifications,
               onChanged: (v) => setState(() => _notifications = v),
@@ -282,6 +316,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           Card(
             child: SwitchListTile(
+              secondary: const Icon(Icons.map_outlined),
               title: const Text('Show map'),
               subtitle: const Text('Map view for shops'),
               value: _mapPreference,
@@ -384,9 +419,21 @@ class BusinessScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   if (state.demoMode) ...[
-                    Text(
-                      'No business connected',
-                      style: Theme.of(context).textTheme.titleLarge,
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.business_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'No business connected',
+                            style:
+                                Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     const Text(
@@ -394,25 +441,62 @@ class BusinessScreen extends StatelessWidget {
                       style: TextStyle(fontSize: 15),
                     ),
                     const SizedBox(height: 16),
-                    FilledButton(
+                    FilledButton.icon(
                       onPressed: () => context.push('/pair/qr'),
-                      child: const Text('Scan QR'),
+                      icon: const Icon(Icons.qr_code_scanner),
+                      label: const Text('Scan QR'),
                     ),
                   ] else ...[
-                    Text(
-                      business?.name ?? 'Not connected',
-                      style: Theme.of(context).textTheme.titleLarge,
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.business_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            business?.name ?? 'Not connected',
+                            style:
+                                Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
-                    Text(
-                      state.isOffline
-                          ? 'Offline — ${state.lastSyncLabel}'
-                          : 'Online',
+                    Row(
+                      children: [
+                        Icon(
+                          state.isOffline
+                              ? Icons.cloud_off_outlined
+                              : Icons.cloud_done_outlined,
+                          size: 18,
+                          color:
+                              Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            state.isOffline
+                                ? 'Offline — ${state.lastSyncLabel}'
+                                : 'Online',
+                          ),
+                        ),
+                      ],
                     ),
                     Text(state.lastSyncLabel),
                     const SizedBox(height: 8),
-                    const Text(
-                      'Access scope: Products · Prices · Stock · Shops · Orders',
+                    const Row(
+                      children: [
+                        Icon(Icons.verified_outlined, size: 18),
+                        SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Access scope: Products · Prices · Stock · '
+                            'Shops · Orders',
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],
@@ -420,7 +504,7 @@ class BusinessScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-          OutlinedButton(
+          OutlinedButton.icon(
             onPressed: state.demoMode
                 ? () => context.push('/pair/qr')
                 : () async {
@@ -451,7 +535,12 @@ class BusinessScreen extends StatelessWidget {
                 if (context.mounted) context.go('/welcome');
               }
             },
-            child: Text(
+            icon: Icon(
+              state.demoMode
+                  ? Icons.qr_code_scanner
+                  : Icons.link_off_outlined,
+            ),
+            label: Text(
               state.demoMode
                   ? 'Scan QR to connect'
                   : 'Disconnect / Re-pair…',
@@ -550,11 +639,24 @@ class _SyncScreenState extends State<SyncScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    state.isOffline
-                        ? 'Offline — the shop computer did not answer'
-                        : 'Online — connected',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  Row(
+                    children: [
+                      Icon(
+                        state.isOffline
+                            ? Icons.cloud_off_outlined
+                            : Icons.cloud_done_outlined,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          state.isOffline
+                              ? 'Offline — the shop computer did not answer'
+                              : 'Online — connected',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
                   ),
                   Text(
                     state.lastSyncLabel,
@@ -577,7 +679,14 @@ class _SyncScreenState extends State<SyncScreen> {
           const SizedBox(height: 8),
           Card(
             child: ListTile(
-              leading: const Icon(Icons.check_circle_outline),
+              // 2026-12-05 audit: this tile showed a success check
+              // even when nothing was synced yet — the icon must
+              // match the state.
+              leading: Icon(
+                repo.hasData
+                    ? Icons.check_circle_outline
+                    : Icons.schedule_outlined,
+              ),
               title: const Text('Product catalogue'),
               subtitle: Text(
                 repo.hasData
@@ -589,7 +698,11 @@ class _SyncScreenState extends State<SyncScreen> {
           ),
           Card(
             child: ListTile(
-              leading: const Icon(Icons.check_circle_outline),
+              leading: Icon(
+                shops.hasData
+                    ? Icons.check_circle_outline
+                    : Icons.schedule_outlined,
+              ),
               title: const Text('Shop data'),
               subtitle: Text(
                 shops.hasData
@@ -658,11 +771,12 @@ class _SyncScreenState extends State<SyncScreen> {
                                     style: const TextStyle(fontSize: 13),
                                   ),
                                 const SizedBox(height: 4),
-                                OutlinedButton(
+                                OutlinedButton.icon(
                                   onPressed: _syncing
                                       ? null
                                       : () => _retryDraft(draft.id),
-                                  child: const Text('Retry this order'),
+                                  icon: const Icon(Icons.refresh),
+                                  label: const Text('Retry this order'),
                                 ),
                               ],
                             ),
@@ -695,9 +809,21 @@ class _SyncScreenState extends State<SyncScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Price conflicts — review before sending',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.price_change_outlined,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Price conflicts — review before sending',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     ...state.lastPriceConflicts.map(
@@ -725,9 +851,21 @@ class _SyncScreenState extends State<SyncScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Orders rejected by the desk',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.cancel_outlined,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        const Expanded(
+                          child: Text(
+                            'Orders rejected by the desk',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     ...state.rejectedOrders.map(
@@ -777,9 +915,10 @@ class _SyncScreenState extends State<SyncScreen> {
             Text(_message!),
           ],
           const SizedBox(height: 16),
-          FilledButton(
+          FilledButton.icon(
             onPressed: _syncing ? null : _syncNow,
-            child: Text(_syncing ? 'Syncing…' : 'Sync now'),
+            icon: const Icon(Icons.sync),
+            label: Text(_syncing ? 'Syncing…' : 'Sync now'),
           ),
         ],
       ),
@@ -799,11 +938,13 @@ class HelpScreen extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           const _HelpRow(
+            icon: Icons.qr_code_scanner,
             title: 'How to pair',
             body: 'Scan the pairing QR inside Karobar-App on the shop '
                 'computer, or enter the 6-digit pairing code.',
           ),
           const _HelpRow(
+            icon: Icons.inventory_2_outlined,
             title: 'How pack quantities work',
             body: 'Order in packs or units. The pack definition is on '
                 'every product — e.g. "1 pack = 10 units". Use the Packs / '
@@ -811,6 +952,7 @@ class HelpScreen extends StatelessWidget {
                 'to match, and the unit is always shown beside the number.',
           ),
           const _HelpRow(
+            icon: Icons.cloud_upload_outlined,
             title: 'Draft vs queued vs submitted',
             body: '"Draft — not submitted" lives only on this phone. '
                 '"Saved on this phone — waiting to sync" means the server '
@@ -818,6 +960,7 @@ class HelpScreen extends StatelessWidget {
                 'received by Karobar-App" means the server acknowledged it.',
           ),
           const _HelpRow(
+            icon: Icons.cloud_off_outlined,
             title: 'What to do offline',
             body: 'Browse last-synced products and shops, create and edit '
                 'drafts, and queue orders. Nothing is worded "Order '
@@ -841,8 +984,13 @@ class HelpScreen extends StatelessWidget {
 }
 
 class _HelpRow extends StatelessWidget {
-  const _HelpRow({required this.title, required this.body});
+  const _HelpRow({
+    required this.icon,
+    required this.title,
+    required this.body,
+  });
 
+  final IconData icon;
   final String title;
   final String body;
 
@@ -851,15 +999,27 @@ class _HelpRow extends StatelessWidget {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium,
+            Icon(
+              icon,
+              color: Theme.of(context).colorScheme.primary,
             ),
-            const SizedBox(height: 4),
-            Text(body),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(body),
+                ],
+              ),
+            ),
           ],
         ),
       ),

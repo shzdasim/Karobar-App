@@ -50,7 +50,8 @@ class CartScreen extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.all(16),
+            // Gesture-bar safe (2026-12-05 audit).
+            padding: bottomActionPadding(context),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -58,18 +59,21 @@ class CartScreen extends StatelessWidget {
                   decoration: const InputDecoration(
                     labelText: 'Delivery note (for the order desk)',
                     hintText: 'Optional note…',
+                    prefixIcon: Icon(Icons.edit_note_outlined),
                   ),
                   onChanged: (v) => state.setOrderNote(v),
                 ),
                 const SizedBox(height: 12),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '${state.cartLineCount} products · '
-                      '${state.cartPackCount} packs · '
-                      '${state.cartUnitCount} units',
+                    Expanded(
+                      child: Text(
+                        '${state.cartLineCount} products · '
+                        '${state.cartPackCount} packs · '
+                        '${state.cartUnitCount} units',
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
                       formatMoney(state.cartTotal),
                       style: const TextStyle(
@@ -94,7 +98,7 @@ class CartScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 12),
-                OutlinedButton(
+                OutlinedButton.icon(
                   onPressed: () {
                     final shopId = state.currentShop?.id;
                     if (shopId == null) {
@@ -103,12 +107,14 @@ class CartScreen extends StatelessWidget {
                       context.push('/catalogue/$shopId');
                     }
                   },
-                  child: const Text('Add more products'),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add more products'),
                 ),
                 const SizedBox(height: 8),
-                FilledButton(
+                FilledButton.icon(
                   onPressed: () => context.push('/review'),
-                  child: const Text('Review Order →'),
+                  icon: const Icon(Icons.arrow_forward),
+                  label: const Text('Review Order'),
                 ),
               ],
             ),
@@ -207,8 +213,15 @@ class _CartLineCardState extends State<_CartLineCard> {
               style: const TextStyle(fontSize: 13),
             ),
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            // Wrap, not Row: stepper (48dp buttons) + the 72dp qty
+            // field + the line total need ~350dp, more than a 360dp
+            // phone's card width — the total flows to a second line
+            // instead of overflowing (2026-12-05 audit: 136px).
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 Row(
                   mainAxisSize: MainAxisSize.min,

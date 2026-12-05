@@ -84,14 +84,37 @@ class _OrdersScreenState extends State<OrdersScreen>
         bottom: TabBar(
           controller: _tabs,
           isScrollable: true,
+          // Icon beside the label, not above it: the standard
+          // icon-above-text Tab is ~72px tall and pushed the order
+          // list below the fold on a 600px-tall phone (2026-12-05
+          // audit regression — the order card's centre fell under
+          // the bottom nav and taps missed). Row tabs are ~28px,
+          // the same height as text-only tabs, with the icon kept.
           tabs: const [
-            Tab(text: 'Drafts'),
-            Tab(text: 'Waiting to sync'),
-            Tab(text: 'Submitted'),
-            Tab(text: 'Processing'),
-            Tab(text: 'Completed'),
-            Tab(text: 'Rejected/Cancelled'),
-            Tab(text: 'All'),
+            Tab(child: _TabLabel(icon: Icons.edit_outlined, text: 'Drafts')),
+            Tab(
+              child: _TabLabel(
+                icon: Icons.cloud_upload_outlined,
+                text: 'Waiting to sync',
+              ),
+            ),
+            Tab(child: _TabLabel(icon: Icons.send_outlined, text: 'Submitted')),
+            Tab(
+              child: _TabLabel(icon: Icons.hourglass_empty, text: 'Processing'),
+            ),
+            Tab(
+              child: _TabLabel(
+                icon: Icons.check_circle_outline,
+                text: 'Completed',
+              ),
+            ),
+            Tab(
+              child: _TabLabel(
+                icon: Icons.cancel_outlined,
+                text: 'Rejected/Cancelled',
+              ),
+            ),
+            Tab(child: _TabLabel(icon: Icons.list_outlined, text: 'All')),
           ],
         ),
       ),
@@ -123,11 +146,24 @@ class _OrdersScreenState extends State<OrdersScreen>
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
-                    child: Text(
-                      _error!,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
               ],
@@ -208,14 +244,44 @@ class _OrdersScreenState extends State<OrdersScreen>
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          Icon(
+            Icons.inbox_outlined,
+            size: 48,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 12),
           Text(text),
           const SizedBox(height: 12),
-          FilledButton(
+          FilledButton.icon(
             onPressed: () => context.go('/shops'),
-            child: const Text('New Order'),
+            icon: const Icon(Icons.add),
+            label: const Text('New Order'),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Tab label with the icon beside the text (see the TabBar comment
+/// above): keeps the tab strip at text-only height. The TabBar
+/// supplies the label style/colour and icon theme, so this only
+/// lays the two out.
+class _TabLabel extends StatelessWidget {
+  const _TabLabel({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 6),
+        Text(text),
+      ],
     );
   }
 }

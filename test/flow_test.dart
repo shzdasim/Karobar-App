@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:orderbooker/main.dart';
 import 'package:orderbooker/models.dart';
+import 'package:orderbooker/screens/home.dart';
 import 'package:orderbooker/services/api_contract.dart';
 import 'package:orderbooker/services/mailbox_service.dart';
 import 'package:orderbooker/services/pairing_service.dart';
@@ -213,7 +214,7 @@ void main() {
     expect(find.text('Start booking'), findsOneWidget);
     await tester.tap(find.text('Start booking'));
     await tester.pumpAndSettle();
-    expect(find.text('Good morning, Ahmed Raza'), findsOneWidget);
+    expect(find.text('${greetingForHour(DateTime.now().hour)}, Ahmed Raza'), findsOneWidget);
     // 'My route' is below the fold in the test viewport — scroll to it.
     await tester.scrollUntilVisible(find.text('My route'), 300);
     expect(find.text('My route'), findsOneWidget);
@@ -262,7 +263,7 @@ void main() {
     }
     await tester.pumpAndSettle();
     // Demo PIN: no live business identity, so the generic greeting.
-    expect(find.text('Good morning, Booker'), findsOneWidget);
+    expect(find.text('${greetingForHour(DateTime.now().hour)}, Booker'), findsOneWidget);
 
     // New Order -> shops -> Al-Madina details -> catalogue.
     await tester.tap(find.text('New Order'));
@@ -309,12 +310,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // Cart -> Review -> Confirm -> Result.
-    await tester.tap(find.text('Review Order →'));
+    await tester.tap(find.text('Review Order'));
     await tester.pumpAndSettle();
     expect(find.text('Cart'), findsOneWidget);
     expect(find.text('Rs. 8,700'), findsWidgets);
 
-    await tester.tap(find.text('Review Order →'));
+    await tester.tap(find.text('Review Order'));
     await tester.pumpAndSettle();
     expect(find.text('Review Order Request'), findsOneWidget);
     expect(
@@ -326,7 +327,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.text('Submit Order Request →'));
+    await tester.tap(find.text('Submit Order Request'));
     await tester.pumpAndSettle();
     // The whole confirm interaction runs in the real async zone:
     // submitting awaits the draft persistence (real file I/O), which
@@ -456,7 +457,7 @@ void main() {
     }
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('View all orders →'));
+    await tester.tap(find.text('View all orders'));
     await tester.pumpAndSettle();
     expect(find.textContaining('ORD-2026-0001'), findsWidgets);
     await tester.tap(find.textContaining('ORD-2026-0001').first);

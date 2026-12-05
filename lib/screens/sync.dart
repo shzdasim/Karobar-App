@@ -4,6 +4,7 @@ import '../models.dart';
 import '../state/app_state.dart';
 import '../services/booker_http.dart';
 import '../services/sync_service.dart';
+import '../widgets/common.dart';
 /// A6 — Initial data sync. Named stages, no fake percentages
 /// (design.md §5.18). Runs through [SyncService]; when not paired the
 /// stages complete against local sample data and the screen says so.
@@ -89,8 +90,10 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('Setting up your business')),
+      // Gesture-bar safe (2026-12-05 audit): the Continue/Retry
+      // button never hides behind the Android gesture bar.
       body: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: bottomPagePadding(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -142,9 +145,21 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
                   color: scheme.errorContainer,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(
-                  _error!,
-                  style: TextStyle(color: scheme.onErrorContainer),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      color: scheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: scheme.onErrorContainer),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -197,7 +212,13 @@ class ConnectionReadyScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Spacer(),
-              const Icon(Icons.check_circle, size: 72, color: Colors.green),
+              Icon(
+                Icons.check_circle,
+                size: 72,
+                // Theme success green, not a hardcoded green
+                // (2026-12-05 audit).
+                color: Theme.of(context).colorScheme.tertiary,
+              ),
               const SizedBox(height: 20),
               Text(
                 business?.name ?? 'Not connected',
@@ -340,8 +361,9 @@ class SyncConflictScreen extends StatelessWidget {
         conflicts.isNotEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('Sync conflict')),
+      // Gesture-bar safe (2026-12-05 audit).
       body: Padding(
-        padding: const EdgeInsets.all(24),
+        padding: bottomPagePadding(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -368,12 +390,24 @@ class SyncConflictScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Draft — ${draft.shopName}',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.error_outline,
+                              size: 20,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Draft — ${draft.shopName}',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 8),
                         Text(draft.lastError!),
@@ -391,12 +425,24 @@ class SyncConflictScreen extends StatelessWidget {
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Text(
-                      '${c.productName}\n'
-                      'Your draft: ${formatMoney(c.packPriceSent)}/pack\n'
-                      'Server now: ${formatMoney(c.packPriceCurrent)}/pack'
-                      '${c.priceSource.isNotEmpty ? ' (${c.priceSource})' : ''}\n'
-                      'No order was created.',
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.price_change_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            '${c.productName}\n'
+                            'Your draft: ${formatMoney(c.packPriceSent)}/pack\n'
+                            'Server now: ${formatMoney(c.packPriceCurrent)}/pack'
+                            '${c.priceSource.isNotEmpty ? ' (${c.priceSource})' : ''}\n'
+                            'No order was created.',
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -404,9 +450,21 @@ class SyncConflictScreen extends StatelessWidget {
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Text(
-                      'Order ${order.reference} was rejected by the desk'
-                      '${order.rejectedReason != null ? ': ${order.rejectedReason}' : '.'}',
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.cancel_outlined,
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Order ${order.reference} was rejected by the desk'
+                            '${order.rejectedReason != null ? ': ${order.rejectedReason}' : '.'}',
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -449,12 +507,24 @@ class ErrorGalleryScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    info.title,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline,
+                        size: 20,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          info.title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 6),
                   Text(info.whatHappened),

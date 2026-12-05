@@ -46,3 +46,9 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Local machine paths (SDK locations, no secrets but machine-specific)
+android/local.properties
+.metadata
+tool/node_modules/
+android/build/

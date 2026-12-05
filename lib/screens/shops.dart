@@ -248,12 +248,13 @@ class _ShopsScreenState extends State<ShopsScreen> {
           children: [
             const Text('No shops match your search.'),
             const SizedBox(height: 12),
-            OutlinedButton(
+            OutlinedButton.icon(
               onPressed: () => setState(() {
                 _query = '';
                 _chip = 'All';
               }),
-              child: const Text('Clear search'),
+              icon: const Icon(Icons.search_off_outlined),
+              label: const Text('Clear search'),
             ),
           ],
         ),
@@ -320,26 +321,32 @@ class _ShopsActionState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Scrollable: on a short viewport the icon + title + body +
+    // button do not fit the Expanded above the bottom nav — scroll
+    // instead of overflowing (2026-12-05 audit: 4px overflow in the
+    // empty state, same fix as catalogue's _ActionState).
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 48),
-            const SizedBox(height: 12),
-            Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium,
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 8),
-            Text(body, textAlign: TextAlign.center),
-            if (actionLabel != null && onAction != null) ...[
-              const SizedBox(height: 16),
-              FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(body, textAlign: TextAlign.center),
+              if (actionLabel != null && onAction != null) ...[
+                const SizedBox(height: 16),
+                FilledButton(onPressed: onAction, child: Text(actionLabel!)),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -414,8 +421,9 @@ class _ShopsMapScreenState extends State<ShopsMapScreen> {
     return located.map((shop) {
       return Marker(
         point: LatLng(shop.latitude!, shop.longitude!),
-        width: 44,
-        height: 44,
+        // 48dp tap target (2026-12-05 audit: was 44dp).
+        width: 48,
+        height: 48,
         child: GestureDetector(
           onTap: () => setState(() => _selected = shop),
           child: Icon(
@@ -587,7 +595,14 @@ class _ShopsMapScreenState extends State<ShopsMapScreen> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            // Gesture-bar safe: the button never hides behind the
+            // Android gesture navigation bar (2026-12-05 audit).
+            padding: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              16 + MediaQuery.of(context).viewPadding.bottom,
+            ),
             child: OutlinedButton.icon(
               onPressed: () => context.go('/shops'),
               icon: const Icon(Icons.list),
@@ -832,11 +847,12 @@ class ShopDetailsScreen extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          FilledButton(
+          FilledButton.icon(
             onPressed: shop.approved
                 ? () => requestStartOrder(context, state, shop)
                 : null,
-            child: Text(
+            icon: const Icon(Icons.add_shopping_cart_outlined),
+            label: Text(
               shop.approved
                   ? 'Start Visit / New Order'
                   : 'Waiting for manager approval',
@@ -1078,6 +1094,7 @@ class _AddShopScreenState extends State<AddShopScreen> {
                   controller: _name,
                   decoration: InputDecoration(
                     labelText: 'Shop name *',
+                    prefixIcon: const Icon(Icons.store_outlined),
                     errorText: _nameError,
                   ),
                 ),
@@ -1087,6 +1104,7 @@ class _AddShopScreenState extends State<AddShopScreen> {
                   keyboardType: TextInputType.phone,
                   decoration: InputDecoration(
                     labelText: 'Mobile',
+                    prefixIcon: const Icon(Icons.phone_outlined),
                     errorText: _phoneError,
                   ),
                 ),
@@ -1096,6 +1114,7 @@ class _AddShopScreenState extends State<AddShopScreen> {
                   keyboardType: TextInputType.emailAddress,
                   decoration: InputDecoration(
                     labelText: 'Email (optional)',
+                    prefixIcon: const Icon(Icons.email_outlined),
                     errorText: _emailError,
                   ),
                 ),
@@ -1104,13 +1123,24 @@ class _AddShopScreenState extends State<AddShopScreen> {
                   controller: _address,
                   decoration: InputDecoration(
                     labelText: 'Address',
+                    prefixIcon: const Icon(Icons.home_outlined),
                     errorText: _addressError,
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text(
-                  'Shop location',
-                  style: Theme.of(context).textTheme.titleMedium,
+                Row(
+                  children: [
+                    Icon(
+                      Icons.location_on_outlined,
+                      size: 20,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Shop location',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -1189,8 +1219,10 @@ class _AddShopScreenState extends State<AddShopScreen> {
                             markers: [
                               Marker(
                                 point: _pin!,
-                                width: 44,
-                                height: 44,
+                                // 48dp tap target (2026-12-05 audit: was
+                                // 44dp).
+                                width: 48,
+                                height: 48,
                                 child: Icon(
                                   Icons.location_on,
                                   color: Theme.of(context)
@@ -1225,24 +1257,42 @@ class _AddShopScreenState extends State<AddShopScreen> {
                       color: Theme.of(context).colorScheme.errorContainer,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Text(
-                      _formError!,
-                      style: TextStyle(
-                        color:
-                            Theme.of(context).colorScheme.onErrorContainer,
-                      ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.error_outline,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onErrorContainer,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _formError!,
+                            style: TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
               ],
             ),
           ),
-          // Sticky bottom CTA (v2.3).
+          // Sticky bottom CTA (v2.3). Gesture-bar safe: the button
+          // never hides behind the Android gesture navigation bar
+          // (2026-12-05 audit).
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: FilledButton(
+            padding: bottomActionPadding(context),
+            child: FilledButton.icon(
               onPressed: _submitting ? null : _submit,
-              child: Text(
+              icon: const Icon(Icons.send_outlined),
+              label: Text(
                 _submitting ? 'Sending…' : 'Submit for approval',
               ),
             ),
