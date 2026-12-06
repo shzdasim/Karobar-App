@@ -1,13 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../config/map_config.dart';
 import '../models.dart';
 import '../services/booker_http.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
+import '../widgets/karobar_map.dart';
 
 /// Starts an order for [shop], guarding the shop switch (prompt
 /// §6.1): when the cart belongs to another shop and is non-empty,
@@ -72,6 +72,7 @@ class ShopsScreen extends StatefulWidget {
 class _ShopsScreenState extends State<ShopsScreen> {
   String _query = '';
   String _chip = 'All';
+  int? _selectedAreaId;
   bool _loading = false;
   BookerHttpFailure? _error;
 
@@ -122,8 +123,16 @@ class _ShopsScreenState extends State<ShopsScreen> {
     final approved = repo.activeShops.length;
     final pending = repo.pendingShops.length;
     final searched = repo.search(_query);
+    final visitedIds = state.todayVisitedShopIds;
     final filtered = searched.where((shop) {
+      if (_selectedAreaId != null && shop.areaId != _selectedAreaId) {
+        return false;
+      }
       switch (_chip) {
+        case 'Visited today':
+          return visitedIds.contains(shop.id);
+        case 'Unvisited':
+          return !visitedIds.contains(shop.id);
         case 'Recent':
           return shop.lastOrder != null;
         case 'Pending approval':
@@ -189,6 +198,8 @@ class _ShopsScreenState extends State<ShopsScreen> {
                   child: Row(
                     children: [
                       'All',
+                      'Visited today',
+                      'Unvisited',
                       'Recent',
                       'Pending approval',
                       'With location',
@@ -207,6 +218,37 @@ class _ShopsScreenState extends State<ShopsScreen> {
                         .toList(),
                   ),
                 ),
+                if (state.territories.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: FilterChip(
+                            label: const Text('All areas'),
+                            selected: _selectedAreaId == null,
+                            onSelected: (_) =>
+                                setState(() => _selectedAreaId = null),
+                          ),
+                        ),
+                        for (final t in state.territories)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: FilterChip(
+                              label: Text(t.name),
+                              selected: _selectedAreaId == t.id,
+                              onSelected: (_) => setState(
+                                () => _selectedAreaId =
+                                    _selectedAreaId == t.id ? null : t.id,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -267,6 +309,11 @@ class _ShopsScreenState extends State<ShopsScreen> {
         itemCount: filtered.length,
         itemBuilder: (context, i) {
           final shop = filtered[i];
+          final cid = shop.serverId ?? int.tryParse(shop.id);
+          final visit = cid == null ? null : state.latestVisitForShop(cid);
+          final visitLabel = visit != null
+              ? visit.displayStateLabel
+              : 'Not visited today';
           return Card(
             child: ListTile(
               leading: CircleAvatar(
@@ -280,12 +327,17 @@ class _ShopsScreenState extends State<ShopsScreen> {
                   ),
                 ),
               ),
-              title: Text(shop.name),
+              title: Text(
+                shop.code != null && shop.code!.isNotEmpty
+                    ? '${shop.name} (${shop.code})'
+                    : shop.name,
+              ),
               subtitle: Text(
-                '${shop.phone.isEmpty ? 'No phone' : shop.phone}\n'
+                '${shop.phone.isEmpty ? 'No phone' : shop.phone}'
+                '${shop.areaName != null ? ' · ${shop.areaName}' : ''}\n'
                 '${shop.area.isEmpty ? 'No address' : shop.area} · '
                 '${shop.hasLocation ? 'Location saved' : 'No location saved'} · '
-                '${shop.lastOrder == null ? 'No orders yet' : 'Last order ${shop.lastOrder}'}',
+                '$visitLabel',
               ),
               isThreeLine: true,
               trailing: shop.approved
@@ -366,11 +418,12 @@ class ShopsMapScreen extends StatefulWidget {
 }
 
 class _ShopsMapScreenState extends State<ShopsMapScreen> {
-  bool _locationEnabled = false;
-  LatLng? _myLocation;
-  final MapController _mapController = MapController();
+  double? _myLat;
+  double? _myLng;
+  double? _myAccuracy;
   Shop? _selected;
-  bool _fitted = false;
+  String _query = '';
+  int? _territoryFilterId;
 
   @override
   void initState() {
@@ -378,16 +431,7 @@ class _ShopsMapScreenState extends State<ShopsMapScreen> {
     _requestLocationPermission();
   }
 
-  @override
-  void dispose() {
-    _mapController.dispose();
-    super.dispose();
-  }
-
   Future<void> _requestLocationPermission() async {
-    // Location is requested only when the user opens the map (a
-    // location feature). Denied → the map still works, without the
-    // current-location control.
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) return;
@@ -397,170 +441,128 @@ class _ShopsMapScreenState extends State<ShopsMapScreen> {
       }
       final enabled = permission == LocationPermission.always ||
           permission == LocationPermission.whileInUse;
-      LatLng? mine;
       if (enabled) {
         try {
           final position = await Geolocator.getCurrentPosition();
-          mine = LatLng(position.latitude, position.longitude);
-        } catch (_) {
-          // Current position unavailable — map works without it.
-        }
+          if (!mounted) return;
+          setState(() {
+            _myLat = position.latitude;
+            _myLng = position.longitude;
+            _myAccuracy = position.accuracy;
+          });
+        } catch (_) {}
       }
-      if (!mounted) return;
-      setState(() {
-        _locationEnabled = enabled;
-        _myLocation = mine;
-      });
-    } catch (_) {
-      // Location unavailable — map works without it.
-    }
-  }
-
-  List<Marker> _markers(List<Shop> located) {
-    final scheme = Theme.of(context).colorScheme;
-    return located.map((shop) {
-      return Marker(
-        point: LatLng(shop.latitude!, shop.longitude!),
-        // 48dp tap target (2026-12-05 audit: was 44dp).
-        width: 48,
-        height: 48,
-        child: GestureDetector(
-          onTap: () => setState(() => _selected = shop),
-          child: Icon(
-            Icons.location_on,
-            color: scheme.primary,
-            size: 40,
-          ),
-        ),
-      );
-    }).toList();
-  }
-
-  LatLngBounds _bounds(List<Shop> located) {
-    var minLat = located.first.latitude!;
-    var maxLat = minLat;
-    var minLng = located.first.longitude!;
-    var maxLng = minLng;
-    for (final s in located) {
-      if (s.latitude! < minLat) minLat = s.latitude!;
-      if (s.latitude! > maxLat) maxLat = s.latitude!;
-      if (s.longitude! < minLng) minLng = s.longitude!;
-      if (s.longitude! > maxLng) maxLng = s.longitude!;
-    }
-    // A zero-area bounds breaks the camera fit; pad single points.
-    if (minLat == maxLat) {
-      minLat -= 0.01;
-      maxLat += 0.01;
-    }
-    if (minLng == maxLng) {
-      minLng -= 0.01;
-      maxLng += 0.01;
-    }
-    return LatLngBounds(
-      LatLng(minLat, minLng),
-      LatLng(maxLat, maxLng),
-    );
-  }
-
-  void _fitToShops(List<Shop> located) {
-    if (_fitted || located.isEmpty) return;
-    _fitted = true;
-    if (located.length == 1) {
-      _mapController.move(
-        LatLng(located.first.latitude!, located.first.longitude!),
-        15,
-      );
-    } else {
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: _bounds(located),
-          padding: const EdgeInsets.all(64),
-        ),
-      );
-    }
+    } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
     final state = AppStateScope.of(context);
-    final located = state.shopsRepo.locatedShops;
+    final allLocated = state.shopsRepo.locatedShops;
+    final filtered = allLocated.where((s) {
+      if (_territoryFilterId != null && s.areaId != _territoryFilterId) {
+        return false;
+      }
+      if (_query.trim().isNotEmpty) {
+        final q = _query.trim().toLowerCase();
+        return s.name.toLowerCase().contains(q) ||
+            s.area.toLowerCase().contains(q);
+      }
+      return true;
+    }).toList();
+    final visitedIds = state.todayVisitedShopIds;
+    final activeVisitShopId = state.visits
+        .where((v) => v.isCheckedIn)
+        .map((v) => v.customerId.toString())
+        .firstOrNull;
+    final curLat = state.tracking.lastPosition?.latitude ?? _myLat;
+    final curLng = state.tracking.lastPosition?.longitude ?? _myLng;
+    final curAcc = state.tracking.lastAccuracy ?? _myAccuracy;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Shops map')),
+      appBar: AppBar(
+        title: const Text('Territory Map'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.layers_outlined),
+            tooltip: 'My Areas',
+            onPressed: () => context.push('/areas'),
+          ),
+        ],
+      ),
       body: Column(
         children: [
-          Expanded(
-            child: Stack(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Column(
               children: [
-                FlutterMap(
-                  mapController: _mapController,
-                  options: MapOptions(
-                    initialCenter: const LatLng(33.6844, 73.0479),
-                    initialZoom: 6,
-                    onMapReady: () => _fitToShops(located),
-                    onTap: (_, _) {
-                      if (_selected != null) {
-                        setState(() => _selected = null);
-                      }
-                    },
+                TextField(
+                  decoration: const InputDecoration(
+                    hintText: 'Search shops on map…',
+                    prefixIcon: Icon(Icons.search),
+                    isDense: true,
                   ),
-                  children: [
-                    TileLayer(
-                      urlTemplate:
-                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                      userAgentPackageName: 'com.karobar.orderbooker',
-                    ),
-                    MarkerLayer(markers: _markers(located)),
-                    if (_myLocation != null)
-                      MarkerLayer(
-                        markers: [
-                          Marker(
-                            point: _myLocation!,
-                            width: 24,
-                            height: 24,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.primary,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2,
-                                ),
+                  onChanged: (v) => setState(() => _query = v),
+                ),
+                if (state.territories.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: const Text('All areas'),
+                            selected: _territoryFilterId == null,
+                            onSelected: (_) =>
+                                setState(() => _territoryFilterId = null),
+                          ),
+                        ),
+                        for (final t in state.territories)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(t.name),
+                              selected: _territoryFilterId == t.id,
+                              onSelected: (_) => setState(
+                                () => _territoryFilterId =
+                                    _territoryFilterId == t.id ? null : t.id,
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                  ],
-                ),
-                // OpenStreetMap tile usage requires attribution.
-                Positioned(
-                  right: 8,
-                  bottom: 8,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    color: Colors.white70,
-                    child: const Text(
-                      '© OpenStreetMap contributors',
-                      style: TextStyle(fontSize: 11),
+                      ],
                     ),
                   ),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: Stack(
+              children: [
+                KarobarMapView(
+                  shops: filtered,
+                  territories: _territoryFilterId == null
+                      ? state.territories
+                      : state.territories
+                          .where((t) => t.id == _territoryFilterId)
+                          .toList(),
+                  routePoints: state.tracking.sessionRoute,
+                  visitedShopIds: visitedIds,
+                  activeVisitShopId: activeVisitShopId,
+                  selectedShopId: _selected?.id,
+                  currentLat: curLat,
+                  currentLng: curLng,
+                  currentAccuracyMeters: curAcc,
+                  onShopTap: (shop) => setState(() => _selected = shop),
+                  onMapTap: (_, _) {
+                    if (_selected != null) {
+                      setState(() => _selected = null);
+                    }
+                  },
                 ),
-                if (_locationEnabled && _myLocation != null)
-                  Positioned(
-                    right: 16,
-                    top: 16,
-                    child: FloatingActionButton.small(
-                      heroTag: 'my-location',
-                      onPressed: () =>
-                          _mapController.move(_myLocation!, 15),
-                      tooltip: 'My location',
-                      child: const Icon(Icons.my_location),
-                    ),
-                  ),
-                if (located.isEmpty)
+                if (allLocated.isEmpty)
                   Positioned(
                     left: 16,
                     right: 16,
@@ -595,11 +597,9 @@ class _ShopsMapScreenState extends State<ShopsMapScreen> {
             ),
           ),
           Padding(
-            // Gesture-bar safe: the button never hides behind the
-            // Android gesture navigation bar (2026-12-05 audit).
             padding: EdgeInsets.fromLTRB(
               16,
-              0,
+              8,
               16,
               16 + MediaQuery.of(context).viewPadding.bottom,
             ),
@@ -748,9 +748,13 @@ class ShopDetailsScreen extends StatelessWidget {
                     children: [
                       const Icon(Icons.location_on_outlined, size: 18),
                       const SizedBox(width: 6),
-                      Text('Location: ${shop.locationStatus}'),
+                      Expanded(child: Text('Location: ${shop.locationStatus}')),
                     ],
                   ),
+                  if (shop.areaName != null && shop.areaName!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text('Area: ${shop.areaName}'),
+                  ],
                   if (shop.lastOrder != null) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -758,6 +762,8 @@ class ShopDetailsScreen extends StatelessWidget {
                       '${shop.lastOrder}',
                     ),
                   ],
+                  const SizedBox(height: 12),
+                  _ShopVisitCard(shop: shop, state: state),
                   if (!shop.approved) ...[
                     const SizedBox(height: 12),
                     Container(
@@ -892,7 +898,8 @@ class _AddShopScreenState extends State<AddShopScreen> {
   String? _formError;
   bool _submitting = false;
   bool _locating = false;
-  LatLng? _pin;
+  double? _pinLat;
+  double? _pinLng;
 
   @override
   void dispose() {
@@ -954,7 +961,8 @@ class _AddShopScreenState extends State<AddShopScreen> {
       setState(() {
         _lat.text = position.latitude.toStringAsFixed(7);
         _lng.text = position.longitude.toStringAsFixed(7);
-        _pin = LatLng(position.latitude, position.longitude);
+        _pinLat = position.latitude;
+        _pinLng = position.longitude;
       });
     } catch (_) {
       if (mounted) {
@@ -1193,54 +1201,27 @@ class _AddShopScreenState extends State<AddShopScreen> {
                   height: 220,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(12),
-                    child: FlutterMap(
-                      options: MapOptions(
-                        initialCenter:
-                            _pin ?? const LatLng(33.6844, 73.0479),
-                        initialZoom: _pin == null ? 6 : 15,
-                        onTap: (_, point) {
-                          setState(() {
-                            _pin = point;
-                            _lat.text =
-                                point.latitude.toStringAsFixed(7);
-                            _lng.text =
-                                point.longitude.toStringAsFixed(7);
-                          });
-                        },
-                      ),
-                      children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.karobar.orderbooker',
-                        ),
-                        if (_pin != null)
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: _pin!,
-                                // 48dp tap target (2026-12-05 audit: was
-                                // 44dp).
-                                width: 48,
-                                height: 48,
-                                child: Icon(
-                                  Icons.location_on,
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .primary,
-                                  size: 40,
-                                ),
-                              ),
-                            ],
-                          ),
-                      ],
+                    child: KarobarMapView(
+                      pinnedLat: _pinLat,
+                      pinnedLng: _pinLng,
+                      initialLat: _pinLat ?? MapConfig.defaultLatitude,
+                      initialLng: _pinLng ?? MapConfig.defaultLongitude,
+                      initialZoom: _pinLat == null ? 6 : 15,
+                      showControls: false,
+                      onMapTap: (lat, lng) {
+                        setState(() {
+                          _pinLat = lat;
+                          _pinLng = lng;
+                          _lat.text = lat.toStringAsFixed(7);
+                          _lng.text = lng.toStringAsFixed(7);
+                        });
+                      },
                     ),
                   ),
                 ),
                 const Text(
-                  'Tap the map to move the pin. © OpenStreetMap '
-                  'contributors',
-                  style: TextStyle(fontSize: 13),
+                  'Tap the map to move the pin. ${MapConfig.attributionText}',
+                  style: TextStyle(fontSize: 12),
                 ),
                 const SizedBox(height: 12),
                 const Text(
@@ -1306,7 +1287,122 @@ class _AddShopScreenState extends State<AddShopScreen> {
     final lat = double.tryParse(_lat.text.trim());
     final lng = double.tryParse(_lng.text.trim());
     if (lat != null && lng != null && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-      setState(() => _pin = LatLng(lat, lng));
+      setState(() {
+        _pinLat = lat;
+        _pinLng = lng;
+      });
     }
+  }
+}
+
+class _ShopVisitCard extends StatefulWidget {
+  const _ShopVisitCard({required this.shop, required this.state});
+
+  final Shop shop;
+  final AppState state;
+
+  @override
+  State<_ShopVisitCard> createState() => _ShopVisitCardState();
+}
+
+class _ShopVisitCardState extends State<_ShopVisitCard> {
+  bool _busy = false;
+
+  Future<void> _checkIn() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.state.checkInToShop(widget.shop);
+      if (mounted) showAppSnack(context, 'Checked in at ${widget.shop.name}');
+    } on BookerHttpFailure catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    } catch (_) {
+      if (mounted) showAppSnack(context, 'Check-in failed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _checkOut() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await widget.state.checkOutFromShop(widget.shop);
+      if (mounted) showAppSnack(context, 'Checked out from ${widget.shop.name}');
+    } on BookerHttpFailure catch (e) {
+      if (mounted) showAppSnack(context, e.message);
+    } catch (_) {
+      if (mounted) showAppSnack(context, 'Check-out failed.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final customerId = widget.shop.serverId ?? int.tryParse(widget.shop.id);
+    final activeVisit =
+        customerId == null ? null : widget.state.activeVisitForShop(customerId);
+    final latestVisit =
+        customerId == null ? null : widget.state.latestVisitForShop(customerId);
+    final distanceM = widget.state.distanceToShopMeters(widget.shop);
+    final nearShop = widget.state.isNearShop(widget.shop);
+    final acc = widget.state.tracking.lastAccuracy;
+    final statusLabel =
+        latestVisit?.displayStateLabel ?? 'Not visited';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Visit status: $statusLabel',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          if (distanceM != null)
+            Text(
+              'Distance: ${distanceM.round()} m'
+              '${acc != null ? ' · GPS ±${acc.round()} m' : ''}',
+            ),
+          if (nearShop && activeVisit == null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'You appear to be at this shop — tap Check In to record arrival.',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              if (activeVisit == null)
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _busy ? null : _checkIn,
+                    icon: const Icon(Icons.login),
+                    label: Text(_busy ? 'Checking in…' : 'Check In'),
+                  ),
+                )
+              else
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: _busy ? null : _checkOut,
+                    icon: const Icon(Icons.logout),
+                    label: Text(_busy ? 'Checking out…' : 'Check Out'),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 }

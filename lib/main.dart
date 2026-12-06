@@ -16,6 +16,8 @@ import 'screens/cart.dart';
 import 'screens/review.dart';
 import 'screens/orders.dart';
 import 'screens/more.dart';
+import 'screens/areas.dart';
+import 'screens/route_activity.dart';
 
 /// Karobar-App Order Booker — first working slice + Stage 1 pairing/auth
 /// + P1/P2 live catalogue/shops (contract §4.2) + Correction 1 mailbox
@@ -152,6 +154,14 @@ class _OrderBookerAppState extends State<OrderBookerApp> {
         GoRoute(
           path: '/shops/map',
           builder: (context, state) => const ShopsMapScreen(),
+        ),
+        GoRoute(
+          path: '/areas',
+          builder: (context, state) => const MyAreasScreen(),
+        ),
+        GoRoute(
+          path: '/activity',
+          builder: (context, state) => const RouteActivityScreen(),
         ),
         GoRoute(
           path: '/shops/:id',

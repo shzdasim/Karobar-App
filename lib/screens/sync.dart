@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import '../models.dart';
 import '../state/app_state.dart';
 import '../services/booker_http.dart';
+import '../services/pairing_service.dart';
 import '../services/sync_service.dart';
 import '../widgets/common.dart';
 /// A6 — Initial data sync. Named stages, no fake percentages
@@ -37,6 +38,7 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
   }
 
   Future<void> _run() async {
+    if (!mounted) return;
     final state = AppStateScope.of(context);
     setState(() {
       _running = true;
@@ -47,7 +49,12 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
     try {
       final result = await state.sync.runFirstSync(
         onStage: (stage) {
-          if (mounted) setState(() {});
+          if (!mounted) return;
+          setState(() {
+            for (final s in _stages) {
+              if (s.stage == stage.stage) s.done = stage.done;
+            }
+          });
         },
       );
       if (!mounted) return;
@@ -56,7 +63,9 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
       // screen if this fails here the user can retry from here).
       if (!result.demo) {
         try {
-          await state.syncCatalogueAndShops();
+          await state.syncCatalogueAndShops(
+            preFetchedStamps: state.sync.syncState,
+          );
         } on BookerHttpFailure catch (e) {
           if (e.code == 'session_expired') {
             await state.handleSessionExpired();
@@ -72,9 +81,20 @@ class _FirstSyncScreenState extends State<FirstSyncScreen> {
       }
       if (!mounted) return;
       setState(() {
+        _stages = result.stages;
         _demo = result.demo;
         _done = true;
         _running = false;
+      });
+    } on PairingFailure catch (e) {
+      if (e.code == 'session_expired') {
+        await state.handleSessionExpired();
+      }
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        _done = false;
+        _error = e.message;
       });
     } catch (_) {
       if (!mounted) return;

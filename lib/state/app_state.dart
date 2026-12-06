@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
+import '../config/map_config.dart';
 import '../models.dart';
 import '../services/api_contract.dart';
 import '../services/booker_api_client.dart';
@@ -14,6 +16,7 @@ import '../services/pairing_service.dart';
 import '../services/shops_repository.dart';
 import '../services/sync_service.dart';
 import '../services/sync_store.dart';
+import '../services/tracking_service.dart';
 
 /// App-wide mutable state.
 ///
@@ -88,8 +91,16 @@ class AppState extends ChangeNotifier {
     required this.ordersRepo,
     required this.syncStore,
     bool initiallyPaired = false,
-  }) : paired = initiallyPaired;
+  }) : paired = initiallyPaired {
+    tracking = TrackingService(
+      api: apiClient,
+      store: syncStore,
+      onStateChanged: notifyListeners,
+      onSessionRevoked: handleSessionExpired,
+    );
+  }
 
+  late final TrackingService tracking;
   final MailboxService mailbox;
   final PairingService pairing;
   final SyncService sync;
@@ -122,6 +133,69 @@ class AppState extends ChangeNotifier {
   /// Live assigned shops only — starts empty, filled by [syncShops]
   /// or [loadCachedData]. Never seeded with samples.
   final List<Shop> shops = [];
+
+  // --- Phase 2: Field Force Territories & Visits ---
+  final List<TrackingTerritory> _territories = [];
+  List<TrackingTerritory> get territories => List.unmodifiable(_territories);
+  DateTime? territoriesSyncedAt;
+
+  final List<ShopVisit> _visits = [];
+  List<ShopVisit> get visits => List.unmodifiable(_visits);
+
+  static bool _isSameUtcOrLocalDay(String isoOrSql) {
+    final normalized = isoOrSql.contains('T')
+        ? isoOrSql
+        : isoOrSql.replaceFirst(' ', 'T');
+    final parsed = DateTime.tryParse(normalized);
+    if (parsed == null) return false;
+    final local = parsed.toLocal();
+    final now = DateTime.now();
+    return local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
+  }
+
+  Set<String> get todayVisitedShopIds => _visits
+      .where((v) => _isSameUtcOrLocalDay(v.arrivedAt))
+      .map((v) => v.customerId.toString())
+      .toSet();
+
+  int get todayVisitedCount => todayVisitedShopIds.length;
+
+  int get todayOrdersCount => orders
+      .where((o) =>
+          o.createdAt != null && _isSameUtcOrLocalDay(o.createdAt!))
+      .length;
+
+  ShopVisit? activeVisitForShop(int customerId) {
+    for (final v in _visits) {
+      if (v.customerId == customerId && v.isCheckedIn) return v;
+    }
+    return null;
+  }
+
+  ShopVisit? latestVisitForShop(int customerId) {
+    for (final v in _visits) {
+      if (v.customerId == customerId) return v;
+    }
+    return null;
+  }
+
+  double? distanceToShopMeters(Shop shop) {
+    final pos = tracking.lastPosition;
+    if (pos == null || !shop.hasLocation) return null;
+    return Geolocator.distanceBetween(
+      pos.latitude,
+      pos.longitude,
+      shop.latitude!,
+      shop.longitude!,
+    );
+  }
+
+  bool isNearShop(Shop shop) {
+    final d = distanceToShopMeters(shop);
+    return d != null && d <= MapConfig.defaultGeofenceMeters;
+  }
 
   /// Submitted orders — the server's own orders only
   /// (`GET /api/booker/order-requests`), cached on disk. Starts
@@ -684,6 +758,16 @@ class AppState extends ChangeNotifier {
       _markOnline();
       ordersRepo.upsert(result.order);
       await ordersRepo.persist();
+      final activeVisit = activeVisitForShop(shopId);
+      if (activeVisit != null) {
+        final idx = _visits.indexWhere((v) => v.id == activeVisit.id);
+        if (idx >= 0) {
+          _visits[idx] = _visits[idx].copyWith(
+            orderRequestId: result.order.id,
+          );
+          await syncStore.saveVisits(_visits);
+        }
+      }
       await _removeCurrentDraft();
       cartLines.clear();
       orderNote = '';
@@ -942,6 +1026,10 @@ class AppState extends ChangeNotifier {
     lastSyncError = null;
     lastSyncErrorAt = null;
     lastPriceConflicts = [];
+    _territories.clear();
+    territoriesSyncedAt = null;
+    _visits.clear();
+    await tracking.dispose();
     await syncStore.clearAll();
     notifyListeners();
   }
@@ -964,6 +1052,10 @@ class AppState extends ChangeNotifier {
     lastSyncError = null;
     lastSyncErrorAt = null;
     lastPriceConflicts = [];
+    _territories.clear();
+    territoriesSyncedAt = null;
+    _visits.clear();
+    await tracking.dispose();
     await syncStore.clearAll();
     notifyListeners();
   }
@@ -989,6 +1081,18 @@ class AppState extends ChangeNotifier {
     _mirrorShops();
     final meta = await syncStore.loadMeta();
     if (meta != null) syncMeta = meta;
+    final cachedTerritories = await syncStore.loadTerritories();
+    if (cachedTerritories != null) {
+      _territories
+        ..clear()
+        ..addAll(cachedTerritories.territories);
+      territoriesSyncedAt = cachedTerritories.savedAt;
+    }
+    final cachedVisits = await syncStore.loadVisits();
+    _visits
+      ..clear()
+      ..addAll(cachedVisits);
+    await tracking.restore();
     notifyListeners();
   }
 
@@ -1100,6 +1204,88 @@ class AppState extends ChangeNotifier {
     _mirrorShops();
     notifyListeners();
     return result;
+  }
+
+  /// Refreshes assigned territories from `GET /api/booker/tracking/territories`.
+  Future<List<TrackingTerritory>> syncTerritories() async {
+    final list = await apiClient.fetchTrackingTerritories();
+    _territories
+      ..clear()
+      ..addAll(list);
+    territoriesSyncedAt = DateTime.now();
+    await syncStore.saveTerritories(_territories);
+    notifyListeners();
+    return territories;
+  }
+
+  /// Refreshes visit history from `GET /api/booker/visits`.
+  Future<List<ShopVisit>> syncVisits() async {
+    final page = await apiClient.fetchVisits(page: 1, perPage: 50);
+    _visits
+      ..clear()
+      ..addAll(page.items);
+    await syncStore.saveVisits(_visits);
+    notifyListeners();
+    return visits;
+  }
+
+  /// Checks in at [shop] via `POST /api/booker/visits/check-in`.
+  Future<ShopVisit> checkInToShop(Shop shop, {String? notes}) async {
+    final customerId = shop.serverId ?? int.tryParse(shop.id);
+    if (customerId == null) {
+      throw BookerHttpFailure(
+        BookerErrorCodes.validationFailed,
+        'Shop id is missing.',
+      );
+    }
+    final pos = tracking.lastPosition;
+    final result = await apiClient.checkInVisit(
+      customerId: customerId,
+      sessionId: tracking.session?.id,
+      clientCheckinEventId: const Uuid().v4(),
+      latitude: pos?.latitude,
+      longitude: pos?.longitude,
+      accuracy: pos?.accuracy,
+      arrivedAt: DateTime.now().toUtc().toIso8601String(),
+      notes: notes,
+    );
+    _visits.removeWhere((v) => v.id == result.visit.id);
+    _visits.insert(0, result.visit);
+    await syncStore.saveVisits(_visits);
+    notifyListeners();
+    return result.visit;
+  }
+
+  /// Checks out from [shop] via `POST /api/booker/visits/check-out`.
+  Future<ShopVisit> checkOutFromShop(
+    Shop shop, {
+    int? orderRequestId,
+    String? notes,
+  }) async {
+    final customerId = shop.serverId ?? int.tryParse(shop.id);
+    if (customerId == null) {
+      throw BookerHttpFailure(
+        BookerErrorCodes.validationFailed,
+        'Shop id is missing.',
+      );
+    }
+    final open = activeVisitForShop(customerId);
+    final pos = tracking.lastPosition;
+    final updated = await apiClient.checkOutVisit(
+      visitId: open?.id,
+      customerId: customerId,
+      orderRequestId: orderRequestId ?? open?.orderRequestId,
+      latitude: pos?.latitude,
+      longitude: pos?.longitude,
+      departedAt: DateTime.now().toUtc().toIso8601String(),
+      notes: notes,
+      clientCheckoutEventId: const Uuid().v4(),
+    );
+    _visits.removeWhere((v) => v.id == updated.id);
+    _visits.insert(0, updated);
+    await syncStore.saveVisits(_visits);
+    notifyListeners();
+    return updated;
   }
 }
 

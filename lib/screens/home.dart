@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import '../models.dart';
+import '../services/booker_http.dart';
 import '../state/app_state.dart';
 import '../widgets/common.dart';
 
@@ -246,6 +247,8 @@ class HomeScreen extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 16),
+          _WorkSessionCard(state: state),
+          const SizedBox(height: 16),
           const SectionHeader(
             icon: Icons.route_outlined,
             title: 'My route',
@@ -341,6 +344,202 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
+/// Phase 2 — Work Session & GPS Tracking card on the Home screen.
+class _WorkSessionCard extends StatelessWidget {
+  const _WorkSessionCard({required this.state});
+
+  final AppState state;
+
+  Future<void> _confirmStartWorking(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Start working session?'),
+        content: const Text(
+          'Karobar-App will record your GPS location during your active '
+          'working session (including in the background with a persistent '
+          'notification) so your manager can see your route and shop visits. '
+          'Tracking stops as soon as you tap End Working.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Start Working'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await state.tracking.startWorking();
+      // Refresh territories & visits in background when session starts.
+      state.syncTerritories().catchError((_) => state.territories);
+      state.syncVisits().catchError((_) => state.visits);
+      if (context.mounted) {
+        showAppSnack(context, 'Working session started');
+      }
+    } on BookerHttpFailure catch (e) {
+      if (context.mounted) showAppSnack(context, e.message);
+    } catch (_) {
+      if (context.mounted) {
+        showAppSnack(context, 'Could not start working session.');
+      }
+    }
+  }
+
+  Future<void> _endWorking(BuildContext context) async {
+    try {
+      await state.tracking.endWorking();
+      if (context.mounted) {
+        showAppSnack(context, 'Working session ended');
+      }
+    } on BookerHttpFailure catch (e) {
+      if (context.mounted) showAppSnack(context, e.message);
+    } catch (_) {
+      if (context.mounted) {
+        showAppSnack(
+          context,
+          'Could not end session online. Pending GPS points are saved.',
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final tracking = state.tracking;
+    final isWorking = tracking.isWorking;
+    final bookerName =
+        state.syncMeta?.bookerName ?? state.business?.bookerName ?? 'Booker';
+    final territoryNames = state.territories.map((t) => t.name).join(', ');
+    final acc = tracking.lastAccuracy;
+    final accLabel = acc == null
+        ? '—'
+        : tracking.isPoorAccuracy
+            ? '${acc.round()} m (Poor)'
+            : '${acc.round()} m';
+    final uploadLabel = tracking.lastUploadAt == null
+        ? 'None yet'
+        : lastSyncedLabel(tracking.lastUploadAt);
+
+    return Card(
+      color: isWorking ? scheme.primaryContainer : null,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  isWorking ? Icons.gps_fixed : Icons.gps_not_fixed,
+                  color: isWorking
+                      ? scheme.onPrimaryContainer
+                      : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isWorking
+                        ? 'Working Session Active (#${tracking.session?.id})'
+                        : 'Work Session Not Started',
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: isWorking ? scheme.onPrimaryContainer : null,
+                        ),
+                  ),
+                ),
+                Chip(
+                  label: Text(state.isOffline ? 'Offline' : 'Online'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text('Booker: $bookerName'),
+            Text(
+              'Territory: ${territoryNames.isEmpty ? 'Tap My Areas to sync' : territoryNames}',
+            ),
+            Text('GPS: ${tracking.gpsStatus} · Accuracy: $accLabel'),
+            Text('Last upload: $uploadLabel · Pending GPS: ${tracking.pendingCount}'),
+            Text(
+              'Today: ${state.todayVisitedCount} shops visited · '
+              '${state.todayOrdersCount} orders booked',
+            ),
+            if (tracking.lastSyncError != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                tracking.lastSyncError!,
+                style: TextStyle(fontSize: 12, color: scheme.error),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: isWorking
+                      ? FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: scheme.error,
+                            foregroundColor: scheme.onError,
+                          ),
+                          onPressed: tracking.isStopping
+                              ? null
+                              : () => _endWorking(context),
+                          icon: const Icon(Icons.stop_circle_outlined),
+                          label: Text(
+                            tracking.isStopping
+                                ? 'Ending…'
+                                : 'END WORKING',
+                          ),
+                        )
+                      : FilledButton.icon(
+                          onPressed: tracking.isStarting
+                              ? null
+                              : () => _confirmStartWorking(context),
+                          icon: const Icon(Icons.play_circle_outline),
+                          label: Text(
+                            tracking.isStarting
+                                ? 'Starting…'
+                                : 'START WORKING',
+                          ),
+                        ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: () => context.push('/areas'),
+                  icon: const Icon(Icons.layers_outlined, size: 18),
+                  label: const Text('My Areas'),
+                ),
+                TextButton.icon(
+                  onPressed: () => context.push('/activity'),
+                  icon: const Icon(Icons.directions_outlined, size: 18),
+                  label: const Text('Route & Activity'),
+                ),
+                if (tracking.pendingCount > 0)
+                  TextButton.icon(
+                    onPressed: () => tracking.flushQueue(),
+                    icon: const Icon(Icons.sync, size: 18),
+                    label: const Text('Sync GPS'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// B3 — Notifications / activity: real order activity from the
 /// synced orders + saved drafts. Empty when there is nothing yet —
 /// never sample rows.
@@ -415,6 +614,7 @@ class _ActivityRow extends StatelessWidget {
     );
   }
 }
+
 
 /// Time-of-day greeting (2026-12-05 audit: the greeting was
 /// hardcoded "Good morning" at every hour of the day).

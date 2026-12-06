@@ -403,6 +403,252 @@ class BookerApiClient {
     );
   }
 
+  // --- Phase 2: Field Force GPS Tracking & Visits ---
+
+  /// `POST /api/booker/tracking/sessions/start`
+  /// Returns `(session, reused)` where 200 means an active session was reused.
+  Future<({TrackingSession session, bool reused})> startTrackingSession({
+    double? latitude,
+    double? longitude,
+    String? notes,
+  }) async {
+    final token = await _token();
+    final body = <String, dynamic>{};
+    if (latitude != null) body['latitude'] = latitude;
+    if (longitude != null) body['longitude'] = longitude;
+    if (notes != null && notes.trim().isNotEmpty) {
+      body['notes'] = notes.trim();
+    }
+    final (res, decoded) = await http.postJsonStatus(
+      BookerApi.trackingSessionsStart,
+      token,
+      body,
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw http.failureForResponse(res);
+    }
+    final data = decoded['data'];
+    if (data is! Map<String, dynamic>) {
+      throw BookerHttpFailure(
+        BookerErrorCodes.serverError,
+        'The shop computer answered without a tracking session.',
+        status: res.statusCode,
+      );
+    }
+    return (
+      session: TrackingSession.fromJson(data),
+      reused: res.statusCode == 200,
+    );
+  }
+
+  /// `POST /api/booker/tracking/sessions/heartbeat`
+  Future<void> heartbeatTrackingSession(int sessionId) async {
+    final token = await _token();
+    final (res, _) = await http.postJsonStatus(
+      BookerApi.trackingSessionsHeartbeat,
+      token,
+      {'session_id': sessionId},
+    );
+    if (res.statusCode != 200) {
+      throw http.failureForResponse(res);
+    }
+  }
+
+  /// `POST /api/booker/tracking/sessions/stop`
+  Future<void> stopTrackingSession({
+    required int sessionId,
+    double? latitude,
+    double? longitude,
+  }) async {
+    final token = await _token();
+    final body = <String, dynamic>{'session_id': sessionId};
+    if (latitude != null) body['latitude'] = latitude;
+    if (longitude != null) body['longitude'] = longitude;
+    final (res, _) = await http.postJsonStatus(
+      BookerApi.trackingSessionsStop,
+      token,
+      body,
+    );
+    if (res.statusCode != 200) {
+      throw http.failureForResponse(res);
+    }
+  }
+
+  /// `POST /api/booker/tracking/points`
+  Future<BatchPointSyncResult> submitTrackingPoint(
+    TrackingPoint point,
+  ) async {
+    final token = await _token();
+    final (res, decoded) = await http.postJsonStatus(
+      BookerApi.trackingPoints,
+      token,
+      point.toApiJson(),
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw http.failureForResponse(res);
+    }
+    return BatchPointSyncResult.fromJson(decoded);
+  }
+
+  /// `POST /api/booker/tracking/points/batch` (up to 500 points).
+  Future<BatchPointSyncResult> submitTrackingPointsBatch({
+    required int sessionId,
+    required List<TrackingPoint> points,
+  }) async {
+    final token = await _token();
+    final (res, decoded) = await http.postJsonStatus(
+      BookerApi.trackingPointsBatch,
+      token,
+      {
+        'session_id': sessionId,
+        'points': points.map((p) => p.toApiJson()).toList(),
+      },
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw http.failureForResponse(res);
+    }
+    return BatchPointSyncResult.fromJson(decoded);
+  }
+
+  /// `GET /api/booker/tracking/points`
+  Future<BookerPage<TrackingPoint>> fetchTrackingPoints({
+    required int sessionId,
+    int page = 1,
+    int perPage = 200,
+  }) async {
+    final token = await _token();
+    final body = await http.getJson(
+      BookerApi.trackingPoints,
+      token,
+      query: {
+        'session_id': '$sessionId',
+        'page': '$page',
+        'per_page': '$perPage',
+      },
+    );
+    return _parsePage(body, TrackingPoint.fromJson);
+  }
+
+  /// `GET /api/booker/tracking/territories`
+  Future<List<TrackingTerritory>> fetchTrackingTerritories() async {
+    final token = await _token();
+    final body = await http.getJson(BookerApi.trackingTerritories, token);
+    final data = body['data'];
+    final list = <TrackingTerritory>[];
+    if (data is List) {
+      for (final row in data) {
+        if (row is Map<String, dynamic>) {
+          list.add(TrackingTerritory.fromJson(row));
+        }
+      }
+    }
+    return list;
+  }
+
+  /// `POST /api/booker/visits/check-in`
+  Future<({ShopVisit visit, bool duplicate})> checkInVisit({
+    required int customerId,
+    int? sessionId,
+    required String clientCheckinEventId,
+    double? latitude,
+    double? longitude,
+    double? accuracy,
+    String? arrivedAt,
+    String? notes,
+  }) async {
+    final token = await _token();
+    final body = <String, dynamic>{
+      'customer_id': customerId,
+      'client_checkin_event_id': clientCheckinEventId,
+      'session_id': ?sessionId,
+      'latitude': ?latitude,
+      'longitude': ?longitude,
+      'accuracy': ?accuracy,
+      'arrived_at': ?arrivedAt,
+      if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+    };
+    final (res, decoded) = await http.postJsonStatus(
+      BookerApi.visitsCheckIn,
+      token,
+      body,
+    );
+    if (res.statusCode != 200 &&
+        res.statusCode != 201 &&
+        res.statusCode != 409) {
+      throw http.failureForResponse(res);
+    }
+    final data = decoded['data'];
+    if (data is! Map<String, dynamic>) {
+      if (res.statusCode == 409) {
+        throw http.failureForResponse(res);
+      }
+      throw BookerHttpFailure(
+        BookerErrorCodes.serverError,
+        'The shop computer answered without a visit record.',
+        status: res.statusCode,
+      );
+    }
+    return (
+      visit: ShopVisit.fromJson(data),
+      duplicate: decoded['duplicate'] == true || res.statusCode == 409,
+    );
+  }
+
+  /// `POST /api/booker/visits/check-out`
+  Future<ShopVisit> checkOutVisit({
+    int? visitId,
+    int? customerId,
+    int? orderRequestId,
+    double? latitude,
+    double? longitude,
+    String? departedAt,
+    String? notes,
+    String? clientCheckoutEventId,
+  }) async {
+    final token = await _token();
+    final body = <String, dynamic>{
+      'visit_id': ?visitId,
+      'customer_id': ?customerId,
+      'order_request_id': ?orderRequestId,
+      'latitude': ?latitude,
+      'longitude': ?longitude,
+      'departed_at': ?departedAt,
+      if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      'client_checkout_event_id': ?clientCheckoutEventId,
+    };
+    final (res, decoded) = await http.postJsonStatus(
+      BookerApi.visitsCheckOut,
+      token,
+      body,
+    );
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      throw http.failureForResponse(res);
+    }
+    final data = decoded['data'];
+    if (data is! Map<String, dynamic>) {
+      throw BookerHttpFailure(
+        BookerErrorCodes.serverError,
+        'The shop computer answered without a visit record.',
+        status: res.statusCode,
+      );
+    }
+    return ShopVisit.fromJson(data);
+  }
+
+  /// `GET /api/booker/visits`
+  Future<BookerPage<ShopVisit>> fetchVisits({
+    int page = 1,
+    int perPage = 25,
+  }) async {
+    final token = await _token();
+    final body = await http.getJson(
+      BookerApi.visits,
+      token,
+      query: {'page': '$page', 'per_page': '$perPage'},
+    );
+    return _parsePage(body, ShopVisit.fromJson);
+  }
+
   BookerPage<T> _parsePage<T>(
     Map<String, dynamic> body,
     T Function(Map<String, dynamic>) fromJson,

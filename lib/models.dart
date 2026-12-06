@@ -228,6 +228,9 @@ class Shop {
     this.lastOrderStatus,
     this.lastOrderAt,
     this.assignedAt,
+    this.code,
+    this.areaId,
+    this.areaName,
   });
 
   final String id;
@@ -261,6 +264,9 @@ class Shop {
   final String? lastOrderStatus;
   final String? lastOrderAt;
   final String? assignedAt;
+  final String? code;
+  final int? areaId;
+  final String? areaName;
 
   /// One shop row (contract §4.2 `GET /api/booker/shops` and the
   /// `POST /api/booker/shops` response): exactly the booker's assigned
@@ -292,6 +298,9 @@ class Shop {
       locationStatus:
           lat != null && lng != null ? 'Saved · accurate' : 'No location saved',
       assignedAt: json['assigned_at']?.toString(),
+      code: json['code']?.toString() ?? json['customer_code']?.toString(),
+      areaId: _asInt(json['area_id']),
+      areaName: json['area_name']?.toString(),
     );
   }
 
@@ -304,6 +313,9 @@ class Shop {
         'longitude': longitude,
         'status': status,
         'assigned_at': assignedAt,
+        if (code != null) 'code': code,
+        if (areaId != null) 'area_id': areaId,
+        if (areaName != null) 'area_name': areaName,
         'last_order': lastOrderRef == null && lastOrder == null
             ? null
             : {
@@ -889,4 +901,358 @@ String lastSyncedLabel(DateTime? at) {
     return 'Last synced today, $h:$min $ampm';
   }
   return 'Last synced ${at.day}/${at.month}/${at.year}';
+}
+
+// =============================================================================
+// Phase 2: Field Force GPS Tracking, Territories, and Shop Visits
+// =============================================================================
+
+/// Server-confirmed working/tracking session (`booker_tracking_sessions`).
+class TrackingSession {
+  const TrackingSession({
+    required this.id,
+    required this.bookerUserId,
+    required this.status,
+    required this.startedAt,
+    this.endedAt,
+    this.startLatitude,
+    this.startLongitude,
+    this.lastLatitude,
+    this.lastLongitude,
+    this.lastAccuracy,
+    this.pointsCount = 0,
+    this.notes,
+  });
+
+  factory TrackingSession.fromJson(Map<String, dynamic> json) =>
+      TrackingSession(
+        id: _asInt(json['id']) ?? 0,
+        bookerUserId: _asInt(json['booker_user_id']) ?? 0,
+        status: json['status']?.toString() ?? 'active',
+        startedAt: json['started_at']?.toString() ?? '',
+        endedAt: json['ended_at']?.toString(),
+        startLatitude: _asDouble(json['start_latitude']),
+        startLongitude: _asDouble(json['start_longitude']),
+        lastLatitude: _asDouble(json['last_latitude']),
+        lastLongitude: _asDouble(json['last_longitude']),
+        lastAccuracy: _asDouble(json['last_accuracy']),
+        pointsCount: _asInt(json['points_count']) ?? 0,
+        notes: json['notes']?.toString(),
+      );
+
+  final int id;
+  final int bookerUserId;
+  final String status;
+  final String startedAt;
+  final String? endedAt;
+  final double? startLatitude;
+  final double? startLongitude;
+  final double? lastLatitude;
+  final double? lastLongitude;
+  final double? lastAccuracy;
+  final int pointsCount;
+  final String? notes;
+
+  bool get isActive => status == 'active';
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'booker_user_id': bookerUserId,
+        'status': status,
+        'started_at': startedAt,
+        'ended_at': endedAt,
+        'start_latitude': startLatitude,
+        'start_longitude': startLongitude,
+        'last_latitude': lastLatitude,
+        'last_longitude': lastLongitude,
+        'last_accuracy': lastAccuracy,
+        'points_count': pointsCount,
+        'notes': notes,
+      };
+}
+
+/// One GPS point captured on the device and queued/synced to
+/// `POST /api/booker/tracking/points` or `/points/batch`.
+class TrackingPoint {
+  const TrackingPoint({
+    required this.clientEventId,
+    required this.sessionId,
+    required this.latitude,
+    required this.longitude,
+    required this.capturedAt,
+    this.accuracy,
+    this.speed,
+    this.heading,
+    this.sequenceNo,
+    this.receivedAt,
+    this.poorAccuracy = false,
+  });
+
+  factory TrackingPoint.fromJson(Map<String, dynamic> json) => TrackingPoint(
+        clientEventId: json['client_event_id']?.toString() ??
+            'srv-${json['id'] ?? ''}',
+        sessionId: _asInt(json['session_id']) ?? 0,
+        latitude: _asDouble(json['latitude']) ?? 0,
+        longitude: _asDouble(json['longitude']) ?? 0,
+        accuracy: _asDouble(json['accuracy']),
+        speed: _asDouble(json['speed']),
+        heading: _asDouble(json['heading']),
+        sequenceNo: _asInt(json['sequence_no']),
+        capturedAt: json['captured_at']?.toString() ?? '',
+        receivedAt: json['received_at']?.toString(),
+        poorAccuracy: json['poor_accuracy'] == true ||
+            ((_asDouble(json['accuracy']) ?? 0) > 50.0),
+      );
+
+  final String clientEventId;
+  final int sessionId;
+  final double latitude;
+  final double longitude;
+  final double? accuracy;
+  final double? speed;
+  final double? heading;
+  final int? sequenceNo;
+  final String capturedAt;
+  final String? receivedAt;
+  final bool poorAccuracy;
+
+  Map<String, dynamic> toApiJson() => {
+        'client_event_id': clientEventId,
+        'session_id': sessionId,
+        'latitude': latitude,
+        'longitude': longitude,
+        if (accuracy != null) 'accuracy': accuracy,
+        if (speed != null) 'speed': speed,
+        if (heading != null) 'heading': heading,
+        if (sequenceNo != null) 'sequence_no': sequenceNo,
+        'captured_at': capturedAt,
+      };
+
+  Map<String, dynamic> toStorageJson() => {
+        ...toApiJson(),
+        if (receivedAt != null) 'received_at': receivedAt,
+        'poor_accuracy': poorAccuracy,
+      };
+}
+
+/// Result of `POST /api/booker/tracking/points/batch`.
+class BatchPointSyncResult {
+  const BatchPointSyncResult({
+    required this.accepted,
+    required this.duplicates,
+    required this.rejected,
+    this.serverTime,
+  });
+
+  factory BatchPointSyncResult.fromJson(Map<String, dynamic> json) {
+    final rawRej = json['rejected'];
+    final rejected = <Map<String, dynamic>>[];
+    if (rawRej is List) {
+      for (final item in rawRej) {
+        if (item is Map<String, dynamic>) rejected.add(item);
+      }
+    }
+    return BatchPointSyncResult(
+      accepted: _asInt(json['accepted']) ?? 0,
+      duplicates: _asInt(json['duplicates']) ?? 0,
+      rejected: rejected,
+      serverTime: json['server_time']?.toString(),
+    );
+  }
+
+  final int accepted;
+  final int duplicates;
+  final List<Map<String, dynamic>> rejected;
+  final String? serverTime;
+}
+
+/// Assigned territory from `GET /api/booker/tracking/territories`.
+class TrackingTerritory {
+  const TrackingTerritory({
+    required this.id,
+    required this.name,
+    this.code,
+    this.color = '#0F766E',
+    this.description,
+    this.boundaryGeoJson,
+    this.bookingDays = const [],
+    this.effectiveFrom,
+    this.effectiveTo,
+    this.shopCount,
+  });
+
+  factory TrackingTerritory.fromJson(Map<String, dynamic> json) {
+    final rawDays = json['booking_days'];
+    final days = rawDays is List
+        ? rawDays.map((e) => e.toString()).toList()
+        : const <String>[];
+    final rawBoundary = json['boundary_geojson'];
+    final boundary = rawBoundary is Map<String, dynamic>
+        ? rawBoundary
+        : (rawBoundary is Map ? Map<String, dynamic>.from(rawBoundary) : null);
+    return TrackingTerritory(
+      id: _asInt(json['id']) ?? 0,
+      name: json['name']?.toString() ?? '',
+      code: json['code']?.toString(),
+      color: json['color']?.toString() ?? '#0F766E',
+      description: json['description']?.toString(),
+      boundaryGeoJson: boundary,
+      bookingDays: days,
+      effectiveFrom: json['effective_from']?.toString(),
+      effectiveTo: json['effective_to']?.toString(),
+      shopCount: _asInt(json['shop_count']),
+    );
+  }
+
+  final int id;
+  final String name;
+  final String? code;
+  final String color;
+  final String? description;
+  final Map<String, dynamic>? boundaryGeoJson;
+  final List<String> bookingDays;
+  final String? effectiveFrom;
+  final String? effectiveTo;
+  final int? shopCount;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'code': code,
+        'color': color,
+        'description': description,
+        'boundary_geojson': boundaryGeoJson,
+        'booking_days': bookingDays,
+        'effective_from': effectiveFrom,
+        'effective_to': effectiveTo,
+        if (shopCount != null) 'shop_count': shopCount,
+      };
+}
+
+/// Shop visit record from `POST /api/booker/visits/check-in`,
+/// `check-out`, and `GET /api/booker/visits`.
+class ShopVisit {
+  const ShopVisit({
+    required this.id,
+    required this.bookerUserId,
+    required this.customerId,
+    required this.status,
+    required this.arrivedAt,
+    this.areaId,
+    this.sessionId,
+    this.departedAt,
+    this.arrivalLatitude,
+    this.arrivalLongitude,
+    this.accuracy,
+    this.distanceFromShopM,
+    this.geofenceMatched = false,
+    this.orderRequestId,
+    this.notes,
+    this.shopName,
+    this.areaName,
+    this.clientCheckinEventId,
+  });
+
+  factory ShopVisit.fromJson(Map<String, dynamic> json) => ShopVisit(
+        id: _asInt(json['id']) ?? 0,
+        bookerUserId: _asInt(json['booker_user_id']) ?? 0,
+        customerId: _asInt(json['customer_id']) ?? 0,
+        areaId: _asInt(json['area_id']),
+        sessionId: _asInt(json['session_id']),
+        status: json['status']?.toString() ?? 'checked_in',
+        arrivedAt: json['arrived_at']?.toString() ?? '',
+        departedAt: json['departed_at']?.toString(),
+        arrivalLatitude: _asDouble(json['arrival_latitude']),
+        arrivalLongitude: _asDouble(json['arrival_longitude']),
+        accuracy: _asDouble(json['accuracy']),
+        distanceFromShopM: _asDouble(json['distance_from_shop_m']),
+        geofenceMatched:
+            json['geofence_matched'] == 1 || json['geofence_matched'] == true,
+        orderRequestId: _asInt(json['order_request_id']),
+        notes: json['notes']?.toString(),
+        shopName: json['shop_name']?.toString(),
+        areaName: json['area_name']?.toString(),
+        clientCheckinEventId: json['client_checkin_event_id']?.toString(),
+      );
+
+  final int id;
+  final int bookerUserId;
+  final int customerId;
+  final int? areaId;
+  final int? sessionId;
+  final String status;
+  final String arrivedAt;
+  final String? departedAt;
+  final double? arrivalLatitude;
+  final double? arrivalLongitude;
+  final double? accuracy;
+  final double? distanceFromShopM;
+  final bool geofenceMatched;
+  final int? orderRequestId;
+  final String? notes;
+  final String? shopName;
+  final String? areaName;
+  final String? clientCheckinEventId;
+
+  bool get isCheckedIn => status == 'checked_in';
+  bool get isCheckedOut => status == 'checked_out';
+  bool get hasOrder => orderRequestId != null;
+
+  String get displayStateLabel {
+    if (isCheckedOut) {
+      return hasOrder ? 'Visit completed · Order booked' : 'Visit completed';
+    }
+    if (isCheckedIn) {
+      return hasOrder ? 'Order booked' : 'Arrived';
+    }
+    return 'Not visited';
+  }
+
+  ShopVisit copyWith({
+    String? status,
+    String? departedAt,
+    int? orderRequestId,
+    String? notes,
+  }) =>
+      ShopVisit(
+        id: id,
+        bookerUserId: bookerUserId,
+        customerId: customerId,
+        areaId: areaId,
+        sessionId: sessionId,
+        status: status ?? this.status,
+        arrivedAt: arrivedAt,
+        departedAt: departedAt ?? this.departedAt,
+        arrivalLatitude: arrivalLatitude,
+        arrivalLongitude: arrivalLongitude,
+        accuracy: accuracy,
+        distanceFromShopM: distanceFromShopM,
+        geofenceMatched: geofenceMatched,
+        orderRequestId: orderRequestId ?? this.orderRequestId,
+        notes: notes ?? this.notes,
+        shopName: shopName,
+        areaName: areaName,
+        clientCheckinEventId: clientCheckinEventId,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'booker_user_id': bookerUserId,
+        'customer_id': customerId,
+        'area_id': areaId,
+        'session_id': sessionId,
+        'status': status,
+        'arrived_at': arrivedAt,
+        'departed_at': departedAt,
+        'arrival_latitude': arrivalLatitude,
+        'arrival_longitude': arrivalLongitude,
+        'accuracy': accuracy,
+        'distance_from_shop_m': distanceFromShopM,
+        'geofence_matched': geofenceMatched ? 1 : 0,
+        'order_request_id': orderRequestId,
+        'notes': notes,
+        'shop_name': shopName,
+        'area_name': areaName,
+        'client_checkin_event_id': clientCheckinEventId,
+      };
 }

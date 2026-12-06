@@ -51,6 +51,29 @@ class MoreScreen extends StatelessWidget {
           ),
           Card(
             child: ListTile(
+              leading: const Icon(Icons.layers_outlined),
+              title: const Text('My Areas'),
+              subtitle: Text(
+                '${state.territories.length} assigned territories',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/areas'),
+            ),
+          ),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.route_outlined),
+              title: const Text('Route & Activity'),
+              subtitle: Text(
+                '${state.todayVisitedCount} visited today · '
+                '${state.todayOrdersCount} orders',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/activity'),
+            ),
+          ),
+          Card(
+            child: ListTile(
               leading: const Icon(Icons.sync_outlined),
               title: const Text('Sync center'),
               subtitle: Text(

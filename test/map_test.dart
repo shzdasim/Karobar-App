@@ -10,7 +10,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +22,7 @@ import 'package:orderbooker/services/pairing_service.dart';
 import 'package:orderbooker/services/sync_service.dart';
 import 'package:orderbooker/services/sync_store.dart';
 import 'package:orderbooker/state/app_state.dart';
+import 'package:orderbooker/widgets/karobar_map.dart';
 
 /// A 1x1 transparent PNG, served for every tile request so the map
 /// renders in tests without network access.
@@ -255,14 +255,14 @@ void main() {
     await tester.pumpWidget(_wrap(state, const AddShopScreen()));
     await _pumpFrames(tester);
     // The picker is always shown — no key, no "no map key" fallback.
-    expect(find.byType(FlutterMap), findsOneWidget);
+    expect(find.byType(KarobarMapView), findsOneWidget);
     expect(find.textContaining('No map key'), findsNothing);
     expect(find.byIcon(Icons.location_on), findsNothing);
     // The map sits below the fold in the test viewport; scroll it
     // into view before tapping.
-    await tester.ensureVisible(find.byType(FlutterMap));
+    await tester.ensureVisible(find.byType(KarobarMapView));
     await _pumpFrames(tester);
-    await tester.tap(find.byType(FlutterMap));
+    await tester.tap(find.byType(KarobarMapView));
     await _pumpFrames(tester);
     // A pin marker appeared and the lat/lng fields filled in.
     expect(find.byIcon(Icons.location_on), findsOneWidget);

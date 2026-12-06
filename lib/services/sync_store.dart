@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:path_provider/path_provider.dart';
 
 import '../models.dart';
@@ -31,6 +32,11 @@ class SyncStore {
   final Directory? directory;
   final Future<Directory> Function()? directoryProvider;
 
+  // On Web, dart:io File/Directory and path_provider are unavailable.
+  // Keep an in-memory snapshot per store instance so caching never throws
+  // MissingPluginException or UnsupportedError in Chrome.
+  final Map<String, String> _webCache = {};
+
   Future<Directory> _dir() async {
     final dir = directory;
     if (dir != null) return dir;
@@ -44,6 +50,22 @@ class SyncStore {
     return File('${dir.path}/$name');
   }
 
+  Future<void> _writeJson(String name, String content) async {
+    if (kIsWeb) {
+      _webCache[name] = content;
+      return;
+    }
+    final file = await _file(name);
+    await file.writeAsString(content);
+  }
+
+  Future<String?> _readJson(String name) async {
+    if (kIsWeb) return _webCache[name];
+    final file = await _file(name);
+    if (!await file.exists()) return null;
+    return file.readAsString();
+  }
+
   // --- catalogue ---
 
   Future<void> saveCatalogue(
@@ -52,8 +74,8 @@ class SyncStore {
     String? stockAsOf,
     String? catalogueVersion,
   }) async {
-    final file = await _file('catalogue_cache.json');
-    await file.writeAsString(
+    await _writeJson(
+      'catalogue_cache.json',
       jsonEncode({
         'customer_id': customerId,
         'stock_as_of': stockAsOf,
@@ -66,9 +88,9 @@ class SyncStore {
 
   Future<CachedCatalogue?> loadCatalogue() async {
     try {
-      final file = await _file('catalogue_cache.json');
-      if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
+      final rawJson = await _readJson('catalogue_cache.json');
+      if (rawJson == null) return null;
+      final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return null;
       final raw = decoded['products'];
       if (raw is! List) return null;
@@ -93,8 +115,8 @@ class SyncStore {
   // --- shops ---
 
   Future<void> saveShops(List<Shop> shops) async {
-    final file = await _file('shops_cache.json');
-    await file.writeAsString(
+    await _writeJson(
+      'shops_cache.json',
       jsonEncode({
         'saved_at': DateTime.now().toIso8601String(),
         'shops': shops.map((s) => s.toJson()).toList(),
@@ -104,9 +126,9 @@ class SyncStore {
 
   Future<CachedShops?> loadShops() async {
     try {
-      final file = await _file('shops_cache.json');
-      if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
+      final rawJson = await _readJson('shops_cache.json');
+      if (rawJson == null) return null;
+      final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return null;
       final raw = decoded['shops'];
       if (raw is! List) return null;
@@ -126,8 +148,8 @@ class SyncStore {
   // --- drafts (P3) ---
 
   Future<void> saveDrafts(List<OrderDraft> drafts) async {
-    final file = await _file('drafts.json');
-    await file.writeAsString(
+    await _writeJson(
+      'drafts.json',
       jsonEncode({
         'saved_at': DateTime.now().toIso8601String(),
         'drafts': drafts.map((d) => d.toJson()).toList(),
@@ -137,9 +159,9 @@ class SyncStore {
 
   Future<List<OrderDraft>> loadDrafts() async {
     try {
-      final file = await _file('drafts.json');
-      if (!await file.exists()) return [];
-      final decoded = jsonDecode(await file.readAsString());
+      final rawJson = await _readJson('drafts.json');
+      if (rawJson == null) return [];
+      final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return [];
       final raw = decoded['drafts'];
       if (raw is! List) return [];
@@ -155,8 +177,8 @@ class SyncStore {
   // --- submitted orders cache (P4) ---
 
   Future<void> saveOrders(List<ServerOrder> orders) async {
-    final file = await _file('orders_cache.json');
-    await file.writeAsString(
+    await _writeJson(
+      'orders_cache.json',
       jsonEncode({
         'saved_at': DateTime.now().toIso8601String(),
         'orders': orders.map((o) => o.toJson()).toList(),
@@ -166,9 +188,9 @@ class SyncStore {
 
   Future<List<ServerOrder>> loadOrders() async {
     try {
-      final file = await _file('orders_cache.json');
-      if (!await file.exists()) return [];
-      final decoded = jsonDecode(await file.readAsString());
+      final rawJson = await _readJson('orders_cache.json');
+      if (rawJson == null) return [];
+      final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return [];
       final raw = decoded['orders'];
       if (raw is! List) return [];
@@ -184,15 +206,14 @@ class SyncStore {
   // --- sync meta (version stamps) ---
 
   Future<void> saveMeta(SyncMeta meta) async {
-    final file = await _file('sync_meta.json');
-    await file.writeAsString(jsonEncode(meta.toJson()));
+    await _writeJson('sync_meta.json', jsonEncode(meta.toJson()));
   }
 
   Future<SyncMeta?> loadMeta() async {
     try {
-      final file = await _file('sync_meta.json');
-      if (!await file.exists()) return null;
-      final decoded = jsonDecode(await file.readAsString());
+      final rawJson = await _readJson('sync_meta.json');
+      if (rawJson == null) return null;
+      final decoded = jsonDecode(rawJson);
       if (decoded is! Map<String, dynamic>) return null;
       return SyncMeta.fromJson(decoded);
     } catch (_) {
@@ -200,14 +221,136 @@ class SyncStore {
     }
   }
 
+  // --- Phase 2: tracking session, offline GPS queue, territories, visits ---
+
+  Future<void> saveTrackingSession(TrackingSession? session) async {
+    if (session == null) {
+      if (kIsWeb) {
+        _webCache.remove('tracking_session.json');
+        return;
+      }
+      try {
+        final file = await _file('tracking_session.json');
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+      return;
+    }
+    await _writeJson('tracking_session.json', jsonEncode(session.toJson()));
+  }
+
+  Future<TrackingSession?> loadTrackingSession() async {
+    try {
+      final rawJson = await _readJson('tracking_session.json');
+      if (rawJson == null) return null;
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      return TrackingSession.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveTrackingQueue(List<TrackingPoint> points) async {
+    await _writeJson(
+      'tracking_queue.json',
+      jsonEncode({
+        'saved_at': DateTime.now().toIso8601String(),
+        'points': points.map((p) => p.toStorageJson()).toList(),
+      }),
+    );
+  }
+
+  Future<List<TrackingPoint>> loadTrackingQueue() async {
+    try {
+      final rawJson = await _readJson('tracking_queue.json');
+      if (rawJson == null) return [];
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return [];
+      final raw = decoded['points'];
+      if (raw is! List) return [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(TrackingPoint.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> saveTerritories(List<TrackingTerritory> territories) async {
+    await _writeJson(
+      'territories_cache.json',
+      jsonEncode({
+        'saved_at': DateTime.now().toIso8601String(),
+        'territories': territories.map((t) => t.toJson()).toList(),
+      }),
+    );
+  }
+
+  Future<({List<TrackingTerritory> territories, DateTime? savedAt})?>
+      loadTerritories() async {
+    try {
+      final rawJson = await _readJson('territories_cache.json');
+      if (rawJson == null) return null;
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      final raw = decoded['territories'];
+      if (raw is! List) return null;
+      return (
+        territories: raw
+            .whereType<Map<String, dynamic>>()
+            .map(TrackingTerritory.fromJson)
+            .toList(),
+        savedAt: DateTime.tryParse(decoded['saved_at']?.toString() ?? ''),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveVisits(List<ShopVisit> visits) async {
+    await _writeJson(
+      'visits_cache.json',
+      jsonEncode({
+        'saved_at': DateTime.now().toIso8601String(),
+        'visits': visits.map((v) => v.toJson()).toList(),
+      }),
+    );
+  }
+
+  Future<List<ShopVisit>> loadVisits() async {
+    try {
+      final rawJson = await _readJson('visits_cache.json');
+      if (rawJson == null) return [];
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return [];
+      final raw = decoded['visits'];
+      if (raw is! List) return [];
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(ShopVisit.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
   /// Wipes every cached file (disconnect / session expiry).
   Future<void> clearAll() async {
+    if (kIsWeb) {
+      _webCache.clear();
+      return;
+    }
     for (final name in [
       'catalogue_cache.json',
       'shops_cache.json',
       'sync_meta.json',
       'drafts.json',
       'orders_cache.json',
+      'tracking_session.json',
+      'tracking_queue.json',
+      'territories_cache.json',
+      'visits_cache.json',
     ]) {
       try {
         final file = await _file(name);

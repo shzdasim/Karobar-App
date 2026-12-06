@@ -413,6 +413,15 @@ class MailboxTransport extends BookerHttpClient {
     if (path == BookerApi.orderRequests) {
       return (type: MailboxRequestTypes.orderList, params: const {});
     }
+    if (path == BookerApi.trackingTerritories) {
+      return (type: MailboxRequestTypes.trackingTerritories, params: const {});
+    }
+    if (path == BookerApi.trackingPoints) {
+      return (type: MailboxRequestTypes.trackingPointsList, params: const {});
+    }
+    if (path == BookerApi.visits) {
+      return (type: MailboxRequestTypes.visitsList, params: const {});
+    }
     final orderId = _orderIdFrom(path);
     if (orderId != null) {
       return (type: MailboxRequestTypes.orderGet, params: {'id': orderId});
@@ -436,6 +445,30 @@ class MailboxTransport extends BookerHttpClient {
     }
     if (path == BookerApi.pairingDisconnect) {
       return (type: MailboxRequestTypes.disconnect, params: const {});
+    }
+    if (path == BookerApi.trackingSessionsStart) {
+      return (type: MailboxRequestTypes.trackingSessionStart, params: const {});
+    }
+    if (path == BookerApi.trackingSessionsHeartbeat) {
+      return (
+        type: MailboxRequestTypes.trackingSessionHeartbeat,
+        params: const {},
+      );
+    }
+    if (path == BookerApi.trackingSessionsStop) {
+      return (type: MailboxRequestTypes.trackingSessionStop, params: const {});
+    }
+    if (path == BookerApi.trackingPoints) {
+      return (type: MailboxRequestTypes.trackingPoint, params: const {});
+    }
+    if (path == BookerApi.trackingPointsBatch) {
+      return (type: MailboxRequestTypes.trackingPointsBatch, params: const {});
+    }
+    if (path == BookerApi.visitsCheckIn) {
+      return (type: MailboxRequestTypes.visitCheckin, params: const {});
+    }
+    if (path == BookerApi.visitsCheckOut) {
+      return (type: MailboxRequestTypes.visitCheckout, params: const {});
     }
     if (path.endsWith('/cancel')) {
       final orderId = _orderIdFrom(path.substring(0, path.length - 7));

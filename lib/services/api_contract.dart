@@ -169,6 +169,18 @@ class MailboxRequestTypes {
 
   /// POST /api/booker/pairing/disconnect.
   static const String disconnect = 'disconnect';
+
+  // --- Phase 2: Field Force GPS Tracking & Visits ---
+  static const String trackingSessionStart = 'tracking_session_start';
+  static const String trackingSessionHeartbeat = 'tracking_session_heartbeat';
+  static const String trackingSessionStop = 'tracking_session_stop';
+  static const String trackingPoint = 'tracking_point';
+  static const String trackingPointsBatch = 'tracking_points_batch';
+  static const String trackingTerritories = 'tracking_territories';
+  static const String trackingPointsList = 'tracking_points_list';
+  static const String visitCheckin = 'visit_checkin';
+  static const String visitCheckout = 'visit_checkout';
+  static const String visitsList = 'visits_list';
 }
 
 /// Claim / answer status values (§3).
@@ -257,6 +269,22 @@ class BookerApi {
   /// a `shop_approval_requests` row; the shop joins the route only
   /// after manager approval. 201 new/pending, 200 already exists.
   static const String createShop = '/api/booker/shops';
+
+  // --- Phase 2: Field Force GPS Tracking & Visits ---
+  static const String trackingSessionsStart =
+      '/api/booker/tracking/sessions/start';
+  static const String trackingSessionsHeartbeat =
+      '/api/booker/tracking/sessions/heartbeat';
+  static const String trackingSessionsStop =
+      '/api/booker/tracking/sessions/stop';
+  static const String trackingPoints = '/api/booker/tracking/points';
+  static const String trackingPointsBatch =
+      '/api/booker/tracking/points/batch';
+  static const String trackingTerritories =
+      '/api/booker/tracking/territories';
+  static const String visitsCheckIn = '/api/booker/visits/check-in';
+  static const String visitsCheckOut = '/api/booker/visits/check-out';
+  static const String visits = '/api/booker/visits';
 
   // --- desk endpoints (§4.1, admin web token — reference only) ---
   static const String deskBookers = '/api/booker/bookers';
