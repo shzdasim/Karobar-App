@@ -13,10 +13,7 @@
         "dev": "vite",
         "whatsapp:agent": "node scripts/whatsapp-agent.mjs",
         "electron:dev": "electron .",
-        "electron:build": "npm run build && electron-builder",
-        "license:init": "node scripts/generate-license.mjs init",
-        "license:generate": "node scripts/generate-license.mjs generate",
-        "license:verify": "node scripts/generate-license.mjs verify"
+        "electron:build": "npm run build && electron-builder"
     },
     "devDependencies": {
         "@tailwindcss/postcss": "^4.3.3",
