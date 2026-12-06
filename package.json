@@ -1,17 +1,29 @@
 {
     "$schema": "https://json.schemastore.org/package.json",
+    "name": "karobar-app",
+    "version": "1.0.0",
+    "description": "Karobar App — POS, Inventory, Accounting & Pharmacy ERP",
+    "author": "Karobar App",
     "private": true,
+    "main": "electron/main.js",
     "type": "module",
     "scripts": {
         "build:cube-knowledge": "node scripts/build-cube-knowledge.mjs",
         "build": "node scripts/build-cube-knowledge.mjs && vite build",
         "dev": "vite",
-        "whatsapp:agent": "node scripts/whatsapp-agent.mjs"
+        "whatsapp:agent": "node scripts/whatsapp-agent.mjs",
+        "electron:dev": "electron .",
+        "electron:build": "npm run build && electron-builder",
+        "license:init": "node scripts/generate-license.mjs init",
+        "license:generate": "node scripts/generate-license.mjs generate",
+        "license:verify": "node scripts/generate-license.mjs verify"
     },
     "devDependencies": {
         "@tailwindcss/postcss": "^4.3.3",
         "axios": "^1.11.0",
         "concurrently": "^10.0.5",
+        "electron": "^45.6.1",
+        "electron-builder": "^26.18.0",
         "laravel-vite-plugin": "^3.2.0",
         "postcss": "^8.5.6",
         "tailwindcss": "^4.3.3",

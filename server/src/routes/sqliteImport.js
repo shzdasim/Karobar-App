@@ -32,13 +32,11 @@ const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { pathToFileURL } = require('url');
-const { execFile } = require('child_process');
-const { promisify } = require('util');
+const { DatabaseSync } = require('node:sqlite');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm, bcrypt, isAdmin } = require('../auth');
 
-const execFileAsync = promisify(execFile);
 const router = express.Router();
 router.use(authMiddleware);
 
@@ -233,7 +231,7 @@ const WASEELA_COL_MARKERS = new Set([
   'openingbalance', 'khatadetail',
 ]);
 
-const STAGING_DIR = path.join(__dirname, '..', 'storage', 'imports', 'sqlite');
+const STAGING_DIR = process.env.KAROBAR_STAGING_DIR || path.join(__dirname, '..', 'storage', 'imports', 'sqlite');
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const MAX_TEXT_BYTES = 256 * 1024 * 1024; // .NET MaxTextImportBytes
 const MAX_COMMIT_ROWS_PER_TABLE = 1000000;
@@ -384,26 +382,20 @@ async function loadTargetSchema() {
 
 // ---------- source parsing ----------
 
-// sqlite3 CLI (read-only). -json gives a JSON array; -readonly refuses writes.
+// Built-in node:sqlite (read-only) — works on Windows, macOS, and Linux with no external CLI.
 async function sqliteQuery(filePath, sql) {
-  // Build a proper file:// URI: a raw `file:${filePath}?mode=ro` breaks when
-  // the path contains a space (e.g. "Github New" in the repo location) —
-  // SQLite then fails with "unable to open database file (14)".
-  // pathToFileURL percent-encodes the path (space -> %20) and the query
-  // param is set through the URL object so it is never confused with the
-  // path itself.
   const url = pathToFileURL(filePath);
   url.searchParams.set('mode', 'ro');
-  // Uploaded .sqlite files arrive without -wal/-shm sidecars; WAL-marked DBs
-  // fail with "unable to open database file (14)" unless immutable=1 is set.
-  url.searchParams.set('immutable', '1');
-  const uri = url.href;
-  const { stdout } = await execFileAsync(
-    'sqlite3', ['-json', '-readonly', uri, sql],
-    { maxBuffer: 512 * 1024 * 1024, timeout: 120000 });
-  const text = String(stdout || '').trim();
-  if (!text) return [];
-  return JSON.parse(text);
+  if (!fs.existsSync(filePath + '-wal')) {
+    url.searchParams.set('immutable', '1');
+  }
+  const srcDb = new DatabaseSync(url.href, { readOnly: true });
+  try {
+    const stmt = srcDb.prepare(sql);
+    return stmt.all();
+  } finally {
+    srcDb.close();
+  }
 }
 function qIdent(name) {
   return '"' + String(name).replace(/"/g, '""') + '"';

@@ -37,142 +37,24 @@
 // permission was added — that would require editing server/src/seed.js,
 // which this feature does not touch.
 const express = require('express');
-const crypto = require('crypto');
 const { pool } = require('../db');
 const { serialize, validationError } = require('../helpers');
 const { authMiddleware, requirePerm, bcrypt } = require('../auth');
+const { getMachineId } = require('../services/machineId');
+const {
+  MODULES,
+  TIERS,
+  normalizeKey,
+  maskKey,
+  isSignedKeyFormat,
+  resolveTier,
+  resolveModules,
+  payloadExpiryISO,
+  verifySignedKey,
+} = require('../services/licenseVerifier');
 
 const router = express.Router();
 router.use(authMiddleware);
-
-// ---- .NET master public key (LicenseService.MASTER_PUBLIC_KEY) ----
-// Raw 32-byte Ed25519 public key, base64url. Its SHA-256 must equal the
-// fingerprint .NET pins (MASTER_PUBLIC_KEY_SHA256); we check on load.
-const MASTER_PUBLIC_KEY_B64U = 'Fo2gpFWlgBCUcUZ2hUfwCizcT8EwxsrTuFL10gNpC0w';
-const MASTER_PUBLIC_KEY_SHA256 = 'b4a91e9a0cc6aa627bd035e7a5407e9c9caffec2c9218cf8cdeb2f9bac0b5b27';
-const KEY_PREFIX = 'KRBL.';
-const CLOCK_SKEW_TOLERANCE_S = 900; // .NET CLOCK_SKEW_TOLERANCE
-
-function getMasterPublicKey() {
-  const raw = Buffer.from(MASTER_PUBLIC_KEY_B64U, 'base64url');
-  const shaHex = crypto.createHash('sha256').update(raw).digest('hex');
-  if (raw.length !== 32 || shaHex !== MASTER_PUBLIC_KEY_SHA256) {
-    throw new Error('Master license public key integrity check failed.');
-  }
-  // Ed25519 SPKI DER: 302a300506032b6570032100 || raw 32-byte key.
-  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
-  return crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
-}
-const MASTER_PUBLIC_KEY = getMasterPublicKey();
-
-// ---- Tier / module catalogues (mirrors LicenseService.TIERS / MODULES) ----
-const MODULES = {
-  basic_operations: { key: 'basic_operations', label: 'Basic Store Operations', description: 'Products, Batches, Sales, Purchases, Returns, Inventory, Ledgers, Accounts, Cash Drawer, Expenses & Standard Reports', required_tier: 'basic' },
-  barcode: { key: 'barcode', label: 'Barcode POS & Barcode Studio', description: 'Fast Fullscreen Barcode Scanner POS & Custom Barcode Label Designer / Printer', required_tier: 'gold' },
-  fbr: { key: 'fbr', label: 'FBR Digital Invoicing & POS Tax', description: 'Official FBR QR & Logo Receipt Stamp, PRAL Real-Time Sync, Offline Queue & Statutory Tax Return Report', required_tier: 'gold' },
-  server_terminals: { key: 'server_terminals', label: 'Server & Multi-PC Terminals', description: 'Multi-Counter LAN SyncPulse, Attached Terminals Dashboard & 1-Click Server DB Import/Export', required_tier: 'platinum' },
-  accounting_gl: { key: 'accounting_gl', label: 'Double-Entry Accounting & GL', description: 'Chart of Accounts, Journal Vouchers & Financial Statements', required_tier: 'platinum' },
-  hr_payroll: { key: 'hr_payroll', label: 'HR, Attendance & Payroll', description: 'Employees, Attendance Tracking, Staff Advances, Sales Commissions & Monthly Payroll Runs', required_tier: 'platinum' },
-  cube_ai: { key: 'cube_ai', label: 'Cube AI Assistant & SQLite Migration', description: 'Hybrid AI Co-Pilot, Automated Task Runner & Intelligent SQLite Database Import', required_tier: 'platinum' },
-};
-const TIERS = {
-  basic: { key: 'basic', label: 'Basic', edition: 'Basic', rank: 1, default_seats: 1, tagline: 'All basic store, inventory, billing, ledger & reporting operations (1 PC)', modules: ['basic_operations'] },
-  gold: { key: 'gold', label: 'Gold', edition: 'Gold', rank: 2, default_seats: 1, tagline: 'Everything in Basic + FBR Digital Invoicing & Barcode POS / Barcode Studio', modules: ['basic_operations', 'barcode', 'fbr'] },
-  platinum: { key: 'platinum', label: 'Platinum', edition: 'Platinum', rank: 3, default_seats: 0, tagline: 'Everything in Gold + Server & Multi-PC Terminals, GL Accounting, HR/Payroll & Cube AI', modules: ['basic_operations', 'barcode', 'fbr', 'server_terminals', 'accounting_gl', 'hr_payroll', 'cube_ai'] },
-};
-
-// ---- Key helpers (mirrors LicenseService.NormalizeLicenseKey) ----
-function normalizeKey(input, withPrefix = false) {
-  let clean = String(input || '').replace(/\s+/g, '');
-  if (clean.toLowerCase().startsWith(KEY_PREFIX.toLowerCase())) clean = clean.slice(KEY_PREFIX.length);
-  else if (clean.toLowerCase().startsWith('krb-lic-')) clean = clean.slice(8);
-  return withPrefix ? KEY_PREFIX + clean : clean;
-}
-
-function maskKey(key) {
-  if (!key) return null;
-  const k = String(key);
-  if (k.length <= 8) return `${k.slice(0, 2)}•••${k.slice(-2)}`;
-  return `${k.slice(0, 5)}•••${k.slice(-4)}`;
-}
-
-function b64uDecode(txt) {
-  try { return Buffer.from(String(txt).replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
-  catch (_) { return Buffer.alloc(0); }
-}
-
-// ---- Offline Ed25519 verification (mirrors VerifyStringAsync) ----
-// Returns { ok, payload, reason }. `payload` is the parsed JSON payload
-// (sanitised: never includes _seal, which this backend does not use).
-function verifySignedKey(licenseKey) {
-  const normalized = normalizeKey(licenseKey, false);
-  if (!normalized || !normalized.includes('.')) return { ok: false, payload: null, reason: 'Malformed license' };
-  const parts = normalized.split('.');
-  if (parts.length !== 2) return { ok: false, payload: null, reason: 'Malformed license' };
-  const sig = b64uDecode(parts[0]);
-  const payloadBytes = b64uDecode(parts[1]);
-  if (sig.length !== 64 || payloadBytes.length === 0) return { ok: false, payload: null, reason: 'Malformed license' };
-
-  let payload;
-  try {
-    payload = JSON.parse(payloadBytes.toString('utf8'));
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { ok: false, payload: null, reason: 'Invalid JSON payload' };
-  } catch (_) {
-    return { ok: false, payload: null, reason: 'Invalid JSON payload' };
-  }
-
-  let signatureOk = false;
-  try { signatureOk = crypto.verify(null, payloadBytes, MASTER_PUBLIC_KEY, sig); }
-  catch (_) { return { ok: false, payload, reason: 'Bad signature' }; }
-  if (!signatureOk) return { ok: false, payload, reason: 'Bad signature' };
-
-  if (payload.iss && !['Karobar', 'KarobarApp', 'YourCompany'].includes(payload.iss)) {
-    return { ok: false, payload, reason: 'Invalid license issuer' };
-  }
-  if (payload.sub && !['KarobarApp', 'karobar-pos', 'YourApp'].includes(payload.sub)) {
-    return { ok: false, payload, reason: 'Invalid license product' };
-  }
-  const now = Math.floor(Date.now() / 1000);
-  if (payload.nbf && (now + CLOCK_SKEW_TOLERANCE_S) < Number(payload.nbf)) {
-    return { ok: false, payload, reason: 'Not yet valid' };
-  }
-  if (payload.exp && Number(payload.exp) > 0 && now > Number(payload.exp)) {
-    return { ok: false, payload, reason: 'Expired' };
-  }
-  // NOTE: no machine binding — a payload "machine" field is ignored on
-  // purpose (see header). Do not reintroduce it without Malik's approval.
-  const { _seal, ...clean } = payload;
-  return { ok: true, payload: clean, reason: null };
-}
-
-function isSignedKeyFormat(licenseKey) {
-  const normalized = normalizeKey(licenseKey, false);
-  return normalized.includes('.') && normalized.split('.').length === 2;
-}
-
-function resolveTier(payload) {
-  const raw = String(payload?.tier ?? payload?.license_type ?? payload?.Edition ?? payload?.edition ?? payload?.plan ?? '').trim().toLowerCase();
-  if (['basic', 'basic_pos', 'basic pos', 'starter', 'standard', 'silver'].includes(raw) || raw.includes('basic')) return 'basic';
-  if (['gold', 'gold_edition', 'gold edition', 'fbr', 'fbr_edition'].includes(raw) || raw.includes('gold')) return 'gold';
-  return 'platinum';
-}
-
-function resolveModules(payload) {
-  if (!payload) return [];
-  const tier = resolveTier(payload);
-  const base = [...(TIERS[tier]?.modules || TIERS.platinum.modules)];
-  const extra = Array.isArray(payload.modules) ? payload.modules : [];
-  for (const m of extra) {
-    const mk = String(m || '').trim().toLowerCase();
-    if (MODULES[mk] && !base.includes(mk)) base.push(mk);
-  }
-  return base;
-}
-
-function payloadExpiryISO(payload) {
-  if (payload?.exp && Number(payload.exp) > 0) return new Date(Number(payload.exp) * 1000).toISOString();
-  return null;
-}
 
 // ---- License-server attempt (only when LICENSE_SERVER_URL is set) ----
 // The URL must be the vendor's activation endpoint (POST { license_key }).
@@ -251,7 +133,7 @@ async function storeLicense({ key, payload, valid, status, reason, expiresAt, ve
     payload: JSON.stringify(payload || {}),
     valid: valid ? 1 : 0,
     reason: reason || null,
-    machine_hash: null, // never bound to hardware in this backend
+    machine_hash: payload?.machine_id && payload.machine_id !== '*' ? String(payload.machine_id) : null,
     activated_at: now,
     expires_at: expiresAt ? new Date(expiresAt) : null,
     last_verified_at: valid ? now : null,
@@ -316,6 +198,8 @@ function publicStatus(rec) {
     activated_at: rec?.activated_at ? serialize(rec.activated_at) : null,
     last_verified_at: rec?.last_verified_at ? serialize(rec.last_verified_at) : null,
     verified_via: rec?.verified_via || null,
+    machine_id: getMachineId(),
+    binding_type: (payload?.machine_id && payload.machine_id !== '*' && String(payload.machine_id).toLowerCase() !== 'open') ? 'machine_bound' : 'open',
     license_server_configured: !!(process.env.LICENSE_SERVER_URL || '').trim(),
     tiers_catalog: TIERS,
     modules_catalog: MODULES,

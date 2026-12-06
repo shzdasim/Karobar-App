@@ -1,0 +1,73 @@
+appId: com.karobar.app
+productName: Karobar App
+copyright: Copyright © 2026 Karobar App
+
+directories:
+  output: release
+  buildResources: DATA
+
+asar: true
+
+files:
+  - electron/**/*
+  - public/build/**/*
+  - public/logo.png
+  - public/favicon.ico
+  - public/fonts/**/*
+  - DATA/karobar-app.png
+  - server/package.json
+  - server/schema.sqlite.sql
+  - server/schema.sql
+  - server/migrations-sqlite/**/*
+  - server/src/**/*
+  - server/node_modules/**/*
+  - "!server/karobar.sqlite*"
+  - "!server/src/storage/**"
+  - "!server/src/services/storage/**"
+  - "!keys/**"
+  - "!**/*.pem"
+  - "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}"
+  - "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
+  - "!**/node_modules/.bin"
+
+mac:
+  category: public.app-category.business
+  icon: DATA/karobar-app.png
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+
+win:
+  icon: DATA/karobar-app.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+
+linux:
+  icon: DATA/karobar-app.png
+  category: Office
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+publish:
+  provider: github
+  owner: shzdasim
+  repo: Karobar-App

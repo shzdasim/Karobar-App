@@ -57,3 +57,9 @@ server/*.sqlite-shm
 /database/
 /server/src/storage/
 /server/src/services/storage/
+
+# Electron build artifacts & local license private keys
+/dist/
+/release/
+/keys/
+*.pem

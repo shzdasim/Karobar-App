@@ -1,0 +1,203 @@
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { getMachineId, normalizeMachineId } = require('./machineId');
+
+// ---- .NET master public key (LicenseService.MASTER_PUBLIC_KEY) ----
+const MASTER_PUBLIC_KEY_B64U = 'Fo2gpFWlgBCUcUZ2hUfwCizcT8EwxsrTuFL10gNpC0w';
+const MASTER_PUBLIC_KEY_SHA256 = 'b4a91e9a0cc6aa627bd035e7a5407e9c9caffec2c9218cf8cdeb2f9bac0b5b27';
+const KEY_PREFIX = 'KRBL.';
+const CLOCK_SKEW_TOLERANCE_S = 900;
+
+function spkiFromRawEd25519(raw) {
+  const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
+  return crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+}
+
+function getPublicKeys() {
+  const keys = [];
+
+  // 1) Built-in .NET master public key
+  const rawMaster = Buffer.from(MASTER_PUBLIC_KEY_B64U, 'base64url');
+  const shaHex = crypto.createHash('sha256').update(rawMaster).digest('hex');
+  if (rawMaster.length !== 32 || shaHex !== MASTER_PUBLIC_KEY_SHA256) {
+    throw new Error('Master license public key integrity check failed.');
+  }
+  keys.push({ name: 'master', key: spkiFromRawEd25519(rawMaster) });
+
+  // 2) Optional project-local generated public key (from scripts/generate-license.mjs init)
+  const localPubPath = path.join(__dirname, '..', 'license-public.json');
+  if (fs.existsSync(localPubPath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(localPubPath, 'utf8'));
+      if (data && data.publicKeyPem) {
+        keys.push({ name: 'local-pem', key: crypto.createPublicKey(data.publicKeyPem) });
+      } else if (data && data.publicKeyB64u) {
+        const rawLocal = Buffer.from(data.publicKeyB64u, 'base64url');
+        if (rawLocal.length === 32) {
+          keys.push({ name: 'local-b64u', key: spkiFromRawEd25519(rawLocal) });
+        }
+      }
+    } catch (_) {
+      // Ignore malformed local public key file
+    }
+  }
+
+  // 3) Optional env override
+  if (process.env.LICENSE_PUBLIC_KEY_B64U) {
+    try {
+      const rawEnv = Buffer.from(process.env.LICENSE_PUBLIC_KEY_B64U.trim(), 'base64url');
+      if (rawEnv.length === 32) {
+        keys.push({ name: 'env-b64u', key: spkiFromRawEd25519(rawEnv) });
+      }
+    } catch (_) {}
+  }
+
+  return keys;
+}
+
+const MODULES = {
+  basic_operations: { key: 'basic_operations', label: 'Basic Store Operations', description: 'Products, Batches, Sales, Purchases, Returns, Inventory, Ledgers, Accounts, Cash Drawer, Expenses & Standard Reports', required_tier: 'basic' },
+  barcode: { key: 'barcode', label: 'Barcode POS & Barcode Studio', description: 'Fast Fullscreen Barcode Scanner POS & Custom Barcode Label Designer / Printer', required_tier: 'gold' },
+  fbr: { key: 'fbr', label: 'FBR Digital Invoicing & POS Tax', description: 'Official FBR QR & Logo Receipt Stamp, PRAL Real-Time Sync, Offline Queue & Statutory Tax Return Report', required_tier: 'gold' },
+  server_terminals: { key: 'server_terminals', label: 'Server & Multi-PC Terminals', description: 'Multi-Counter LAN SyncPulse, Attached Terminals Dashboard & 1-Click Server DB Import/Export', required_tier: 'platinum' },
+  accounting_gl: { key: 'accounting_gl', label: 'Double-Entry Accounting & GL', description: 'Chart of Accounts, Journal Vouchers & Financial Statements', required_tier: 'platinum' },
+  hr_payroll: { key: 'hr_payroll', label: 'HR, Attendance & Payroll', description: 'Employees, Attendance Tracking, Staff Advances, Sales Commissions & Monthly Payroll Runs', required_tier: 'platinum' },
+  cube_ai: { key: 'cube_ai', label: 'Cube AI Assistant & SQLite Migration', description: 'Hybrid AI Co-Pilot, Automated Task Runner & Intelligent SQLite Database Import', required_tier: 'platinum' },
+};
+
+const TIERS = {
+  basic: { key: 'basic', label: 'Basic', edition: 'Basic', rank: 1, default_seats: 1, tagline: 'All basic store, inventory, billing, ledger & reporting operations (1 PC)', modules: ['basic_operations'] },
+  gold: { key: 'gold', label: 'Gold', edition: 'Gold', rank: 2, default_seats: 1, tagline: 'Everything in Basic + FBR Digital Invoicing & Barcode POS / Barcode Studio', modules: ['basic_operations', 'barcode', 'fbr'] },
+  platinum: { key: 'platinum', label: 'Platinum', edition: 'Platinum', rank: 3, default_seats: 0, tagline: 'Everything in Gold + Server & Multi-PC Terminals, GL Accounting, HR/Payroll & Cube AI', modules: ['basic_operations', 'barcode', 'fbr', 'server_terminals', 'accounting_gl', 'hr_payroll', 'cube_ai'] },
+};
+
+function normalizeKey(input, withPrefix = false) {
+  let clean = String(input || '').replace(/\s+/g, '');
+  if (clean.toLowerCase().startsWith(KEY_PREFIX.toLowerCase())) clean = clean.slice(KEY_PREFIX.length);
+  else if (clean.toLowerCase().startsWith('krb-lic-')) clean = clean.slice(8);
+  return withPrefix ? KEY_PREFIX + clean : clean;
+}
+
+function maskKey(key) {
+  if (!key) return null;
+  const k = String(key);
+  if (k.length <= 8) return `${k.slice(0, 2)}•••${k.slice(-2)}`;
+  return `${k.slice(0, 5)}•••${k.slice(-4)}`;
+}
+
+function b64uDecode(txt) {
+  try { return Buffer.from(String(txt).replace(/-/g, '+').replace(/_/g, '/'), 'base64'); }
+  catch (_) { return Buffer.alloc(0); }
+}
+
+function isSignedKeyFormat(licenseKey) {
+  const normalized = normalizeKey(licenseKey, false);
+  return normalized.includes('.') && normalized.split('.').length === 2;
+}
+
+function resolveTier(payload) {
+  const raw = String(payload?.tier ?? payload?.license_type ?? payload?.Edition ?? payload?.edition ?? payload?.plan ?? '').trim().toLowerCase();
+  if (['basic', 'basic_pos', 'basic pos', 'starter', 'standard', 'silver'].includes(raw) || raw.includes('basic')) return 'basic';
+  if (['gold', 'gold_edition', 'gold edition', 'fbr', 'fbr_edition'].includes(raw) || raw.includes('gold')) return 'gold';
+  return 'platinum';
+}
+
+function resolveModules(payload) {
+  if (!payload) return [];
+  const tier = resolveTier(payload);
+  const base = [...(TIERS[tier]?.modules || TIERS.platinum.modules)];
+  const extra = Array.isArray(payload.modules) ? payload.modules : [];
+  for (const m of extra) {
+    const mk = String(m || '').trim().toLowerCase();
+    if (MODULES[mk] && !base.includes(mk)) base.push(mk);
+  }
+  return base;
+}
+
+function payloadExpiryISO(payload) {
+  if (payload?.exp && Number(payload.exp) > 0) return new Date(Number(payload.exp) * 1000).toISOString();
+  return null;
+}
+
+function verifySignedKey(licenseKey, currentMachineId = getMachineId()) {
+  const normalized = normalizeKey(licenseKey, false);
+  if (!normalized || !normalized.includes('.')) return { ok: false, payload: null, reason: 'Malformed license' };
+  const parts = normalized.split('.');
+  if (parts.length !== 2) return { ok: false, payload: null, reason: 'Malformed license' };
+  const sig = b64uDecode(parts[0]);
+  const payloadBytes = b64uDecode(parts[1]);
+  if (sig.length !== 64 || payloadBytes.length === 0) return { ok: false, payload: null, reason: 'Malformed license' };
+
+  let payload;
+  try {
+    payload = JSON.parse(payloadBytes.toString('utf8'));
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, payload: null, reason: 'Invalid JSON payload' };
+    }
+  } catch (_) {
+    return { ok: false, payload: null, reason: 'Invalid JSON payload' };
+  }
+
+  const publicKeys = getPublicKeys();
+  let signatureOk = false;
+  for (const pk of publicKeys) {
+    try {
+      if (crypto.verify(null, payloadBytes, pk.key, sig)) {
+        signatureOk = true;
+        break;
+      }
+    } catch (_) {}
+  }
+  if (!signatureOk) return { ok: false, payload, reason: 'Bad signature' };
+
+  if (payload.iss && !['Karobar', 'KarobarApp', 'YourCompany'].includes(payload.iss)) {
+    return { ok: false, payload, reason: 'Invalid license issuer' };
+  }
+  if (payload.sub && !['KarobarApp', 'karobar-pos', 'YourApp'].includes(payload.sub)) {
+    return { ok: false, payload, reason: 'Invalid license product' };
+  }
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.nbf && (now + CLOCK_SKEW_TOLERANCE_S) < Number(payload.nbf)) {
+    return { ok: false, payload, reason: 'Not yet valid' };
+  }
+  if (payload.exp && Number(payload.exp) > 0 && now > Number(payload.exp)) {
+    return { ok: false, payload, reason: 'Expired' };
+  }
+
+  // Machine-ID binding check (when machine_id / machine is specified and not wildcard/open)
+  const boundMachine = String(payload.machine_id || payload.machine || '').trim();
+  const isBound = boundMachine !== '' && boundMachine !== '*' && boundMachine.toLowerCase() !== 'open';
+  if (isBound) {
+    if (normalizeMachineId(boundMachine) !== normalizeMachineId(currentMachineId)) {
+      return {
+        ok: false,
+        payload,
+        reason: `License is bound to machine ${boundMachine} (this machine is ${currentMachineId})`,
+      };
+    }
+  }
+
+  const { _seal, ...clean } = payload;
+  return {
+    ok: true,
+    payload: clean,
+    binding_type: isBound ? 'machine_bound' : 'open',
+    reason: null,
+  };
+}
+
+module.exports = {
+  MODULES,
+  TIERS,
+  normalizeKey,
+  maskKey,
+  isSignedKeyFormat,
+  resolveTier,
+  resolveModules,
+  payloadExpiryISO,
+  verifySignedKey,
+  getPublicKeys,
+};

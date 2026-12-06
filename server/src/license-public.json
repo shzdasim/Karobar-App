@@ -1,0 +1,6 @@
+{
+  "algorithm": "Ed25519",
+  "publicKeyB64u": "h4VDCbiQvcQCvzDSMa1Eg3pnIV12RX5nSlJjozF991M",
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAh4VDCbiQvcQCvzDSMa1Eg3pnIV12RX5nSlJjozF991M=\n-----END PUBLIC KEY-----\n",
+  "createdAt": "2026-12-06T16:08:04.235Z"
+}

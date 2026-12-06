@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Karobar App Setup</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Custom Draggable Titlebar -->
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <img src="../../DATA/karobar-app.png" alt="Karobar" class="brand-logo" />
+        <span>Karobar App Installer</span>
+        <span id="app-version" class="badge-version">v1.0.0</span>
+      </div>
+      <div class="titlebar-controls" id="win-controls">
+        <button type="button" class="win-btn" id="btn-min" title="Minimize">&#8211;</button>
+        <button type="button" class="win-btn win-close" id="btn-close" title="Close">&times;</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Stepper Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <h2>Setup Wizard</h2>
+          <p>Configure your local POS &amp; ERP environment in a few steps.</p>
+        </div>
+        <ol class="stepper" id="stepper">
+          <li class="step-item active" data-step="1">
+            <span class="step-dot">1</span>
+            <div>
+              <div class="step-title">Privacy &amp; Terms</div>
+              <div class="step-sub">Policy &amp; agreement</div>
+            </div>
+          </li>
+          <li class="step-item" data-step="2">
+            <span class="step-dot">2</span>
+            <div>
+              <div class="step-title">Install Directory</div>
+              <div class="step-sub">Database &amp; storage</div>
+            </div>
+          </li>
+          <li class="step-item" data-step="3">
+            <span class="step-dot">3</span>
+            <div>
+              <div class="step-title">License Key</div>
+              <div class="step-sub">Machine-ID or Open</div>
+            </div>
+          </li>
+          <li class="step-item" data-step="4">
+            <span class="step-dot">4</span>
+            <div>
+              <div class="step-title">Admin Account</div>
+              <div class="step-sub">Primary owner login</div>
+            </div>
+          </li>
+          <li class="step-item" data-step="5">
+            <span class="step-dot">5</span>
+            <div>
+              <div class="step-title">Import Data</div>
+              <div class="step-sub">SQLite / MySQL dump</div>
+            </div>
+          </li>
+          <li class="step-item" data-step="6">
+            <span class="step-dot">6</span>
+            <div>
+              <div class="step-title">Finish</div>
+              <div class="step-sub">Launch Karobar App</div>
+            </div>
+          </li>
+        </ol>
+        <div class="sidebar-footer">
+          <div class="machine-pill">
+            <span class="machine-label">Machine ID</span>
+            <code id="sidebar-machine-id">Detecting…</code>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="stage">
+        <!-- STEP 1: Privacy & Terms -->
+        <section class="step-panel active" id="panel-1">
+          <div class="panel-head">
+            <h1>Welcome to Karobar App</h1>
+            <p>Please review and accept our Privacy Policy and Terms &amp; Conditions before installing.</p>
+          </div>
+
+          <div class="legal-grid">
+            <div class="legal-card">
+              <h3>Privacy Policy</h3>
+              <div class="legal-scroll">
+                <p><strong>Local-First Data Ownership:</strong> Karobar App stores all your business records—products, batches, invoices, customer/supplier ledgers, accounting, and backups—locally on your device in the install directory you choose.</p>
+                <p><strong>Hardware Machine ID:</strong> Your device's Machine ID is computed locally using a one-way SHA-256 hash solely to verify Machine-ID bound software licenses offline. No personal or financial data is transmitted during license verification.</p>
+                <p><strong>Optional Cloud Integrations:</strong> Features such as FBR Digital Invoicing, Order Booker sync, or update checks only connect to external endpoints when explicitly enabled by you.</p>
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="chk-privacy" />
+                <span>I have read and agree to the <strong>Privacy Policy</strong></span>
+              </label>
+            </div>
+
+            <div class="legal-card">
+              <h3>Terms &amp; Conditions</h3>
+              <div class="legal-scroll">
+                <p><strong>Software License:</strong> Use of Karobar App is governed by your active license tier (Basic, Gold, or Platinum), either bound to your Machine ID or issued as an Open License.</p>
+                <p><strong>Backups &amp; Responsibility:</strong> You are responsible for maintaining regular backups of your data directory. Karobar App includes automated backup tools for your convenience.</p>
+                <p><strong>Permitted Use:</strong> Reverse-engineering, bypassing license signature checks, or redistributing unlocked binaries without authorization is prohibited.</p>
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="chk-terms" />
+                <span>I accept the <strong>Terms &amp; Conditions</strong></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- STEP 2: Install Directory -->
+        <section class="step-panel" id="panel-2">
+          <div class="panel-head">
+            <h1>Choose Install &amp; Data Directory</h1>
+            <p>Select where Karobar App will store its SQLite database, product images, imports, and backups.</p>
+          </div>
+
+          <div class="card">
+            <label class="field-label" for="input-install-dir">Install Directory</label>
+            <div class="input-group">
+              <input type="text" id="input-install-dir" readonly />
+              <button type="button" class="btn btn-secondary" id="btn-browse-dir">Browse…</button>
+            </div>
+            <div class="path-preview" id="path-preview">
+              <div><span>Database:</span> <code id="preview-db"></code></div>
+              <div><span>Uploads &amp; Media:</span> <code id="preview-storage"></code></div>
+              <div><span>Backups:</span> <code id="preview-backups"></code></div>
+            </div>
+          </div>
+
+          <div id="step2-status" class="status-banner hidden"></div>
+        </section>
+
+        <!-- STEP 3: License Activation -->
+        <section class="step-panel" id="panel-3">
+          <div class="panel-head">
+            <h1>Activate Your License</h1>
+            <p>Enter a <strong>Machine-ID Bound</strong> license for this computer or an <strong>Open License</strong> generated for any machine.</p>
+          </div>
+
+          <div class="machine-box">
+            <div>
+              <div class="machine-box-label">Your Computer's Machine ID</div>
+              <div class="machine-box-value" id="license-machine-id">KRB-••••-••••-••••-••••</div>
+              <div class="machine-box-hint">Share this ID when requesting a machine-bound license key.</div>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btn-copy-machine">Copy ID</button>
+          </div>
+
+          <div class="card">
+            <div class="field-row-between">
+              <label class="field-label" for="input-license-key">License Key (<code>KRBL.…</code>)</label>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-load-lic">Load from .lic file</button>
+            </div>
+            <textarea id="input-license-key" rows="4" placeholder="Paste your KRBL.... license key here"></textarea>
+            <div class="license-actions">
+              <button type="button" class="btn btn-secondary" id="btn-verify-license">Verify Key</button>
+              <span id="license-verify-pill" class="verify-pill hidden"></span>
+            </div>
+          </div>
+
+          <div id="license-details" class="license-details hidden">
+            <div><span>Edition</span><strong id="lic-tier">—</strong></div>
+            <div><span>Binding</span><strong id="lic-binding">—</strong></div>
+            <div><span>Expires</span><strong id="lic-expires">—</strong></div>
+            <div><span>Customer</span><strong id="lic-customer">—</strong></div>
+          </div>
+
+          <div id="step3-status" class="status-banner hidden"></div>
+        </section>
+
+        <!-- STEP 4: Create Admin User -->
+        <section class="step-panel" id="panel-4">
+          <div class="panel-head">
+            <h1>Create Administrator Account</h1>
+            <p>Set up the primary Admin user who will own and manage Karobar App.</p>
+          </div>
+
+          <div class="card form-grid">
+            <div class="form-field">
+              <label class="field-label" for="admin-name">Full Name</label>
+              <input type="text" id="admin-name" placeholder="e.g. Muhammad Ali" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="admin-email">Email / Login ID</label>
+              <input type="email" id="admin-email" placeholder="e.g. admin@mystore.com" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="admin-password">Password (min 6 characters)</label>
+              <input type="password" id="admin-password" placeholder="Enter strong password" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="admin-confirm">Confirm Password</label>
+              <input type="password" id="admin-confirm" placeholder="Re-enter password" />
+            </div>
+          </div>
+
+          <div id="step4-status" class="status-banner hidden"></div>
+        </section>
+
+        <!-- STEP 5: Import SQLite / MySQL Dump -->
+        <section class="step-panel" id="panel-5">
+          <div class="panel-head">
+            <h1>Import Existing Database (Optional)</h1>
+            <p>Import a <strong>SQLite</strong> (<code>.sqlite</code>, <code>.db</code>) or <strong>MySQL / SQLite SQL dump</strong> (<code>.sql</code>, <code>.sql.gz</code>).</p>
+          </div>
+
+          <div class="info-callout">
+            <strong>Protected Tables Automatically Excluded:</strong>
+            The <code>users</code>, <code>licenses</code>, <code>roles</code>, and <code>permissions</code> tables are never overwritten—your new Admin account and License remain safely active.
+          </div>
+
+          <div class="dropzone" id="dump-dropzone">
+            <div class="dropzone-icon">&#128190;</div>
+            <div class="dropzone-title" id="dump-filename">No dump file selected</div>
+            <div class="dropzone-sub" id="dump-filesize">Supports .sqlite, .db, .sqlite3, .sql, .sql.gz</div>
+            <button type="button" class="btn btn-secondary" id="btn-pick-dump">Choose Database / Dump File…</button>
+          </div>
+
+          <div id="import-progress-box" class="progress-box hidden">
+            <div class="progress-head">
+              <span id="import-progress-label">Preparing import…</span>
+              <span id="import-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="import-progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div id="step5-status" class="status-banner hidden"></div>
+        </section>
+
+        <!-- STEP 6: Complete -->
+        <section class="step-panel" id="panel-6">
+          <div class="complete-hero">
+            <div class="check-circle">&#10003;</div>
+            <h1>Karobar App is Ready!</h1>
+            <p>Your database, license, and administrator account have been configured.</p>
+          </div>
+
+          <div class="summary-card">
+            <div class="summary-row"><span>Install Directory</span><code id="sum-dir">—</code></div>
+            <div class="summary-row"><span>License Edition</span><strong id="sum-tier">—</strong></div>
+            <div class="summary-row"><span>Admin Account</span><strong id="sum-admin">—</strong></div>
+            <div class="summary-row"><span>Data Import</span><strong id="sum-import">Skipped (Fresh Database)</strong></div>
+          </div>
+        </section>
+
+        <!-- Bottom Action Bar -->
+        <footer class="stage-footer">
+          <button type="button" class="btn btn-ghost" id="btn-back" disabled>Back</button>
+          <div class="footer-right">
+            <button type="button" class="btn btn-ghost hidden" id="btn-skip">Skip Import</button>
+            <button type="button" class="btn btn-primary" id="btn-next" disabled>Continue</button>
+          </div>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -184,6 +184,9 @@ ${jsTag}</body>
 
 // Vite assets live under public/build/assets
 app.use('/build', express.static(buildDir, { maxAge: '1y', immutable: true }));
+if (process.env.KAROBAR_STORAGE_DIR) {
+  app.use('/storage', express.static(process.env.KAROBAR_STORAGE_DIR, { maxAge: '1d' }));
+}
 app.use(express.static(publicDir, { maxAge: '1d' }));
 
 if (hasBuild) {

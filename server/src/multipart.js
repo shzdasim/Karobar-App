@@ -26,7 +26,7 @@ function safeFileFilter(req, file, cb) {
   cb(null, true);
 }
 
-const storageDir = path.join(__dirname, '..', '..', 'public', 'storage', 'uploads');
+const storageDir = process.env.KAROBAR_UPLOAD_DIR || path.join(__dirname, '..', '..', 'public', 'storage', 'uploads');
 
 function ensureDir() {
   try { fs.mkdirSync(storageDir, { recursive: true }); } catch (_) {}
