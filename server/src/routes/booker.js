@@ -27,6 +27,9 @@ const bookerFirebase = require('../services/bookerFirebase');
 const bookerWatcher = require('../services/bookerWatcher');
 const bookerMailboxApi = require('../services/bookerMailboxApi');
 const bookerOrders = require('../services/bookerOrders');
+const { validateCoordinates, haversineMeters } = require('../services/geo');
+const { getFieldForceSettings, formatUtcDatetime } = require('../services/fieldForceSettings');
+const { broadcastFieldForceEvent } = require('../services/fieldForceWs');
 const {
   DEVICE_TOKEN_UNUSED_DAYS,
   BOOKER_PIN_MODULE,
@@ -2584,8 +2587,21 @@ router.put(
   }
 );
 
+const APPROVED_SHOP_SQL = `(
+  EXISTS (SELECT 1 FROM booker_shop_assignments bsa WHERE bsa.customer_id = c.id)
+  OR EXISTS (SELECT 1 FROM booker_area_shops bas2 WHERE bas2.customer_id = c.id)
+  OR EXISTS (SELECT 1 FROM shop_approval_requests sar WHERE sar.customer_id = c.id AND sar.status = 'approved')
+  OR c.location_source IS NOT NULL
+)
+AND NOT EXISTS (
+  SELECT 1 FROM shop_approval_requests sar_p
+  WHERE sar_p.customer_id = c.id AND sar_p.status IN ('pending', 'rejected')
+    AND NOT EXISTS (SELECT 1 FROM booker_shop_assignments bsa2 WHERE bsa2.customer_id = c.id)
+    AND NOT EXISTS (SELECT 1 FROM booker_area_shops bas3 WHERE bas3.customer_id = c.id)
+)`;
+
 // GET /api/booker/desk/routes/shops — shop picker for area assignment:
-// every customer with its area + route owner, searchable by name/phone.
+// approved/route shops with their area + route owner, searchable by name/phone.
 router.get(
   '/desk/routes/shops',
   authMiddleware,
@@ -2594,8 +2610,12 @@ router.get(
     try {
       const { perPage, page, offset } = pageParams(req, 25, 100);
       const search = String(req.query.search || '').trim();
+      const includeCustomers = req.query.include_customers === '1' || req.query.include_customers === 'true';
       const where = ['1 = 1'];
       const params = [];
+      if (!includeCustomers) {
+        where.push(APPROVED_SHOP_SQL);
+      }
       if (search !== '') {
         where.push('(c.name LIKE ? OR c.phone LIKE ?)');
         params.push(`${search}%`, `${search}%`);
@@ -2623,5 +2643,483 @@ router.get(
     } catch (e) { next(e); }
   }
 );
+
+// ---- Mobile GPS Tracking, Territories & Shop Visits (bookerAuth) ---------
+
+function normalizeDeviceUtc(ts) {
+  if (!ts) return formatUtcDatetime(new Date());
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  // Reject timestamps more than 5 minutes in the future or older than 30 days
+  const diffMs = d.getTime() - Date.now();
+  if (diffMs > 5 * 60 * 1000) return null;
+  if (diffMs < -30 * 24 * 3600 * 1000) return null;
+  return formatUtcDatetime(d);
+}
+
+// POST /api/booker/tracking/sessions/start
+router.post('/tracking/sessions/start', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const bookerId = req.bookerUser.id;
+    const now = formatUtcDatetime(new Date());
+
+    // Return existing active session for this booker if one is already open
+    const [active] = await pool.query(
+      "SELECT * FROM booker_tracking_sessions WHERE booker_user_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+      [bookerId]
+    );
+    if (active.length) {
+      return res.json({ data: active[0], reused: true });
+    }
+
+    let startLat = null;
+    let startLng = null;
+    if (b.latitude !== undefined && b.longitude !== undefined && b.latitude !== null && b.longitude !== null) {
+      const check = validateCoordinates(b.latitude, b.longitude);
+      if (!check.valid) return res.status(422).json({ message: check.error });
+      startLat = check.latitude;
+      startLng = check.longitude;
+    }
+
+    const [ins] = await pool.query(
+      `INSERT INTO booker_tracking_sessions
+         (booker_user_id, device_id, pairing_id, status, started_at, last_heartbeat_at,
+          last_location_at, last_latitude, last_longitude, start_latitude, start_longitude, notes)
+       VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        bookerId,
+        req.deviceId || null,
+        req.pairing ? req.pairing.id : null,
+        now,
+        now,
+        startLat !== null ? now : null,
+        startLat,
+        startLng,
+        startLat,
+        startLng,
+        b.notes ? String(b.notes).slice(0, 500) : null,
+      ]
+    );
+    const [created] = await pool.query('SELECT * FROM booker_tracking_sessions WHERE id = ? LIMIT 1', [ins.insertId]);
+    await audit('tracking.session.start', { bookerUserId: bookerId, deviceId: req.deviceId, detail: { session_id: ins.insertId } });
+    broadcastFieldForceEvent('booker.session.started', {
+      booker_user_id: bookerId,
+      booker_name: req.bookerUser.name,
+      session: created[0],
+    });
+    res.status(201).json({ data: created[0] });
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/tracking/sessions/heartbeat
+router.post('/tracking/sessions/heartbeat', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const bookerId = req.bookerUser.id;
+    const sessionId = Number(b.session_id);
+    if (!sessionId) return res.status(422).json({ message: 'session_id is required.' });
+    const [rows] = await pool.query(
+      "SELECT * FROM booker_tracking_sessions WHERE id = ? AND booker_user_id = ? AND status = 'active' LIMIT 1",
+      [sessionId, bookerId]
+    );
+    if (!rows.length) return res.status(404).json({ message: 'Active tracking session not found.' });
+    const now = formatUtcDatetime(new Date());
+    await pool.query(
+      'UPDATE booker_tracking_sessions SET last_heartbeat_at = ?, updated_at = ? WHERE id = ?',
+      [now, now, sessionId]
+    );
+    res.json({ ok: true, session_id: sessionId, server_time: new Date().toISOString() });
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/tracking/sessions/stop
+router.post('/tracking/sessions/stop', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const bookerId = req.bookerUser.id;
+    const sessionId = Number(b.session_id);
+    const [rows] = sessionId
+      ? await pool.query("SELECT * FROM booker_tracking_sessions WHERE id = ? AND booker_user_id = ? AND status = 'active' LIMIT 1", [sessionId, bookerId])
+      : await pool.query("SELECT * FROM booker_tracking_sessions WHERE booker_user_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1", [bookerId]);
+    if (!rows.length) return res.status(404).json({ message: 'Active tracking session not found.' });
+    const session = rows[0];
+    const now = formatUtcDatetime(new Date());
+    let endLat = null;
+    let endLng = null;
+    if (b.latitude !== undefined && b.longitude !== undefined && b.latitude !== null && b.longitude !== null) {
+      const check = validateCoordinates(b.latitude, b.longitude);
+      if (check.valid) {
+        endLat = check.latitude;
+        endLng = check.longitude;
+      }
+    }
+    await pool.query(
+      `UPDATE booker_tracking_sessions
+       SET status = 'ended', ended_at = ?, end_latitude = ?, end_longitude = ?, updated_at = ?
+       WHERE id = ?`,
+      [now, endLat, endLng, now, session.id]
+    );
+    await audit('tracking.session.stop', { bookerUserId: bookerId, deviceId: req.deviceId, detail: { session_id: session.id } });
+    broadcastFieldForceEvent('booker.session.ended', {
+      booker_user_id: bookerId,
+      session_id: session.id,
+      ended_at: now,
+    });
+    res.json({ ok: true, session_id: session.id, ended_at: now });
+  } catch (e) { next(e); }
+});
+
+async function ingestLocationPoints(bookerUser, session, pointsList) {
+  const receivedAt = formatUtcDatetime(new Date());
+  let accepted = 0;
+  let duplicates = 0;
+  const rejected = [];
+  let newestPoint = null;
+
+  for (let i = 0; i < pointsList.length; i++) {
+    const p = pointsList[i] || {};
+    const clientEventId = String(p.client_event_id || '').trim();
+    if (!clientEventId || clientEventId.length > 100) {
+      rejected.push({ index: i, reason: 'Invalid or missing client_event_id' });
+      continue;
+    }
+    const coord = validateCoordinates(p.latitude, p.longitude);
+    if (!coord.valid) {
+      rejected.push({ index: i, client_event_id: clientEventId, reason: coord.error });
+      continue;
+    }
+    const accuracy = p.accuracy !== undefined && p.accuracy !== null ? Number(p.accuracy) : null;
+    if (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 50000)) {
+      rejected.push({ index: i, client_event_id: clientEventId, reason: 'Invalid accuracy' });
+      continue;
+    }
+    const capturedAt = normalizeDeviceUtc(p.captured_at);
+    if (!capturedAt) {
+      rejected.push({ index: i, client_event_id: clientEventId, reason: 'Invalid or out-of-range captured_at timestamp' });
+      continue;
+    }
+    const speed = p.speed !== undefined && p.speed !== null && Number.isFinite(Number(p.speed)) ? Number(p.speed) : null;
+    const heading = p.heading !== undefined && p.heading !== null && Number.isFinite(Number(p.heading)) ? Number(p.heading) : null;
+    const seq = p.sequence_no !== undefined && p.sequence_no !== null && Number.isInteger(Number(p.sequence_no)) ? Number(p.sequence_no) : null;
+
+    try {
+      await pool.query(
+        `INSERT INTO booker_location_points
+           (session_id, booker_user_id, client_event_id, latitude, longitude, accuracy, speed, heading, sequence_no, captured_at, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [session.id, bookerUser.id, clientEventId, coord.latitude, coord.longitude, accuracy, speed, heading, seq, capturedAt, receivedAt]
+      );
+      accepted++;
+      if (!newestPoint || capturedAt >= newestPoint.captured_at) {
+        newestPoint = {
+          latitude: coord.latitude,
+          longitude: coord.longitude,
+          accuracy,
+          speed,
+          heading,
+          captured_at: capturedAt,
+          received_at: receivedAt,
+        };
+      }
+    } catch (e) {
+      if (e.code === 'ER_DUP_ENTRY' || /UNIQUE constraint failed/i.test(e.message)) {
+        duplicates++;
+      } else {
+        rejected.push({ index: i, client_event_id: clientEventId, reason: e.message });
+      }
+    }
+  }
+
+  if (newestPoint) {
+    const shouldUpdateLatest = !session.last_location_at || newestPoint.captured_at >= session.last_location_at;
+    if (shouldUpdateLatest) {
+      await pool.query(
+        `UPDATE booker_tracking_sessions
+         SET last_location_at = ?, last_heartbeat_at = ?, last_latitude = ?, last_longitude = ?,
+             last_accuracy = ?, last_speed = ?, last_heading = ?, points_count = points_count + ?, updated_at = ?
+         WHERE id = ?`,
+        [
+          newestPoint.captured_at,
+          receivedAt,
+          newestPoint.latitude,
+          newestPoint.longitude,
+          newestPoint.accuracy,
+          newestPoint.speed,
+          newestPoint.heading,
+          accepted,
+          receivedAt,
+          session.id,
+        ]
+      );
+      broadcastFieldForceEvent('booker.location.updated', {
+        booker_user_id: bookerUser.id,
+        booker_name: bookerUser.name,
+        session_id: session.id,
+        latitude: newestPoint.latitude,
+        longitude: newestPoint.longitude,
+        accuracy: newestPoint.accuracy,
+        speed: newestPoint.speed,
+        heading: newestPoint.heading,
+        captured_at: newestPoint.captured_at,
+        received_at: newestPoint.received_at,
+        tracking_status: 'live',
+      });
+    } else if (accepted > 0) {
+      await pool.query(
+        'UPDATE booker_tracking_sessions SET points_count = points_count + ?, updated_at = ? WHERE id = ?',
+        [accepted, receivedAt, session.id]
+      );
+    }
+  }
+
+  return { accepted, duplicates, rejected, server_time: new Date().toISOString() };
+}
+
+// POST /api/booker/tracking/points (single GPS point)
+router.post('/tracking/points', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const sessionId = Number(b.session_id);
+    if (!sessionId) return res.status(422).json({ message: 'session_id is required.' });
+    const [rows] = await pool.query(
+      "SELECT * FROM booker_tracking_sessions WHERE id = ? AND booker_user_id = ? AND status = 'active' LIMIT 1",
+      [sessionId, req.bookerUser.id]
+    );
+    if (!rows.length) return res.status(403).json({ message: 'Active tracking session not found or not owned by this booker.' });
+    const result = await ingestLocationPoints(req.bookerUser, rows[0], [b]);
+    if (result.rejected.length && result.accepted === 0 && result.duplicates === 0) {
+      return res.status(422).json({ message: result.rejected[0].reason, ...result });
+    }
+    res.json(result);
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/tracking/points/batch (batch GPS points up to 500)
+router.post('/tracking/points/batch', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const sessionId = Number(b.session_id);
+    const points = Array.isArray(b.points) ? b.points : [];
+    if (!sessionId) return res.status(422).json({ message: 'session_id is required.' });
+    if (!points.length) return res.status(422).json({ message: 'points array is required.' });
+    if (points.length > 500) return res.status(422).json({ message: 'Maximum 500 points per batch.' });
+
+    const [rows] = await pool.query(
+      "SELECT * FROM booker_tracking_sessions WHERE id = ? AND booker_user_id = ? AND status = 'active' LIMIT 1",
+      [sessionId, req.bookerUser.id]
+    );
+    if (!rows.length) return res.status(403).json({ message: 'Active tracking session not found or not owned by this booker.' });
+    const result = await ingestLocationPoints(req.bookerUser, rows[0], points);
+    res.json(result);
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/tracking/territories — active territories assigned to this booker
+router.get('/tracking/territories', bookerAuth, async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT ba.id, ba.name, ba.code, ba.color, ba.description, ba.boundary_geojson,
+              baa.booking_days, baa.effective_from, baa.effective_to
+       FROM booker_area_assignments baa
+       JOIN booker_areas ba ON ba.id = baa.area_id
+       WHERE baa.booker_user_id = ? AND COALESCE(baa.is_active, 1) = 1 AND COALESCE(ba.is_active, 1) = 1
+       ORDER BY ba.name ASC`,
+      [req.bookerUser.id]
+    );
+    res.json({
+      data: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        code: r.code || null,
+        color: r.color || '#0F766E',
+        description: r.description || null,
+        boundary_geojson: r.boundary_geojson ? JSON.parse(r.boundary_geojson) : null,
+        booking_days: parseDaysJson(r.booking_days),
+        effective_from: r.effective_from || null,
+        effective_to: r.effective_to || null,
+      })),
+    });
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/tracking/points — booker's own historical tracking points for a session
+router.get('/tracking/points', bookerAuth, async (req, res, next) => {
+  try {
+    const sessionId = Number(req.query.session_id);
+    if (!sessionId) return res.status(422).json({ message: 'session_id is required.' });
+    const [sess] = await pool.query(
+      'SELECT id FROM booker_tracking_sessions WHERE id = ? AND booker_user_id = ? LIMIT 1',
+      [sessionId, req.bookerUser.id]
+    );
+    if (!sess.length) return res.status(404).json({ message: 'Session not found.' });
+    const { perPage, page, offset } = pageParams(req, 200, 500);
+    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM booker_location_points WHERE session_id = ?', [sessionId]);
+    const [rows] = await pool.query(
+      'SELECT id, latitude, longitude, accuracy, speed, heading, sequence_no, captured_at, received_at FROM booker_location_points WHERE session_id = ? ORDER BY captured_at ASC LIMIT ? OFFSET ?',
+      [sessionId, perPage, offset]
+    );
+    res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/visits/check-in — record shop arrival (idempotent)
+router.post('/visits/check-in', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const bookerId = req.bookerUser.id;
+    const customerId = Number(b.customer_id);
+    if (!customerId) return res.status(422).json({ message: 'customer_id is required.' });
+    if (!(await isShopOnRoute(bookerId, customerId))) {
+      return res.status(403).json({ message: 'This shop is not assigned to your route.' });
+    }
+
+    const clientEventId = b.client_checkin_event_id ? String(b.client_checkin_event_id).trim() : null;
+    if (clientEventId) {
+      const [existingByEvent] = await pool.query(
+        'SELECT * FROM booker_shop_visits WHERE client_checkin_event_id = ? LIMIT 1',
+        [clientEventId]
+      );
+      if (existingByEvent.length) {
+        return res.json({ data: existingByEvent[0], duplicate: true });
+      }
+    }
+
+    // Prevent duplicate open check-in at same shop
+    const [openVisit] = await pool.query(
+      "SELECT * FROM booker_shop_visits WHERE booker_user_id = ? AND customer_id = ? AND status = 'checked_in' ORDER BY id DESC LIMIT 1",
+      [bookerId, customerId]
+    );
+    if (openVisit.length) {
+      return res.status(409).json({ message: 'You already have an active check-in at this shop.', data: openVisit[0] });
+    }
+
+    let lat = null;
+    let lng = null;
+    if (b.latitude !== undefined && b.longitude !== undefined && b.latitude !== null && b.longitude !== null) {
+      const coord = validateCoordinates(b.latitude, b.longitude);
+      if (!coord.valid) return res.status(422).json({ message: coord.error });
+      lat = coord.latitude;
+      lng = coord.longitude;
+    }
+
+    const [shopRows] = await pool.query('SELECT id, latitude, longitude FROM customers WHERE id = ? LIMIT 1', [customerId]);
+    const shop = shopRows[0];
+    const settings = await getFieldForceSettings();
+    let distanceM = null;
+    let geofenceMatched = 0;
+    if (lat !== null && shop && shop.latitude !== null && shop.longitude !== null) {
+      distanceM = Math.round(haversineMeters(lat, lng, Number(shop.latitude), Number(shop.longitude)) * 100) / 100;
+      geofenceMatched = distanceM <= settings.geofence_distance_m ? 1 : 0;
+    }
+
+    const area = await areaOfShop(customerId);
+    const arrivedAt = normalizeDeviceUtc(b.arrived_at) || formatUtcDatetime(new Date());
+    const accuracy = b.accuracy !== undefined && b.accuracy !== null ? Number(b.accuracy) : null;
+
+    const [ins] = await pool.query(
+      `INSERT INTO booker_shop_visits
+         (booker_user_id, customer_id, area_id, session_id, status, arrived_at,
+          arrival_latitude, arrival_longitude, accuracy, distance_from_shop_m, geofence_matched, notes, client_checkin_event_id)
+       VALUES (?, ?, ?, ?, 'checked_in', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        bookerId,
+        customerId,
+        area ? area.area_id : null,
+        b.session_id ? Number(b.session_id) : null,
+        arrivedAt,
+        lat,
+        lng,
+        accuracy,
+        distanceM,
+        geofenceMatched,
+        b.notes ? String(b.notes).slice(0, 500) : null,
+        clientEventId,
+      ]
+    );
+    const [created] = await pool.query('SELECT * FROM booker_shop_visits WHERE id = ? LIMIT 1', [ins.insertId]);
+    broadcastFieldForceEvent('booker.visit.updated', { booker_user_id: bookerId, visit: created[0] });
+    res.status(201).json({ data: created[0] });
+  } catch (e) { next(e); }
+});
+
+// POST /api/booker/visits/check-out — record shop departure (optionally linked to order_request_id)
+router.post('/visits/check-out', bookerAuth, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const bookerId = req.bookerUser.id;
+    const visitId = Number(b.visit_id);
+    const customerId = Number(b.customer_id);
+
+    let rows;
+    if (visitId) {
+      [rows] = await pool.query('SELECT * FROM booker_shop_visits WHERE id = ? AND booker_user_id = ? LIMIT 1', [visitId, bookerId]);
+    } else if (customerId) {
+      [rows] = await pool.query(
+        "SELECT * FROM booker_shop_visits WHERE booker_user_id = ? AND customer_id = ? AND status = 'checked_in' ORDER BY id DESC LIMIT 1",
+        [bookerId, customerId]
+      );
+    } else {
+      return res.status(422).json({ message: 'visit_id or customer_id is required.' });
+    }
+    if (!rows.length) return res.status(404).json({ message: 'Visit not found.' });
+    const visit = rows[0];
+    if (visit.status === 'checked_out') {
+      return res.json({ data: visit, duplicate: true });
+    }
+
+    let lat = null;
+    let lng = null;
+    if (b.latitude !== undefined && b.longitude !== undefined && b.latitude !== null && b.longitude !== null) {
+      const coord = validateCoordinates(b.latitude, b.longitude);
+      if (coord.valid) {
+        lat = coord.latitude;
+        lng = coord.longitude;
+      }
+    }
+    const departedAt = normalizeDeviceUtc(b.departed_at) || formatUtcDatetime(new Date());
+    const orderRequestId = b.order_request_id ? Number(b.order_request_id) : visit.order_request_id;
+    const notes = b.notes !== undefined ? String(b.notes).slice(0, 500) : visit.notes;
+
+    await pool.query(
+      `UPDATE booker_shop_visits
+       SET status = 'checked_out', departed_at = ?, departure_latitude = ?, departure_longitude = ?,
+           order_request_id = ?, notes = ?, client_checkout_event_id = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        departedAt,
+        lat,
+        lng,
+        orderRequestId,
+        notes,
+        b.client_checkout_event_id ? String(b.client_checkout_event_id).trim() : null,
+        formatUtcDatetime(new Date()),
+        visit.id,
+      ]
+    );
+    const [updated] = await pool.query('SELECT * FROM booker_shop_visits WHERE id = ? LIMIT 1', [visit.id]);
+    broadcastFieldForceEvent('booker.visit.updated', { booker_user_id: bookerId, visit: updated[0] });
+    res.json({ data: updated[0] });
+  } catch (e) { next(e); }
+});
+
+// GET /api/booker/visits — booker's own visit history
+router.get('/visits', bookerAuth, async (req, res, next) => {
+  try {
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const [[cnt]] = await pool.query('SELECT COUNT(*) AS n FROM booker_shop_visits WHERE booker_user_id = ?', [req.bookerUser.id]);
+    const [rows] = await pool.query(
+      `SELECT v.*, c.name AS shop_name, ba.name AS area_name
+       FROM booker_shop_visits v
+       JOIN customers c ON c.id = v.customer_id
+       LEFT JOIN booker_areas ba ON ba.id = v.area_id
+       WHERE v.booker_user_id = ?
+       ORDER BY v.arrived_at DESC
+       LIMIT ? OFFSET ?`,
+      [req.bookerUser.id, perPage, offset]
+    );
+    res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+  } catch (e) { next(e); }
+});
 
 module.exports = router;

@@ -85,6 +85,16 @@ const DISPATCH = {
   },
   shop_create: { method: 'POST', path: () => '/api/booker/shops' },
   disconnect: { method: 'POST', path: () => '/api/booker/pairing/disconnect' },
+  tracking_session_start: { method: 'POST', path: () => '/api/booker/tracking/sessions/start' },
+  tracking_session_heartbeat: { method: 'POST', path: () => '/api/booker/tracking/sessions/heartbeat' },
+  tracking_session_stop: { method: 'POST', path: () => '/api/booker/tracking/sessions/stop' },
+  tracking_point: { method: 'POST', path: () => '/api/booker/tracking/points' },
+  tracking_points_batch: { method: 'POST', path: () => '/api/booker/tracking/points/batch' },
+  tracking_territories: { method: 'GET', path: () => '/api/booker/tracking/territories' },
+  tracking_points_list: { method: 'GET', path: () => '/api/booker/tracking/points' },
+  visit_checkin: { method: 'POST', path: () => '/api/booker/visits/check-in' },
+  visit_checkout: { method: 'POST', path: () => '/api/booker/visits/check-out' },
+  visits_list: { method: 'GET', path: () => '/api/booker/visits' },
 };
 
 function loopbackBase() {

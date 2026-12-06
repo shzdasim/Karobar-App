@@ -54,6 +54,7 @@ const BookersIndex = registerLazy(() => import("../pages/Bookers/index.jsx"), ["
 const BookerRoutes = registerLazy(() => import("../pages/Bookers/Routes.jsx"), ["/bookers/routes"]);
 const BookerOrderRequests = registerLazy(() => import("../pages/Bookers/OrderRequests.jsx"), ["/bookers/order-requests"]);
 const BookerShopApprovals = registerLazy(() => import("../pages/Bookers/ShopApprovals.jsx"), ["/bookers/shop-approvals"]);
+const FieldForceManagement = registerLazy(() => import("../pages/FieldForce/index.jsx"), ["/field-force"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
 const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
 const PartyCreditsPage = registerLazy(() => import("../pages/Payments/PartyCredits.jsx"), ["/party-credits"]);
@@ -254,6 +255,13 @@ export default function AppRoutes() {
           <Route path="/bookers/routes" element={<BookerRoutes />} />
           <Route path="/bookers/order-requests" element={<Navigate to="/bookers?tab=order-requests" replace />} />
           <Route path="/bookers/shop-approvals" element={<Navigate to="/bookers?tab=shop-approvals" replace />} />
+          <Route path="/field-force" element={<FieldForceManagement />} />
+          <Route path="/field-force/live" element={<Navigate to="/field-force?tab=live" replace />} />
+          <Route path="/field-force/territories" element={<Navigate to="/field-force?tab=territories" replace />} />
+          <Route path="/field-force/shops" element={<Navigate to="/field-force?tab=shops" replace />} />
+          <Route path="/field-force/assignments" element={<Navigate to="/field-force?tab=assignments" replace />} />
+          <Route path="/field-force/visits" element={<Navigate to="/field-force?tab=visits" replace />} />
+          <Route path="/field-force/settings" element={<Navigate to="/field-force?tab=settings" replace />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />

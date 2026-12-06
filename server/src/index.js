@@ -72,6 +72,7 @@ app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
 // token calling any other /api/* path still falls through to the web
 // routers and is rejected there.
 app.use('/api/booker', require('./routes/booker'));
+app.use('/api/field-force', require('./routes/fieldForce'));
 
 app.use('/api', require('./routes/auth'));
 // App Update (Phase C): mounted immediately after auth and BEFORE the
@@ -203,7 +204,7 @@ app.use((err, req, res, next) => {
   res.status(status).json({ message: err.message || 'Server error' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Karobar-App Node.js backend listening on http://0.0.0.0:${PORT}`);
   console.log(`Frontend build: ${hasBuild ? 'found' : 'NOT FOUND'} at ${buildDir}`);
   // Order Booker: Firebase mailbox watcher (pairing claims). Env-gated and
@@ -213,3 +214,5 @@ app.listen(PORT, '0.0.0.0', () => {
     console.error('[booker] watcher failed to start:', e.message);
   });
 });
+
+require('./services/fieldForceWs').attachFieldForceWs(server);
