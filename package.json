@@ -3,7 +3,7 @@
     "name": "karobar-app",
     "version": "1.0.0",
     "description": "Karobar App — POS, Inventory, Accounting & Pharmacy ERP",
-    "author": "Karobar App",
+    "author": "Karobar App <support@karobarapp.com>",
     "private": true,
     "main": "electron/main.js",
     "type": "module",

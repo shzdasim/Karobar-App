@@ -59,6 +59,7 @@ nsis:
 linux:
   icon: DATA/karobar-app.png
   category: Office
+  maintainer: Karobar App <support@karobarapp.com>
   target:
     - target: AppImage
       arch:
