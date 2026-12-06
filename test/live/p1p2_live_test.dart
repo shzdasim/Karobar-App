@@ -150,6 +150,10 @@ void main() {
     });
 
     test('bogus token → session_expired (401 handling)', () async {
+      if (token.isEmpty) {
+        markTestSkipped('LIVE_BOOKER_TOKEN not set — live test skipped');
+        return;
+      }
       final api = _liveApi('999|deadbeef', baseUrl);
       await expectLater(
         () => api.fetchSyncState(),
