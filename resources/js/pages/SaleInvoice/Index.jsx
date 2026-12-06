@@ -123,7 +123,9 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
       const allowedTypes =
         defaultSaleType === "wholesale"
           ? ["sale_wholesale"]
-          : ["sale_retail", "sale_wholesale"];
+          : defaultSaleType === "retail"
+            ? ["sale_retail"]
+            : ["sale_retail", "sale_wholesale"];
       const saleDrafts = (res.data || []).filter((d) => allowedTypes.includes(d.type));
       setDraftsList(saleDrafts);
     } catch {}
@@ -645,17 +647,6 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
               <span>Refresh</span>
             </button>
 
-            <Guard when={can.pos && defaultSaleType !== "wholesale"}>
-              <Link
-                to="/sale-invoices/pos"
-                title="Open High-Speed Barcode Scanning POS Mode"
-                className="products-action theme-btn-secondary"
-              >
-                <QrCodeIcon className="w-4 h-4 text-emerald-500" />
-                <span>Barcode POS</span>
-              </Link>
-            </Guard>
-
             <Guard when={can.create}>
               <button
                 type="button"
@@ -686,18 +677,14 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 </Link>
               )}
 
-              {!saleSystemLoading && hasWholesale && (
+              {!saleSystemLoading && hasWholesale && defaultSaleType === "wholesale" && (
                 <Link
                   to="/sale-invoices/create/wholesale"
                   title="Add Wholesale Sale Invoice"
-                  className={
-                    defaultSaleType === "wholesale"
-                      ? "products-action products-action-primary theme-btn-primary"
-                      : "products-action theme-btn-secondary"
-                  }
+                  className="products-action products-action-primary theme-btn-primary"
                 >
                   <PlusCircleIcon className="w-4 h-4" />
-                  <span>{defaultSaleType === "wholesale" ? "New Wholesale Invoice" : "Wholesale Sale"}</span>
+                  <span>New Wholesale Invoice</span>
                 </Link>
               )}
             </Guard>

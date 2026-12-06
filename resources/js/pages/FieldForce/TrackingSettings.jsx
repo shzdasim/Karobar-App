@@ -69,7 +69,7 @@ export default function TrackingSettings() {
     <div className="space-y-4 max-w-4xl">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <Cog6ToothIcon className="w-6 h-6 text-teal-600" />
+          <Cog6ToothIcon className="w-6 h-6" style={{ color: 'var(--color-brand-primary)' }} />
           Field Force & Map Settings
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -211,7 +211,7 @@ export default function TrackingSettings() {
             </div>
             <div className="flex items-end">
               <GlassBtn type="button" onClick={handleUseBrowserLocation} className="w-full flex items-center justify-center gap-1.5 text-xs">
-                <MapPinIcon className="w-4 h-4 text-indigo-600" />
+                <MapPinIcon className="w-4 h-4" style={{ color: 'var(--color-brand-primary)' }} />
                 Use This Shop PC Location
               </GlassBtn>
             </div>

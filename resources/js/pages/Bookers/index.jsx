@@ -1,7 +1,7 @@
 // resources/js/pages/Bookers/index.jsx
 // Order Booker desk page: manage booker users, 4-digit phone PINs,
 // QR device pairing, paired phones, and per-shop Firebase mailbox config.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -27,12 +27,17 @@ import {
   ClipboardDocumentListIcon,
   BuildingStorefrontIcon,
   TruckIcon,
+  MapPinIcon,
+  MapIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import BookerOrderRequests from "./OrderRequests.jsx";
 import BookerShopApprovals from "./ShopApprovals.jsx";
 import BookerOutForDelivery from "./OutForDelivery.jsx";
+
+const BookerRoutes = lazy(() => import("./Routes.jsx"));
+const FieldForceManagement = lazy(() => import("../FieldForce/index.jsx"));
 
 const FIRESTORE_RULES = `rules_version = '2';
 service cloud.firestore {
@@ -143,7 +148,7 @@ function formatAuditEntry(a) {
   };
 }
 
-const VALID_TABS = ["bookers", "order-requests", "out-for-delivery", "shop-approvals", "devices", "firebase"];
+const VALID_TABS = ["bookers", "routes", "field-force", "order-requests", "out-for-delivery", "shop-approvals", "devices", "firebase"];
 
 export default function BookersIndex({ initialTab = null } = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -920,7 +925,52 @@ export default function BookersIndex({ initialTab = null } = {}) {
             <span className="w-2 h-2 rounded-full bg-amber-500" title="Setup needed" />
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("routes")}
+          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+            activeTab === "routes"
+              ? "bg-blue-600 text-white shadow-sm"
+              : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <MapIcon className="w-4 h-4" />
+          Routes &amp; Areas
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("field-force")}
+          style={
+            activeTab === "field-force"
+              ? { backgroundColor: "var(--color-brand-primary)" }
+              : undefined
+          }
+          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+            activeTab === "field-force"
+              ? "text-white shadow-sm"
+              : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
+          }`}
+        >
+          <MapPinIcon className="w-4 h-4" />
+          Field Force Management
+        </button>
       </div>
+
+      {/* TAB: ROUTES & AREAS */}
+      {activeTab === "routes" && (
+        <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading Routes &amp; Areas...</div>}>
+          <BookerRoutes />
+        </Suspense>
+      )}
+
+      {/* TAB: FIELD FORCE MANAGEMENT */}
+      {activeTab === "field-force" && (
+        <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading Field Force Management...</div>}>
+          <FieldForceManagement />
+        </Suspense>
+      )}
 
       {/* TAB: ORDER REQUESTS */}
       {activeTab === "order-requests" && <BookerOrderRequests embedded />}

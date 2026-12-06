@@ -133,9 +133,7 @@ export default function TaxReturnReport() {
     }
   }, [from, to, taxScope.value]);
 
-  useEffect(() => {
-    fetchReport();
-  }, [fetchReport]);
+  // Do not auto-fetch on mount; wait for user to click Load Report.
 
   const openChallanModal = async () => {
     const netPayable = Math.max(0, Number(report?.summary?.net_tax_payable || 0));

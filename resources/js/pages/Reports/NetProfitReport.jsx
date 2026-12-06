@@ -77,11 +77,7 @@ export default function NetProfitReport() {
     }
   }, [from, to]);
 
-  useEffect(() => {
-    if (!permsLoading && canView) {
-      fetchReport();
-    }
-  }, [fetchReport, permsLoading, canView]);
+  // Do not auto-fetch on mount; wait for user to click Load Report.
 
   function setQuickRange(type) {
     const t = today();

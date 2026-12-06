@@ -95,7 +95,7 @@ export default function BookerAssignments() {
     <div className="space-y-4">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <UserGroupIcon className="w-6 h-6 text-teal-600" />
+          <UserGroupIcon className="w-6 h-6" style={{ color: 'var(--color-brand-primary)' }} />
           Booker Territory Assignments
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -121,7 +121,7 @@ export default function BookerAssignments() {
         </GlassCard>
         <GlassCard className="p-3.5">
           <div className="text-xs font-semibold text-slate-500">Multi-Booker Territories</div>
-          <div className="text-2xl font-bold mt-1 text-teal-600">{summary.multi_booker_territories?.length || 0}</div>
+          <div className="text-2xl font-bold mt-1" style={{ color: 'var(--color-brand-primary)' }}>{summary.multi_booker_territories?.length || 0}</div>
           <div className="text-[11px] text-slate-500 truncate mt-1">
             {(summary.multi_booker_territories || []).map((t) => t.name).join(', ') || 'None'}
           </div>
@@ -183,9 +183,14 @@ export default function BookerAssignments() {
                 key={d}
                 type="button"
                 onClick={() => toggleDay(d)}
+                style={
+                  bookingDays.includes(d)
+                    ? { backgroundColor: 'var(--color-brand-primary)' }
+                    : undefined
+                }
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold uppercase ${
                   bookingDays.includes(d)
-                    ? 'bg-teal-600 text-white'
+                    ? 'text-white'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                 }`}
               >

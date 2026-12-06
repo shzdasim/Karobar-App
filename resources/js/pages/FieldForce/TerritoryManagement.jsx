@@ -133,7 +133,7 @@ export default function TerritoryManagement() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <MapIcon className="w-6 h-6 text-teal-600" />
+            <MapIcon className="w-6 h-6" style={{ color: 'var(--color-brand-primary)' }} />
             Territory Management
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -209,9 +209,14 @@ export default function TerritoryManagement() {
                   <button
                     type="button"
                     onClick={() => setDrawMode('polygon')}
+                    style={
+                      drawMode === 'polygon'
+                        ? { backgroundColor: 'var(--color-brand-primary)', borderColor: 'var(--color-brand-primary)' }
+                        : undefined
+                    }
                     className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold border ${
                       drawMode === 'polygon'
-                        ? 'bg-teal-600 text-white border-teal-600'
+                        ? 'text-white'
                         : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
                     }`}
                   >
@@ -220,9 +225,14 @@ export default function TerritoryManagement() {
                   <button
                     type="button"
                     onClick={() => setDrawMode('select')}
+                    style={
+                      drawMode === 'select'
+                        ? { backgroundColor: 'var(--color-brand-primary)', borderColor: 'var(--color-brand-primary)' }
+                        : undefined
+                    }
                     className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold border ${
                       drawMode === 'select'
-                        ? 'bg-teal-600 text-white border-teal-600'
+                        ? 'text-white'
                         : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
                     }`}
                   >
@@ -234,7 +244,7 @@ export default function TerritoryManagement() {
                     ? 'Click on the map to add boundary points; click the first point or double-click to close.'
                     : 'Click a polygon to drag vertices, add midpoints, or delete points.'}
                 </p>
-                <div className="text-[11px] font-medium text-teal-700 dark:text-teal-300">
+                <div className="text-[11px] font-medium" style={{ color: 'var(--color-brand-primary)' }}>
                   {drawnFeature ? 'Polygon boundary captured (ready to save).' : 'No polygon drawn yet.'}
                 </div>
               </div>
@@ -262,9 +272,14 @@ export default function TerritoryManagement() {
                 territories.map((t) => (
                   <div
                     key={t.id}
+                    style={
+                      selected?.id === t.id
+                        ? { borderColor: 'var(--color-border-selected)', backgroundColor: 'var(--color-brand-primary-soft)' }
+                        : undefined
+                    }
                     className={`p-3 rounded-xl border transition ${
                       selected?.id === t.id
-                        ? 'border-teal-500 bg-teal-500/10'
+                        ? ''
                         : 'border-slate-200 dark:border-slate-700'
                     }`}
                   >

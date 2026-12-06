@@ -51,10 +51,8 @@ const CreateDoctor = registerLazy(() => import("../pages/Doctors/Create.jsx"), [
 const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"));
 const TradeSchemesIndex = registerLazy(() => import("../pages/TradeSchemes/index.jsx"), ["/trade-schemes"]);
 const BookersIndex = registerLazy(() => import("../pages/Bookers/index.jsx"), ["/bookers"]);
-const BookerRoutes = registerLazy(() => import("../pages/Bookers/Routes.jsx"), ["/bookers/routes"]);
 const BookerOrderRequests = registerLazy(() => import("../pages/Bookers/OrderRequests.jsx"), ["/bookers/order-requests"]);
 const BookerShopApprovals = registerLazy(() => import("../pages/Bookers/ShopApprovals.jsx"), ["/bookers/shop-approvals"]);
-const FieldForceManagement = registerLazy(() => import("../pages/FieldForce/index.jsx"), ["/field-force"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
 const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
 const PartyCreditsPage = registerLazy(() => import("../pages/Payments/PartyCredits.jsx"), ["/party-credits"]);
@@ -82,6 +80,7 @@ const PurchaseOrder = registerLazy(() => import("../pages/PurchaseOrder.jsx"), [
 const UserDemandsIndex = registerLazy(() => import("../pages/UserDemand/index.jsx"), ["/user-demands"]);
 const CreateUserDemand = registerLazy(() => import("../pages/UserDemand/Create.jsx"), ["/user-demands/create"]);
 const Dashboard = registerLazy(() => import("../pages/Dashboard.jsx"), ["/dashboard"]);
+const ReportsCenter = registerLazy(() => import("../pages/Reports/index.jsx"), ["/reports"]);
 const CostOfSaleReport = registerLazy(() => import("../pages/Reports/CostOfSaleReport.jsx"), ["/reports/cost-of-sale"]);
 const CostOfSaleDetailReport = registerLazy(() => import("../pages/Reports/CostOfSaleDetailReport.jsx"), ["/reports/cost-of-sale-detail"]);
 const PurchaseDetailReport = registerLazy(() => import("../pages/Reports/PurchaseDetailReport.jsx"), ["/reports/purchase-detail"]);
@@ -116,6 +115,15 @@ const StocktakeReview = registerLazy(() => import("../pages/stocktake/Review.jsx
 const StockDisposalsIndex = registerLazy(() => import("../pages/StockDisposals/index.jsx"), ["/stock-disposals"]);
 const CreateStockDisposal = registerLazy(() => import("../pages/StockDisposals/Create.jsx"), ["/stock-disposals/create"]);
 // Financial Accounts & Payment Vouchers
+const FinanceHub = registerLazy(() => import("../pages/Finance/index.jsx"), ["/finance"]);
+const AccessControlHub = registerLazy(() => import("../pages/Hubs/AccessControlHub.jsx"), ["/access-control"]);
+const DataManagementHub = registerLazy(() => import("../pages/Hubs/DataManagementHub.jsx"), ["/data-management"]);
+const PurchasingHub = registerLazy(() => import("../pages/Hubs/PurchasingHub.jsx"), ["/purchasing"]);
+const StockOperationsHub = registerLazy(() => import("../pages/Hubs/StockOperationsHub.jsx"), ["/stock-operations"]);
+const BatchesHub = registerLazy(() => import("../pages/Hubs/BatchesHub.jsx"), ["/batches"]);
+const CatalogMastersHub = registerLazy(() => import("../pages/Hubs/CatalogMastersHub.jsx"), ["/catalog-masters"]);
+const PartiesHub = registerLazy(() => import("../pages/Hubs/PartiesHub.jsx"), ["/parties"]);
+const SalesHub = registerLazy(() => import("../pages/Hubs/SalesHub.jsx"), ["/sale-invoices"]);
 const AccountsPage = registerLazy(() => import("../pages/Accounts/index.jsx"), ["/accounts"]);
 const PaymentsPage = registerLazy(() => import("../pages/Payments/index.jsx"), ["/payments"]);
 const AccountingPage = registerLazy(() => import("../pages/Accounting/index.jsx"), ["/accounting"]);
@@ -233,35 +241,44 @@ export default function AppRoutes() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/profile" element={<Profile />} />
 
+          {/* Tabbed Hubs */}
+          <Route path="/catalog-masters" element={<CatalogMastersHub />} />
+          <Route path="/parties" element={<PartiesHub />} />
+          <Route path="/batches" element={<BatchesHub />} />
+          <Route path="/purchasing" element={<PurchasingHub />} />
+          <Route path="/stock-operations" element={<StockOperationsHub />} />
+          <Route path="/access-control" element={<AccessControlHub />} />
+          <Route path="/data-management" element={<DataManagementHub />} />
+
           {/* Suppliers & Customers */}
-          <Route path="/suppliers" element={<Suppliers />} />
+          <Route path="/suppliers" element={<Navigate to="/catalog-masters?tab=suppliers" replace />} />
           <Route path="/suppliers/create" element={<CreateSupplier />} />
           <Route path="/suppliers/:id/edit" element={<EditSupplier />} />
-          <Route path="/customers" element={<Customers />} />
+          <Route path="/customers" element={<Navigate to="/parties?tab=customers" replace />} />
           <Route path="/customers/create" element={<CreateCustomer />} />
           <Route path="/customers/:id/edit" element={<EditCustomer />} />
           <Route path="/customers/:id" element={<ShowCustomer />} />
 
           {/* Catalog Masters */}
-          <Route path="/categories" element={<Categories />} />
-          <Route path="/brands" element={<Brands />} />
+          <Route path="/categories" element={<Navigate to="/catalog-masters?tab=categories" replace />} />
+          <Route path="/brands" element={<Navigate to="/catalog-masters?tab=brands" replace />} />
           <Route path="/brands/create" element={<CreateBrand />} />
           <Route path="/brands/:id/edit" element={<EditBrand />} />
-          <Route path="/doctors" element={<Doctors />} />
+          <Route path="/doctors" element={<Navigate to="/parties?tab=doctors" replace />} />
           <Route path="/doctors/create" element={<CreateDoctor />} />
           <Route path="/doctors/:id/edit" element={<EditDoctor />} />
           <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
           <Route path="/bookers" element={<BookersIndex />} />
-          <Route path="/bookers/routes" element={<BookerRoutes />} />
+          <Route path="/bookers/routes" element={<Navigate to="/bookers?tab=routes" replace />} />
           <Route path="/bookers/order-requests" element={<Navigate to="/bookers?tab=order-requests" replace />} />
           <Route path="/bookers/shop-approvals" element={<Navigate to="/bookers?tab=shop-approvals" replace />} />
-          <Route path="/field-force" element={<FieldForceManagement />} />
-          <Route path="/field-force/live" element={<Navigate to="/field-force?tab=live" replace />} />
-          <Route path="/field-force/territories" element={<Navigate to="/field-force?tab=territories" replace />} />
-          <Route path="/field-force/shops" element={<Navigate to="/field-force?tab=shops" replace />} />
-          <Route path="/field-force/assignments" element={<Navigate to="/field-force?tab=assignments" replace />} />
-          <Route path="/field-force/visits" element={<Navigate to="/field-force?tab=visits" replace />} />
-          <Route path="/field-force/settings" element={<Navigate to="/field-force?tab=settings" replace />} />
+          <Route path="/field-force" element={<Navigate to="/bookers?tab=field-force" replace />} />
+          <Route path="/field-force/live" element={<Navigate to="/bookers?tab=field-force&ff_tab=live" replace />} />
+          <Route path="/field-force/territories" element={<Navigate to="/bookers?tab=field-force&ff_tab=territories" replace />} />
+          <Route path="/field-force/shops" element={<Navigate to="/bookers?tab=field-force&ff_tab=shops" replace />} />
+          <Route path="/field-force/assignments" element={<Navigate to="/bookers?tab=field-force&ff_tab=assignments" replace />} />
+          <Route path="/field-force/visits" element={<Navigate to="/bookers?tab=field-force&ff_tab=visits" replace />} />
+          <Route path="/field-force/settings" element={<Navigate to="/bookers?tab=field-force&ff_tab=settings" replace />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />
@@ -271,7 +288,7 @@ export default function AppRoutes() {
           <Route path="/user-manual" element={<Navigate to="/settings#user-manual" replace />} />
           <Route path="/print-previews" element={<Navigate to="/settings#printer" replace />} />
           <Route path="/server-dashboard" element={<Navigate to="/settings#server-dashboard" replace />} />
-          <Route path="/sqlite-import" element={<SqliteImportPage />} />
+          <Route path="/sqlite-import" element={<Navigate to="/data-management?tab=sqlite-import" replace />} />
 
           {/* Purchase Invoices */}
           <Route path="/purchase-invoices" element={<PurchaseInvoicesIndex />} />
@@ -286,12 +303,12 @@ export default function AppRoutes() {
           <Route path="/purchase-returns/:id" element={<PurchaseReturnsIndex />} />
 
           {/* Sale Invoices */}
-          <Route path="/sale-invoices" element={<IndexSaleInvoice />} />
+          <Route path="/sale-invoices" element={<SalesHub />} />
           <Route
             path="/wholesale-invoices"
             element={
               <SaleSystemGuard requiredSaleSystem="wholesale">
-                <IndexSaleInvoice defaultSaleType="wholesale" />
+                <Navigate to="/sale-invoices?tab=wholesale" replace />
               </SaleSystemGuard>
             }
           />
@@ -340,81 +357,86 @@ export default function AppRoutes() {
 
           {/* Purchase Orders */}
           <Route path="/purchase-orders/forecast" element={<PurchaseOrder />} />
-          <Route path="/purchase-orders" element={<PurchaseOrders />} />
+          <Route path="/purchase-orders" element={<Navigate to="/purchasing?tab=purchase-orders" replace />} />
           <Route path="/purchase-orders/create" element={<PurchaseOrders />} />
           <Route path="/purchase-orders/:id" element={<PurchaseOrders />} />
           <Route path="/purchase-orders/:id/edit" element={<PurchaseOrders />} />
 
           {/* User Demands */}
-          <Route path="/user-demands" element={<UserDemandsIndex />} />
+          <Route path="/user-demands" element={<Navigate to="/purchasing?tab=user-demands" replace />} />
           <Route path="/user-demands/create" element={<CreateUserDemand />} />
 
           {/* Reports */}
-          <Route path="/reports/cost-of-sale" element={<CostOfSaleReport />} />
-          <Route path="/reports/cost-of-sale-detail" element={<CostOfSaleDetailReport />} />
-          <Route path="/reports/purchase-detail" element={<PurchaseDetailReport />} />
-          <Route path="/reports/sale-detail" element={<SaleDetailReport />} />
-          <Route path="/reports/current-stock" element={<CurrentStockReport />} />
-          <Route path="/reports/stock-adjustment" element={<StockAdjustmentReport />} />
-          <Route path="/reports/product-comprehensive" element={<ProductComprehensiveReport />} />
-          <Route path="/reports/near-expiry-product" element={<NearExpiryProductReport />} />
-          <Route path="/reports/narcotics" element={<NarcoticsReport />} />
-          <Route path="/reports/purchase-returns" element={<MissingReports type="purchase-returns" />} />
-          <Route path="/reports/sale-returns" element={<MissingReports type="sale-returns" />} />
-          <Route path="/reports/purchase-summary" element={<MissingReports type="purchase-summary" />} />
-          <Route path="/reports/outstanding-aging" element={<MissingReports type="outstanding-aging" />} />
-          <Route path="/reports/reorder" element={<MissingReports type="reorder" />} />
-          <Route path="/reports/net-profit" element={<NetProfitReport />} />
-          <Route path="/reports/tax-return" element={<TaxReturnReport />} />
+          <Route path="/reports" element={<Navigate to="/reports/financial" replace />} />
+          <Route path="/reports/financial" element={<ReportsCenter category="financial" />} />
+          <Route path="/reports/sales-purchases" element={<ReportsCenter category="sales-purchases" />} />
+          <Route path="/reports/inventory" element={<ReportsCenter category="inventory" />} />
+          <Route path="/reports/cost-of-sale" element={<Navigate to="/reports/sales-purchases?tab=cost-of-sale" replace />} />
+          <Route path="/reports/cost-of-sale-detail" element={<Navigate to="/reports/sales-purchases?tab=cost-of-sale-detail" replace />} />
+          <Route path="/reports/purchase-detail" element={<Navigate to="/reports/sales-purchases?tab=purchase-detail" replace />} />
+          <Route path="/reports/sale-detail" element={<Navigate to="/reports/sales-purchases?tab=sale-detail" replace />} />
+          <Route path="/reports/current-stock" element={<Navigate to="/reports/inventory?tab=current-stock" replace />} />
+          <Route path="/reports/stock-adjustment" element={<Navigate to="/reports/inventory?tab=stock-adjustment" replace />} />
+          <Route path="/reports/product-comprehensive" element={<Navigate to="/reports/inventory?tab=product-comprehensive" replace />} />
+          <Route path="/reports/near-expiry-product" element={<Navigate to="/reports/inventory?tab=near-expiry-product" replace />} />
+          <Route path="/reports/narcotics" element={<Navigate to="/reports/inventory?tab=narcotics" replace />} />
+          <Route path="/reports/purchase-returns" element={<Navigate to="/reports/sales-purchases?tab=purchase-returns" replace />} />
+          <Route path="/reports/sale-returns" element={<Navigate to="/reports/sales-purchases?tab=sale-returns" replace />} />
+          <Route path="/reports/purchase-summary" element={<Navigate to="/reports/sales-purchases?tab=purchase-summary" replace />} />
+          <Route path="/reports/outstanding-aging" element={<Navigate to="/reports/financial?tab=outstanding-aging" replace />} />
+          <Route path="/reports/reorder" element={<Navigate to="/reports/inventory?tab=reorder" replace />} />
+          <Route path="/reports/net-profit" element={<Navigate to="/reports/financial?tab=net-profit" replace />} />
+          <Route path="/reports/tax-return" element={<Navigate to="/reports/financial?tab=tax-return" replace />} />
 
           {/* Operating Expenses */}
-          <Route path="/expenses" element={<ExpensesIndex />} />
+          <Route path="/finance" element={<FinanceHub />} />
+          <Route path="/expenses" element={<Navigate to="/finance?tab=expenses" replace />} />
           {/* SQ6-BUG-08: /expenses/:id/edit rendered a totally blank page —
               no such route existed. It renders the index, which deep-links
               the row-edit modal for the given id (see ExpensesIndex). */}
           <Route path="/expenses/:id/edit" element={<ExpensesIndex />} />
 
           {/* Batch Expiry & Tracking */}
-          <Route path="/batch-expiry" element={<BatchExpiryTracking />} />
-          <Route path="/product-batches" element={<ProductBatchWorkbench />} />
+          <Route path="/batch-expiry" element={<Navigate to="/batches?tab=batch-expiry" replace />} />
+          <Route path="/product-batches" element={<Navigate to="/batches?tab=product-batches" replace />} />
 
           {/* Settings & Backups */}
           <Route path="/settings" element={<Setting />} />
-          <Route path="/backups" element={<BackupsIndex />} />
+          <Route path="/backups" element={<Navigate to="/data-management?tab=backups" replace />} />
 
           {/* Barcode Studio & Label Printing */}
           <Route path="/barcode-labels" element={<BarcodeIndex />} />
 
           {/* Stock Adjustments */}
-          <Route path="/stock-adjustments" element={<StockAdjustmentsIndex />} />
+          <Route path="/stock-adjustments" element={<Navigate to="/stock-operations?tab=stock-adjustments" replace />} />
           <Route path="/stock-adjustments/create" element={<CreateStockAdjustment />} />
           <Route path="/stock-adjustments/:id" element={<ShowStockAdjustment />} />
 
           {/* Stocktake Sessions */}
-          <Route path="/stocktake-sessions" element={<StocktakeIndex />} />
+          <Route path="/stocktake-sessions" element={<Navigate to="/stock-operations?tab=stocktake-sessions" replace />} />
           <Route path="/stocktake-sessions/create" element={<CreateStocktake />} />
           <Route path="/stocktake-sessions/:id" element={<StocktakeSession />} />
           <Route path="/stocktake-sessions/:id/review" element={<StocktakeReview />} />
 
           {/* Stock Disposals & Quarantine */}
-          <Route path="/stock-disposals" element={<StockDisposalsIndex />} />
+          <Route path="/stock-disposals" element={<Navigate to="/stock-operations?tab=stock-disposals" replace />} />
           <Route path="/stock-disposals/create" element={<CreateStockDisposal />} />
 
           {/* Finance, Accounting, HR & Ledgers */}
-          <Route path="/accounts" element={<AccountsPage />} />
-          <Route path="/accounting" element={<AccountingPage />} />
+          <Route path="/accounts" element={<Navigate to="/finance?tab=accounts" replace />} />
+          <Route path="/accounting" element={<Navigate to="/finance?tab=accounting" replace />} />
           <Route path="/hr-payroll" element={<HrPayrollCenter />} />
-          <Route path="/payments" element={<PaymentsPage />} />
+          <Route path="/payments" element={<Navigate to="/finance?tab=payments" replace />} />
           <Route path="/party-credits" element={<PartyCreditsPage />} />
-          <Route path="/cash-drawer" element={<CashDrawerPage />} />
+          <Route path="/cash-drawer" element={<Navigate to="/finance?tab=cash-drawer" replace />} />
           <Route path="/supplier-ledger" element={<SupplierLedgerPage />} />
           <Route path="/customer-ledger" element={<CustomerLedgerPage />} />
 
           {/* Users & Roles */}
-          <Route path="/users" element={<UsersIndex />} />
+          <Route path="/users" element={<Navigate to="/access-control?tab=users" replace />} />
           <Route path="/users/create" element={<CreateUser />} />
           <Route path="/users/:id/edit" element={<EditUser />} />
-          <Route path="/roles" element={<RolesIndex />} />
+          <Route path="/roles" element={<Navigate to="/access-control?tab=roles" replace />} />
           <Route path="/roles/create" element={<CreateRole />} />
           <Route path="/roles/:id/edit" element={<EditRole />} />
         </Route>

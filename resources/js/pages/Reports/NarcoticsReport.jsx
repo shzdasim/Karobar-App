@@ -177,12 +177,7 @@ export default function NarcoticsReport() {
     [can.view, from, to, selectedProduct, doctorValue]
   );
 
-  useEffect(() => {
-    // Mount fetch skips the client-side permission gate (permissions may
-    // still be loading); the backend enforces report.narcotics.view.
-    fetchReport(undefined, undefined, undefined, undefined, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // Do not auto-fetch on mount; wait for user to click Load Report.
 
   const applyQuickRange = (preset) => {
     const now = new Date();
