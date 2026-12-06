@@ -647,42 +647,112 @@ router.get('/user-demands/count', requirePerm('user-demands.view'), async (req, 
 // GET /api/user-demands
 router.get('/user-demands', requirePerm('user-demands.view'), async (req, res, next) => {
   try {
-    const { perPage, page, offset } = pageParams(req, 25, 100);
-    // SQ7-BUG-05 sweep: ?search= was silently ignored. Match the requested
-    // name, the product name, or the customer name.
+    const limitParam = Number(req.query.limit || req.query.per_page || 25);
+    const perPage = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 500) : 25;
+    const page = Math.max(1, Number(req.query.page || 1) || 1);
+    const offset = (page - 1) * perPage;
+
     const search = String(req.query.search || '').trim();
-    const searchSql = search !== '' ? ' WHERE (ud.requested_name LIKE ? OR p.name LIKE ? OR c.name LIKE ?)' : '';
-    const searchParams = search !== '' ? [`%${search}%`, `%${search}%`, `%${search}%`] : [];
+    const status = String(req.query.status || '').trim();
+    const conds = [];
+    const params = [];
+    if (status && ['pending', 'ordered', 'fulfilled', 'cancelled'].includes(status)) {
+      conds.push('ud.status = ?');
+      params.push(status);
+    }
+    if (search !== '') {
+      conds.push('(ud.requested_name LIKE ? OR p.name LIKE ? OR c.name LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    const whereSql = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+
     const [[cnt]] = await pool.query(
       `SELECT COUNT(*) AS n FROM user_demands ud
        LEFT JOIN products p ON p.id = ud.product_id
-       LEFT JOIN customers c ON c.id = ud.customer_id${searchSql}`, searchParams);
-    const [rows] = await pool.query(
-      `SELECT ud.*, p.name AS product_name, c.name AS customer_name
+       LEFT JOIN customers c ON c.id = ud.customer_id${whereSql}`, params);
+
+    const [statusCounts] = await pool.query(
+      `SELECT status, COUNT(*) AS n FROM user_demands GROUP BY status`
+    );
+    const countsByStatus = { pending: 0, ordered: 0, fulfilled: 0, cancelled: 0 };
+    let totalAll = 0;
+    for (const sc of statusCounts) {
+      const n = Number(sc.n || 0);
+      totalAll += n;
+      if (sc.status in countsByStatus) countsByStatus[sc.status] = n;
+    }
+
+    const [rawRows] = await pool.query(
+      `SELECT ud.*,
+              p.name AS product_name, p.product_code AS product_code, p.quantity AS product_quantity,
+              b.name AS product_brand_name, s.name AS product_supplier_name,
+              c.name AS customer_name, u.name AS requester_name
        FROM user_demands ud
        LEFT JOIN products p ON p.id = ud.product_id
+       LEFT JOIN brands b ON b.id = p.brand_id
+       LEFT JOIN suppliers s ON s.id = p.supplier_id
        LEFT JOIN customers c ON c.id = ud.customer_id
-       ${searchSql}
-       ORDER BY ud.id DESC LIMIT ? OFFSET ?`, [...searchParams, perPage, offset]);
-    res.json(paginate(req, Number(cnt.n), rows, perPage, page));
+       LEFT JOIN users u ON u.id = ud.requested_by
+       ${whereSql}
+       ORDER BY ud.id DESC LIMIT ? OFFSET ?`, [...params, perPage, offset]);
+
+    const formattedRows = rawRows.map((r) => ({
+      ...serialize(r),
+      product: r.product_id
+        ? { id: r.product_id, name: r.product_name, product_code: r.product_code, quantity: r.product_quantity }
+        : null,
+      requester: r.requested_by ? { id: r.requested_by, name: r.requester_name } : null,
+      customer: r.customer_id ? { id: r.customer_id, name: r.customer_name } : null,
+    }));
+
+    const paginated = paginate(req, Number(cnt.n), formattedRows, perPage, page);
+    res.json({
+      ...paginated,
+      rows: formattedRows,
+      count: totalAll,
+      pending_count: countsByStatus.pending,
+      ordered_count: countsByStatus.ordered,
+      fulfilled_count: countsByStatus.fulfilled,
+      cancelled_count: countsByStatus.cancelled,
+    });
   } catch (e) { next(e); }
 });
 // POST /api/user-demands
 router.post('/user-demands', requirePerm('user-demands.create'), async (req, res, next) => {
   try {
     const b = req.body || {};
-    if (!b.product_id || !b.requested_name) {
-      return validationError(res, {
-        ...( !b.product_id ? { product_id: ['The product id field is required.'] } : {}),
-        ...( !b.requested_name ? { requested_name: ['The requested name field is required.'] } : {}),
-      });
+    const itemsInput = Array.isArray(b.items) ? b.items : [b];
+    if (!itemsInput.length) {
+      return validationError(res, { items: ['Please select at least one product.'] });
     }
-    if (await checkStringLengths(res, 'user_demands', { requested_name: b.requested_name, notes: b.notes })) return;
-    const [ins] = await pool.query(
-      'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [b.product_id, req.user.id, b.requested_name, b.requested_quantity || 1, b.notes || null, 'pending', b.customer_id || null]);
-    const [rows] = await pool.query('SELECT * FROM user_demands WHERE id = ? LIMIT 1', [ins.insertId]);
-    res.status(201).json(serialize(rows[0]));
+
+    const created = [];
+    for (let idx = 0; idx < itemsInput.length; idx++) {
+      const item = itemsInput[idx] || {};
+      const productId = item.product_id ? Number(item.product_id) : null;
+      let requestedName = String(item.requested_name || '').trim();
+      if (!requestedName && productId) {
+        const [prodRows] = await pool.query('SELECT name FROM products WHERE id = ? LIMIT 1', [productId]);
+        if (prodRows.length) requestedName = String(prodRows[0].name || '').trim();
+      }
+      if (!productId && !requestedName) {
+        return validationError(res, {
+          [`items.${idx}.product_id`]: ['Please select a product or provide a requested name.'],
+        });
+      }
+      const finalName = requestedName || `Product #${productId}`;
+      if (await checkStringLengths(res, 'user_demands', { requested_name: finalName, notes: item.notes })) return;
+      const qty = Math.max(1, Number(item.requested_quantity || 1) || 1);
+      const custId = item.customer_id ?? b.customer_id ?? null;
+      const [ins] = await pool.query(
+        'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [productId, req.user.id, finalName, qty, item.notes || null, 'pending', custId || null]
+      );
+      const [rows] = await pool.query('SELECT * FROM user_demands WHERE id = ? LIMIT 1', [ins.insertId]);
+      if (rows.length) created.push(serialize(rows[0]));
+    }
+
+    res.status(201).json(Array.isArray(b.items) ? { created, count: created.length } : (created[0] || {}));
   } catch (e) { next(e); }
 });
 // GET /api/user-demands/:id

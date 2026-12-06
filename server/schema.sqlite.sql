@@ -473,7 +473,7 @@ END;
 -- ---------- user_demands (from schema.sql) ----------
 CREATE TABLE IF NOT EXISTS user_demands (
   id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-  product_id INTEGER NOT NULL,
+  product_id INTEGER NULL,
   requested_by INTEGER NULL,
   requested_name VARCHAR(255) NOT NULL,
   requested_quantity INTEGER NOT NULL DEFAULT 1,

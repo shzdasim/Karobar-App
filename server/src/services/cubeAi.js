@@ -1,6 +1,8 @@
-// Cube AI Assistant & Task Executor service (Groq + Gemini via fetch).
+// Cube AI Assistant, Agentic Tool Executor & Task Executor service (Groq + Gemini via fetch).
 const { pool } = require('../db');
 const { can } = require('../auth');
+const { todayStr } = require('../helpers');
+const { searchFormulationEverywhere } = require('./formulationSearch');
 
 async function getCubeConfig(overrides = {}) {
   const [rows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
@@ -60,6 +62,97 @@ async function callProvider(cfg, messages) {
   return json?.choices?.[0]?.message?.content || '';
 }
 
+async function runAgentTool(toolName, args, user, cfg) {
+  const name = String(toolName || '').trim();
+  const a = args && typeof args === 'object' ? args : {};
+
+  if (name === 'search_products') {
+    if (!can(user, 'product.view')) return { error: 'Missing permission: product.view' };
+    const q = String(a.query || '').trim().toLowerCase();
+    if (!q) return { results: [] };
+    const like = `%${q}%`;
+    const [rows] = await pool.query(
+      `SELECT p.id, p.name, p.product_code, p.formulation, p.quantity, p.pack_size, p.unit_sale_price, p.pack_sale_price, p.rack
+       FROM products p
+       WHERE LOWER(p.name) LIKE ? OR LOWER(COALESCE(p.formulation, '')) LIKE ? OR LOWER(COALESCE(p.product_code, '')) LIKE ?
+       ORDER BY p.name ASC LIMIT 15`,
+      [like, like, like]
+    );
+    return { count: rows.length, products: rows };
+  }
+
+  if (name === 'search_formulation') {
+    if (!can(user, 'product.view')) return { error: 'Missing permission: product.view' };
+    const f = String(a.formulation || a.query || '').trim();
+    if (!f) return { error: 'formulation is required' };
+    return searchFormulationEverywhere(f, { callAiFn: callProvider, aiConfig: cfg });
+  }
+
+  if (name === 'get_low_stock') {
+    if (!can(user, 'product.view')) return { error: 'Missing permission: product.view' };
+    const threshold = Math.max(0, Number(a.max_quantity ?? 10));
+    const [rows] = await pool.query(
+      `SELECT id, name, product_code, formulation, quantity, pack_size
+       FROM products WHERE COALESCE(quantity, 0) <= ? ORDER BY quantity ASC LIMIT 15`,
+      [threshold]
+    );
+    return { count: rows.length, products: rows };
+  }
+
+  if (name === 'get_near_expiry') {
+    if (!can(user, 'batch-expiry.view', 'product.view')) return { error: 'Missing permission: batch-expiry.view' };
+    const days = Math.max(1, Math.min(365, Number(a.days ?? 60)));
+    const cutoff = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    const [rows] = await pool.query(
+      `SELECT b.id, b.batch_number, b.expiry_date, b.quantity, p.name AS product_name
+       FROM batches b JOIN products p ON p.id = b.product_id
+       WHERE b.quantity > 0 AND b.expiry_date IS NOT NULL AND b.expiry_date <= ?
+       ORDER BY b.expiry_date ASC LIMIT 15`,
+      [cutoff]
+    );
+    return { days, count: rows.length, batches: rows };
+  }
+
+  if (name === 'get_today_sales') {
+    if (!can(user, 'sale-invoice.view', 'dashboard.view')) return { error: 'Missing permission: sale-invoice.view' };
+    const today = todayStr();
+    const [[row]] = await pool.query(
+      `SELECT COUNT(*) AS invoices_count, COALESCE(SUM(total), 0) AS total_sales, COALESCE(SUM(total_receive), 0) AS total_received
+       FROM sale_invoices WHERE date = ? AND (status IS NULL OR status != 'reversed')`,
+      [today]
+    );
+    return { date: today, ...row };
+  }
+
+  if (name === 'get_customer_due') {
+    if (!can(user, 'customer.view', 'customer-ledger.view')) return { error: 'Missing permission: customer.view' };
+    const q = String(a.query || '').trim().toLowerCase();
+    const [rows] = await pool.query(
+      `SELECT c.id, c.name, c.phone,
+              COALESCE((SELECT SUM(si.total - si.total_receive) FROM sale_invoices si WHERE si.customer_id = c.id AND (si.status IS NULL OR si.status != 'reversed')), 0) AS due_balance
+       FROM customers c WHERE LOWER(c.name) LIKE ? OR COALESCE(c.phone, '') LIKE ? LIMIT 10`,
+      [`%${q}%`, `%${q}%`]
+    );
+    return { customers: rows };
+  }
+
+  return { error: `Unknown tool: ${name}` };
+}
+
+function parseAgentJson(raw) {
+  const txt = String(raw || '').trim();
+  const fenced = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : txt;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
 async function askCube(body, user) {
   const cfg = await getCubeConfig();
   if (!cfg.groqKey && !cfg.geminiKey) {
@@ -72,10 +165,23 @@ async function askCube(body, user) {
     };
   }
   const lang = body.language || 'en';
-  const sysPrompt = `You are Cube, the built-in ERP assistant for ${cfg.storeName} (Karobar App — Pharmacy & Wholesale/Retail ERP). `
-    + `Answer concisely and accurately in ${lang === 'ur' ? 'Urdu' : lang === 'both' ? 'English and Urdu' : 'English'}. `
+  const langName = lang === 'ur' ? 'Urdu' : lang === 'both' ? 'English and Urdu' : 'English';
+  const sysPrompt = `You are Cube, an AI Agentic Copilot for ${cfg.storeName} (Karobar App — Pharmacy & Wholesale/Retail ERP). `
+    + `Always respond in ${langName}. `
     + (body.current_route ? `Current screen route: ${body.current_route}. ` : '')
-    + (body.element_context?.label ? `Focused UI control: ${body.element_context.label}.` : '');
+    + (body.element_context?.label ? `Focused UI control: ${body.element_context.label}. ` : '')
+    + `\nYou have access to live ERP tools. To call a tool, respond ONLY with JSON:\n`
+    + `{"type":"tool_call","tool":"<name>","args":{...}}\n`
+    + `Available tools:\n`
+    + `- search_products: {"query": string} — search local products, stock, price, formulation\n`
+    + `- search_formulation: {"formulation": string} — double-verified software + online formulation lookup\n`
+    + `- get_low_stock: {"max_quantity": number} — find low-stock products\n`
+    + `- get_near_expiry: {"days": number} — find batches expiring within N days\n`
+    + `- get_today_sales: {} — get today's total sales & receipts\n`
+    + `- get_customer_due: {"query": string} — check customer due balance\n`
+    + `\nWhen you have the final answer (or if no tool is needed), respond ONLY with JSON:\n`
+    + `{"type":"final","answer":"<helpful concise response>","navigation_url":"<optional route like /bookers or /sale-invoices/create/retail>","navigation_label":"<optional button label>","proposed_task":null}\n`
+    + `If the user wants to create records (brands, categories, suppliers, customers, user_demands, products), include "proposed_task":{"task_type":"create_user_demands|create_brands|create_categories|create_suppliers|create_customers|create_products","records":[...],"summary":"..."}. Never fabricate DB numbers—always call a tool first when asked about store data.`;
 
   const messages = [{ role: 'system', content: sysPrompt }];
   if (Array.isArray(body.history)) {
@@ -87,7 +193,34 @@ async function askCube(body, user) {
   }
   messages.push({ role: 'user', content: String(body.question) });
 
-  const answer = await callProvider(cfg, messages);
+  const agentSteps = [];
+  let finalPayload = null;
+  let lastRaw = '';
+
+  // Up to 4 agentic tool-calling steps
+  for (let step = 0; step < 4; step++) {
+    lastRaw = await callProvider(cfg, messages);
+    const parsed = parseAgentJson(lastRaw);
+    if (!parsed) {
+      finalPayload = { answer: lastRaw };
+      break;
+    }
+    if (parsed.type === 'tool_call' && parsed.tool) {
+      const toolResult = await runAgentTool(parsed.tool, parsed.args, user, cfg);
+      agentSteps.push({ tool: parsed.tool, args: parsed.args || {}, ok: !toolResult.error });
+      messages.push({ role: 'assistant', content: JSON.stringify(parsed) });
+      messages.push({ role: 'user', content: `TOOL_RESULT (${parsed.tool}): ${JSON.stringify(toolResult).slice(0, 6000)}` });
+      continue;
+    }
+    if (parsed.type === 'final' || parsed.answer) {
+      finalPayload = parsed;
+      break;
+    }
+    finalPayload = { answer: lastRaw };
+    break;
+  }
+
+  const answer = finalPayload?.answer || lastRaw;
   return {
     ok: true,
     status: 'ok',
@@ -95,6 +228,13 @@ async function askCube(body, user) {
     language: lang,
     answer,
     answer_en: answer,
+    agent_steps: agentSteps,
+    navigation_url: finalPayload?.navigation_url || null,
+    navigation_label: finalPayload?.navigation_label || null,
+    links: finalPayload?.navigation_url
+      ? [{ path: finalPayload.navigation_url, label: finalPayload.navigation_label || 'Open Screen' }]
+      : undefined,
+    proposed_task: finalPayload?.proposed_task || null,
   };
 }
 
@@ -113,10 +253,48 @@ const ENTITY_TASK_PERMS = {
   update_suppliers: { table: 'suppliers', perm: 'supplier.update', mode: 'update' },
   create_customers: { table: 'customers', perm: 'customer.create', mode: 'create' },
   update_customers: { table: 'customers', perm: 'customer.update', mode: 'update' },
-  create_user_demands: { table: 'user_demands', perm: 'user-demand.create', mode: 'create' },
   create_storage_locations: { table: 'storage_locations', perm: 'storage-location.create', mode: 'create' },
   create_expense_categories: { table: 'expense_categories', perm: 'expense-category.create', mode: 'create' },
 };
+
+async function ensureUserDemandsNullableProductId() {
+  if ((process.env.DB_DRIVER || 'sqlite').toLowerCase() === 'mysql') return;
+  const [cols] = await pool.query('PRAGMA table_info(user_demands)');
+  const prodCol = cols.find((c) => c.name === 'product_id');
+  if (!prodCol || !prodCol.notnull) return;
+  await pool.query('PRAGMA foreign_keys = OFF');
+  try {
+    await pool.query(`CREATE TABLE user_demands_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      product_id INTEGER NULL,
+      requested_by INTEGER NULL,
+      requested_name VARCHAR(255) NOT NULL,
+      requested_quantity INTEGER NOT NULL DEFAULT 1,
+      notes TEXT NULL,
+      status VARCHAR(255) NOT NULL DEFAULT 'pending',
+      last_notified_at TEXT NULL,
+      created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+      customer_id INTEGER NULL,
+      CONSTRAINT user_demands_requested_by_fk FOREIGN KEY (requested_by) REFERENCES users (id) ON DELETE SET NULL,
+      CONSTRAINT user_demands_product_id_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE,
+      CONSTRAINT user_demands_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE SET NULL
+    )`);
+    await pool.query(`INSERT INTO user_demands_new (id, product_id, requested_by, requested_name, requested_quantity, notes, status, last_notified_at, created_at, updated_at, customer_id)
+      SELECT id, product_id, requested_by, requested_name, requested_quantity, notes, status, last_notified_at, created_at, updated_at, customer_id FROM user_demands`);
+    await pool.query('DROP TABLE user_demands');
+    await pool.query('ALTER TABLE user_demands_new RENAME TO user_demands');
+    await pool.query('CREATE INDEX IF NOT EXISTS user_demands_product_id_index ON user_demands ("product_id")');
+    await pool.query('CREATE INDEX IF NOT EXISTS user_demands_status_index ON user_demands ("status")');
+    await pool.query('CREATE INDEX IF NOT EXISTS user_demands_customer_id_index ON user_demands ("customer_id")');
+    await pool.query('CREATE INDEX IF NOT EXISTS idx_ud_product_status ON user_demands ("product_id", "status")');
+    await pool.query(`CREATE TRIGGER IF NOT EXISTS trg_user_demands_updated_at AFTER UPDATE ON user_demands FOR EACH ROW BEGIN
+      UPDATE user_demands SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
+    END`);
+  } finally {
+    await pool.query('PRAGMA foreign_keys = ON');
+  }
+}
 
 async function executeCubeTask(user, body) {
   const taskType = String(body.task_type || '').trim();
@@ -148,6 +326,39 @@ async function executeCubeTask(user, body) {
       const name = String(r?.name || '').trim();
       if (!name) continue;
       await pool.query(`INSERT IGNORE INTO \`${spec.table}\` (name) VALUES (?)`, [name]);
+      inserted++;
+    }
+    return { ok: true, status: 'completed', executed: true, task_type: taskType, inserted };
+  }
+  if (taskType === 'create_user_demands') {
+    if (!can(user, 'user-demands.create')) {
+      return { ok: false, status: 'forbidden', executed: false, message: 'Missing permission: user-demands.create' };
+    }
+    const records = Array.isArray(body.records || body.items) ? (body.records || body.items) : [];
+    if (!body.user_confirmed) {
+      return { ok: true, status: 'confirmation_required', executed: false, task_type: taskType, preview_count: records.length };
+    }
+    await ensureUserDemandsNullableProductId();
+    let inserted = 0;
+    for (const r of records.slice(0, 25)) {
+      const requestedName = String(r?.requested_name || r?.name || r?.product_name || '').trim();
+      if (!requestedName) continue;
+      let productId = r?.product_id ? Number(r.product_id) : null;
+      if (!productId) {
+        const lookupName = String(r?.name || requestedName).trim();
+        const [matched] = await pool.query(
+          'SELECT id FROM products WHERE LOWER(name) = LOWER(?) LIMIT 1',
+          [lookupName]
+        );
+        if (matched.length) productId = Number(matched[0].id);
+      }
+      const requestedQuantity = Math.max(1, Number(r?.requested_quantity || r?.quantity || 1) || 1);
+      const notes = r?.notes ? String(r.notes).trim() : null;
+      const customerId = r?.customer_id ? Number(r.customer_id) : null;
+      await pool.query(
+        'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [productId, user?.id || null, requestedName, requestedQuantity, notes, 'pending', customerId]
+      );
       inserted++;
     }
     return { ok: true, status: 'completed', executed: true, task_type: taskType, inserted };
@@ -220,4 +431,4 @@ async function executeCubeTask(user, body) {
   return { ok: false, status: 'unsupported', executed: false, task_type: taskType, message: `Task "${taskType}" is not supported.` };
 }
 
-module.exports = { askCube, testCubeAi, executeCubeTask };
+module.exports = { askCube, testCubeAi, executeCubeTask, getCubeConfig, callProvider };

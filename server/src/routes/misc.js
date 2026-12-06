@@ -14,7 +14,8 @@ const { paginate, pageParams, validationError, serialize, todayStr } = require('
 const { authMiddleware, requirePerm } = require('../auth');
 const { sendMail } = require('../services/mailer');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
-const { askCube, executeCubeTask } = require('../services/cubeAi');
+const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
+const { searchFormulationEverywhere } = require('../services/formulationSearch');
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
 
 const router = express.Router();
@@ -502,6 +503,22 @@ router.post('/cube/execute-task', async (req, res, next) => {
     if (Object.keys(errors).length) return validationError(res, errors);
     const out = await executeCubeTask(req.user, body);
     res.status(out.status === 'forbidden' ? 403 : 200).json(out);
+  } catch (e) { next(e); }
+});
+
+// POST /api/cube/formulation-search — double-verified software + online formulation finder
+router.post('/cube/formulation-search', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const query = String((req.body || {}).formulation || (req.body || {}).query || '').trim();
+    if (!query || query.length > 200) {
+      return res.status(422).json({ message: 'Please enter a valid formulation (1-200 characters).' });
+    }
+    const cfg = await getCubeConfig().catch(() => null);
+    const result = await searchFormulationEverywhere(query, {
+      callAiFn: cfg && (cfg.groqKey || cfg.geminiKey) ? callProvider : null,
+      aiConfig: cfg,
+    });
+    res.json({ ok: true, ...result });
   } catch (e) { next(e); }
 });
 

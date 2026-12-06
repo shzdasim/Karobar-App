@@ -25,6 +25,7 @@ import {
   InformationCircleIcon,
   PrinterIcon,
   ShareIcon,
+  MagnifyingGlassIcon,
 } from "@heroicons/react/24/solid";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
@@ -223,58 +224,61 @@ function TwoColumnTxnRow({ txn, index, formatCurrency, isDark }) {
   const isCashIn = point.isCashIn;
   const Icon = TYPE_ICONS[txn.type] || DocumentTextIcon;
   const refInfo = resolveTxnReference(txn);
+  const amt = parseFloat(txn.amount) || 0;
+  const invTotal = txn.invoice_total !== null && txn.invoice_total !== undefined ? Number(txn.invoice_total) : null;
+  const showBillTotal = invTotal !== null && Math.abs(invTotal - amt) > 0.01;
 
   return (
     <tr className={`border-b transition-colors ${isDark ? "border-slate-700/80 hover:bg-slate-800/50" : "border-slate-100 hover:bg-slate-50/80"}`}>
-      <td className="px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap align-top">
-        <div className="font-mono text-[11px] text-slate-400">#{index}</div>
-        <div>{fmtDateTime(txn.created_at)}</div>
-        {txn.user?.name && (
-          <div className="text-[11px] text-slate-400 mt-0.5">By {txn.user.name}</div>
-        )}
-      </td>
-      <td className="px-3.5 py-3 align-top">
+      <td className="px-3.5 py-2.5 align-top">
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wide ${
-              isCashIn
-                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
-                : "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300"
-            }`}>
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              {point.pointBadge}
-            </span>
+            <span className="font-mono text-[11px] text-slate-400">#{index}</span>
+            {refInfo.party && (
+              <span className={`text-xs font-bold ${isDark ? "text-slate-100" : "text-slate-900"}`}>
+                {refInfo.party}
+              </span>
+            )}
             {refInfo.url ? (
               <Link
                 to={refInfo.url}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300 dark:hover:bg-blue-900/50 transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300 dark:hover:bg-blue-900/50 transition-colors"
                 title={`Open ${refInfo.label}`}
               >
                 {refInfo.label}
               </Link>
             ) : (
-              <span className="px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+              <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
                 {refInfo.label}
               </span>
             )}
+            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+              isCashIn
+                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"
+                : "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300"
+            }`}>
+              <Icon className="w-3 h-3 shrink-0" />
+              {point.label}
+            </span>
           </div>
-          <div className={`text-xs font-semibold ${isDark ? "text-slate-200" : "text-slate-700"}`}>
-            {point.label}
-            {refInfo.party ? (
-              <span className="font-normal text-slate-500 dark:text-slate-400"> · {refInfo.party}</span>
-            ) : null}
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
+            <span>{fmtDateTime(txn.created_at)}</span>
+            {txn.user?.name && <span>· {txn.user.name}</span>}
+            {(txn.notes || refInfo.category) && <span>· {txn.notes || refInfo.category}</span>}
           </div>
-          {(txn.notes || refInfo.category) && (
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              {txn.notes || refInfo.category}
-            </div>
-          )}
         </div>
       </td>
-      <td className={`px-3.5 py-3 text-right font-mono text-sm font-bold whitespace-nowrap align-top ${
-        isCashIn ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"
-      }`}>
-        {isCashIn ? `+${formatCurrency(txn.amount)}` : `−${formatCurrency(txn.amount)}`}
+      <td className="px-3.5 py-2.5 text-right whitespace-nowrap align-top">
+        <span className={`font-mono text-sm font-bold ${
+          isCashIn ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"
+        }`}>
+          {isCashIn ? "+" : "−"}{formatCurrency(amt)}
+        </span>
+        {showBillTotal && (
+          <div className="text-[10px] font-mono text-slate-400">
+            Bill: {formatCurrency(invTotal)}
+          </div>
+        )}
       </td>
     </tr>
   );
@@ -288,7 +292,17 @@ function TxnRow({ txn, index, formatCurrency, isDark }) {
   const refInfo = resolveTxnReference(txn);
 
   return (
-    <tr className={`border-b transition-colors ${isDark ? "border-slate-700 hover:bg-slate-700/40" : "border-slate-100 hover:bg-slate-50"}`}>
+    <tr
+      className={`border-b transition-colors ${
+        isCashIn
+          ? isDark
+            ? "border-slate-700 bg-emerald-950/25 hover:bg-emerald-950/40"
+            : "border-emerald-100 bg-emerald-50/70 hover:bg-emerald-100/70"
+          : isDark
+            ? "border-slate-700 bg-red-950/25 hover:bg-red-950/40"
+            : "border-red-100 bg-red-50/70 hover:bg-red-100/70"
+      }`}
+    >
       <td className="px-4 py-3 text-xs text-slate-500 text-center">{index}</td>
       <td className="px-4 py-3 text-xs text-slate-500 whitespace-nowrap">{fmtDateTime(txn.created_at)}</td>
       <td className="px-4 py-3">
@@ -360,6 +374,7 @@ function SessionLedger({
 }) {
   const [viewMode, setViewMode] = useState("two_column"); // "two_column" | "chronological"
   const [localFilter, setLocalFilter] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
 
   if (!session) return null;
 
@@ -371,23 +386,52 @@ function SessionLedger({
     [transactions, session.opening_balance]
   );
 
+  const matchSearch = useCallback((t, qRaw) => {
+    const q = String(qRaw || "").trim().toLowerCase();
+    if (!q) return true;
+    const refInfo = resolveTxnReference(t);
+    const haystack = [
+      t.reference_label,
+      refInfo.label,
+      t.reference_id ? String(t.reference_id) : "",
+      t.party_name,
+      refInfo.party,
+      t.notes,
+      t.description,
+      t.user?.name,
+      t.amount !== undefined && t.amount !== null ? String(t.amount) : "",
+      t.invoice_total !== undefined && t.invoice_total !== null ? String(t.invoice_total) : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    if (haystack.includes(q)) return true;
+    const qNum = q.replace(/,/g, "");
+    if (/^\d+(\.\d+)?$/.test(qNum)) {
+      const amtStr = String(Number(t.amount || 0));
+      const invStr = t.invoice_total != null ? String(Number(t.invoice_total)) : "";
+      if (amtStr.includes(qNum) || invStr.includes(qNum)) return true;
+    }
+    return false;
+  }, []);
+
   const matchFilter = useCallback((t, filterKey) => {
     if (!filterKey) return true;
     return resolveTxnPoint(t).key === filterKey;
   }, []);
 
   const visibleTxns = useMemo(
-    () => enriched.filter((t) => matchFilter(t, effectiveFilter)),
-    [enriched, effectiveFilter, matchFilter]
+    () => enriched.filter((t) => matchFilter(t, effectiveFilter) && matchSearch(t, searchQuery)),
+    [enriched, effectiveFilter, matchFilter, searchQuery, matchSearch]
   );
 
   const allCashInTxns = useMemo(
-    () => enriched.filter((t) => CASH_IN_TYPES.includes(t.type)),
-    [enriched]
+    () => enriched.filter((t) => CASH_IN_TYPES.includes(t.type) && matchSearch(t, searchQuery)),
+    [enriched, searchQuery, matchSearch]
   );
   const allCashOutTxns = useMemo(
-    () => enriched.filter((t) => !CASH_IN_TYPES.includes(t.type)),
-    [enriched]
+    () => enriched.filter((t) => !CASH_IN_TYPES.includes(t.type) && matchSearch(t, searchQuery)),
+    [enriched, searchQuery, matchSearch]
   );
 
   const inFilterSet = ["cash_sale", "customer_payment", "purchase_return", "cash_in"];
@@ -438,79 +482,19 @@ function SessionLedger({
   const expectedBalance = summary?.expected_balance ?? summary?.expected_closing_balance ?? (openingFloat + totalCashIn - totalCashOut);
 
   const cashInPoints = [
-    {
-      key: "cash_sale",
-      label: "Cash Sales (POS / Invoices)",
-      desc: "Cash received directly on sale bills",
-      val: summary?.cash_sales ?? pointStats.cash_sale.sum,
-      count: pointStats.cash_sale.count,
-    },
-    {
-      key: "customer_payment",
-      label: "Customer Udhar Receipts",
-      desc: "Cash collected from customer ledgers",
-      val: summary?.customer_payments ?? pointStats.customer_payment.sum,
-      count: pointStats.customer_payment.count,
-    },
-    {
-      key: "purchase_return",
-      label: "Supplier Return Refunds",
-      desc: "Cash refunded by suppliers on returns",
-      val: summary?.purchase_returns ?? pointStats.purchase_return.sum,
-      count: pointStats.purchase_return.count,
-    },
-    {
-      key: "cash_in",
-      label: "Manual Cash In / Safe Top-Up",
-      desc: "Added float or cash brought from safe/bank",
-      val: summary?.manual_cash_in ?? pointStats.cash_in.sum,
-      count: pointStats.cash_in.count,
-    },
+    { key: "cash_sale", label: "Cash Sales", val: summary?.cash_sales ?? pointStats.cash_sale.sum, count: pointStats.cash_sale.count },
+    { key: "customer_payment", label: "Customer Payments", val: summary?.customer_payments ?? pointStats.customer_payment.sum, count: pointStats.customer_payment.count },
+    { key: "purchase_return", label: "Supplier Refunds", val: summary?.purchase_returns ?? pointStats.purchase_return.sum, count: pointStats.purchase_return.count },
+    { key: "cash_in", label: "Cash Added", val: summary?.manual_cash_in ?? pointStats.cash_in.sum, count: pointStats.cash_in.count },
   ];
 
   const cashOutPoints = [
-    {
-      key: "cash_purchase",
-      label: "Cash Purchases (GRN)",
-      desc: "Cash paid directly on purchase bills",
-      val: summary?.cash_purchases ?? pointStats.cash_purchase.sum,
-      count: pointStats.cash_purchase.count,
-    },
-    {
-      key: "cash_return",
-      label: "Customer Sale Return Refunds",
-      desc: "Cash refunded to customers on returns",
-      val: summary?.cash_returns ?? pointStats.cash_return.sum,
-      count: pointStats.cash_return.count,
-    },
-    {
-      key: "supplier_payment",
-      label: "Supplier Ledger Payments",
-      desc: "Cash paid to settle supplier payables",
-      val: summary?.supplier_payments ?? pointStats.supplier_payment.sum,
-      count: pointStats.supplier_payment.count,
-    },
-    {
-      key: "expense",
-      label: "Operating Shop Expenses",
-      desc: "Utility bills, refreshments & store expenses",
-      val: summary?.expenses ?? pointStats.expense.sum,
-      count: pointStats.expense.count,
-    },
-    {
-      key: "staff_advance",
-      label: "Staff Salary Advances",
-      desc: "Cash advances issued to employees",
-      val: summary?.staff_advances ?? pointStats.staff_advance.sum,
-      count: pointStats.staff_advance.count,
-    },
-    {
-      key: "cash_out",
-      label: "Manual Cash Out / Safe Drops",
-      desc: "Cash removed or dropped to safe/bank",
-      val: summary?.manual_cash_out ?? pointStats.cash_out.sum,
-      count: pointStats.cash_out.count,
-    },
+    { key: "cash_purchase", label: "Cash Purchases", val: summary?.cash_purchases ?? pointStats.cash_purchase.sum, count: pointStats.cash_purchase.count },
+    { key: "cash_return", label: "Customer Refunds", val: summary?.cash_returns ?? pointStats.cash_return.sum, count: pointStats.cash_return.count },
+    { key: "supplier_payment", label: "Supplier Payments", val: summary?.supplier_payments ?? pointStats.supplier_payment.sum, count: pointStats.supplier_payment.count },
+    { key: "expense", label: "Expenses", val: summary?.expenses ?? pointStats.expense.sum, count: pointStats.expense.count },
+    { key: "staff_advance", label: "Staff Advances", val: summary?.staff_advances ?? pointStats.staff_advance.sum, count: pointStats.staff_advance.count },
+    { key: "cash_out", label: "Cash Removed", val: summary?.manual_cash_out ?? pointStats.cash_out.sum, count: pointStats.cash_out.count },
   ];
 
   const isClosed = session.status === "closed";
@@ -520,34 +504,35 @@ function SessionLedger({
 
   return (
     <div>
-      {/* ── Top View Switcher & Active Filter Bar ──────────────────────────── */}
-      <div className={`px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+      {/* ── Top View Switcher, Invoice Search & Active Filter Bar ──────────── */}
+      <div className={`px-5 py-3 border-b flex flex-wrap items-center justify-between gap-3 text-xs ${
         isDark ? "bg-slate-800/40 border-slate-700" : "bg-slate-50/70 border-slate-200"
       }`}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-slate-500 dark:text-slate-400">Layout:</span>
           <div className={`inline-flex rounded-lg p-0.5 border ${isDark ? "bg-slate-900 border-slate-700" : "bg-white border-slate-200"}`}>
             <button
               type="button"
               onClick={() => setViewMode("two_column")}
+              style={viewMode === "two_column" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
               className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
                 viewMode === "two_column"
-                  ? "bg-blue-600 text-white shadow-sm"
+                  ? "text-white shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               }`}
             >
-              Two Columns (Cash In vs Cash Out)
+              Money In vs Money Out
             </button>
             <button
               type="button"
               onClick={() => setViewMode("chronological")}
+              style={viewMode === "chronological" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
               className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
                 viewMode === "chronological"
-                  ? "bg-blue-600 text-white shadow-sm"
+                  ? "text-white shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               }`}
             >
-              Combined Running Ledger
+              Timeline View
             </button>
           </div>
           {effectiveFilter && (
@@ -560,47 +545,65 @@ function SessionLedger({
             </button>
           )}
         </div>
-        <div className="text-slate-500 dark:text-slate-400">
-          Click any inflow or outflow point card below to filter its transactions
+
+        {/* Invoice / Customer / Amount Search */}
+        <div className="relative w-full sm:w-80">
+          <MagnifyingGlassIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search invoice #, customer name, or amount..."
+            className={`w-full pl-9 pr-8 py-1.5 rounded-lg border text-xs outline-none transition ${
+              isDark
+                ? "bg-slate-900 border-slate-700 text-slate-100 placeholder-slate-500 focus:border-blue-500"
+                : "bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:border-blue-500"
+            }`}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              title="Clear search"
+            >
+              <XMarkIcon className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
       {viewMode === "two_column" ? (
         <>
-          {/* ── TWO-COLUMN SIDE-BY-SIDE VIEW: LEFT = CASH IN, RIGHT = CASH OUT ── */}
+          {/* ── LAYMAN-FRIENDLY TWO-COLUMN LEDGER: MONEY IN vs MONEY OUT ── */}
           <div className={`grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x ${
             isDark ? "divide-slate-700" : "divide-slate-200"
           }`}>
-            {/* ════════════════════════════════════════════════════════════════
-                LEFT COLUMN: CASH IN (ALL INFLOW POINTS)
-               ════════════════════════════════════════════════════════════════ */}
+            {/* LEFT COLUMN: MONEY IN (CASH RECEIVED) */}
             <div className="flex flex-col min-w-0">
-              {/* Column 1 Header */}
-              <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${
-                isDark
-                  ? "bg-emerald-950/30 border-slate-700"
-                  : "bg-emerald-50/70 border-emerald-100"
+              <div className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+                isDark ? "bg-emerald-950/30 border-slate-700" : "bg-emerald-50/70 border-emerald-100"
               }`}>
                 <div className="flex items-center gap-2.5">
                   <ArrowUpCircleIcon className="w-6 h-6 text-emerald-500 shrink-0" />
                   <div>
                     <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                        Column 1 · Cash In (All Points)
+                      <h4 className="text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                        Money In (Cash Received)
                       </h4>
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200">
-                        {allCashInTxns.length} {allCashInTxns.length === 1 ? "entry" : "entries"}
+                        {filteredCashInTxns.length}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Money coming into the drawer from sales, customer udhar, supplier refunds & float
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Opening cash + sales, customer payments &amp; cash added
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="text-right">
-                    <div className="text-[11px] uppercase font-semibold text-slate-400">Total Cash Inflows</div>
-                    <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                    <div className="text-[10px] uppercase font-semibold text-slate-400">Total Received</div>
+                    <div className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
                       +{formatCurrency(totalCashIn)}
                     </div>
                   </div>
@@ -611,105 +614,72 @@ function SessionLedger({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors shadow-sm"
                     >
                       <PlusCircleIcon className="w-4 h-4" />
-                      Add Cash In
+                      Add Cash
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Cash In Points Breakdown Grid */}
-              <div className={`p-4 border-b ${isDark ? "bg-slate-900/30 border-slate-700" : "bg-slate-50/50 border-slate-100"}`}>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Cash In by Source Point (Click to filter)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {/* Opening Float Card */}
-                  <div className={`flex items-center justify-between px-3 py-2 rounded-lg border sm:col-span-2 ${
-                    isDark ? "border-blue-800/50 bg-blue-950/20" : "border-blue-200 bg-blue-50/60"
-                  }`}>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <LockOpenIcon className="w-4 h-4 text-blue-500 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-blue-700 dark:text-blue-300 truncate">
-                          Opening Drawer Float (Shift Start)
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          Started {fmtDateTime(session.opened_at)}
-                          {session.notes ? ` · ${session.notes}` : ""}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400 shrink-0 ml-2">
-                      {formatCurrency(openingFloat)}
-                    </span>
-                  </div>
-
-                  {cashInPoints.map((pt) => {
-                    const isSelected = effectiveFilter === pt.key;
-                    return (
-                      <button
-                        key={pt.key}
-                        type="button"
-                        onClick={() => setCategoryFilter(isSelected ? null : pt.key)}
-                        className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left transition-colors ${
-                          isSelected
-                            ? "border-emerald-500 bg-emerald-50 dark:bg-emerald-900/30 ring-1 ring-emerald-500"
-                            : isDark
-                              ? "border-slate-700/80 bg-slate-800/60 hover:bg-slate-800"
-                              : "border-slate-200/80 bg-white hover:bg-emerald-50/40"
-                        }`}
-                      >
-                        <div className="min-w-0 pr-2">
-                          <div className={`text-xs font-semibold truncate ${isDark ? "text-slate-200" : "text-slate-700"}`}>
-                            {pt.label}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {pt.count} {pt.count === 1 ? "entry" : "entries"} · {pt.desc}
-                          </div>
-                        </div>
-                        <span className="font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-                          +{formatCurrency(pt.val)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Compact Filter Strip */}
+              <div className={`px-4 py-2 border-b flex flex-wrap items-center gap-1.5 ${
+                isDark ? "bg-slate-900/30 border-slate-700" : "bg-slate-50/60 border-slate-100"
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter(null)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                    !effectiveFilter || !inFilterSet.includes(effectiveFilter)
+                      ? "bg-emerald-600 text-white"
+                      : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                  }`}
+                >
+                  All ({allCashInTxns.length})
+                </button>
+                {cashInPoints.filter((pt) => pt.count > 0 || effectiveFilter === pt.key).map((pt) => {
+                  const isSel = effectiveFilter === pt.key;
+                  return (
+                    <button
+                      key={pt.key}
+                      type="button"
+                      onClick={() => setCategoryFilter(isSel ? null : pt.key)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                        isSel
+                          ? "bg-emerald-600 text-white"
+                          : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-400"
+                      }`}
+                    >
+                      {pt.label} ({pt.count}) · {formatCurrency(pt.val)}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Cash In Transactions List */}
-              <div className="overflow-x-auto max-h-[520px] overflow-y-auto flex-1">
+              <div className="overflow-x-auto max-h-[540px] overflow-y-auto flex-1">
                 <table className="w-full text-sm border-separate border-spacing-0">
                   <thead className="sticky top-0 z-10">
                     <tr className={`text-[11px] uppercase tracking-wide ${
                       isDark ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500"
                     }`}>
-                      <th className="px-3.5 py-2.5 text-left w-36 border-b border-slate-200 dark:border-slate-700">Time</th>
-                      <th className="px-3.5 py-2.5 text-left border-b border-slate-200 dark:border-slate-700">Inflow Point, Document & Party</th>
-                      <th className="px-3.5 py-2.5 text-right w-32 border-b border-slate-200 dark:border-slate-700">Cash In (+)</th>
+                      <th className="px-3.5 py-2 text-left border-b border-slate-200 dark:border-slate-700">Customer / Invoice &amp; Time</th>
+                      <th className="px-3.5 py-2 text-right w-32 border-b border-slate-200 dark:border-slate-700">Received (+)</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {/* Opening Float Row */}
-                    {(!effectiveFilter || !inFilterSet.includes(effectiveFilter)) && (
+                    {!searchQuery.trim() && (!effectiveFilter || !inFilterSet.includes(effectiveFilter)) && (
                       <tr className={`border-b font-semibold ${
                         isDark ? "border-slate-700/80 bg-blue-950/20 text-slate-200" : "border-slate-200 bg-blue-50/40 text-slate-700"
                       }`}>
-                        <td className="px-3.5 py-2.5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          <div className="font-mono text-[11px] text-blue-500">START</div>
-                          <div>{fmtDateTime(session.opened_at)}</div>
-                        </td>
                         <td className="px-3.5 py-2.5">
                           <div className="flex items-center gap-1.5">
                             <LockOpenIcon className="w-4 h-4 text-blue-500 shrink-0" />
                             <span className="text-xs font-bold text-blue-600 dark:text-blue-400">
-                              Opening Float in Drawer
+                              Opening Cash in Drawer (Shift Start)
                             </span>
                           </div>
-                          {session.notes && (
-                            <div className="text-xs font-normal text-slate-500 dark:text-slate-400 mt-0.5">
-                              {session.notes}
-                            </div>
-                          )}
+                          <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400 mt-0.5">
+                            {fmtDateTime(session.opened_at)}{session.notes ? ` · ${session.notes}` : ""}
+                          </div>
                         </td>
                         <td className="px-3.5 py-2.5 text-right font-mono text-sm font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
                           {formatCurrency(openingFloat)}
@@ -719,10 +689,10 @@ function SessionLedger({
 
                     {filteredCashInTxns.length === 0 ? (
                       <tr>
-                        <td colSpan={3} className="px-4 py-10 text-center text-slate-400 text-xs">
-                          {effectiveFilter && inFilterSet.includes(effectiveFilter)
-                            ? "No Cash In transactions match the selected inflow point."
-                            : "No Cash In transactions recorded in this shift yet."}
+                        <td colSpan={2} className="px-4 py-10 text-center text-slate-400 text-xs">
+                          {searchQuery.trim()
+                            ? `No Money In entries match "${searchQuery}".`
+                            : "No cash received entries recorded yet."}
                         </td>
                       </tr>
                     ) : (
@@ -745,13 +715,13 @@ function SessionLedger({
                 isDark ? "bg-emerald-950/20 border-slate-700" : "bg-emerald-50/50 border-emerald-100"
               }`}>
                 <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                  <span>Shift Cash Inflows ({allCashInTxns.length}):</span>
+                  <span>Cash Received ({allCashInTxns.length} entries):</span>
                   <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                     +{formatCurrency(totalCashIn)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-bold text-sm text-slate-800 dark:text-white pt-1 border-t border-emerald-200/60 dark:border-slate-700">
-                  <span>Total Cash Available (Float + Cash In):</span>
+                  <span>Opening + Cash Received:</span>
                   <span className="font-mono text-emerald-700 dark:text-emerald-300">
                     {formatCurrency(openingFloat + totalCashIn)}
                   </span>
@@ -759,36 +729,31 @@ function SessionLedger({
               </div>
             </div>
 
-            {/* ════════════════════════════════════════════════════════════════
-                RIGHT COLUMN: CASH OUT (ALL OUTFLOW POINTS)
-               ════════════════════════════════════════════════════════════════ */}
+            {/* RIGHT COLUMN: MONEY OUT (CASH PAID) */}
             <div className="flex flex-col min-w-0">
-              {/* Column 2 Header */}
-              <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-3 ${
-                isDark
-                  ? "bg-red-950/30 border-slate-700"
-                  : "bg-red-50/70 border-red-100"
+              <div className={`px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3 ${
+                isDark ? "bg-red-950/30 border-slate-700" : "bg-red-50/70 border-red-100"
               }`}>
                 <div className="flex items-center gap-2.5">
                   <ArrowDownCircleIcon className="w-6 h-6 text-red-500 shrink-0" />
                   <div>
                     <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold uppercase tracking-wide text-red-700 dark:text-red-300">
-                        Column 2 · Cash Out (All Points)
+                      <h4 className="text-sm font-bold text-red-700 dark:text-red-300">
+                        Money Out (Cash Paid)
                       </h4>
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200">
-                        {allCashOutTxns.length} {allCashOutTxns.length === 1 ? "entry" : "entries"}
+                        {filteredCashOutTxns.length}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Money paid out for purchases, customer returns, suppliers, expenses, advances & safe drops
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Purchases, customer refunds, supplier payments &amp; expenses
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
                   <div className="text-right">
-                    <div className="text-[11px] uppercase font-semibold text-slate-400">Total Cash Outflows</div>
-                    <div className="text-lg font-bold font-mono text-red-600 dark:text-red-400">
+                    <div className="text-[10px] uppercase font-semibold text-slate-400">Total Paid Out</div>
+                    <div className="text-base font-bold font-mono text-red-600 dark:text-red-400">
                       −{formatCurrency(totalCashOut)}
                     </div>
                   </div>
@@ -799,69 +764,64 @@ function SessionLedger({
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white hover:bg-red-500 transition-colors shadow-sm"
                     >
                       <MinusCircleIcon className="w-4 h-4" />
-                      Record Cash Out
+                      Pay / Remove Cash
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Cash Out Points Breakdown Grid */}
-              <div className={`p-4 border-b ${isDark ? "bg-slate-900/30 border-slate-700" : "bg-slate-50/50 border-slate-100"}`}>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                  Cash Out by Destination Point (Click to filter)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {cashOutPoints.map((pt) => {
-                    const isSelected = effectiveFilter === pt.key;
-                    return (
-                      <button
-                        key={pt.key}
-                        type="button"
-                        onClick={() => setCategoryFilter(isSelected ? null : pt.key)}
-                        className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left transition-colors ${
-                          isSelected
-                            ? "border-red-500 bg-red-50 dark:bg-red-900/30 ring-1 ring-red-500"
-                            : isDark
-                              ? "border-slate-700/80 bg-slate-800/60 hover:bg-slate-800"
-                              : "border-slate-200/80 bg-white hover:bg-red-50/40"
-                        }`}
-                      >
-                        <div className="min-w-0 pr-2">
-                          <div className={`text-xs font-semibold truncate ${isDark ? "text-slate-200" : "text-slate-700"}`}>
-                            {pt.label}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate">
-                            {pt.count} {pt.count === 1 ? "entry" : "entries"} · {pt.desc}
-                          </div>
-                        </div>
-                        <span className="font-mono text-xs font-bold text-red-600 dark:text-red-400 shrink-0">
-                          −{formatCurrency(pt.val)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Compact Filter Strip */}
+              <div className={`px-4 py-2 border-b flex flex-wrap items-center gap-1.5 ${
+                isDark ? "bg-slate-900/30 border-slate-700" : "bg-slate-50/60 border-slate-100"
+              }`}>
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter(null)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                    !effectiveFilter || !outFilterSet.includes(effectiveFilter)
+                      ? "bg-red-600 text-white"
+                      : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                  }`}
+                >
+                  All ({allCashOutTxns.length})
+                </button>
+                {cashOutPoints.filter((pt) => pt.count > 0 || effectiveFilter === pt.key).map((pt) => {
+                  const isSel = effectiveFilter === pt.key;
+                  return (
+                    <button
+                      key={pt.key}
+                      type="button"
+                      onClick={() => setCategoryFilter(isSel ? null : pt.key)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition ${
+                        isSel
+                          ? "bg-red-600 text-white"
+                          : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-red-400"
+                      }`}
+                    >
+                      {pt.label} ({pt.count}) · {formatCurrency(pt.val)}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Cash Out Transactions List */}
-              <div className="overflow-x-auto max-h-[520px] overflow-y-auto flex-1">
+              <div className="overflow-x-auto max-h-[540px] overflow-y-auto flex-1">
                 <table className="w-full text-sm border-separate border-spacing-0">
                   <thead className="sticky top-0 z-10">
                     <tr className={`text-[11px] uppercase tracking-wide ${
                       isDark ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500"
                     }`}>
-                      <th className="px-3.5 py-2.5 text-left w-36 border-b border-slate-200 dark:border-slate-700">Time</th>
-                      <th className="px-3.5 py-2.5 text-left border-b border-slate-200 dark:border-slate-700">Outflow Point, Document & Party</th>
-                      <th className="px-3.5 py-2.5 text-right w-32 border-b border-slate-200 dark:border-slate-700">Cash Out (−)</th>
+                      <th className="px-3.5 py-2 text-left border-b border-slate-200 dark:border-slate-700">Party / Invoice &amp; Time</th>
+                      <th className="px-3.5 py-2 text-right w-32 border-b border-slate-200 dark:border-slate-700">Paid Out (−)</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredCashOutTxns.length === 0 ? (
                       <tr>
-                        <td colSpan={3} className="px-4 py-10 text-center text-slate-400 text-xs">
-                          {effectiveFilter && outFilterSet.includes(effectiveFilter)
-                            ? "No Cash Out transactions match the selected outflow point."
-                            : "No Cash Out transactions recorded in this shift yet."}
+                        <td colSpan={2} className="px-4 py-10 text-center text-slate-400 text-xs">
+                          {searchQuery.trim()
+                            ? `No Money Out entries match "${searchQuery}".`
+                            : "No cash paid out entries recorded yet."}
                         </td>
                       </tr>
                     ) : (
@@ -884,13 +844,13 @@ function SessionLedger({
                 isDark ? "bg-red-950/20 border-slate-700" : "bg-red-50/50 border-red-100"
               }`}>
                 <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
-                  <span>Shift Cash Outflows ({allCashOutTxns.length}):</span>
+                  <span>Cash Paid Out ({allCashOutTxns.length} entries):</span>
                   <span className="font-mono font-bold text-red-600 dark:text-red-400">
                     −{formatCurrency(totalCashOut)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between font-bold text-sm text-slate-800 dark:text-white pt-1 border-t border-red-200/60 dark:border-slate-700">
-                  <span>Net Expected Cash in Drawer:</span>
+                  <span>Expected Cash Left in Drawer:</span>
                   <span className="font-mono text-blue-600 dark:text-blue-400">
                     {formatCurrency(expectedBalance)}
                   </span>
@@ -899,19 +859,19 @@ function SessionLedger({
             </div>
           </div>
 
-          {/* ── Bottom Net Reconciliation Bar ──────────────────────────────── */}
+          {/* ── Bottom Net Summary Bar ─────────────────────────────────────── */}
           <div className={`px-5 py-3.5 border-t flex flex-wrap items-center justify-between gap-3 text-xs ${
             isDark ? "bg-slate-800/80 border-slate-700 text-slate-200" : "bg-slate-100/80 border-slate-200 text-slate-700"
           }`}>
             <div className="flex flex-wrap items-center gap-2 font-mono">
-              <span>Opening Float: <strong>{formatCurrency(openingFloat)}</strong></span>
+              <span>Start Cash: <strong>{formatCurrency(openingFloat)}</strong></span>
               <span>+</span>
               <span className="text-emerald-600 dark:text-emerald-400">
-                Cash In: <strong>+{formatCurrency(totalCashIn)}</strong>
+                Money In: <strong>+{formatCurrency(totalCashIn)}</strong>
               </span>
               <span>−</span>
               <span className="text-red-600 dark:text-red-400">
-                Cash Out: <strong>−{formatCurrency(totalCashOut)}</strong>
+                Money Out: <strong>−{formatCurrency(totalCashOut)}</strong>
               </span>
               <span>=</span>
               <span className="px-2.5 py-1 rounded-md bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 font-bold">

@@ -130,6 +130,93 @@ async function getLastClosedSession(conn, userId) {
   return all[0] || null;
 }
 
+async function enrichTransactionsWithRefs(conn, txns) {
+  if (!txns.length) return txns;
+  const saleIds = new Set();
+  const purchIds = new Set();
+  const saleRetIds = new Set();
+  const purchRetIds = new Set();
+  const payIds = new Set();
+
+  for (const t of txns) {
+    const rt = String(t.reference_type || '');
+    const id = Number(t.reference_id);
+    if (!id) continue;
+    if (rt === 'sale_invoice' || rt.endsWith('SaleInvoice')) saleIds.add(id);
+    else if (rt === 'purchase_invoice' || rt.endsWith('PurchaseInvoice')) purchIds.add(id);
+    else if (rt === 'sale_return' || rt.endsWith('SaleReturn')) saleRetIds.add(id);
+    else if (rt === 'purchase_return' || rt.endsWith('PurchaseReturn')) purchRetIds.add(id);
+    else if (rt === 'payment' || rt.endsWith('Payment')) payIds.add(id);
+  }
+
+  const mapBy = async (ids, sql) => {
+    const m = new Map();
+    if (!ids.size) return m;
+    const arr = Array.from(ids);
+    const placeholders = arr.map(() => '?').join(',');
+    const [rows] = await conn.query(sql.replace('__IDS__', placeholders), arr);
+    for (const r of rows) m.set(Number(r.id), r);
+    return m;
+  };
+
+  const [sales, purchs, saleRets, purchRets, pays] = await Promise.all([
+    mapBy(saleIds, 'SELECT si.id, si.posted_number, si.total, c.name AS party_name FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id WHERE si.id IN (__IDS__)'),
+    mapBy(purchIds, 'SELECT pi.id, pi.posted_number, pi.total, s.name AS party_name FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id WHERE pi.id IN (__IDS__)'),
+    mapBy(saleRetIds, 'SELECT sr.id, sr.posted_number, sr.total, c.name AS party_name FROM sale_returns sr LEFT JOIN customers c ON c.id = sr.customer_id WHERE sr.id IN (__IDS__)'),
+    mapBy(purchRetIds, 'SELECT pr.id, pr.posted_number, pr.total, s.name AS party_name FROM purchase_returns pr LEFT JOIN suppliers s ON s.id = pr.supplier_id WHERE pr.id IN (__IDS__)'),
+    mapBy(payIds, 'SELECT p.id, p.amount AS total, COALESCE(c.name, s.name) AS party_name FROM payments p LEFT JOIN customers c ON c.id = p.customer_id LEFT JOIN suppliers s ON s.id = p.supplier_id WHERE p.id IN (__IDS__)'),
+  ]);
+
+  return txns.map((t) => {
+    const rt = String(t.reference_type || '');
+    const id = Number(t.reference_id);
+    let reference_label = null;
+    let party_name = null;
+    let invoice_total = null;
+    let reference_url = null;
+
+    if (id && (rt === 'sale_invoice' || rt.endsWith('SaleInvoice'))) {
+      const r = sales.get(id);
+      reference_label = r?.posted_number || `SI-#${id}`;
+      party_name = r?.party_name || null;
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
+      reference_url = `/sale-invoices/${id}`;
+    } else if (id && (rt === 'purchase_invoice' || rt.endsWith('PurchaseInvoice'))) {
+      const r = purchs.get(id);
+      reference_label = r?.posted_number || `PI-#${id}`;
+      party_name = r?.party_name || null;
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
+      reference_url = `/purchase-invoices/${id}`;
+    } else if (id && (rt === 'sale_return' || rt.endsWith('SaleReturn'))) {
+      const r = saleRets.get(id);
+      reference_label = r?.posted_number || `SR-#${id}`;
+      party_name = r?.party_name || null;
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
+      reference_url = `/sale-returns/${id}`;
+    } else if (id && (rt === 'purchase_return' || rt.endsWith('PurchaseReturn'))) {
+      const r = purchRets.get(id);
+      reference_label = r?.posted_number || `PR-#${id}`;
+      party_name = r?.party_name || null;
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
+      reference_url = `/purchase-returns/${id}`;
+    } else if (id && (rt === 'payment' || rt.endsWith('Payment'))) {
+      const r = pays.get(id);
+      reference_label = `PMT-#${id}`;
+      party_name = r?.party_name || null;
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
+      reference_url = t.type === 'customer_payment' ? '/customer-ledger' : '/supplier-ledger';
+    }
+
+    return {
+      ...t,
+      reference_label,
+      party_name,
+      invoice_total,
+      reference_url,
+    };
+  });
+}
+
 async function loadSessionWithTxns(conn, id) {
   const [rows] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [id]);
   if (!rows.length) return null;
@@ -140,11 +227,12 @@ async function loadSessionWithTxns(conn, id) {
      FROM cash_drawer_transactions t LEFT JOIN users u ON u.id = t.user_id
      WHERE t.session_id = ? ORDER BY t.created_at ASC, t.id ASC`, [id]);
   session.user = uRows[0] || null;
-  session.transactions = txns.map((t) => ({
+  const mapped = txns.map((t) => ({
     ...t,
     user: t.u_id ? { id: t.u_id, name: t.u_name } : null,
     u_id: undefined, u_name: undefined,
   }));
+  session.transactions = await enrichTransactionsWithRefs(conn, mapped);
   return session;
 }
 

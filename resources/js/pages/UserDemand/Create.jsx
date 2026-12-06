@@ -16,6 +16,8 @@ const entryFields = ["requested_quantity", "notes"];
 const newItem = () => ({
   product_id: "",
   product: null,
+  requested_name: "",
+  custom_brand: "",
   requested_quantity: 1,
   notes: "",
 });
@@ -34,6 +36,7 @@ export default function CreateUserDemand() {
 
   const inFlight = useRef(false);
   const focusedOnce = useRef(false);
+  const processedPrefillIds = useRef(new Set());
   const productRefs = useRef({});
   const fieldRefs = useRef({});
   const itemRowRefs = useRef({});
@@ -67,6 +70,54 @@ export default function CreateUserDemand() {
   }, []);
 
   // Load initial products and automatically open first row's ProductSearchInput like SaleInvoiceRetailForm
+  // Consume prefill demand from Formulation Finder (both on mount and when already on this page)
+  useEffect(() => {
+    const applyPrefill = (raw) => {
+      if (!raw) return;
+      let payload = raw;
+      if (typeof raw === "string") {
+        try { payload = JSON.parse(raw); } catch { return; }
+      }
+      if (!payload || (!payload.product_id && !payload.requested_name)) return;
+      if (payload.prefillId && processedPrefillIds.current.has(payload.prefillId)) return;
+      if (payload.prefillId) processedPrefillIds.current.add(payload.prefillId);
+      try { sessionStorage.removeItem("karobar_prefill_demand"); } catch { /* ignore */ }
+
+      const nextRow = {
+        _prefillId: payload.prefillId || null,
+        product_id: payload.product_id || "",
+        product: payload.product || null,
+        requested_name: payload.requested_name || "",
+        custom_brand: payload.brand_name || "",
+        requested_quantity: Number(payload.requested_quantity) || 1,
+        notes: payload.notes || "",
+      };
+
+      setItems((prev) => {
+        if (nextRow._prefillId && prev.some((r) => r._prefillId === nextRow._prefillId)) {
+          return prev;
+        }
+        const isFirstBlank =
+          prev.length === 1 &&
+          !prev[0].product_id &&
+          !(prev[0].requested_name && prev[0].requested_name.trim()) &&
+          !(prev[0].notes && prev[0].notes.trim());
+        const targetIdx = isFirstBlank ? 0 : prev.length;
+        setPendingFocus({ index: targetIdx, field: "requested_quantity" });
+        return isFirstBlank ? [nextRow] : [...prev, nextRow];
+      });
+    };
+
+    try {
+      const stored = sessionStorage.getItem("karobar_prefill_demand");
+      if (stored) applyPrefill(stored);
+    } catch { /* ignore */ }
+
+    const onPrefillEvent = (e) => applyPrefill(e?.detail);
+    window.addEventListener("karobar-prefill-demand", onPrefillEvent);
+    return () => window.removeEventListener("karobar-prefill-demand", onPrefillEvent);
+  }, []);
+
   useEffect(() => {
     if (permissionsLoading || !canCreate) return;
     let alive = true;
@@ -84,6 +135,54 @@ export default function CreateUserDemand() {
       alive = false;
     };
   }, [permissionsLoading, canCreate, refreshProducts]);
+
+  // Consume prefill demand from Formulation Finder (both on mount and when already on this page)
+  useEffect(() => {
+    const applyPrefill = (raw) => {
+      if (!raw) return;
+      let payload = raw;
+      if (typeof raw === "string") {
+        try { payload = JSON.parse(raw); } catch { return; }
+      }
+      if (!payload || (!payload.product_id && !payload.requested_name)) return;
+      if (payload.prefillId && processedPrefillIds.current.has(payload.prefillId)) return;
+      if (payload.prefillId) processedPrefillIds.current.add(payload.prefillId);
+      try { sessionStorage.removeItem("karobar_prefill_demand"); } catch { /* ignore */ }
+
+      const nextRow = {
+        _prefillId: payload.prefillId || null,
+        product_id: payload.product_id || "",
+        product: payload.product || null,
+        requested_name: payload.requested_name || "",
+        custom_brand: payload.brand_name || "",
+        requested_quantity: Number(payload.requested_quantity) || 1,
+        notes: payload.notes || "",
+      };
+
+      setItems((prev) => {
+        if (nextRow._prefillId && prev.some((r) => r._prefillId === nextRow._prefillId)) {
+          return prev;
+        }
+        const isFirstBlank =
+          prev.length === 1 &&
+          !prev[0].product_id &&
+          !(prev[0].requested_name && prev[0].requested_name.trim()) &&
+          !(prev[0].notes && prev[0].notes.trim());
+        const targetIdx = isFirstBlank ? 0 : prev.length;
+        setPendingFocus({ index: targetIdx, field: "requested_quantity" });
+        return isFirstBlank ? [nextRow] : [...prev, nextRow];
+      });
+    };
+
+    try {
+      const stored = sessionStorage.getItem("karobar_prefill_demand");
+      if (stored) applyPrefill(stored);
+    } catch { /* ignore */ }
+
+    const onPrefillEvent = (e) => applyPrefill(e?.detail);
+    window.addEventListener("karobar-prefill-demand", onPrefillEvent);
+    return () => window.removeEventListener("karobar-prefill-demand", onPrefillEvent);
+  }, []);
 
   useEffect(() => {
     if (!pendingFocus || permissionsLoading || !canCreate) return;
@@ -155,7 +254,9 @@ export default function CreateUserDemand() {
   const save = useCallback(async () => {
     if (inFlight.current || saving) return;
 
-    const filledRows = items.filter((r) => r.product_id || (r.notes && r.notes.trim()));
+    const filledRows = items.filter(
+      (r) => r.product_id || (r.requested_name && r.requested_name.trim()) || (r.notes && r.notes.trim())
+    );
     if (filledRows.length === 0) {
       toast.error("Please select at least one product.");
       setPendingFocus({ index: 0, field: "product" });
@@ -164,11 +265,12 @@ export default function CreateUserDemand() {
 
     for (let i = 0; i < items.length; i++) {
       const row = items[i];
-      const isBlankRow = !row.product_id && !(row.notes && row.notes.trim());
+      const hasProductOrName = Boolean(row.product_id || (row.requested_name && row.requested_name.trim()));
+      const isBlankRow = !hasProductOrName && !(row.notes && row.notes.trim());
       if (isBlankRow && filledRows.length > 0) continue;
 
-      if (!row.product_id) {
-        toast.error(`Row ${i + 1}: Please select a product.`);
+      if (!hasProductOrName) {
+        toast.error(`Row ${i + 1}: Please select a product or enter a product name.`);
         setPendingFocus({ index: i, field: "product" });
         return;
       }
@@ -180,12 +282,13 @@ export default function CreateUserDemand() {
       }
     }
 
-    const validRows = items.filter((r) => r.product_id);
+    const validRows = items.filter((r) => r.product_id || (r.requested_name && r.requested_name.trim()));
     inFlight.current = true;
     setSaving(true);
     try {
       const payloadItems = validRows.map((row) => ({
-        product_id: row.product_id,
+        product_id: row.product_id || null,
+        ...(row.requested_name?.trim() ? { requested_name: row.requested_name.trim() } : {}),
         requested_quantity: Number(row.requested_quantity) || 1,
         notes: row.notes?.trim() || null,
         ...(customer?.id ? { customer_id: customer.id } : {}),
@@ -215,6 +318,54 @@ export default function CreateUserDemand() {
     }
   }, [items, customer, saving, navigate]);
 
+  // Consume prefill demand from Formulation Finder (both on mount and when already on this page)
+  useEffect(() => {
+    const applyPrefill = (raw) => {
+      if (!raw) return;
+      let payload = raw;
+      if (typeof raw === "string") {
+        try { payload = JSON.parse(raw); } catch { return; }
+      }
+      if (!payload || (!payload.product_id && !payload.requested_name)) return;
+      if (payload.prefillId && processedPrefillIds.current.has(payload.prefillId)) return;
+      if (payload.prefillId) processedPrefillIds.current.add(payload.prefillId);
+      try { sessionStorage.removeItem("karobar_prefill_demand"); } catch { /* ignore */ }
+
+      const nextRow = {
+        _prefillId: payload.prefillId || null,
+        product_id: payload.product_id || "",
+        product: payload.product || null,
+        requested_name: payload.requested_name || "",
+        custom_brand: payload.brand_name || "",
+        requested_quantity: Number(payload.requested_quantity) || 1,
+        notes: payload.notes || "",
+      };
+
+      setItems((prev) => {
+        if (nextRow._prefillId && prev.some((r) => r._prefillId === nextRow._prefillId)) {
+          return prev;
+        }
+        const isFirstBlank =
+          prev.length === 1 &&
+          !prev[0].product_id &&
+          !(prev[0].requested_name && prev[0].requested_name.trim()) &&
+          !(prev[0].notes && prev[0].notes.trim());
+        const targetIdx = isFirstBlank ? 0 : prev.length;
+        setPendingFocus({ index: targetIdx, field: "requested_quantity" });
+        return isFirstBlank ? [nextRow] : [...prev, nextRow];
+      });
+    };
+
+    try {
+      const stored = sessionStorage.getItem("karobar_prefill_demand");
+      if (stored) applyPrefill(stored);
+    } catch { /* ignore */ }
+
+    const onPrefillEvent = (e) => applyPrefill(e?.detail);
+    window.addEventListener("karobar-prefill-demand", onPrefillEvent);
+    return () => window.removeEventListener("karobar-prefill-demand", onPrefillEvent);
+  }, []);
+
   useEffect(() => {
     if (!canCreate) return;
     const onShortcut = (event) => {
@@ -237,9 +388,9 @@ export default function CreateUserDemand() {
     return <div className="p-6 text-sm text-gray-700">You don't have permission to create user demands.</div>;
   }
 
-  const selectedCount = items.filter((r) => r.product_id).length;
+  const selectedCount = items.filter((r) => r.product_id || (r.requested_name && r.requested_name.trim())).length;
   const totalUnits = items.reduce(
-    (sum, r) => sum + (r.product_id ? Number(r.requested_quantity || 0) : 0),
+    (sum, r) => sum + (r.product_id || (r.requested_name && r.requested_name.trim()) ? Number(r.requested_quantity || 0) : 0),
     0
   );
 
@@ -362,31 +513,58 @@ export default function CreateUserDemand() {
                       }
                     }}
                   >
-                    <ProductSearchInput
-                      ref={(ref) => {
-                        productRefs.current[i] = ref;
-                      }}
-                      value={row.product || row.product_id}
-                      products={products}
-                      onRefreshProducts={refreshProducts}
-                      onChange={(product) => {
-                        setItems((prev) =>
-                          prev.map((r, idx) =>
-                            idx === i
-                              ? {
-                                  ...r,
-                                  product_id: product.id,
-                                  product,
-                                }
-                              : r
-                          )
-                        );
-                        setPendingFocus({ index: i, field: "requested_quantity" });
-                      }}
-                    />
+                    {!row.product_id && row.requested_name ? (
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/15 text-blue-700 dark:text-blue-300 shrink-0">
+                          Online
+                        </span>
+                        <input
+                          type="text"
+                          value={row.requested_name}
+                          onChange={(e) => changeItem(i, "requested_name", e.target.value)}
+                          className="w-full min-w-0 px-2 py-1 text-[11px] rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          title="Switch to catalog product search"
+                          onClick={() => {
+                            changeItem(i, "requested_name", "");
+                            changeItem(i, "custom_brand", "");
+                            setPendingFocus({ index: i, field: "product" });
+                          }}
+                          className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 shrink-0"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ) : (
+                      <ProductSearchInput
+                        ref={(ref) => {
+                          productRefs.current[i] = ref;
+                        }}
+                        value={row.product || row.product_id}
+                        products={products}
+                        onRefreshProducts={refreshProducts}
+                        onChange={(product) => {
+                          setItems((prev) =>
+                            prev.map((r, idx) =>
+                              idx === i
+                                ? {
+                                    ...r,
+                                    product_id: product.id,
+                                    product,
+                                    requested_name: "",
+                                  }
+                                : r
+                            )
+                          );
+                          setPendingFocus({ index: i, field: "requested_quantity" });
+                        }}
+                      />
+                    )}
                   </td>
                   <td data-label="Brand" className="text-left break-words">
-                    {row.product?.brand?.name || row.product?.brand_name || "—"}
+                    {row.product?.brand?.name || row.product?.brand_name || row.custom_brand || "—"}
                   </td>
                   <td data-label="Supplier" className="text-left break-words">
                     {row.product?.supplier?.name || row.product?.supplier_name || "—"}

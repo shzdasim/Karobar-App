@@ -35,7 +35,9 @@ import {
   ClipboardDocumentIcon,
   PlayIcon,
   MapPinIcon,
+  BeakerIcon,
 } from "@heroicons/react/24/outline";
+import FormulationFinderPanel from "./FormulationFinderPanel.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import {
   GuideBotAvatar,
@@ -1986,6 +1988,8 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
         hasBackgroundTask: isBgTaskResponse,
         autoFillReport: initialReportSnapshot,
         taskMeta: data.task_meta || null,
+        agentSteps: Array.isArray(data.agent_steps) ? data.agent_steps : [],
+        proposedTask: data.proposed_task || null,
         title: {
           en: resolvedTitleEn,
           ur: resolvedTitleUr,
@@ -3050,6 +3054,64 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
           text={displayedReplyText}
           isUrdu={isUr}
         />
+
+        {Array.isArray(msg.agentSteps) && msg.agentSteps.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1 pt-1">
+            {msg.agentSteps.map((st, sIdx) => (
+              <span
+                key={`${st.tool}-${sIdx}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+              >
+                <CheckIcon className="w-3 h-3" />
+                Agent: {st.tool}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {msg.proposedTask && !msg.proposedTaskDone && (
+          <div className="p-2.5 rounded-xl border border-blue-500/30 bg-blue-500/5 space-y-2 mt-1.5">
+            <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+              AI Agent Action Ready: {msg.proposedTask.summary || msg.proposedTask.task_type}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const r = await axios.post("/api/cube/execute-task", {
+                    ...msg.proposedTask,
+                    user_confirmed: true,
+                  });
+                  setThread((prev) =>
+                    prev.map((m) =>
+                      m.id === msg.id
+                        ? { ...m, proposedTaskDone: r.data?.message || "Task completed successfully!" }
+                        : m
+                    )
+                  );
+                } catch (e) {
+                  setThread((prev) =>
+                    prev.map((m) =>
+                      m.id === msg.id
+                        ? { ...m, proposedTaskDone: e?.response?.data?.message || "Task failed." }
+                        : m
+                    )
+                  );
+                }
+              }}
+              style={{ backgroundColor: "var(--color-brand-primary)" }}
+              className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white cursor-pointer"
+            >
+              Confirm &amp; Execute Action
+            </button>
+          </div>
+        )}
+
+        {msg.proposedTaskDone && (
+          <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 pt-1">
+            ✓ {msg.proposedTaskDone}
+          </div>
+        )}
 
         {/* INTERACTIVE DATABASE MATCHES PANEL (`taskMeta.db_matches`) */}
         {isTaskWaitingForInput &&
@@ -4400,12 +4462,12 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
             </div>
           </div>
 
-          {/* TIER 2: Segmented Pill Mode Switcher (AI Chat | Screen Guide | Tasks) */}
+          {/* TIER 2: Segmented Pill Mode Switcher (AI Chat | Formulation | Screen Guide | Tasks) */}
           <div
             role="tablist"
             aria-label={isUr ? "کیوب اسسٹنٹ موڈز" : "Cube Assistant Modes"}
             dir={isUr ? "rtl" : "ltr"}
-            className={`grid grid-cols-3 gap-1 p-1 rounded-xl border ${
+            className={`grid grid-cols-4 gap-1 p-1 rounded-xl border ${
               isDark
                 ? "bg-slate-900/95 border-slate-800"
                 : "bg-slate-100/90 border-slate-200/85"
@@ -4429,6 +4491,31 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
             >
               <ChatBubbleLeftRightIcon className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{isUr ? "اے آئی چیٹ" : "AI Chat"}</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showDirectory && activeMainTab === "formulation"}
+              onClick={() => {
+                setShowDirectory(false);
+                setActiveMainTab("formulation");
+              }}
+              style={
+                !showDirectory && activeMainTab === "formulation"
+                  ? { backgroundColor: "var(--color-brand-primary)" }
+                  : undefined
+              }
+              className={`px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
+                !showDirectory && activeMainTab === "formulation"
+                  ? "text-white shadow-2xs"
+                  : isDark
+                  ? "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  : "text-slate-600 hover:bg-white hover:text-slate-900"
+              } ${isUr ? "guide-bot-urdu-inline" : ""}`}
+            >
+              <BeakerIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{isUr ? "فارمولیشن" : "Formulation"}</span>
             </button>
 
             <button
@@ -4605,6 +4692,12 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
               })}
             </div>
           </div>
+        ) : activeMainTab === "formulation" ? (
+          <FormulationFinderPanel
+            isDark={isDark}
+            isUr={isUr}
+            onNavigate={handleNavigateToRoute}
+          />
         ) : activeMainTab === "tasks" ? (
           /* ================================================================= */
           /* TAB 3: DEDICATED BACKGROUND TASKS MONITOR & CONTROL CENTER        */
