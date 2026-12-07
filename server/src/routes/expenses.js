@@ -470,6 +470,13 @@ router.post('/expense-categories', requirePerm('expense.create'), async (req, re
     const b = req.body || {};
     const errors = {};
     if (!b.name || !String(b.name).trim()) errors.name = ['The name field is required.'];
+    if (b.name && String(b.name).trim()) {
+      // SWEEP-A3-BUG-01: duplicate names were accepted (201 twice). Same
+      // app-level guard as for `code` below (no unique index on name, so
+      // legacy installs with existing duplicates keep migrating cleanly).
+      const [[dupName]] = await pool.query('SELECT id FROM expense_categories WHERE name = ? LIMIT 1', [String(b.name).trim()]);
+      if (dupName) errors.name = ['The name has already been taken.'];
+    }
     if (b.code) {
       const [[dup]] = await pool.query('SELECT id FROM expense_categories WHERE code = ? LIMIT 1', [b.code]);
       if (dup) errors.code = ['The code has already been taken.'];
@@ -504,6 +511,11 @@ router.put('/expense-categories/:id', requirePerm('expense.update'), async (req,
     const b = req.body || {};
     const errors = {};
     if (!b.name || !String(b.name).trim()) errors.name = ['The name field is required.'];
+    if (b.name && String(b.name).trim()) {
+      // SWEEP-A3-BUG-01: same duplicate-name guard as POST.
+      const [[dupName]] = await pool.query('SELECT id FROM expense_categories WHERE name = ? AND id != ? LIMIT 1', [String(b.name).trim(), req.params.id]);
+      if (dupName) errors.name = ['The name has already been taken.'];
+    }
     if (b.code) {
       const [[dup]] = await pool.query('SELECT id FROM expense_categories WHERE code = ? AND id != ? LIMIT 1', [b.code, req.params.id]);
       if (dup) errors.code = ['The code has already been taken.'];

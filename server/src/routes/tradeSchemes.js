@@ -208,6 +208,11 @@ async function validateSchemePayload(req, res, isUpdate, existing) {
   if (!targetId || targetId <= 0) errors.target_id = ['The target id field is required.'];
   if (!BONUS_TYPES.includes(bonusType)) errors.bonus_type = ['The selected bonus type is invalid.'];
   if (!SALE_TYPES.includes(saleType)) errors.sale_type = ['The selected sale type is invalid.'];
+  // SWEEP-A3-BUG-02: an end_date before start_date was accepted (201) and the
+  // scheme could never be active. Equal dates are a valid one-day scheme.
+  if (startDate && endDate && endDate < startDate) {
+    errors.end_date = ['The end date must be on or after the start date.'];
+  }
 
   // Slabs.
   const slabs = [];

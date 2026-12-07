@@ -1,11 +1,29 @@
 import React, { Suspense, lazy } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 
 import DashboardLayout from "../layouts/DashboardLayout.jsx";
 import ProtectedRoute from "../components/ProtectedRoute.jsx";
 import AuthGuard from "../components/AuthGuard.jsx";
 import SaleSystemGuard from "../components/SaleSystemGuard.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
+
+
+// SWEEP-A5-BUG-02 (SQ7-BUG-04 regression): legacy routes must carry the
+// current query string forward. A bare <Navigate to="...?tab=x" /> drops
+// ?from=/?to= (and any other params) from bookmarked/shared links, so every
+// dated deep link landed on the hub's default dates with "No data found".
+// Every legacy alias below goes through this component. The target's own
+// `?tab=` wins over an incoming `tab=` (it comes first in the string);
+// a `#hash` on the target is kept after the query string.
+function LegacyRedirect({ to }) {
+  const { search } = useLocation();
+  const [base, hash] = to.split("#");
+  const target =
+    base +
+    (search ? `${base.includes("?") ? "&" : "?"}${search.slice(1)}` : "") +
+    (hash ? `#${hash}` : "");
+  return <Navigate to={target} replace />;
+}
 
 const ROUTE_PRELOADERS = new Map();
 const preloadedPaths = new Set();
@@ -251,44 +269,44 @@ export default function AppRoutes() {
           <Route path="/data-management" element={<DataManagementHub />} />
 
           {/* Suppliers & Customers */}
-          <Route path="/suppliers" element={<Navigate to="/catalog-masters?tab=suppliers" replace />} />
+          <Route path="/suppliers" element={<LegacyRedirect to="/catalog-masters?tab=suppliers" />} />
           <Route path="/suppliers/create" element={<CreateSupplier />} />
           <Route path="/suppliers/:id/edit" element={<EditSupplier />} />
-          <Route path="/customers" element={<Navigate to="/parties?tab=customers" replace />} />
+          <Route path="/customers" element={<LegacyRedirect to="/parties?tab=customers" />} />
           <Route path="/customers/create" element={<CreateCustomer />} />
           <Route path="/customers/:id/edit" element={<EditCustomer />} />
           <Route path="/customers/:id" element={<ShowCustomer />} />
 
           {/* Catalog Masters */}
-          <Route path="/categories" element={<Navigate to="/catalog-masters?tab=categories" replace />} />
-          <Route path="/brands" element={<Navigate to="/catalog-masters?tab=brands" replace />} />
+          <Route path="/categories" element={<LegacyRedirect to="/catalog-masters?tab=categories" />} />
+          <Route path="/brands" element={<LegacyRedirect to="/catalog-masters?tab=brands" />} />
           <Route path="/brands/create" element={<CreateBrand />} />
           <Route path="/brands/:id/edit" element={<EditBrand />} />
-          <Route path="/doctors" element={<Navigate to="/parties?tab=doctors" replace />} />
+          <Route path="/doctors" element={<LegacyRedirect to="/parties?tab=doctors" />} />
           <Route path="/doctors/create" element={<CreateDoctor />} />
           <Route path="/doctors/:id/edit" element={<EditDoctor />} />
           <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
           <Route path="/bookers" element={<BookersIndex />} />
-          <Route path="/bookers/routes" element={<Navigate to="/bookers?tab=routes" replace />} />
-          <Route path="/bookers/order-requests" element={<Navigate to="/bookers?tab=order-requests" replace />} />
-          <Route path="/bookers/shop-approvals" element={<Navigate to="/bookers?tab=shop-approvals" replace />} />
-          <Route path="/field-force" element={<Navigate to="/bookers?tab=field-force" replace />} />
-          <Route path="/field-force/live" element={<Navigate to="/bookers?tab=field-force&ff_tab=live" replace />} />
-          <Route path="/field-force/territories" element={<Navigate to="/bookers?tab=field-force&ff_tab=territories" replace />} />
-          <Route path="/field-force/shops" element={<Navigate to="/bookers?tab=field-force&ff_tab=shops" replace />} />
-          <Route path="/field-force/assignments" element={<Navigate to="/bookers?tab=field-force&ff_tab=assignments" replace />} />
-          <Route path="/field-force/visits" element={<Navigate to="/bookers?tab=field-force&ff_tab=visits" replace />} />
-          <Route path="/field-force/settings" element={<Navigate to="/bookers?tab=field-force&ff_tab=settings" replace />} />
+          <Route path="/bookers/routes" element={<LegacyRedirect to="/bookers?tab=routes" />} />
+          <Route path="/bookers/order-requests" element={<LegacyRedirect to="/bookers?tab=order-requests" />} />
+          <Route path="/bookers/shop-approvals" element={<LegacyRedirect to="/bookers?tab=shop-approvals" />} />
+          <Route path="/field-force" element={<LegacyRedirect to="/bookers?tab=field-force" />} />
+          <Route path="/field-force/live" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=live" />} />
+          <Route path="/field-force/territories" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=territories" />} />
+          <Route path="/field-force/shops" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=shops" />} />
+          <Route path="/field-force/assignments" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=assignments" />} />
+          <Route path="/field-force/visits" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=visits" />} />
+          <Route path="/field-force/settings" element={<LegacyRedirect to="/bookers?tab=field-force&ff_tab=settings" />} />
           <Route path="/trade-schemes/create" element={<CreateTradeScheme />} />
           <Route path="/trade-schemes/:id/edit" element={<EditTradeScheme />} />
           <Route path="/products" element={<ProductsIndex />} />
           <Route path="/products/create" element={<CreateProduct />} />
           <Route path="/products/:id/edit" element={<EditProduct />} />
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
-          <Route path="/user-manual" element={<Navigate to="/settings#user-manual" replace />} />
-          <Route path="/print-previews" element={<Navigate to="/settings#printer" replace />} />
-          <Route path="/server-dashboard" element={<Navigate to="/settings#server-dashboard" replace />} />
-          <Route path="/sqlite-import" element={<Navigate to="/data-management?tab=sqlite-import" replace />} />
+          <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
+          <Route path="/print-previews" element={<LegacyRedirect to="/settings#printer" />} />
+          <Route path="/server-dashboard" element={<LegacyRedirect to="/settings#server-dashboard" />} />
+          <Route path="/sqlite-import" element={<LegacyRedirect to="/data-management?tab=sqlite-import" />} />
 
           {/* Purchase Invoices */}
           <Route path="/purchase-invoices" element={<PurchaseInvoicesIndex />} />
@@ -308,7 +326,7 @@ export default function AppRoutes() {
             path="/wholesale-invoices"
             element={
               <SaleSystemGuard requiredSaleSystem="wholesale">
-                <Navigate to="/sale-invoices?tab=wholesale" replace />
+                <LegacyRedirect to="/sale-invoices?tab=wholesale" />
               </SaleSystemGuard>
             }
           />
@@ -357,86 +375,86 @@ export default function AppRoutes() {
 
           {/* Purchase Orders */}
           <Route path="/purchase-orders/forecast" element={<PurchaseOrder />} />
-          <Route path="/purchase-orders" element={<Navigate to="/purchasing?tab=purchase-orders" replace />} />
+          <Route path="/purchase-orders" element={<LegacyRedirect to="/purchasing?tab=purchase-orders" />} />
           <Route path="/purchase-orders/create" element={<PurchaseOrders />} />
           <Route path="/purchase-orders/:id" element={<PurchaseOrders />} />
           <Route path="/purchase-orders/:id/edit" element={<PurchaseOrders />} />
 
           {/* User Demands */}
-          <Route path="/user-demands" element={<Navigate to="/purchasing?tab=user-demands" replace />} />
+          <Route path="/user-demands" element={<LegacyRedirect to="/purchasing?tab=user-demands" />} />
           <Route path="/user-demands/create" element={<CreateUserDemand />} />
 
           {/* Reports */}
-          <Route path="/reports" element={<Navigate to="/reports/financial" replace />} />
+          <Route path="/reports" element={<LegacyRedirect to="/reports/financial" />} />
           <Route path="/reports/financial" element={<ReportsCenter category="financial" />} />
           <Route path="/reports/sales-purchases" element={<ReportsCenter category="sales-purchases" />} />
           <Route path="/reports/inventory" element={<ReportsCenter category="inventory" />} />
-          <Route path="/reports/cost-of-sale" element={<Navigate to="/reports/sales-purchases?tab=cost-of-sale" replace />} />
-          <Route path="/reports/cost-of-sale-detail" element={<Navigate to="/reports/sales-purchases?tab=cost-of-sale-detail" replace />} />
-          <Route path="/reports/purchase-detail" element={<Navigate to="/reports/sales-purchases?tab=purchase-detail" replace />} />
-          <Route path="/reports/sale-detail" element={<Navigate to="/reports/sales-purchases?tab=sale-detail" replace />} />
-          <Route path="/reports/current-stock" element={<Navigate to="/reports/inventory?tab=current-stock" replace />} />
-          <Route path="/reports/stock-adjustment" element={<Navigate to="/reports/inventory?tab=stock-adjustment" replace />} />
-          <Route path="/reports/product-comprehensive" element={<Navigate to="/reports/inventory?tab=product-comprehensive" replace />} />
-          <Route path="/reports/near-expiry-product" element={<Navigate to="/reports/inventory?tab=near-expiry-product" replace />} />
-          <Route path="/reports/narcotics" element={<Navigate to="/reports/inventory?tab=narcotics" replace />} />
-          <Route path="/reports/purchase-returns" element={<Navigate to="/reports/sales-purchases?tab=purchase-returns" replace />} />
-          <Route path="/reports/sale-returns" element={<Navigate to="/reports/sales-purchases?tab=sale-returns" replace />} />
-          <Route path="/reports/purchase-summary" element={<Navigate to="/reports/sales-purchases?tab=purchase-summary" replace />} />
-          <Route path="/reports/outstanding-aging" element={<Navigate to="/reports/financial?tab=outstanding-aging" replace />} />
-          <Route path="/reports/reorder" element={<Navigate to="/reports/inventory?tab=reorder" replace />} />
-          <Route path="/reports/net-profit" element={<Navigate to="/reports/financial?tab=net-profit" replace />} />
-          <Route path="/reports/tax-return" element={<Navigate to="/reports/financial?tab=tax-return" replace />} />
+          <Route path="/reports/cost-of-sale" element={<LegacyRedirect to="/reports/sales-purchases?tab=cost-of-sale" />} />
+          <Route path="/reports/cost-of-sale-detail" element={<LegacyRedirect to="/reports/sales-purchases?tab=cost-of-sale-detail" />} />
+          <Route path="/reports/purchase-detail" element={<LegacyRedirect to="/reports/sales-purchases?tab=purchase-detail" />} />
+          <Route path="/reports/sale-detail" element={<LegacyRedirect to="/reports/sales-purchases?tab=sale-detail" />} />
+          <Route path="/reports/current-stock" element={<LegacyRedirect to="/reports/inventory?tab=current-stock" />} />
+          <Route path="/reports/stock-adjustment" element={<LegacyRedirect to="/reports/inventory?tab=stock-adjustment" />} />
+          <Route path="/reports/product-comprehensive" element={<LegacyRedirect to="/reports/inventory?tab=product-comprehensive" />} />
+          <Route path="/reports/near-expiry-product" element={<LegacyRedirect to="/reports/inventory?tab=near-expiry-product" />} />
+          <Route path="/reports/narcotics" element={<LegacyRedirect to="/reports/inventory?tab=narcotics" />} />
+          <Route path="/reports/purchase-returns" element={<LegacyRedirect to="/reports/sales-purchases?tab=purchase-returns" />} />
+          <Route path="/reports/sale-returns" element={<LegacyRedirect to="/reports/sales-purchases?tab=sale-returns" />} />
+          <Route path="/reports/purchase-summary" element={<LegacyRedirect to="/reports/sales-purchases?tab=purchase-summary" />} />
+          <Route path="/reports/outstanding-aging" element={<LegacyRedirect to="/reports/financial?tab=outstanding-aging" />} />
+          <Route path="/reports/reorder" element={<LegacyRedirect to="/reports/inventory?tab=reorder" />} />
+          <Route path="/reports/net-profit" element={<LegacyRedirect to="/reports/financial?tab=net-profit" />} />
+          <Route path="/reports/tax-return" element={<LegacyRedirect to="/reports/financial?tab=tax-return" />} />
 
           {/* Operating Expenses */}
           <Route path="/finance" element={<FinanceHub />} />
-          <Route path="/expenses" element={<Navigate to="/finance?tab=expenses" replace />} />
+          <Route path="/expenses" element={<LegacyRedirect to="/finance?tab=expenses" />} />
           {/* SQ6-BUG-08: /expenses/:id/edit rendered a totally blank page —
               no such route existed. It renders the index, which deep-links
               the row-edit modal for the given id (see ExpensesIndex). */}
           <Route path="/expenses/:id/edit" element={<ExpensesIndex />} />
 
           {/* Batch Expiry & Tracking */}
-          <Route path="/batch-expiry" element={<Navigate to="/batches?tab=batch-expiry" replace />} />
-          <Route path="/product-batches" element={<Navigate to="/batches?tab=product-batches" replace />} />
+          <Route path="/batch-expiry" element={<LegacyRedirect to="/batches?tab=batch-expiry" />} />
+          <Route path="/product-batches" element={<LegacyRedirect to="/batches?tab=product-batches" />} />
 
           {/* Settings & Backups */}
           <Route path="/settings" element={<Setting />} />
-          <Route path="/backups" element={<Navigate to="/data-management?tab=backups" replace />} />
+          <Route path="/backups" element={<LegacyRedirect to="/data-management?tab=backups" />} />
 
           {/* Barcode Studio & Label Printing */}
           <Route path="/barcode-labels" element={<BarcodeIndex />} />
 
           {/* Stock Adjustments */}
-          <Route path="/stock-adjustments" element={<Navigate to="/stock-operations?tab=stock-adjustments" replace />} />
+          <Route path="/stock-adjustments" element={<LegacyRedirect to="/stock-operations?tab=stock-adjustments" />} />
           <Route path="/stock-adjustments/create" element={<CreateStockAdjustment />} />
           <Route path="/stock-adjustments/:id" element={<ShowStockAdjustment />} />
 
           {/* Stocktake Sessions */}
-          <Route path="/stocktake-sessions" element={<Navigate to="/stock-operations?tab=stocktake-sessions" replace />} />
+          <Route path="/stocktake-sessions" element={<LegacyRedirect to="/stock-operations?tab=stocktake-sessions" />} />
           <Route path="/stocktake-sessions/create" element={<CreateStocktake />} />
           <Route path="/stocktake-sessions/:id" element={<StocktakeSession />} />
           <Route path="/stocktake-sessions/:id/review" element={<StocktakeReview />} />
 
           {/* Stock Disposals & Quarantine */}
-          <Route path="/stock-disposals" element={<Navigate to="/stock-operations?tab=stock-disposals" replace />} />
+          <Route path="/stock-disposals" element={<LegacyRedirect to="/stock-operations?tab=stock-disposals" />} />
           <Route path="/stock-disposals/create" element={<CreateStockDisposal />} />
 
           {/* Finance, Accounting, HR & Ledgers */}
-          <Route path="/accounts" element={<Navigate to="/finance?tab=accounts" replace />} />
-          <Route path="/accounting" element={<Navigate to="/finance?tab=accounting" replace />} />
+          <Route path="/accounts" element={<LegacyRedirect to="/finance?tab=accounts" />} />
+          <Route path="/accounting" element={<LegacyRedirect to="/finance?tab=accounting" />} />
           <Route path="/hr-payroll" element={<HrPayrollCenter />} />
-          <Route path="/payments" element={<Navigate to="/finance?tab=payments" replace />} />
+          <Route path="/payments" element={<LegacyRedirect to="/finance?tab=payments" />} />
           <Route path="/party-credits" element={<PartyCreditsPage />} />
-          <Route path="/cash-drawer" element={<Navigate to="/finance?tab=cash-drawer" replace />} />
+          <Route path="/cash-drawer" element={<LegacyRedirect to="/finance?tab=cash-drawer" />} />
           <Route path="/supplier-ledger" element={<SupplierLedgerPage />} />
           <Route path="/customer-ledger" element={<CustomerLedgerPage />} />
 
           {/* Users & Roles */}
-          <Route path="/users" element={<Navigate to="/access-control?tab=users" replace />} />
+          <Route path="/users" element={<LegacyRedirect to="/access-control?tab=users" />} />
           <Route path="/users/create" element={<CreateUser />} />
           <Route path="/users/:id/edit" element={<EditUser />} />
-          <Route path="/roles" element={<Navigate to="/access-control?tab=roles" replace />} />
+          <Route path="/roles" element={<LegacyRedirect to="/access-control?tab=roles" />} />
           <Route path="/roles/create" element={<CreateRole />} />
           <Route path="/roles/:id/edit" element={<EditRole />} />
         </Route>

@@ -585,33 +585,119 @@ router.post('/notifications/ack-demand', async (req, res, next) => {
 
 // ---- Batch expiry ----
 // GET /api/batch-expiry
+// SWEEP-A5-BUG-01: the page reads `data.data` (Laravel paginator), the
+// summary buckets, `days_remaining` / `effective_warning_days` per row, and
+// sends status + supplier/brand/category/location/sort filters — the old
+// handler returned `summary: { global_warning_days }` only and ignored every
+// filter except `search`, so both pages rendered 0 rows with 0 counts.
+// Bucketing + summary are computed in JS over the base-filtered set (not in
+// SQL): the warning window is per-product (products.expiry_warning_days,
+// falling back to the global setting), which has no portable MySQL/SQLite
+// date arithmetic. The batches table is small (hundreds of rows), so one
+// unpaginated base query keeps the tab counts and the list in exact
+// agreement. Buckets match the pages' own definitions:
+//   expired  = days_remaining < 0
+//   critical = 0..30 days left
+//   warning  = 31..effective_warning_days days left
+//   safe     = beyond the warning window
 router.get('/batch-expiry', requirePerm('batch-expiry.view'), async (req, res, next) => {
   try {
-    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const { perPage, page } = pageParams(req, 25, 100);
     // SQ7-BUG-05 sweep: ?search= was silently ignored. Match product name,
     // product code, batch number, brand, or supplier.
     const search = String(req.query.search || '').trim();
-    const searchSql = search !== ''
-      ? ' AND (p.name LIKE ? OR p.product_code LIKE ? OR b.batch_number LIKE ? OR br.name LIKE ? OR s.name LIKE ?)' : '';
-    const searchParams = search !== ''
-      ? [`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`] : [];
-    const [[cnt]] = await pool.query(
-      `SELECT COUNT(*) AS n FROM batches b JOIN products p ON p.id = b.product_id
-       LEFT JOIN brands br ON br.id = p.brand_id
-       LEFT JOIN suppliers s ON s.id = p.supplier_id
-       WHERE b.expiry_date IS NOT NULL AND b.quantity > 0${searchSql}`, searchParams);
+    const status = ['all', 'expired', 'critical', 'warning', 'safe'].includes(String(req.query.status || '').trim().toLowerCase())
+      ? String(req.query.status).trim().toLowerCase() : 'all';
+    const includeZeroQty = req.query.include_zero_qty === '1' || req.query.include_zero_qty === 1 || req.query.include_zero_qty === true;
+    const numParam = (v) => { const n = parseInt(v, 10); return Number.isInteger(n) && n > 0 ? n : null; };
+    const supplierId = numParam(req.query.supplier_id);
+    const brandId = numParam(req.query.brand_id);
+    const categoryId = numParam(req.query.category_id);
+    const storageLocationId = numParam(req.query.storage_location_id);
+    const sortBy = ['expiry_date', 'days_remaining', 'quantity', 'value_at_risk'].includes(String(req.query.sort_by || ''))
+      ? String(req.query.sort_by) : 'expiry_date';
+    const sortDir = String(req.query.sort_dir || 'asc').toLowerCase() === 'desc' ? -1 : 1;
+
+    const where = ['b.expiry_date IS NOT NULL'];
+    const params = [];
+    if (!includeZeroQty) where.push('b.quantity > 0');
+    if (search !== '') {
+      where.push('(p.name LIKE ? OR p.product_code LIKE ? OR b.batch_number LIKE ? OR br.name LIKE ? OR s.name LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    }
+    if (supplierId) { where.push('p.supplier_id = ?'); params.push(supplierId); }
+    if (brandId) { where.push('p.brand_id = ?'); params.push(brandId); }
+    if (categoryId) { where.push('p.category_id = ?'); params.push(categoryId); }
+    if (storageLocationId) { where.push('b.storage_location_id = ?'); params.push(storageLocationId); }
+
+    const [[setRow]] = await pool.query('SELECT expiry_warning_days FROM settings WHERE id = 1 LIMIT 1');
+    const globalWarningDays = Number(setRow?.expiry_warning_days ?? 90);
+
     const [rows] = await pool.query(
-      `SELECT b.*, p.name AS product_name, p.product_code, p.brand_id, br.name AS brand_name,
-              s.name AS supplier_name
+      `SELECT b.*, b.id AS batch_id, b.rack AS batch_rack,
+              p.name AS product_name, p.product_code, p.brand_id, p.pack_size,
+              p.rack AS product_rack, p.expiry_warning_days AS product_warning_days,
+              br.name AS brand_name, s.name AS supplier_name,
+              sl.name AS storage_location_name, sl.type AS storage_location_type
        FROM batches b JOIN products p ON p.id = b.product_id
        LEFT JOIN brands br ON br.id = p.brand_id
        LEFT JOIN suppliers s ON s.id = p.supplier_id
-       WHERE b.expiry_date IS NOT NULL AND b.quantity > 0${searchSql}
-       ORDER BY b.expiry_date LIMIT ? OFFSET ?`, [...searchParams, perPage, offset]);
-    const [[setRow]] = await pool.query('SELECT expiry_warning_days FROM settings WHERE id = 1 LIMIT 1');
-    const globalWarningDays = Number(setRow?.expiry_warning_days ?? 90);
-    const payload = paginate(req, Number(cnt.n), rows, perPage, page);
-    payload.summary = { global_warning_days: globalWarningDays };
+       LEFT JOIN storage_locations sl ON sl.id = b.storage_location_id
+       WHERE ${where.join(' AND ')}`,
+      params);
+
+    // UTC-midnight day diff, so the bucket never depends on server TZ.
+    const todayMs = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`);
+    const round2 = (n) => Math.round(n * 100) / 100;
+    const enriched = rows.map((r) => {
+      const daysRemaining = Math.round((Date.parse(`${String(r.expiry_date).slice(0, 10)}T00:00:00Z`) - todayMs) / 86400000);
+      const effectiveWarningDays = r.product_warning_days === null || r.product_warning_days === undefined
+        ? globalWarningDays : Number(r.product_warning_days);
+      const value = round2(Number(r.quantity || 0) * Number(r.unit_purchase_price || 0));
+      const bucket = daysRemaining < 0 ? 'expired'
+        : daysRemaining <= 30 ? 'critical'
+        : daysRemaining <= effectiveWarningDays ? 'warning' : 'safe';
+      return { ...r, days_remaining: daysRemaining, effective_warning_days: effectiveWarningDays, _bucket: bucket, _value: value };
+    });
+
+    // Summary over the base set (status excluded, so tab counts stay
+    // comparable when switching tabs). Value = qty x unit cost.
+    const sumBucket = (bucket) => enriched.filter((r) => r._bucket === bucket);
+    const sumQty = (list) => list.reduce((a, r) => a + Number(r.quantity || 0), 0);
+    const sumVal = (list) => round2(list.reduce((a, r) => a + r._value, 0));
+    const expired = sumBucket('expired');
+    const critical = sumBucket('critical');
+    const warning = sumBucket('warning');
+    const summary = {
+      global_warning_days: globalWarningDays,
+      total_batches_tracked: enriched.length,
+      total_expired_batches: expired.length,
+      total_expired_qty: sumQty(expired),
+      total_expired_value: sumVal(expired),
+      total_critical_batches: critical.length,
+      total_critical_qty: sumQty(critical),
+      total_critical_value: sumVal(critical),
+      total_warning_batches: warning.length,
+      total_warning_qty: sumQty(warning),
+      total_warning_value: sumVal(warning),
+      total_stock_value_at_risk: sumVal([...expired, ...critical, ...warning]),
+    };
+
+    const filtered = status === 'all' ? enriched : enriched.filter((r) => r._bucket === status);
+    const sortVal = (r) => (sortBy === 'days_remaining' ? r.days_remaining : sortBy === 'quantity' ? Number(r.quantity || 0) : sortBy === 'value_at_risk' ? r._value : String(r.expiry_date || ''));
+    filtered.sort((a, b) => {
+      const av = sortVal(a); const bv = sortVal(b);
+      if (av < bv) return -1 * sortDir;
+      if (av > bv) return 1 * sortDir;
+      if (a.expiry_date < b.expiry_date) return -1;
+      if (a.expiry_date > b.expiry_date) return 1;
+      return a.id - b.id;
+    });
+
+    const offset = (page - 1) * perPage;
+    const pageRows = filtered.slice(offset, offset + perPage).map(({ _bucket, _value, ...r }) => r);
+    const payload = paginate(req, filtered.length, pageRows, perPage, page);
+    payload.summary = summary;
     res.json(payload);
   } catch (e) { next(e); }
 });

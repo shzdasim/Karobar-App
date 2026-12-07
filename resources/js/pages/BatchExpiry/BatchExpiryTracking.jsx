@@ -268,7 +268,9 @@ export default function BatchExpiryTracking() {
       };
 
       const { data } = await axios.get("/api/batch-expiry", { params });
-      setRows(data.rows || []);
+      // SWEEP-A5-BUG-01: the API returns the Laravel paginator shape
+      // (`data.data`), not `data.rows` — rows were always [].
+      setRows(Array.isArray(data.data) ? data.data : []);
       setTotal(data.total || 0);
       if (data.summary) {
         setSummary((prev) => ({ ...prev, ...data.summary }));
@@ -709,7 +711,7 @@ export default function BatchExpiryTracking() {
             { id: "expired", label: "Expired", count: summary.total_expired_batches, dot: "bg-red-500" },
             { id: "critical", label: "Critical (≤30 Days)", count: summary.total_critical_batches, dot: "bg-orange-500" },
             { id: "warning", label: "In Warning Window", count: summary.total_warning_batches, dot: "bg-amber-400" },
-            { id: "safe", label: "Safe Shelf-Life", count: Math.max(0, summary.total_batches_tracked - summary.total_warning_batches), dot: "bg-emerald-500" },
+            { id: "safe", label: "Safe Shelf-Life", count: Math.max(0, summary.total_batches_tracked - summary.total_expired_batches - summary.total_critical_batches - summary.total_warning_batches), dot: "bg-emerald-500" },
           ].map((tab) => {
             const isActive = statusFilter === tab.id;
             return (

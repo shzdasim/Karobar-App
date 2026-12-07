@@ -348,7 +348,9 @@ export default function ProductBatchWorkbench() {
           per_page: globalPerPage,
         },
       });
-      setGlobalRows(Array.isArray(data?.rows) ? data.rows : []);
+      // SWEEP-A5-BUG-01: the API returns the Laravel paginator shape
+      // (`data.data`), not `data.rows` — rows were always [].
+      setGlobalRows(Array.isArray(data?.data) ? data.data : []);
       setGlobalTotal(Number(data?.total || 0));
       if (data?.summary) {
         setGlobalSummary(data.summary);
@@ -1747,7 +1749,7 @@ export default function ProductBatchWorkbench() {
               { id: "expired", label: "Expired", count: globalSummary.total_expired_batches, dot: "bg-red-500" },
               { id: "critical", label: "Critical ≤30d", count: globalSummary.total_critical_batches, dot: "bg-orange-500" },
               { id: "warning", label: "Warning", count: globalSummary.total_warning_batches, dot: "bg-amber-400" },
-              { id: "safe", label: "Safe", count: Math.max(0, globalSummary.total_batches_tracked - globalSummary.total_warning_batches), dot: "bg-emerald-500" },
+              { id: "safe", label: "Safe", count: Math.max(0, globalSummary.total_batches_tracked - globalSummary.total_expired_batches - globalSummary.total_critical_batches - globalSummary.total_warning_batches), dot: "bg-emerald-500" },
             ].map((tab) => {
               const active = globalStatus === tab.id;
               return (
