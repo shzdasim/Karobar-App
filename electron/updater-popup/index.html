@@ -178,8 +178,9 @@
       btnPrimary.className = 'btn btn-primary';
 
       if (state.status === 'available') {
-        title.textContent = `Update v${state.version} Available`;
-        sub.textContent = 'Only changed files will be downloaded. Your database stays untouched.';
+        const sizeLabel = state.size ? ` (${fmtMb(state.size)})` : '';
+        title.textContent = `Update v${state.version} Available${sizeLabel}`;
+        sub.textContent = 'Lightweight app patch — only updated code is downloaded. Your database stays untouched.';
         btnPrimary.textContent = 'Download & Install';
       } else if (state.status === 'downloading') {
         dot.classList.add('downloading');

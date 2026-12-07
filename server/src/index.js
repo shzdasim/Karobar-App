@@ -133,7 +133,7 @@ app.use('/api', (req, res) => {
 });
 
 // ---- Frontend: serve the built React app ----
-const publicDir = path.join(__dirname, '..', '..', 'public');
+const publicDir = process.env.KAROBAR_PUBLIC_DIR || path.join(__dirname, '..', '..', 'public');
 const buildDir = path.join(publicDir, 'build');
 const manifestPath = path.join(buildDir, 'manifest.json');
 const hasBuild = fs.existsSync(manifestPath);

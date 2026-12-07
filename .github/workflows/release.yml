@@ -115,8 +115,63 @@ jobs:
             release/*.blockmap
           if-no-files-found: error
 
+  build-patch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package lightweight app patch (~4-5 MB)
+        run: |
+          mkdir -p release
+          tar -czf release/karobar-patch.tar.gz \
+            public/build \
+            public/logo.png \
+            public/favicon.ico \
+            public/fonts \
+            server/src \
+            server/schema.sqlite.sql \
+            server/schema.sql \
+            server/migrations-sqlite \
+            electron/shell \
+            electron/updater-popup
+          SHA=$(sha256sum release/karobar-patch.tar.gz | awk '{print $1}')
+          SIZE=$(stat -c%s release/karobar-patch.tar.gz)
+          cat > release/patch-manifest.json <<EOF
+          {
+            "version": "${{ needs.prepare.outputs.version }}",
+            "minShellVersion": "3.0.0",
+            "size": $SIZE,
+            "sha256": "$SHA",
+            "url": "https://github.com/shzdasim/Karobar-App/releases/download/${{ needs.prepare.outputs.tag }}/karobar-patch.tar.gz"
+          }
+          EOF
+
+      - name: Upload patch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: karobar-patch
+          path: |
+            release/karobar-patch.tar.gz
+            release/patch-manifest.json
+          if-no-files-found: error
+
   release:
-    needs: [prepare, build]
+    needs: [prepare, build, build-patch]
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform artifacts

@@ -15,14 +15,18 @@ const net = require('net');
 const http = require('http');
 const { fork } = require('child_process');
 const { autoUpdater } = require('electron-updater');
+const patchUpdater = require('./patchUpdater.cjs');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(APP_ROOT, 'server');
-const SERVER_ENTRY = path.join(SERVER_DIR, 'src', 'index.js');
 const MIGRATE_ENTRY = path.join(SERVER_DIR, 'src', 'migrate.js');
 const SEED_ENTRY = path.join(SERVER_DIR, 'src', 'seed.js');
 const ICON_PATH = path.join(APP_ROOT, 'DATA', 'karobar-app.png');
 const TAB_BAR_HEIGHT = 42;
+
+function getRuntimePaths() {
+  return patchUpdater.resolveAppPaths(app.getPath('userData'), APP_ROOT, app.getVersion());
+}
 
 const { getMachineId } = require(path.join(SERVER_DIR, 'src', 'services', 'machineId'));
 const { verifySignedKey, resolveTier, payloadExpiryISO, TIERS } = require(path.join(
@@ -73,6 +77,8 @@ let manualUpdateCheck = false;
 let updatePopupView = null;
 let updatePopupVisible = false;
 let lastUpdateInfo = null;
+let pendingPatchManifest = null;
+let patchReadyToRelaunch = false;
 
 let setupState = {
   installDir: null,
@@ -180,6 +186,8 @@ async function startBackend(config) {
   if (serverChild) {
     return activePort;
   }
+  const paths = getRuntimePaths();
+  const serverEntry = path.join(paths.serverDir, 'src', 'index.js');
   const port = await findFreePort(3001);
   const env = {
     ...process.env,
@@ -187,6 +195,9 @@ async function startBackend(config) {
     DB_DRIVER: 'sqlite',
     PORT: String(port),
     SQLITE_PATH: config.sqlitePath,
+    KAROBAR_PUBLIC_DIR: paths.publicDir,
+    NODE_PATH: paths.bundledServerNodeModules,
+    KAROBAR_APP_VERSION: paths.effectiveVersion,
     KAROBAR_STORAGE_DIR: config.storageDir,
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
     KAROBAR_STAGING_DIR: path.join(config.storageDir, 'imports', 'sqlite'),
@@ -196,7 +207,7 @@ async function startBackend(config) {
   const safeCwd = path.dirname(config.sqlitePath || app.getPath('userData'));
   fs.mkdirSync(safeCwd, { recursive: true });
 
-  serverChild = fork(SERVER_ENTRY, [], {
+  serverChild = fork(serverEntry, [], {
     cwd: safeCwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -677,6 +688,39 @@ function showUpdatePopup(visible) {
 }
 
 function startUpdateDownload() {
+  if (pendingPatchManifest) {
+    const manifest = pendingPatchManifest;
+    sendUpdateStatus({
+      status: 'downloading',
+      version: manifest.version,
+      percent: 0,
+      transferred: 0,
+      total: manifest.size || 0,
+    });
+    showUpdatePopup(true);
+    patchUpdater
+      .downloadAndApplyPatch(manifest, app.getPath('userData'), (prog) => {
+        sendUpdateStatus({
+          status: 'downloading',
+          version: manifest.version,
+          percent: prog.percent || 0,
+          transferred: prog.transferred || 0,
+          total: prog.total || manifest.size || 0,
+        });
+      })
+      .then(() => {
+        patchReadyToRelaunch = true;
+        sendUpdateStatus({ status: 'downloaded', version: manifest.version });
+        showUpdatePopup(true);
+      })
+      .catch((err) => {
+        const raw = String(err?.message || err || 'Patch download failed');
+        sendUpdateStatus({ status: 'error', message: raw.split('\n')[0].slice(0, 220) });
+        showUpdatePopup(true);
+      });
+    return;
+  }
+
   sendUpdateStatus({
     status: 'downloading',
     version: lastUpdateInfo?.version || '',
@@ -749,7 +793,7 @@ function setupAutoUpdater() {
   });
 }
 
-function triggerUpdateCheck(manual = false) {
+async function triggerUpdateCheck(manual = false) {
   if (!app.isPackaged) {
     if (manual && mainWindow) {
       dialog.showMessageBox(mainWindow, {
@@ -761,6 +805,41 @@ function triggerUpdateCheck(manual = false) {
     return;
   }
   manualUpdateCheck = manual;
+  const paths = getRuntimePaths();
+
+  try {
+    const patchRes = await patchUpdater.checkForPatchUpdate(paths.effectiveVersion, app.getVersion());
+    if (patchRes.updateAvailable && !patchRes.requiresFullShell) {
+      pendingPatchManifest = patchRes.manifest;
+      lastUpdateInfo = { version: patchRes.manifest.version };
+      manualUpdateCheck = false;
+      sendUpdateStatus({
+        status: 'available',
+        version: patchRes.manifest.version,
+        size: patchRes.manifest.size,
+      });
+      showUpdatePopup(true);
+      return;
+    }
+    if (!patchRes.updateAvailable) {
+      pendingPatchManifest = null;
+      sendUpdateStatus({ status: 'idle' });
+      showUpdatePopup(false);
+      if (manual && mainWindow) {
+        manualUpdateCheck = false;
+        dialog.showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'Up to Date',
+          message: `Karobar App v${paths.effectiveVersion} is up to date.`,
+        });
+      }
+      return;
+    }
+  } catch (err) {
+    console.warn('[patch-updater] falling back to full autoUpdater:', err?.message || err);
+  }
+
+  pendingPatchManifest = null;
   autoUpdater.checkForUpdates().catch((err) => {
     if (manual) {
       manualUpdateCheck = false;
@@ -825,12 +904,13 @@ async function openMainWindow(config) {
     mainWindow = null;
   });
 
+  const paths = getRuntimePaths();
   attachShortcuts(mainWindow.webContents);
-  await mainWindow.loadFile(path.join(__dirname, 'shell', 'index.html'));
+  await mainWindow.loadFile(path.join(paths.shellDir, 'index.html'));
 
   updatePopupView = new WebContentsView({
     webPreferences: {
-      preload: path.join(__dirname, 'updater-popup', 'preload.cjs'),
+      preload: path.join(paths.updaterPopupDir, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -838,7 +918,7 @@ async function openMainWindow(config) {
   updatePopupView.setBackgroundColor('#00000000');
   updatePopupView.setVisible(false);
   mainWindow.contentView.addChildView(updatePopupView);
-  await updatePopupView.webContents.loadFile(path.join(__dirname, 'updater-popup', 'index.html'));
+  await updatePopupView.webContents.loadFile(path.join(paths.updaterPopupDir, 'index.html'));
 
   buildApplicationMenu();
   createTab('/');
@@ -994,7 +1074,12 @@ ipcMain.handle('updater:action', (_e, action) => {
     startUpdateDownload();
   } else if (action === 'install') {
     stopBackend();
-    autoUpdater.quitAndInstall();
+    if (patchReadyToRelaunch) {
+      app.relaunch();
+      app.exit(0);
+    } else {
+      autoUpdater.quitAndInstall();
+    }
   } else if (action === 'dismiss') {
     showUpdatePopup(false);
   }
