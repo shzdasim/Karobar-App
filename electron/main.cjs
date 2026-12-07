@@ -707,10 +707,19 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('error', (err) => {
-    console.warn('[updater]', err?.message || err);
+    const raw = String(err?.message || err || '');
+    console.warn('[updater]', raw);
     if (manualUpdateCheck && mainWindow) {
       manualUpdateCheck = false;
-      dialog.showErrorBox('Update Check Failed', err?.message || 'Could not reach GitHub Releases.');
+      const isMissingYml = /404|Cannot find latest/i.test(raw);
+      const shortMsg = isMissingYml
+        ? 'No compatible Electron update metadata (latest.yml) was found on the latest GitHub release.'
+        : raw.split('\n')[0].slice(0, 220) || 'Could not reach GitHub Releases.';
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'Update Check',
+        message: shortMsg,
+      });
     }
   });
 }
