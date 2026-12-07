@@ -312,7 +312,7 @@ function closeTab(tabId) {
 function attachShortcuts(wc) {
   wc.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
-    const mod = process.platform === 'darwin' ? input.meta : input.ctrl;
+    const mod = process.platform === 'darwin' ? input.meta : input.control;
     if (!mod) return;
     const key = String(input.key || '').toLowerCase();
 
