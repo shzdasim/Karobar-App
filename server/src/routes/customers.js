@@ -2,7 +2,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { makeCrud } = require('../crud');
-const { serialize, todayStr } = require('../helpers');
+const { serialize, todayStr, validatePartyContact } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 
@@ -29,10 +29,16 @@ const crud = makeCrud({
   exportRow: (c) => [c.name, c.email, c.phone, c.address, c.credit_limit, c.credit_days, c.credit_status, c.tax_number, c.tax_status],
   beforeStore: async (b, data) => {
     if (!data.name) return false;
+    // SWEEP2-A1-BUG-10: malformed email / negative credit_limit were stored
+    // verbatim. Field-specific 422 via the crud hook contract.
+    const errors = validatePartyContact(data);
+    if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },
   beforeUpdate: async (b, data) => {
+    const errors = validatePartyContact(data);
+    if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },

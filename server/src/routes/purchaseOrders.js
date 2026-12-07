@@ -569,6 +569,16 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
     if (hasItems && !can(req.user, 'purchase-order.update', 'purchase-invoice.create')) {
       return res.status(403).json({ message: 'This action is unauthorized.' });
     }
+    // SWEEP2-A3-BUG-01: the preview returns a receipt_key for the client to
+    // echo, but receive minted a fresh UUID and never read body.receipt_key
+    // — re-sending the same receipt created a second purchase invoice and
+    // doubled the stock. Validate the client key up front (same UUID rule
+    // as POST /api/purchase-invoices); the in-transaction replay check below
+    // honors it.
+    const clientKey = typeof body.receipt_key === 'string' && body.receipt_key !== '' ? body.receipt_key : null;
+    if (clientKey && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clientKey)) {
+      return validationError(res, { receipt_key: ['The receipt key must be a valid UUID.'] });
+    }
 
     if (!hasItems) {
       const result = await withTx(async (conn) => {
@@ -649,6 +659,50 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
       const order = rows[0];
+      // SWEEP2-A3-BUG-01 (idempotency replay): a receipt_key already saved
+      // for this PO returns the already-created invoice — same key + same
+      // items -> 200 replay (sale-invoice idempotency pattern), same key +
+      // different items -> 409, key used by another PO -> 422. This runs
+      // BEFORE the status check below: a retry of a completed receipt must
+      // return the original invoice even when the PO is now 'received'.
+      // The PO row lock above serializes concurrent receives of the same
+      // order, so a double-submit cannot slip between lookup and insert.
+      if (clientKey) {
+        const [dupRows] = await conn.query('SELECT * FROM purchase_invoices WHERE receipt_key = ? LIMIT 1', [clientKey]);
+        if (dupRows.length) {
+          const dup = dupRows[0];
+          if (Number(dup.purchase_order_id) !== Number(id)) {
+            vfail({ receipt_key: ['This receipt key was already used for another purchase order.'] });
+          }
+          const [dupItems] = await conn.query(
+            'SELECT product_id, COALESCE(SUM(unit_quantity), 0) AS qty, COALESCE(SUM(unit_bonus), 0) AS bonus FROM purchase_invoice_items WHERE purchase_invoice_id = ? GROUP BY product_id',
+            [dup.id]);
+          const want = new Map();
+          for (const raw of body.items) {
+            const pid = Number(raw.product_id);
+            const cur = want.get(pid) || { qty: 0, bonus: 0 };
+            cur.qty += Number(raw.unit_quantity ?? raw.quantity ?? 0);
+            cur.bonus += Number(raw.unit_bonus ?? raw.bonus ?? 0);
+            want.set(pid, cur);
+          }
+          const got = new Map(dupItems.map((r) => [Number(r.product_id), { qty: Number(r.qty), bonus: Number(r.bonus) }]));
+          const mismatch = want.size !== got.size || [...want.entries()].some(([pid, w]) => {
+            const g = got.get(pid);
+            return !g || g.qty !== w.qty || g.bonus !== w.bonus;
+          });
+          if (mismatch) {
+            const e = new Error('This receipt was already saved with different items.');
+            e.status = 409;
+            e.body = { message: 'This receipt was already saved with different items.', already_received: true, payload_mismatch: true, id: dup.id, posted_number: dup.posted_number };
+            throw e;
+          }
+          const replay = await loadOrderWithItems(conn, id);
+          replay.purchase_invoice = dup;
+          replay.receipt_key = clientKey;
+          replay.already_received = true;
+          return replay;
+        }
+      }
       if (!['ordered', 'partially_received'].includes(order.status)) {
         vfail({ purchase_order: ['This order cannot be received.'] });
       }
@@ -724,7 +778,9 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         if (m) nextNum = parseInt(m[1], 10) + 1;
       }
       const nextCode = 'PRINV-' + String(nextNum).padStart(4, '0');
-      const receiptKey = crypto.randomUUID();
+      // SWEEP2-A3-BUG-01: use the client-supplied key when present; mint
+      // one only when the client did not send one (backwards compatible).
+      const receiptKey = clientKey || crypto.randomUUID();
       const paymentMethod = body.payment_method || 'cash';
       const [ins] = await conn.query(
         `INSERT INTO purchase_invoices (supplier_id, invoice_type, payment_method, posted_number, posted_date, due_date,
@@ -830,6 +886,16 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
     res.json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
+    // SWEEP2-A3-BUG-01 (race guard): two different POs receiving with the
+    // same key concurrently can both pass the lookup above; the UNIQUE
+    // index on purchase_invoices.receipt_key rejects the second insert —
+    // answer 422 like POST /api/purchase-invoices does, not a 500.
+    if (e.message && String(e.message).includes('receipt_key')) {
+      return res.status(422).json({
+        message: 'This receipt has already been saved. Open the Purchase Order to review its invoices.',
+        errors: { receipt_key: ['This receipt has already been saved. Open the Purchase Order to review its invoices.'] },
+      });
+    }
     next(e);
   }
 });

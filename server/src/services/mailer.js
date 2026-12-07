@@ -20,12 +20,17 @@ function createTransport(cfg) {
   if (!cfg.host) {
     throw Object.assign(new Error('SMTP host is not configured in Settings.'), { status: 422 });
   }
+  // SWEEP2-A1-BUG-11: no timeouts — a slow/unreachable SMTP host left the
+  // Settings "Test" button hanging for 60+ s (observed 66.78 s). Fail fast.
   return nodemailer.createTransport({
     host: cfg.host,
     port: cfg.port || 587,
     secure: cfg.enc === 'ssl' || cfg.port === 465,
     auth: cfg.user ? { user: cfg.user, pass: cfg.pass } : undefined,
     tls: cfg.enc === 'none' ? { rejectUnauthorized: false } : undefined,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
 }
 

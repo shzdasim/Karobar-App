@@ -45,6 +45,36 @@ const PRODUCT_EXTRA = `,
   (SELECT COUNT(*) FROM batches b WHERE b.product_id = p.id) AS batches_count,
   (SELECT COALESCE(SUM(b.quantity), 0) FROM batches b WHERE b.product_id = p.id) AS batches_sum_quantity`;
 
+// SWEEP2-A1-BUG-09: create accepted pack_size 0 / negative, negative
+// quantity and negative prices (pack_size is a divisor in unit-price/stock
+// maths — 0 is a division-by-zero). Range-check the numeric fields on both
+// POST and PUT. Returns true when it answered 422.
+function validateProductRanges(res, b, data) {
+  const errors = {};
+  const packSize = data?.pack_size !== undefined ? Number(data.pack_size) : Number(b?.pack_size);
+  if (b?.pack_size !== undefined && b.pack_size !== null && b.pack_size !== '') {
+    if (!Number.isInteger(packSize) || packSize < 1) {
+      errors.pack_size = ['The pack size must be a positive integer.'];
+    }
+  }
+  if (b?.quantity !== undefined && b.quantity !== null && b.quantity !== '') {
+    const q = Number(b.quantity);
+    if (!Number.isFinite(q) || q < 0) errors.quantity = ['The quantity must be greater than or equal to 0.'];
+  }
+  for (const f of ['unit_purchase_price', 'unit_sale_price', 'pack_purchase_price', 'pack_sale_price',
+    'whole_sale_pack_price', 'whole_sale_unit_price', 'avg_price']) {
+    if (b?.[f] !== undefined && b[f] !== null && b[f] !== '') {
+      const v = Number(b[f]);
+      if (!Number.isFinite(v) || v < 0) errors[f] = [`The ${f.replace(/_/g, ' ')} must be greater than or equal to 0.`];
+    }
+  }
+  if (Object.keys(errors).length) {
+    validationError(res, errors);
+    return true;
+  }
+  return false;
+}
+
 // GET /api/products/search
 router.get('/search', requirePerm('product.view'), async (req, res, next) => {
   try {
@@ -476,6 +506,8 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
         return validationError(res, { storage_location_id: ['The selected storage location is invalid.'] });
       }
     }
+    // SWEEP2-A1-BUG-09: range-check pack_size / quantity / prices.
+    if (validateProductRanges(res, b, data)) return;
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
     else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';
@@ -579,6 +611,8 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
         return validationError(res, { storage_location_id: ['The selected storage location is invalid.'] });
       }
     }
+    // SWEEP2-A1-BUG-09: same range checks as POST.
+    if (validateProductRanges(res, b, data)) return;
     // Narcotic / drug-schedule sync (mirrors .NET ProductForm).
     if (b.drug_schedule === 'narcotic') b.narcotic = 'yes';
     else if (data.narcotic === 'yes' && !b.drug_schedule) b.drug_schedule = 'narcotic';

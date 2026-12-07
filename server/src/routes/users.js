@@ -254,6 +254,12 @@ router.post('/users', requirePerm('user.create'), async (req, res, next) => {
     if (String(password).length < 6) {
       return validationError(res, { password: ['The password field must be at least 6 characters.'] });
     }
+    // SWEEP2-A1-BUG-05: any status string was stored verbatim, and login
+    // treats every non-'active' status as deactivated — a typo silently
+    // locked the user out. Only active/inactive are valid.
+    if (status !== undefined && status !== null && status !== '' && !['active', 'inactive'].includes(String(status))) {
+      return validationError(res, { status: ['The selected status is invalid.'] });
+    }
     const [dup] = await pool.query('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
     if (dup.length) return validationError(res, { email: ['The email has already been taken.'] });
     const hash = await bcrypt.hash(String(password), 12);
@@ -307,7 +313,13 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
       }
       updates.email = email;
     }
-    if (status !== undefined) updates.status = status;
+    if (status !== undefined) {
+      // SWEEP2-A1-BUG-05: same validation as create (see above).
+      if (status !== null && status !== '' && !['active', 'inactive'].includes(String(status))) {
+        return validationError(res, { status: ['The selected status is invalid.'] });
+      }
+      updates.status = status;
+    }
     if (password) {
       if (String(password).length < 6) {
         return validationError(res, { password: ['The password field must be at least 6 characters.'] });

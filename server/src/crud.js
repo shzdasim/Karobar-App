@@ -142,6 +142,10 @@ function makeCrud(cfg) {
         // response: returning bare left the request hanging forever (the
         // multipart brand form hit exactly this before multer existed).
         if (r === false) return validationError(res, { name: ['Validation failed.'] });
+        // SWEEP2-A1-BUG-10: a hook may reject with field-specific errors
+        // ({ __validationErrors: { email: [...] } }) instead of the generic
+        // "Validation failed." above.
+        if (r && r.__validationErrors) return validationError(res, r.__validationErrors);
         if (r) data = r;
       }
       for (const uf of uniqueFields) {
@@ -188,6 +192,8 @@ function makeCrud(cfg) {
         const r = await beforeUpdate(b, data, existing[0], res);
         // Same as the store hook: a `false` return must answer, not hang.
         if (r === false) return validationError(res, { name: ['Validation failed.'] });
+        // SWEEP2-A1-BUG-10: field-specific hook rejections (see store).
+        if (r && r.__validationErrors) return validationError(res, r.__validationErrors);
         if (r) data = r;
       }
       for (const uf of uniqueFields) {

@@ -71,7 +71,7 @@ export default function NarcoticsReport() {
 
   // Filters (SQ7-BUG-04: init from ?from=/?to= when present; the mount
   // fetch below already loads with these dates)
-  const [from, setFrom, to, setTo] = useReportDateParams(firstDayOfMonthStr(), todayStr());
+  const [from, setFrom, to, setTo, hadUrlParams] = useReportDateParams(firstDayOfMonthStr(), todayStr());
   const [selectedProduct, setSelectedProduct] = useState("");
   const [doctorValue, setDoctorValue] = useState(null);
   const [doctorSearchOpen, setDoctorSearchOpen] = useState(false);
@@ -99,7 +99,7 @@ export default function NarcoticsReport() {
   const [savingRx, setSavingRx] = useState(false);
 
   // Permissions
-  const { canFor } = usePermissions();
+  const { loading: permsLoading, canFor } = usePermissions();
   const can = useMemo(
     () =>
       (typeof canFor === "function"
@@ -177,7 +177,12 @@ export default function NarcoticsReport() {
     [can.view, from, to, selectedProduct, doctorValue]
   );
 
-  // Do not auto-fetch on mount; wait for user to click Load Report.
+  // SWEEP2-A4-BUG-01: same mount auto-fetch restore as NetProfitReport —
+  // a dated deep link must load its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && can.view) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   const applyQuickRange = (preset) => {
     const now = new Date();

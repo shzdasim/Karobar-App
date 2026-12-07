@@ -12,6 +12,29 @@ const whatsappAgent = require('../services/whatsappAgent');
 const router = express.Router();
 router.use(authMiddleware);
 
+// SWEEP2-A1-BUG-03: GET/POST /api/settings returned every secret in
+// plaintext. Secrets are never returned — the response carries the value as
+// null plus a has_<field> boolean (the codebase's own convention: /api/sale-system
+// returns has_fbr_bearer_token). The Settings UI loads an empty field and
+// posts it back empty, so POST treats an empty secret as "leave unchanged"
+// (same as fbr_bearer_token already did) — typing a value replaces it.
+const SECRET_FIELDS = [
+  'smtp_password',
+  'cube_groq_api_key',
+  'cube_gemini_api_key',
+  'whatsapp_access_token',
+  'fbr_bearer_token',
+];
+
+function maskSecrets(row) {
+  const out = serialize(row);
+  for (const f of SECRET_FIELDS) {
+    out[`has_${f}`] = !!out[f];
+    out[f] = null;
+  }
+  return out;
+}
+
 const SETTING_DEFAULTS = {
   printer_type: 'thermal', thermal_template: 'standard', a4_template: 'standard',
   share_paper_size: 'a4', share_show_logo: 1, navigation_style: 'sidebar',
@@ -108,7 +131,7 @@ router.get('/settings', requirePerm('setting.view'), async (req, res, next) => {
       await pool.query(`INSERT INTO settings (id, ${cols.join(', ')}) VALUES (1, ${cols.map(() => '?').join(', ')})`, cols.map((c) => SETTING_DEFAULTS[c]));
       s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     }
-    res.json(serialize(s));
+    res.json(maskSecrets(s));
   } catch (e) { next(e); }
 });
 
@@ -233,6 +256,15 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     } else if (b.fbr_bearer_token !== undefined && String(b.fbr_bearer_token).trim() !== '') {
       updates.fbr_bearer_token = b.fbr_bearer_token;
     }
+    // SWEEP2-A1-BUG-03: the Settings UI loads masked (empty) secret fields
+    // and posts them back empty on every save — an empty secret must mean
+    // "leave the stored value unchanged", never "blank it". Only a
+    // non-empty value replaces the stored secret.
+    for (const f of ['smtp_password', 'cube_groq_api_key', 'cube_gemini_api_key', 'whatsapp_access_token']) {
+      if (updates[f] !== undefined && (updates[f] === null || String(updates[f]).trim() === '')) {
+        delete updates[f];
+      }
+    }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
       'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
@@ -253,7 +285,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, filteredEntries.map(([, v]) => v));
     }
     const s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
-    res.json(serialize(s));
+    res.json(maskSecrets(s));
   } catch (e) { next(e); }
 });
 
@@ -464,11 +496,15 @@ router.put('/theme-settings/:id', requirePerm('setting.update'), async (req, res
 router.put('/theme-settings/:id/activate', requirePerm('setting.update'), async (req, res, next) => {
   try {
     await ensureThemeKeyColumn();
-    await pool.query('UPDATE theme_settings SET is_active = 0');
-    await pool.query('UPDATE theme_settings SET is_active = 1 WHERE id = ?', [req.params.id]);
+    // SWEEP2-A1-BUG-08: the deactivation ran BEFORE the existence check, so
+    // activating a nonexistent theme 404'd AND left zero themes active.
+    // Check existence first — a 404 now changes nothing.
     const [rows] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
-    res.json(serialize(rows[0]));
+    await pool.query('UPDATE theme_settings SET is_active = 0');
+    await pool.query('UPDATE theme_settings SET is_active = 1 WHERE id = ?', [req.params.id]);
+    const [fresh] = await pool.query('SELECT * FROM theme_settings WHERE id = ? LIMIT 1', [req.params.id]);
+    res.json(serialize(fresh[0]));
   } catch (e) { next(e); }
 });
 router.delete('/theme-settings/:id', requirePerm('setting.update'), async (req, res, next) => {

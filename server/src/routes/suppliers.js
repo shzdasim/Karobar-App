@@ -2,7 +2,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { makeCrud } = require('../crud');
-const { todayStr } = require('../helpers');
+const { todayStr, validatePartyContact } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 
 const router = express.Router();
@@ -27,6 +27,14 @@ const crud = makeCrud({
   exportRow: (s) => [s.name, s.address, s.phone, s.email, s.credit_limit, s.credit_days, s.tax_number, s.tax_status],
   beforeStore: async (b, data) => {
     if (!data.name) return false;
+    // SWEEP2-A1-BUG-10: same email / credit_limit validation as customers.
+    const errors = validatePartyContact(data);
+    if (Object.keys(errors).length) return { __validationErrors: errors };
+    return data;
+  },
+  beforeUpdate: async (b, data) => {
+    const errors = validatePartyContact(data);
+    if (Object.keys(errors).length) return { __validationErrors: errors };
     return data;
   },
   deleteGuard: async (supplier) => {

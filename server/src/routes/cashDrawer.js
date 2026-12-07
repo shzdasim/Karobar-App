@@ -137,6 +137,9 @@ async function enrichTransactionsWithRefs(conn, txns) {
   const saleRetIds = new Set();
   const purchRetIds = new Set();
   const payIds = new Set();
+  const expenseIds = new Set();
+  const empAdvIds = new Set();
+  const acctTxnIds = new Set();
 
   for (const t of txns) {
     const rt = String(t.reference_type || '');
@@ -147,6 +150,11 @@ async function enrichTransactionsWithRefs(conn, txns) {
     else if (rt === 'sale_return' || rt.endsWith('SaleReturn')) saleRetIds.add(id);
     else if (rt === 'purchase_return' || rt.endsWith('PurchaseReturn')) purchRetIds.add(id);
     else if (rt === 'payment' || rt.endsWith('Payment')) payIds.add(id);
+    // SWEEP2-A2-BUG-01: Expense / EmployeeAdvance / account_transfer /
+    // account_adjustment refs were left unenriched (null label/party/total).
+    else if (rt === 'expense' || rt.endsWith('Expense')) expenseIds.add(id);
+    else if (rt === 'employee_advance' || rt.endsWith('EmployeeAdvance')) empAdvIds.add(id);
+    else if (rt === 'account_transfer' || rt === 'account_adjustment') acctTxnIds.add(id);
   }
 
   const mapBy = async (ids, sql) => {
@@ -159,12 +167,16 @@ async function enrichTransactionsWithRefs(conn, txns) {
     return m;
   };
 
-  const [sales, purchs, saleRets, purchRets, pays] = await Promise.all([
+  const [sales, purchs, saleRets, purchRets, pays, expenses, empAdvs, acctTxns] = await Promise.all([
     mapBy(saleIds, 'SELECT si.id, si.posted_number, si.total, c.name AS party_name FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id WHERE si.id IN (__IDS__)'),
-    mapBy(purchIds, 'SELECT pi.id, pi.posted_number, pi.total, s.name AS party_name FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id WHERE pi.id IN (__IDS__)'),
+    mapBy(purchIds, 'SELECT pi.id, pi.posted_number, pi.total_amount AS total, s.name AS party_name FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id WHERE pi.id IN (__IDS__)'),
     mapBy(saleRetIds, 'SELECT sr.id, sr.posted_number, sr.total, c.name AS party_name FROM sale_returns sr LEFT JOIN customers c ON c.id = sr.customer_id WHERE sr.id IN (__IDS__)'),
     mapBy(purchRetIds, 'SELECT pr.id, pr.posted_number, pr.total, s.name AS party_name FROM purchase_returns pr LEFT JOIN suppliers s ON s.id = pr.supplier_id WHERE pr.id IN (__IDS__)'),
-    mapBy(payIds, 'SELECT p.id, p.amount AS total, COALESCE(c.name, s.name) AS party_name FROM payments p LEFT JOIN customers c ON c.id = p.customer_id LEFT JOIN suppliers s ON s.id = p.supplier_id WHERE p.id IN (__IDS__)'),
+    mapBy(payIds, "SELECT p.id, p.amount AS total, COALESCE(c.name, s.name) AS party_name FROM payments p LEFT JOIN customers c ON c.id = p.party_id AND p.party_type = 'customer' LEFT JOIN suppliers s ON s.id = p.party_id AND p.party_type = 'supplier' WHERE p.id IN (__IDS__)"),
+    // SWEEP2-A2-BUG-01: expense / advance / account-transaction lookups.
+    mapBy(expenseIds, 'SELECT id, expense_number, amount AS total, payee FROM expenses WHERE id IN (__IDS__)'),
+    mapBy(empAdvIds, 'SELECT ea.id, ea.advance_number, ea.amount AS total, e.name AS party_name FROM employee_advances ea LEFT JOIN employees e ON e.id = ea.employee_id WHERE ea.id IN (__IDS__)'),
+    mapBy(acctTxnIds, 'SELECT id, type, amount AS total, description FROM account_transactions WHERE id IN (__IDS__)'),
   ]);
 
   return txns.map((t) => {
@@ -205,6 +217,34 @@ async function enrichTransactionsWithRefs(conn, txns) {
       party_name = r?.party_name || null;
       invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : null;
       reference_url = t.type === 'customer_payment' ? '/customer-ledger' : '/supplier-ledger';
+    } else if (id && (rt === 'expense' || rt.endsWith('Expense'))) {
+      // SWEEP2-A2-BUG-01: labels/party/totals match the drawer page's
+      // resolveTxnReference fallback, now with the real expense behind them.
+      // When the expense itself was deleted (old TEST rows), the txn's own
+      // amount is the cash that moved, so it stands in as the total.
+      const r = expenses.get(id);
+      reference_label = r?.expense_number || `EXP-#${id}`;
+      party_name = r?.payee || 'Shop Expense';
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : Number(t.amount);
+      reference_url = '/expenses';
+    } else if (id && (rt === 'employee_advance' || rt.endsWith('EmployeeAdvance'))) {
+      const r = empAdvs.get(id);
+      reference_label = r?.advance_number || `ADV-#${id}`;
+      party_name = r?.party_name || 'Staff Advance';
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : Number(t.amount);
+      reference_url = '/hr-payroll?tab=advances';
+    } else if (id && rt === 'account_transfer') {
+      const r = acctTxns.get(id);
+      reference_label = `TRF-#${id}`;
+      party_name = r?.description || 'Treasury Transfer';
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : Number(t.amount);
+      reference_url = '/accounts';
+    } else if (id && rt === 'account_adjustment') {
+      const r = acctTxns.get(id);
+      reference_label = `ADJ-#${id}`;
+      party_name = r?.description || 'Account Adjustment';
+      invoice_total = r?.total !== undefined && r?.total !== null ? Number(r.total) : Number(t.amount);
+      reference_url = '/accounts';
     }
 
     return {

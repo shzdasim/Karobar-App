@@ -59,7 +59,7 @@ export default function NetProfitReport() {
 
   // SQ7-BUG-04: init from ?from=/?to= when present; the mount fetch below
   // already loads with these dates.
-  const [from, setFrom, to, setTo] = useReportDateParams(monthStart(), today());
+  const [from, setFrom, to, setTo, hadUrlParams] = useReportDateParams(monthStart(), today());
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState(null);
 
@@ -77,7 +77,15 @@ export default function NetProfitReport() {
     }
   }, [from, to]);
 
-  // Do not auto-fetch on mount; wait for user to click Load Report.
+  // SWEEP2-A4-BUG-01: the hub commit deleted the mount auto-fetch, so a
+  // dated deep link landed with dates but no data (zero API calls until
+  // the user clicked Load). Restore it, gated on URL params like the other
+  // report pages (CostOfSaleDetail etc.) — a plain visit still waits for
+  // the user, a shared link loads its data once permissions resolve.
+  useEffect(() => {
+    if (hadUrlParams && !permsLoading && canView) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading]);
 
   function setQuickRange(type) {
     const t = today();

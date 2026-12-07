@@ -504,6 +504,16 @@ router.post('/storage-locations', requirePerm('product.create'), async (req, res
     res.status(201).json(serialize(rows[0]));
   } catch (e) { next(e); }
 });
+// GET /api/storage-locations/:id
+// SWEEP2-A1-BUG-12: PUT/DELETE :id existed but no show route — every other
+// master-data resource has GET /:id.
+router.get('/storage-locations/:id', requirePerm('product.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT * FROM storage_locations WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(rows[0]));
+  } catch (e) { next(e); }
+});
 // PUT /api/storage-locations/:id
 router.put('/storage-locations/:id', requirePerm('product.update'), async (req, res, next) => {
   try {
@@ -534,7 +544,9 @@ router.delete('/storage-locations/:id', requirePerm('product.delete'), async (re
   try {
     const [[c]] = await pool.query('SELECT COUNT(*) AS n FROM products WHERE storage_location_id = ?', [req.params.id]);
     if (Number(c.n) > 0) return res.status(422).json({ message: 'Cannot delete: location is used by products.' });
-    await pool.query('DELETE FROM storage_locations WHERE id = ?', [req.params.id]);
+    // SWEEP2-A1-BUG-07: the unconditional delete 204'd for a nonexistent id.
+    const [del] = await pool.query('DELETE FROM storage_locations WHERE id = ?', [req.params.id]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'Not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });
@@ -826,10 +838,29 @@ router.post('/user-demands', requirePerm('user-demands.create'), async (req, res
           [`items.${idx}.product_id`]: ['Please select a product or provide a requested name.'],
         });
       }
+      // SWEEP2-A1-BUG-04: a nonexistent product_id 500'd on the FK — check
+      // existence first and 422 like the other master-data routes.
+      if (productId) {
+        const [prodRows] = await pool.query('SELECT id FROM products WHERE id = ? LIMIT 1', [productId]);
+        if (!prodRows.length) {
+          return validationError(res, {
+            [`items.${idx}.product_id`]: ['The selected product is invalid.'],
+          });
+        }
+      }
+      // Same FK class: a nonexistent customer_id would 500 the same way.
+      const custId = item.customer_id ?? b.customer_id ?? null;
+      if (custId !== null && custId !== undefined && custId !== '') {
+        const [custRows] = await pool.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [custId]);
+        if (!custRows.length) {
+          return validationError(res, {
+            [`items.${idx}.customer_id`]: ['The selected customer is invalid.'],
+          });
+        }
+      }
       const finalName = requestedName || `Product #${productId}`;
       if (await checkStringLengths(res, 'user_demands', { requested_name: finalName, notes: item.notes })) return;
       const qty = Math.max(1, Number(item.requested_quantity || 1) || 1);
-      const custId = item.customer_id ?? b.customer_id ?? null;
       const [ins] = await pool.query(
         'INSERT INTO user_demands (product_id, requested_by, requested_name, requested_quantity, notes, status, customer_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [productId, req.user.id, finalName, qty, item.notes || null, 'pending', custId || null]
@@ -856,6 +887,20 @@ router.put('/user-demands/:id', requirePerm('user-demands.update'), async (req, 
     const allowed = ['requested_name', 'requested_quantity', 'notes', 'status', 'customer_id'];
     const updates = {};
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
+    // SWEEP2-A1-BUG-06: update accepted any status string and quantity 0
+    // (create clamps to >= 1, update did not). Validate both here.
+    if (updates.status !== undefined && !['pending', 'ordered', 'fulfilled', 'cancelled'].includes(String(updates.status))) {
+      return validationError(res, { status: ['The selected status is invalid.'] });
+    }
+    if (updates.requested_quantity !== undefined) {
+      updates.requested_quantity = Math.max(1, Number(updates.requested_quantity) || 1);
+    }
+    if (updates.customer_id !== undefined && updates.customer_id !== null && updates.customer_id !== '') {
+      const [custRows] = await pool.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [updates.customer_id]);
+      if (!custRows.length) {
+        return validationError(res, { customer_id: ['The selected customer is invalid.'] });
+      }
+    }
     if (await checkStringLengths(res, 'user_demands', updates)) return;
     if (Object.keys(updates).length) {
       const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -869,7 +914,9 @@ router.put('/user-demands/:id', requirePerm('user-demands.update'), async (req, 
 // DELETE /api/user-demands/:id
 router.delete('/user-demands/:id', requirePerm('user-demands.delete'), async (req, res, next) => {
   try {
-    await pool.query('DELETE FROM user_demands WHERE id = ?', [req.params.id]);
+    // SWEEP2-A1-BUG-07: the unconditional delete 204'd for a nonexistent id.
+    const [del] = await pool.query('DELETE FROM user_demands WHERE id = ?', [req.params.id]);
+    if (!del.affectedRows) return res.status(404).json({ message: 'Not found' });
     res.status(204).send();
   } catch (e) { next(e); }
 });

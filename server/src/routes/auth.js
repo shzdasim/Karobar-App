@@ -15,6 +15,7 @@ const {
   DEFAULT_MINUTES,
 } = require('../auth');
 const { serialize, validationError } = require('../helpers');
+const { sendMail } = require('../services/mailer');
 
 const router = express.Router();
 
@@ -220,6 +221,36 @@ router.post('/forgot-password', async (req, res, next) => {
           'INSERT INTO password_reset_tokens (email, token, created_at) VALUES (?, ?, NOW()) ON DUPLICATE KEY UPDATE token = VALUES(token), created_at = NOW()',
           [email, hashed]
         );
+        // SWEEP2-A1-BUG-02: the handler used to stop here — no mailer call
+        // anywhere, so the reset link was undeliverable (and the plain token
+        // was discarded). Send the link via the configured SMTP mailer.
+        // The reset page route is /reset-password/:token/:email.
+        const base = String(process.env.APP_URL || req.get('origin') || '').replace(/\/$/, '');
+        if (!base) {
+          return res.status(422).json({
+            message: 'Password reset email could not be sent: the app URL is not configured.',
+            errors: { email: ['Password reset email could not be sent: the app URL is not configured.'] },
+          });
+        }
+        const resetUrl = `${base}/reset-password/${plain}/${encodeURIComponent(email)}`;
+        const [setRows] = await pool.query('SELECT store_name FROM settings WHERE id = 1 LIMIT 1');
+        const storeName = setRows[0]?.store_name || 'Karobar App';
+        try {
+          await sendMail({
+            to: email,
+            subject: `Reset your ${storeName} password`,
+            text: `You requested a password reset for your ${storeName} account.\n\nReset your password using this link (valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
+            html: `<p>You requested a password reset for your ${storeName} account.</p><p><a href="${resetUrl}">Reset your password</a> (valid for 1 hour).</p><p>If you did not request this, you can safely ignore this email.</p>`,
+          });
+        } catch (mailErr) {
+          // No silent success and no 500: the token row stays valid for an
+          // hour, so a retry (after SMTP is fixed) mints a fresh token —
+          // but this request must not claim the email was sent.
+          return res.status(422).json({
+            message: `Password reset email could not be sent: ${mailErr.message}`,
+            errors: { email: [`Password reset email could not be sent: ${mailErr.message}`] },
+          });
+        }
       }
     }
     res.json({ message: 'Password reset link sent to your email.', status: 'passwords.sent' });

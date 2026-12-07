@@ -103,7 +103,7 @@ export default function TaxReturnReport() {
 
   // SQ7-BUG-04: init from ?from=/?to= when present; the mount fetch below
   // already loads with these dates.
-  const [from, setFrom, to, setTo] = useReportDateParams(monthStart(), today());
+  const [from, setFrom, to, setTo, hadUrlParams] = useReportDateParams(monthStart(), today());
   const [viewMode, setViewMode] = useState(VIEW_MODE_OPTIONS[0]);
   const [taxScope, setTaxScope] = useState(TAX_SCOPE_OPTIONS[0]);
   const [loading, setLoading] = useState(true);
@@ -133,7 +133,13 @@ export default function TaxReturnReport() {
     }
   }, [from, to, taxScope.value]);
 
-  // Do not auto-fetch on mount; wait for user to click Load Report.
+  // SWEEP2-A4-BUG-01: same mount auto-fetch restore as NetProfitReport —
+  // a dated deep link must load its data. This page has no permission
+  // gating, so the only gate is the URL params themselves.
+  useEffect(() => {
+    if (hadUrlParams) fetchReport();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openChallanModal = async () => {
     const netPayable = Math.max(0, Number(report?.summary?.net_tax_payable || 0));

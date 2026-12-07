@@ -237,6 +237,28 @@ async function peekDocumentNumber(conn, prefix) {
   return row ? Number(row.last_number) + 1 : null;
 }
 
+// SWEEP2-A1-BUG-10: shared email + credit-limit validation for the party
+// master data (customers/suppliers — the users endpoint already validates
+// email, these did not). Returns an errors object ({} when valid); the
+// caller sends it as a 422. Empty email / absent credit_limit are fine
+// (both fields are optional).
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function validatePartyContact(data) {
+  const errors = {};
+  if (data.email !== undefined && data.email !== null && String(data.email).trim() !== '') {
+    if (!EMAIL_RE.test(String(data.email).trim())) {
+      errors.email = ['The email must be a valid email address.'];
+    }
+  }
+  if (data.credit_limit !== undefined && data.credit_limit !== null && data.credit_limit !== '') {
+    const v = Number(data.credit_limit);
+    if (!Number.isFinite(v) || v < 0) {
+      errors.credit_limit = ['The credit limit must be greater than or equal to 0.'];
+    }
+  }
+  return errors;
+}
+
 module.exports = {
   toISO,
   serialize,
@@ -250,4 +272,5 @@ module.exports = {
   allocDocumentNumber,
   peekDocumentNumber,
   seedDocumentSequence,
+  validatePartyContact,
 };
