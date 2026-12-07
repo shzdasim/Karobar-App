@@ -424,7 +424,7 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
     method: 'POST',
     headers: {
       ...authHeaders,
-      'X-Sqlite-Import-Token': unlockJson.unlock_token,
+      'X-Software-Admin-Token': unlockJson.unlock_token,
     },
     body: form,
   });
@@ -465,7 +465,10 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
   let pollTimer = setInterval(async () => {
     try {
       const pRes = await fetch(`${baseUrl}/api/settings/sqlite-import/progress/${token}`, {
-        headers: authHeaders,
+        headers: {
+          ...authHeaders,
+          'X-Software-Admin-Token': unlockJson.unlock_token,
+        },
       });
       if (pRes.ok) {
         const pJson = await pRes.json();
@@ -482,10 +485,11 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
       headers: {
         ...authHeaders,
         'Content-Type': 'application/json',
-        'X-Sqlite-Import-Token': unlockJson.unlock_token,
+        'X-Software-Admin-Token': unlockJson.unlock_token,
       },
       body: JSON.stringify({
         token,
+        unlock_token: unlockJson.unlock_token,
         mode: 'merge',
         conflict_policy: 'upsert',
         tables: importableTables,
