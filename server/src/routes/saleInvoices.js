@@ -147,11 +147,18 @@ router.get('/:id/print', async (req, res, next) => {
     const [itemRows] = await pool.query(
       `SELECT sii.*, p.name AS product_name, p.product_code, p.default_dosage FROM sale_invoice_items sii
        LEFT JOIN products p ON p.id = sii.product_id WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [inv.id]);
-    const [setRows] = await pool.query('SELECT store_name, phone_number, address, currency_symbol FROM settings WHERE id = 1 LIMIT 1');
+    const [setRows] = await pool.query(
+      'SELECT store_name, phone_number, address, currency_symbol, printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1'
+    );
     const setting = setRows[0] || {};
     const sym = setting.currency_symbol || 'Rs.';
     const type = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const width = type === 'thermal' ? '320px' : '760px';
+    const thermalTpl = String(req.query.template || setting.thermal_template || 'standard').toLowerCase();
+    const thermalMm = ['minimal', 'compact'].includes(thermalTpl) ? 58 : 80;
+    const width = type === 'thermal' ? `${thermalMm}mm` : '760px';
+    const pageCss = type === 'thermal'
+      ? `@page { size: ${thermalMm}mm auto; margin: 2mm; }`
+      : `@page { size: A4 portrait; margin: 10mm; }`;
     const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     const money = (n) => `${esc(sym)} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     const cust = custRows[0] || {};
@@ -162,7 +169,8 @@ router.get('/:id/print', async (req, res, next) => {
       <td style="text-align:right">${money(it.sub_total)}</td></tr>`).join('');
     const remaining = Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0);
     res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${esc(inv.posted_number)}</title>
-<style>body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:16px;color:#111}
+<style>${pageCss}
+body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${type === 'thermal' ? '6px' : '16px'};color:#111}
 h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 4px}.muted{color:#555;font-size:12px}
 table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:13px;text-align:left}
 th{background:#f3f3f3}.totals{margin-left:auto;width:260px}.totals td{border:none}

@@ -848,10 +848,65 @@ async function openMainWindow(config) {
 
 // ---- Silent Printing ----
 
+function getPrinterSettingsFromDb() {
+  const defaults = { printer_type: 'a4', thermal_template: 'standard', a4_template: 'standard' };
+  try {
+    const sqlitePath = setupState.sqlitePath || readConfig()?.sqlitePath;
+    if (!sqlitePath || !fs.existsSync(sqlitePath)) return defaults;
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      const row = db.prepare('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1').get();
+      if (!row) return defaults;
+      return {
+        printer_type: String(row.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4',
+        thermal_template: String(row.thermal_template || 'standard').toLowerCase(),
+        a4_template: String(row.a4_template || 'standard').toLowerCase(),
+      };
+    } finally {
+      db.close();
+    }
+  } catch (_) {
+    return defaults;
+  }
+}
+
+function resolvePrintOptions(urlStr) {
+  const settings = getPrinterSettingsFromDb();
+  let type = settings.printer_type;
+  try {
+    if (urlStr && /^https?:\/\//i.test(urlStr)) {
+      const u = new URL(urlStr);
+      const qType = (u.searchParams.get('type') || '').toLowerCase();
+      if (qType === 'thermal' || qType === 'a4') type = qType;
+    }
+  } catch (_) {}
+
+  if (type === 'thermal') {
+    const is58mm = ['minimal', 'compact'].includes(settings.thermal_template);
+    const widthMicrons = is58mm ? 58000 : 80000;
+    return {
+      silent: true,
+      printBackground: true,
+      preferCSSPageSize: true,
+      margins: { marginType: 'none' },
+      pageSize: { width: widthMicrons, height: 297000 },
+    };
+  }
+
+  return {
+    silent: true,
+    printBackground: true,
+    preferCSSPageSize: true,
+    pageSize: 'A4',
+  };
+}
+
 function silentPrintWebContents(wc) {
   return new Promise((resolve) => {
     if (!wc || wc.isDestroyed()) return resolve(false);
-    wc.print({ silent: true, printBackground: true }, (success, failureReason) => {
+    const opts = resolvePrintOptions(wc.getURL());
+    wc.print(opts, (success, failureReason) => {
       if (!success) {
         console.warn('[print] silent print failed:', failureReason);
       }
@@ -860,10 +915,10 @@ function silentPrintWebContents(wc) {
   });
 }
 
-async function silentPrintTarget(loadTarget) {
+async function silentPrintTarget(loadTarget, widthHint = 900) {
   const win = new BrowserWindow({
     show: false,
-    width: 900,
+    width: widthHint,
     height: 1100,
     webPreferences: {
       contextIsolation: true,
@@ -884,12 +939,30 @@ async function silentPrintTarget(loadTarget) {
 }
 
 function silentPrintUrl(url) {
-  return silentPrintTarget((win) => win.loadURL(String(url)));
+  const settings = getPrinterSettingsFromDb();
+  let targetUrl = String(url);
+  try {
+    const u = new URL(targetUrl);
+    if (!u.searchParams.has('type')) {
+      u.searchParams.set('type', settings.printer_type);
+    }
+    if (!u.searchParams.has('template')) {
+      u.searchParams.set(
+        'template',
+        settings.printer_type === 'thermal' ? settings.thermal_template : settings.a4_template
+      );
+    }
+    targetUrl = u.toString();
+  } catch (_) {}
+  const widthHint = settings.printer_type === 'thermal' ? 380 : 900;
+  return silentPrintTarget((win) => win.loadURL(targetUrl), widthHint);
 }
 
 function silentPrintHtml(html) {
+  const settings = getPrinterSettingsFromDb();
+  const widthHint = settings.printer_type === 'thermal' ? 380 : 900;
   const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(html || ''))}`;
-  return silentPrintTarget((win) => win.loadURL(dataUrl));
+  return silentPrintTarget((win) => win.loadURL(dataUrl), widthHint);
 }
 
 // ---- Tab & Updater IPC ----
