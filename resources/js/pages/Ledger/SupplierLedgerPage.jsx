@@ -10,7 +10,7 @@ import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
-import { printUrlViaIframe } from "@/utils/printHelper.js";
+import { printUrlViaIframe, setDocumentPrintUrl } from "@/utils/printHelper.js";
 
 // glass primitives
 import { GlassCard, GlassSectionHeader, GlassInput } from "@/components/Glass.jsx";
@@ -201,6 +201,16 @@ const [suppliers, setSuppliers] = useState([]);
   useEffect(() => {
     const onKey = (e) => {
       const k = (e.key || "").toLowerCase();
+      // Ctrl+P / Cmd+P prints the template too. In Electron the menu
+      // accelerator handles it (same published URL), so the page must not
+      // print twice there; in the browser this is the only Ctrl+P path.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (k === "p" || e.code === "KeyP")) {
+        if (typeof window !== "undefined" && window.karobarElectron) return;
+        e.preventDefault();
+        if (!can.view) return;
+        handlePrint();
+        return;
+      }
       if (e.altKey && k === "s") {
         e.preventDefault();
         if (!can.create && !can.update) return;
@@ -691,9 +701,11 @@ const [suppliers, setSuppliers] = useState([]);
         },
       });
       if (!w) {
+        setDocumentPrintUrl(data.url);
         await printUrlViaIframe(data.url);
         return;
       }
+      setDocumentPrintUrl(data.url);
       w.location.replace(data.url);
     } catch (err) {
       try { if (w) w.close(); } catch {}

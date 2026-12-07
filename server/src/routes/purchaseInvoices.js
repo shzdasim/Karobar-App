@@ -23,7 +23,88 @@ router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Purchase invoice not found' });
   next();
 });
+
+// ---- Printable purchase invoice page (opened from print-url in a new
+// window, no bearer header is sent there, so this one route is intentionally
+// public — read-only rendering of a single invoice, same precedent as the
+// sale-invoice print page. Before this existed, Purchase Invoice Show fell
+// back to window.print() and printed the on-screen app page instead of the
+// Settings template.) ----
+router.get('/:id/print', async (req, res, next) => {
+  try {
+    const inv = await loadInvoice(pool, Number(req.params.id));
+    if (!inv) return res.status(404).send('Purchase invoice not found');
+    const [setRows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
+    const setting = setRows[0] || {};
+    const paper = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();
+    const VALID_TPLS = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+    const template = VALID_TPLS.includes(rawTpl) ? rawTpl : 'standard';
+    const sup = inv.supplier || {};
+    const doc = {
+      kind: 'purchase_invoice',
+      title: 'PURCHASE INVOICE',
+      docNo: inv.posted_number || String(inv.id),
+      date: String(inv.posted_date || '').slice(0, 10),
+      partyLabel: 'Supplier',
+      partyName: sup.name || 'Supplier',
+      partyPhone: sup.phone || '',
+      partyAddress: sup.address || '',
+      modeLabel: 'Bill Type',
+      modeValue: `${inv.invoice_type || 'debit'} / ${inv.payment_method || 'cash'}`,
+      refLabel: 'Supplier Bill',
+      refValue: inv.invoice_number || '',
+      ref2Label: 'PO Ref',
+      ref2Value: inv.purchase_order?.order_number || (inv.purchase_order_id ? `PO-${inv.purchase_order_id}` : ''),
+      gross: Number(inv.total_amount || 0) + Number(inv.discount_amount || 0),
+      itemDiscount: 0,
+      billDiscount: Number(inv.discount_amount || 0),
+      tax: Number(inv.tax_amount || 0),
+      total: Number(inv.total_amount || 0),
+      received: Number(inv.total_paid || 0),
+      paidLabel: 'Amount Paid',
+      balanceLabel: 'Balance Payable',
+      totalDueLabel: '',
+      totalDue: 0,
+      remarks: inv.remarks || '',
+      closing: 'Goods received & verified against supplier bill.',
+      staffLabel: 'Entered By',
+      staffName: '',
+      statusText: inv.status === 'reversed' ? 'REVERSED' : '',
+      items: (inv.items || []).map((it) => ({
+        name: it.product?.name || ('#' + it.product_id),
+        code: it.product?.product_code || '',
+        barcode: it.product?.product_code || '',
+        qty: it.unit_quantity ?? it.quantity ?? 0,
+        bonus: it.unit_bonus || 0,
+        price: it.unit_purchase_price ?? 0,
+        sub: it.sub_total ?? 0,
+        batch: it.batch || '',
+        expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',
+        dosage: '',
+      })),
+    };
+    const { renderInvoiceHtml } = require('./printPreviews');
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper, isSample: false }));
+  } catch (e) { next(e); }
+});
+
 router.use(authMiddleware);
+
+// GET /api/purchase-invoices/:id/print-url
+router.get('/:id/print-url', requirePerm('purchase-invoice.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT id FROM purchase_invoices WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
+    const s = setRows[0] || {};
+    const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+    const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
+    const url = `${req.protocol}://${req.get('host')}/api/purchase-invoices/${req.params.id}/print${qs}`;
+    res.json({ url });
+  } catch (e) { next(e); }
+});
 
 async function withTx(fn) {
   const conn = await pool.getConnection();

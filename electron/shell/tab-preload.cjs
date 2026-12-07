@@ -17,6 +17,14 @@ function patchWindowPrint() {
         if (window.karobarElectron && !window.__karobarPrintPatched) {
           window.__karobarPrintPatched = true;
           window.print = function () {
+            // Print the document template when the page publishes one
+            // (window.__karobarPrintUrl, set by printable pages); otherwise
+            // print the active tab as before. Without this check every
+            // window.print() came out as a generic print of the app page.
+            var u = window.__karobarPrintUrl;
+            if (typeof u === 'string' && u) {
+              return window.karobarElectron.silentPrintUrl(u);
+            }
             return window.karobarElectron.silentPrint();
           };
         }

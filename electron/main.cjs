@@ -500,11 +500,10 @@ function buildApplicationMenu() {
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) },
         { type: 'separator' },
         {
-          label: 'Print Active Tab (Silent)',
+          label: 'Print (Silent)',
           accelerator: 'CmdOrCtrl+P',
           click: () => {
-            const active = getActiveTab();
-            if (active) silentPrintWebContents(active.view.webContents);
+            printActiveTabSmart();
           },
         },
         { type: 'separator' },
@@ -1062,6 +1061,28 @@ async function silentPrintWebContents(wc) {
       resolve(Boolean(success));
     });
   });
+}
+
+// Ctrl+P / Cmd+P: print the document the user is looking at, not the
+// on-screen app page. Printable pages publish their Settings-template URL on
+// window.__karobarPrintUrl (see resources/js/utils/printHelper.js); when it
+// is set, print that URL silently through the offscreen window, exactly like
+// the in-app Print button does. Otherwise fall back to printing the active
+// tab as before (lists, dashboards, settings — anything with no document).
+async function printActiveTabSmart() {
+  const active = getActiveTab();
+  if (!active) return false;
+  const wc = active.view.webContents;
+  let docUrl = null;
+  try {
+    docUrl = await wc.executeJavaScript('window.__karobarPrintUrl || null');
+  } catch (_) {}
+  if (typeof docUrl === 'string' && docUrl.trim()) {
+    console.log('[print] Ctrl+P: printing document URL', docUrl);
+    return silentPrintUrl(docUrl).catch(() => false);
+  }
+  console.log('[print] Ctrl+P: no document URL, printing active tab');
+  return silentPrintWebContents(wc);
 }
 
 async function silentPrintTarget(loadTarget, widthHint = 900) {

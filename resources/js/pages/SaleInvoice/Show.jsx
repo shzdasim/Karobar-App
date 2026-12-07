@@ -18,7 +18,7 @@ import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx"
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
-import { printUrlViaIframe } from "@/utils/printHelper.js";
+import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
@@ -318,15 +318,45 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         toast.error("Failed to generate print link.");
         return;
       }
+      setDocumentPrintUrl(data.url);
       await printUrlViaIframe(data.url);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
   };
 
+  // Publish this invoice's template URL so Electron's Ctrl+P / Cmd+P and
+  // window.print() print the Settings template instead of the on-screen
+  // page. Cleared when leaving the invoice.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get(`/api/sale-invoices/${id}/print-url`);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+      } catch {
+        // print-url failing must not break the page; the Print button retries
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearDocumentPrintUrl();
+    };
+  }, [id]);
+
   // Keyboard shortcuts (mimic form topbar)
   useEffect(() => {
     const onKey = (e) => {
+      // Ctrl+P / Cmd+P prints the template too. In Electron the menu
+      // accelerator handles it (and reads the same published URL), so the
+      // page must not print twice there; in the browser this is the only
+      // Ctrl+P path (dialog with the template, browsers cannot silent-print).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ((e.key || "").toLowerCase() === "p" || e.code === "KeyP")) {
+        if (typeof window !== "undefined" && window.karobarElectron) return;
+        e.preventDefault();
+        handlePrint();
+        return;
+      }
       if (!e.altKey) return;
       const k = (e.key || "").toLowerCase();
       if (k === "b" || e.code === "KeyB") { e.preventDefault(); navigate(-1); }

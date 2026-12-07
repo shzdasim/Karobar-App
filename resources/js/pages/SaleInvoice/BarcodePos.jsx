@@ -36,7 +36,7 @@ import CustomerSearch from "@/components/CustomerSearch";
 import ProductSearchInput from "@/components/ProductSearchInput";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
-import { printUrlViaIframe } from "@/utils/printHelper.js";
+import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 import {
   GuideBotTopbarButton,
   useGuideBotOpenState,
@@ -101,6 +101,43 @@ export default function BarcodePos() {
 
   // Post-checkout success modal
   const [completedSale, setCompletedSale] = useState(null);
+
+  // Print the completed sale's receipt through the Settings template.
+  const printCompletedReceipt = async () => {
+    if (!completedSale?.invoice_id) return;
+    try {
+      const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
+      if (data?.url) {
+        setDocumentPrintUrl(data.url);
+        await printUrlViaIframe(data.url);
+      } else toast.error("Failed to generate receipt print link.");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to print receipt.");
+    }
+  };
+
+  // Publish the completed receipt's template URL so Electron's Ctrl+P /
+  // Cmd+P reprints the last receipt instead of the on-screen POS page.
+  // Cleared when a new sale starts.
+  useEffect(() => {
+    let cancelled = false;
+    if (!completedSale?.invoice_id) {
+      clearDocumentPrintUrl();
+      return;
+    }
+    (async () => {
+      try {
+        const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+      } catch {
+        // receipt printing retries from the Print button
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearDocumentPrintUrl();
+    };
+  }, [completedSale?.invoice_id]);
   // SQ4-BUG-01: idempotency key for this cart's checkout (payments precedent:
   // RecordPaymentModal generates `pay-…` per payment). One fresh key per
   // cart; a retry of the same cart reuses it so the server dedups it, while
@@ -860,6 +897,16 @@ export default function BarcodePos() {
 
   useEffect(() => {
     const handlePosHotkeys = (e) => {
+      // Ctrl+P / Cmd+P reprints the completed receipt through the template.
+      // In Electron the menu accelerator handles it (same published URL),
+      // so the page must not print twice there.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ((e.key || "").toLowerCase() === "p" || e.code === "KeyP")) {
+        if (typeof window !== "undefined" && window.karobarElectron) return;
+        if (!completedSale?.invoice_id) return;
+        e.preventDefault();
+        printCompletedReceipt();
+        return;
+      }
       // Complete Sale: F4 or Alt+S
       if (e.key === "F4" || (e.altKey && e.key.toLowerCase() === "s")) {
         e.preventDefault();
@@ -889,7 +936,7 @@ export default function BarcodePos() {
 
     window.addEventListener("keydown", handlePosHotkeys);
     return () => window.removeEventListener("keydown", handlePosHotkeys);
-  }, []);
+  }, [completedSale?.invoice_id]);
 
   // Unified React-Select styles matching day / night theme
   const selectStyles = useMemo(
@@ -2122,15 +2169,7 @@ export default function BarcodePos() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
               <button
                 type="button"
-                onClick={async () => {
-                  try {
-                    const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
-                    if (data?.url) await printUrlViaIframe(data.url);
-                    else toast.error("Failed to generate receipt print link.");
-                  } catch (err) {
-                    toast.error(err?.response?.data?.message || "Failed to print receipt.");
-                  }
-                }}
+                onClick={printCompletedReceipt}
                 className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   isDark
                     ? "border-slate-700 bg-slate-800 hover:bg-slate-700 text-white"

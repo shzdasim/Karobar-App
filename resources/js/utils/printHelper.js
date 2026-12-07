@@ -3,6 +3,30 @@
  * and seamlessly falls back to an in-page hidden <iframe> if popups are blocked.
  */
 
+// ---- Current document print target -------------------------------------
+// Printable pages set this to the Settings-template URL of the document the
+// user is looking at (from the server's print-url endpoint). Electron reads
+// it so Ctrl+P / Cmd+P and window.print() print the template instead of the
+// on-screen app page (which is what used to come out as a "generic print").
+// Pages must clear it on unmount / when the document changes, so a stale URL
+// is never printed for a different screen.
+export function setDocumentPrintUrl(url) {
+  if (typeof window === "undefined") return;
+  if (url) {
+    try {
+      window.__karobarPrintUrl = new URL(String(url), window.location.origin).href;
+    } catch {
+      window.__karobarPrintUrl = String(url);
+    }
+  } else {
+    delete window.__karobarPrintUrl;
+  }
+}
+
+export function clearDocumentPrintUrl() {
+  if (typeof window !== "undefined") delete window.__karobarPrintUrl;
+}
+
 export function printUrlViaIframe(url) {
   if (typeof window !== "undefined" && window.karobarElectron?.silentPrintUrl) {
     const absUrl = new URL(url, window.location.origin).href;

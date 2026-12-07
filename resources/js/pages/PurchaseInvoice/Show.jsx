@@ -28,6 +28,7 @@ import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
 const to2 = (n) => Number(parseFloat(n || 0).toFixed(2));
 
@@ -277,9 +278,53 @@ export default function PurchaseInvoiceShow() {
     }
   };
 
+  // Print through the Settings template (was window.print(), which printed
+  // the on-screen app page instead of the invoice template).
+  const handlePrint = async () => {
+    if (!id) return;
+    try {
+      const { data } = await axios.get(`/api/purchase-invoices/${id}/print-url`);
+      if (!data?.url) {
+        toast.error("Failed to generate print link.");
+        return;
+      }
+      setDocumentPrintUrl(data.url);
+      await printUrlViaIframe(data.url);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to generate print link.");
+    }
+  };
+
+  // Publish this invoice's template URL so Electron's Ctrl+P / Cmd+P prints
+  // the template instead of the on-screen page. Cleared when leaving.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data } = await axios.get(`/api/purchase-invoices/${id}/print-url`);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+      } catch {
+        // printing retries from the Print button
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearDocumentPrintUrl();
+    };
+  }, [id]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e) => {
+      // Ctrl+P / Cmd+P prints the template too. In Electron the menu
+      // accelerator handles it (same published URL), so the page must not
+      // print twice there; in the browser this is the only Ctrl+P path.
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && ((e.key || "").toLowerCase() === "p" || e.code === "KeyP")) {
+        if (typeof window !== "undefined" && window.karobarElectron) return;
+        e.preventDefault();
+        handlePrint();
+        return;
+      }
       if (!e.altKey) return;
       const k = (e.key || "").toLowerCase();
       if (k === "b" || e.code === "KeyB") {
@@ -292,7 +337,7 @@ export default function PurchaseInvoiceShow() {
       }
       if (k === "p" || e.code === "KeyP") {
         e.preventDefault();
-        window.print();
+        handlePrint();
       }
       if (k === "e" || e.code === "KeyE") {
         if (!can.update || inv?.status === "reversed") return;
@@ -454,7 +499,7 @@ export default function PurchaseInvoiceShow() {
 
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrint}
               className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-all duration-200 ${btnSecondary.className}`}
               style={btnSecondary.style}
               title="Print GRN / Purchase Invoice (Alt+P)"

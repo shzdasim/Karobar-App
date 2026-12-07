@@ -85,7 +85,12 @@ router.get('/:id/print-url', requirePerm('purchase-order.view'), async (req, res
     const id = Number(req.params.id);
     const [rows] = await pool.query('SELECT id FROM purchase_orders WHERE id = ? LIMIT 1', [id]);
     if (!rows.length) return res.status(404).json({ message: 'Purchase order not found' });
-    res.json({ url: `/api/purchase-orders/${id}/print` });
+    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
+    const s = setRows[0] || {};
+    const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+    const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
+    res.json({ url: `${req.protocol}://${req.get('host')}/api/purchase-orders/${id}/print${qs}` });
   } catch (e) { next(e); }
 });
 

@@ -34,7 +34,7 @@ import {
 import SupplierSearch from "../components/SupplierSearch";
 import ShareDocumentModal from "../components/ShareDocumentModal";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
-import { printSlipUrl } from "@/utils/printHelper.js";
+import { printSlipUrl, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
 const blank = () => ({ date: new Date().toLocaleDateString('en-CA'), expected_received_date: '', notes: '', reference: '', supplier_id: '', items: [] });
 const orderRow = (row) => ({ ...row,
@@ -332,11 +332,34 @@ export default function PurchaseOrders() {
         toast.error("Failed to generate print link.");
         return;
       }
+      if (data?.url) setDocumentPrintUrl(data.url);
       await printSlipUrl(data);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
   }, []);
+
+  // Publish this order's template URL so Electron's Ctrl+P / Cmd+P prints
+  // the template instead of the on-screen page. Cleared when leaving the order.
+  useEffect(() => {
+    let cancelled = false;
+    if (!order?.id) {
+      clearDocumentPrintUrl();
+      return;
+    }
+    (async () => {
+      try {
+        const { data } = await axios.get(`/api/purchase-orders/${order.id}/print-url`);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+      } catch {
+        // printing retries from the Print Order button
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearDocumentPrintUrl();
+    };
+  }, [order?.id]);
 
   useEffect(() => {
     if (!order || editing) return;
@@ -344,6 +367,9 @@ export default function PurchaseOrders() {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const key = (e.key || '').toLowerCase();
       if (key === 'p' || e.code === 'KeyP') {
+        // In Electron the menu accelerator handles Ctrl+P (same published
+        // URL); the page must not print twice there.
+        if (typeof window !== "undefined" && window.karobarElectron) return;
         e.preventDefault();
         handlePrintOrder(order.id);
       }
