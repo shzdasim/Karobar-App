@@ -36,6 +36,7 @@ import CustomerSearch from "@/components/CustomerSearch";
 import ProductSearchInput from "@/components/ProductSearchInput";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
 import {
   GuideBotTopbarButton,
   useGuideBotOpenState,
@@ -2119,10 +2120,18 @@ export default function BarcodePos() {
 
             {/* Action Buttons */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
-              <Link
-                to={`/sale-invoices/${completedSale.invoice_id}`}
-                target="_blank"
-                className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
+                    if (data?.url) await printUrlViaIframe(data.url);
+                    else toast.error("Failed to generate receipt print link.");
+                  } catch (err) {
+                    toast.error(err?.response?.data?.message || "Failed to print receipt.");
+                  }
+                }}
+                className={`py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   isDark
                     ? "border-slate-700 bg-slate-800 hover:bg-slate-700 text-white"
                     : "border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800"
@@ -2130,7 +2139,7 @@ export default function BarcodePos() {
               >
                 <PrinterIcon className="w-4 h-4" />
                 <span>Print</span>
-              </Link>
+              </button>
 
               <button
                 type="button"

@@ -303,7 +303,13 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? sampleBanner().replace('<span class="sample-template-name"></span>', esc(`${template} ${paper}${colorMode ? ' share' : ''}`))
     : '';
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${docTitle}</title>
+  const calMeta = esc(JSON.stringify({
+    isThermal: paper === 'thermal',
+    paperWidthMm: cal.widthMm || (paper === 'thermal' ? ((isMinimal || isCompact) ? 58 : 80) : 210),
+    scaleMode: cal.scaleMode || 'noscale',
+  }));
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${calMeta}"><title>${docTitle}</title>
 <style>${pageStyle}
 h1{font-size:18px;margin:0}.muted{color:#555;font-size:12px}
 table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:${paper === 'thermal' ? '11px' : '13px'};text-align:left}

@@ -402,6 +402,9 @@ function createTab(urlPathOrFull = '/') {
 
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url }) => {
+    if (!url || url === 'about:blank') {
+      return { action: 'deny' };
+    }
     if (url.startsWith(baseUrl)) {
       if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${baseUrl}/print/`)) {
         silentPrintUrl(url).catch(() => {});
@@ -965,8 +968,25 @@ function getPrinterSettingsFromDb() {
   }
 }
 
-function resolvePrintOptions(urlStr) {
+async function readDocumentPrintConfig(wc) {
+  try {
+    return await wc.executeJavaScript(`(function(){
+      var m = document.querySelector('meta[name="karobar-print-config"]');
+      var cfg = null;
+      if (m) {
+        try { cfg = JSON.parse(m.getAttribute('content') || ''); } catch(_) {}
+      }
+      var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
+      return { cfg: cfg, scrollHeightPx: h };
+    })()`);
+  } catch (_) {
+    return { cfg: null, scrollHeightPx: 0 };
+  }
+}
+
+async function resolvePrintOptions(wc) {
   const settings = getPrinterSettingsFromDb();
+  const urlStr = wc.getURL();
   let type = settings.printer_type;
   try {
     if (urlStr && /^https?:\/\//i.test(urlStr)) {
@@ -975,6 +995,11 @@ function resolvePrintOptions(urlStr) {
       if (qType === 'thermal' || qType === 'a4') type = qType;
     }
   } catch (_) {}
+
+  const { cfg, scrollHeightPx } = await readDocumentPrintConfig(wc);
+  if (cfg && typeof cfg.isThermal === 'boolean') {
+    type = cfg.isThermal ? 'thermal' : 'a4';
+  }
 
   const mmToMicrons = (mm) => Math.max(0, Math.round((Number(mm) || 0) * 1000));
   const hasMargins =
@@ -994,18 +1019,26 @@ function resolvePrintOptions(urlStr) {
 
   if (type === 'thermal') {
     const is58mm = ['minimal', 'compact'].includes(settings.thermal_template);
+    const cfgWidthMm = cfg && Number(cfg.paperWidthMm) >= 36 ? Number(cfg.paperWidthMm) : 0;
     const widthMm =
       settings.print_paper_width_mm > 0
         ? Math.max(36, Math.min(120, settings.print_paper_width_mm))
+        : cfgWidthMm > 0
+        ? Math.max(36, Math.min(120, cfgWidthMm))
         : is58mm
         ? 58
         : 80;
+    const contentMicrons = scrollHeightPx > 0 ? Math.round(scrollHeightPx * 264.583) : 160000;
+    const totalHeightMicrons = Math.max(
+      60000,
+      contentMicrons + mmToMicrons(settings.print_margin_top_mm) + mmToMicrons(settings.print_margin_bottom_mm) + 12000
+    );
     return {
       silent: true,
       printBackground: true,
       preferCSSPageSize: true,
       margins,
-      pageSize: { width: widthMm * 1000, height: 297000 },
+      pageSize: { width: widthMm * 1000, height: totalHeightMicrons },
     };
   }
 
@@ -1018,10 +1051,10 @@ function resolvePrintOptions(urlStr) {
   };
 }
 
-function silentPrintWebContents(wc) {
+async function silentPrintWebContents(wc) {
+  if (!wc || wc.isDestroyed()) return false;
+  const opts = await resolvePrintOptions(wc);
   return new Promise((resolve) => {
-    if (!wc || wc.isDestroyed()) return resolve(false);
-    const opts = resolvePrintOptions(wc.getURL());
     wc.print(opts, (success, failureReason) => {
       if (!success) {
         console.warn('[print] silent print failed:', failureReason);
