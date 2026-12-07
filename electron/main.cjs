@@ -28,6 +28,21 @@ const { saveLicenseToSqlite, createAdminUserInSqlite } = require(path.join(
   'setupService'
 ));
 
+function reportFatalError(title, err) {
+  const msg = err && err.stack ? err.stack : String(err);
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, 'startup-error.log'), `${new Date().toISOString()}\n${msg}\n`, 'utf8');
+  } catch (_) {}
+  if (app.isReady()) {
+    dialog.showErrorBox(title, err?.message || String(err));
+  }
+}
+
+process.on('uncaughtException', (err) => reportFatalError('Karobar App Error', err));
+process.on('unhandledRejection', (err) => reportFatalError('Karobar App Unhandled Error', err));
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
@@ -98,8 +113,10 @@ function findFreePort(preferred = 3001) {
 
 function runServerScript(scriptPath, extraEnv) {
   return new Promise((resolve, reject) => {
+    const safeCwd = app.getPath('userData');
+    fs.mkdirSync(safeCwd, { recursive: true });
     const child = fork(scriptPath, [], {
-      cwd: SERVER_DIR,
+      cwd: safeCwd,
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -158,8 +175,11 @@ async function startBackend(config) {
     KAROBAR_MACHINE_ID: getMachineId(),
   };
 
+  const safeCwd = path.dirname(config.sqlitePath || app.getPath('userData'));
+  fs.mkdirSync(safeCwd, { recursive: true });
+
   serverChild = fork(SERVER_ENTRY, [], {
-    cwd: SERVER_DIR,
+    cwd: safeCwd,
     env,
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
@@ -199,7 +219,7 @@ function createSetupWindow() {
     backgroundColor: '#090d16',
     icon: ICON_PATH,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },

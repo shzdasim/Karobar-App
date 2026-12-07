@@ -5,7 +5,7 @@
     "description": "Karobar App — POS, Inventory, Accounting & Pharmacy ERP",
     "author": "Karobar App <support@karobarapp.com>",
     "private": true,
-    "main": "electron/main.js",
+    "main": "electron/main.cjs",
     "type": "module",
     "scripts": {
         "build:cube-knowledge": "node scripts/build-cube-knowledge.mjs",
