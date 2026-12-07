@@ -37,9 +37,7 @@ router.get('/:id/print', async (req, res, next) => {
   try {
     const order = await loadOrderWithItems(pool, Number(req.params.id));
     if (!order) return res.status(404).send('Purchase Order not found');
-    const [setRows] = await pool.query(
-      'SELECT store_name, phone_number, address, license_number, currency_symbol, note, printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1'
-    );
+    const [setRows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
     const setting = setRows[0] || {};
     const paper = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();

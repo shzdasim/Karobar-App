@@ -201,6 +201,15 @@ export default function Setting() {
     printer_type: "thermal",
     thermal_template: "standard",
     a4_template: "standard",
+    print_paper_width_mm: 0,
+    print_margin_left_mm: 0,
+    print_margin_right_mm: 0,
+    print_margin_top_mm: 0,
+    print_margin_bottom_mm: 6,
+    print_font_scale: 100,
+    print_scale_mode: "noscale",
+    print_contrast_mode: "normal",
+    print_show_logo: true,
     share_paper_size: "a4",
     share_show_logo: true,
     logo_url: null,
@@ -419,6 +428,18 @@ export default function Setting() {
         printer_type: data.printer_type || "thermal",
         thermal_template: data.thermal_template || "standard",
         a4_template: data.a4_template || "standard",
+        print_paper_width_mm: Number(data.print_paper_width_mm ?? 0),
+        print_margin_left_mm: Number(data.print_margin_left_mm ?? 0),
+        print_margin_right_mm: Number(data.print_margin_right_mm ?? 0),
+        print_margin_top_mm: Number(data.print_margin_top_mm ?? 0),
+        print_margin_bottom_mm: Number(data.print_margin_bottom_mm ?? 6),
+        print_font_scale: Number(data.print_font_scale ?? 100),
+        print_scale_mode: data.print_scale_mode || "noscale",
+        print_contrast_mode: data.print_contrast_mode || "normal",
+        print_show_logo:
+          data.print_show_logo !== undefined && data.print_show_logo !== null
+            ? Boolean(Number(data.print_show_logo))
+            : true,
         share_paper_size: data.share_paper_size || "a4",
         share_show_logo:
           data.share_show_logo !== undefined && data.share_show_logo !== null
@@ -577,6 +598,15 @@ export default function Setting() {
       fd.append("printer_type", form.printer_type || "a4");
       fd.append("thermal_template", form.thermal_template || "standard");
       fd.append("a4_template", form.a4_template || "standard");
+      fd.append("print_paper_width_mm", String(form.print_paper_width_mm ?? 0));
+      fd.append("print_margin_left_mm", String(form.print_margin_left_mm ?? 0));
+      fd.append("print_margin_right_mm", String(form.print_margin_right_mm ?? 0));
+      fd.append("print_margin_top_mm", String(form.print_margin_top_mm ?? 0));
+      fd.append("print_margin_bottom_mm", String(form.print_margin_bottom_mm ?? 6));
+      fd.append("print_font_scale", String(form.print_font_scale ?? 100));
+      fd.append("print_scale_mode", form.print_scale_mode || "noscale");
+      fd.append("print_contrast_mode", form.print_contrast_mode || "normal");
+      fd.append("print_show_logo", form.print_show_logo !== false ? "1" : "0");
       fd.append("share_paper_size", form.share_paper_size || "a4");
       fd.append("share_show_logo", form.share_show_logo !== false ? "1" : "0");
       fd.append("navigation_style", form.navigation_style || "sidebar");

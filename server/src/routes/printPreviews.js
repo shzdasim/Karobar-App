@@ -33,6 +33,7 @@
 // silently rendering a different template.
 const express = require('express');
 const { pool } = require('../db');
+const { getPrintCalibration } = require('../services/printCalibration');
 
 const router = express.Router();
 
@@ -196,8 +197,7 @@ function pseudoBarcodeSvg(text, widthPx = 180, heightPx = 30) {
 
 async function loadSetting() {
   try {
-    const [rows] = await pool.query(
-      'SELECT store_name, phone_number, address, license_number, currency_symbol, note, share_show_logo FROM settings WHERE id = 1 LIMIT 1');
+    const [rows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
     return rows[0] || {};
   } catch (_) {
     return {};
@@ -222,14 +222,19 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const accent = colorMode ? (SHARE_ACCENTS[template] || '#0f172a') : '#111827';
   const remaining = Math.max(Number(doc.total || 0) - Number(doc.received || 0), 0);
 
-  const width = paper === 'thermal'
-    ? (isMinimal || isCompact ? '58mm' : '80mm')
-    : (isCompact ? '680px' : '760px');
-  const baseFont = paper === 'thermal' ? (isCompact ? '9.5px' : '10px') : (isCompact ? '12px' : '13px');
-  const titleFont = isBold ? '16px' : (isCompact ? '13px' : '15px');
+  const cal = getPrintCalibration(setting, paper, template);
+  const width = cal.widthCss;
+  const scaleMult = cal.fontScale / 100;
+  const basePx = (paper === 'thermal' ? (isCompact ? 9.5 : 10) : (isCompact ? 12 : 13)) * scaleMult;
+  const baseFont = `${basePx.toFixed(1)}px`;
+  const titleFont = `${((isBold ? 16 : (isCompact ? 13 : 15)) * scaleMult).toFixed(1)}px`;
 
   const storeName = setting.store_name || 'Karobar App';
+  const logoHtml = cal.showLogo && setting.logo_path
+    ? `<div style="margin-bottom:4px;"><img src="/storage/${esc(String(setting.logo_path).replace(/^\/+/, ''))}" alt="" style="max-height:${paper === 'thermal' ? '36px' : '54px'};max-width:100%;object-fit:contain;" /></div>`
+    : '';
   const headerInner = `
+    ${logoHtml}
     <div style="font-size:${titleFont};font-weight:900;line-height:1.2;">${esc(storeName)}</div>
     ${!isMinimal && setting.address ? `<div style="font-size:8.5px;margin-top:2px;">${esc(setting.address)}</div>` : ''}
     ${setting.phone_number ? `<div style="font-size:8.5px;">Ph: ${esc(setting.phone_number)}</div>` : ''}
@@ -286,13 +291,10 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const footerSettingNote = setting.note ? `<p style="text-align:center;font-size:11px;color:#555;">${esc(setting.note)}</p>` : '';
   const staff = `<p style="color:#555;font-size:11px;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName || '')}</p>`;
 
-  const thermalMm = (isMinimal || isCompact) ? 58 : 80;
-  const pageRule = paper === 'thermal'
-    ? `@page{size:${thermalMm}mm auto;margin:2mm;}`
-    : `@page{size:A4 portrait;margin:10mm;}`;
+  const pageRule = cal.pageCss;
   const pageStyle = colorMode
-    ? `${pageRule}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}`
-    : `${pageRule}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${paper === 'thermal' ? '6px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}`;
+    ? `${pageRule}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
+    : `${pageRule}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${paper === 'thermal' ? '4px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
 
   const docTitle = isSample
     ? `${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})`

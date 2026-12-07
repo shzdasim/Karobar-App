@@ -147,9 +147,7 @@ router.get('/:id/print', async (req, res, next) => {
     const [itemRows] = await pool.query(
       `SELECT sii.*, p.name AS product_name, p.product_code, p.barcode, p.default_dosage FROM sale_invoice_items sii
        LEFT JOIN products p ON p.id = sii.product_id WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [inv.id]);
-    const [setRows] = await pool.query(
-      'SELECT store_name, phone_number, address, license_number, currency_symbol, note, printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1'
-    );
+    const [setRows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
     const setting = setRows[0] || {};
     const paper = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();

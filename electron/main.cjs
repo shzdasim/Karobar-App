@@ -929,19 +929,33 @@ async function openMainWindow(config) {
 // ---- Silent Printing ----
 
 function getPrinterSettingsFromDb() {
-  const defaults = { printer_type: 'a4', thermal_template: 'standard', a4_template: 'standard' };
+  const defaults = {
+    printer_type: 'a4',
+    thermal_template: 'standard',
+    a4_template: 'standard',
+    print_paper_width_mm: 0,
+    print_margin_top_mm: 0,
+    print_margin_right_mm: 0,
+    print_margin_bottom_mm: 6,
+    print_margin_left_mm: 0,
+  };
   try {
     const sqlitePath = setupState.sqlitePath || readConfig()?.sqlitePath;
     if (!sqlitePath || !fs.existsSync(sqlitePath)) return defaults;
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(sqlitePath, { readOnly: true });
     try {
-      const row = db.prepare('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1').get();
+      const row = db.prepare('SELECT * FROM settings WHERE id = 1 LIMIT 1').get();
       if (!row) return defaults;
       return {
         printer_type: String(row.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4',
         thermal_template: String(row.thermal_template || 'standard').toLowerCase(),
         a4_template: String(row.a4_template || 'standard').toLowerCase(),
+        print_paper_width_mm: Number(row.print_paper_width_mm) || 0,
+        print_margin_top_mm: Number(row.print_margin_top_mm) || 0,
+        print_margin_right_mm: Number(row.print_margin_right_mm) || 0,
+        print_margin_bottom_mm: row.print_margin_bottom_mm !== undefined && row.print_margin_bottom_mm !== null ? Number(row.print_margin_bottom_mm) : 6,
+        print_margin_left_mm: Number(row.print_margin_left_mm) || 0,
       };
     } finally {
       db.close();
@@ -962,15 +976,36 @@ function resolvePrintOptions(urlStr) {
     }
   } catch (_) {}
 
+  const mmToMicrons = (mm) => Math.max(0, Math.round((Number(mm) || 0) * 1000));
+  const hasMargins =
+    settings.print_margin_top_mm ||
+    settings.print_margin_bottom_mm ||
+    settings.print_margin_left_mm ||
+    settings.print_margin_right_mm;
+  const margins = hasMargins
+    ? {
+        marginType: 'custom',
+        top: mmToMicrons(settings.print_margin_top_mm),
+        bottom: mmToMicrons(settings.print_margin_bottom_mm),
+        left: mmToMicrons(settings.print_margin_left_mm),
+        right: mmToMicrons(settings.print_margin_right_mm),
+      }
+    : { marginType: 'none' };
+
   if (type === 'thermal') {
     const is58mm = ['minimal', 'compact'].includes(settings.thermal_template);
-    const widthMicrons = is58mm ? 58000 : 80000;
+    const widthMm =
+      settings.print_paper_width_mm > 0
+        ? Math.max(36, Math.min(120, settings.print_paper_width_mm))
+        : is58mm
+        ? 58
+        : 80;
     return {
       silent: true,
       printBackground: true,
       preferCSSPageSize: true,
-      margins: { marginType: 'none' },
-      pageSize: { width: widthMicrons, height: 297000 },
+      margins,
+      pageSize: { width: widthMm * 1000, height: 297000 },
     };
   }
 
@@ -978,6 +1013,7 @@ function resolvePrintOptions(urlStr) {
     silent: true,
     printBackground: true,
     preferCSSPageSize: true,
+    ...(hasMargins ? { margins } : {}),
     pageSize: 'A4',
   };
 }

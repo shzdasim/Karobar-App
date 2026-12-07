@@ -27,6 +27,15 @@ const SETTING_DEFAULTS = {
   fbr_seller_province: 'Punjab', fbr_default_hs_code: '3004.9099',
   fbr_scenario_id: 'SN001', fbr_pos_fee_enabled: 0, fbr_pos_fee_amount: 1,
   fbr_auto_sync: 1,
+  print_paper_width_mm: 0,
+  print_margin_left_mm: 0,
+  print_margin_right_mm: 0,
+  print_margin_top_mm: 0,
+  print_margin_bottom_mm: 6,
+  print_font_scale: 100,
+  print_scale_mode: 'noscale',
+  print_contrast_mode: 'normal',
+  print_show_logo: 1,
 };
 
 
@@ -59,6 +68,15 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['fbr_pos_fee_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['fbr_pos_fee_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
   ['fbr_auto_sync', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['print_paper_width_mm', 'INT NOT NULL DEFAULT 0'],
+  ['print_margin_left_mm', 'INT NOT NULL DEFAULT 0'],
+  ['print_margin_right_mm', 'INT NOT NULL DEFAULT 0'],
+  ['print_margin_top_mm', 'INT NOT NULL DEFAULT 0'],
+  ['print_margin_bottom_mm', 'INT NOT NULL DEFAULT 6'],
+  ['print_font_scale', 'INT NOT NULL DEFAULT 100'],
+  ['print_scale_mode', "VARCHAR(32) NOT NULL DEFAULT 'noscale'"],
+  ['print_contrast_mode', "VARCHAR(32) NOT NULL DEFAULT 'normal'"],
+  ['print_show_logo', 'TINYINT(1) NOT NULL DEFAULT 1'],
 ];
 
 let cachedSettingsCols = null;
@@ -117,7 +135,10 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_enabled', 'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
       'fbr_default_hs_code', 'fbr_scenario_id', 'fbr_pos_fee_enabled',
-      'fbr_pos_fee_amount', 'fbr_auto_sync'];
+      'fbr_pos_fee_amount', 'fbr_auto_sync',
+      'print_paper_width_mm', 'print_margin_left_mm', 'print_margin_right_mm',
+      'print_margin_top_mm', 'print_margin_bottom_mm', 'print_font_scale',
+      'print_scale_mode', 'print_contrast_mode', 'print_show_logo'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -134,6 +155,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
       'fbr_default_hs_code', 'fbr_scenario_id',
+      'print_scale_mode', 'print_contrast_mode',
     ];
     for (const f of shortStringFields) {
       if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).length > 255) {

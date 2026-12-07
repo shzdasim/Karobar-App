@@ -1,6 +1,7 @@
 // resources/js/components/settings/PrinterSetting.jsx
 import { useState } from "react";
 import toast from "react-hot-toast";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
 import {
   PrinterIcon,
   DocumentTextIcon,
@@ -11,6 +12,79 @@ import {
   BoltIcon,
   QrCodeIcon,
 } from "@heroicons/react/24/solid";
+
+const CALIBRATION_PRESETS = [
+  {
+    id: "thermal_80_safe_72",
+    label: "Fix Right Cut-Off (80mm Roll → 72mm Safe)",
+    tagline: "Fixes clipped totals/prices on standard 80mm POS printers",
+    printerType: "thermal",
+    values: { print_paper_width_mm: 72, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
+  },
+  {
+    id: "thermal_80_narrow_68",
+    label: "Extra-Narrow 80mm Roll (68mm Safe)",
+    tagline: "For generic POS-80 drivers with wide hardware side margins",
+    printerType: "thermal",
+    values: { print_paper_width_mm: 68, print_margin_left_mm: 0, print_margin_right_mm: 2, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 96, print_scale_mode: "noscale" },
+  },
+  {
+    id: "thermal_58_safe_48",
+    label: "Fix 58mm Roll Cut-Off (48mm Safe)",
+    tagline: "Matches the 48mm active printhead on 58mm thermal printers",
+    printerType: "thermal",
+    values: { print_paper_width_mm: 48, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 92, print_scale_mode: "noscale" },
+  },
+  {
+    id: "cutter_feed_fix",
+    label: "Fix Auto-Cutter Slicing Bottom (+12mm Feed)",
+    tagline: "Adds bottom feed margin so the blade cuts below the footer",
+    printerType: "any",
+    values: { print_margin_bottom_mm: 12 },
+  },
+  {
+    id: "faint_print_high_contrast",
+    label: "Pure Black & Bold (High Contrast)",
+    tagline: "Forces #000000 black ink for 203 DPI thermal heads",
+    printerType: "any",
+    values: { print_contrast_mode: "high_contrast" },
+  },
+  {
+    id: "extra_dark_bold",
+    label: "Extra Dark & Heavy Print",
+    tagline: "Maximum darkness + 105% font scale for aging printheads",
+    printerType: "any",
+    values: { print_contrast_mode: "extra_bold", print_font_scale: 105 },
+  },
+  {
+    id: "a4_safe_190",
+    label: "A4 Safe Margins (190mm)",
+    tagline: "Prevents edge clipping on laser/inkjet A4 printers",
+    printerType: "a4",
+    values: { print_paper_width_mm: 190, print_margin_top_mm: 8, print_margin_bottom_mm: 8, print_margin_left_mm: 0, print_margin_right_mm: 0, print_scale_mode: "fit" },
+  },
+];
+
+const QUICK_WIDTH_PILLS_THERMAL = [
+  { label: "Auto", value: 0 },
+  { label: "44mm", value: 44 },
+  { label: "48mm (58 Roll)", value: 48 },
+  { label: "52mm", value: 52 },
+  { label: "58mm", value: 58 },
+  { label: "64mm", value: 64 },
+  { label: "68mm", value: 68 },
+  { label: "72mm (80 Roll)", value: 72 },
+  { label: "76mm", value: 76 },
+  { label: "80mm", value: 80 },
+];
+
+const QUICK_WIDTH_PILLS_A4 = [
+  { label: "Auto", value: 0 },
+  { label: "180mm", value: 180 },
+  { label: "190mm (Safe)", value: 190 },
+  { label: "200mm", value: 200 },
+  { label: "210mm (Full A4)", value: 210 },
+];
 
 export default function PrinterSetting({
   form,
@@ -151,7 +225,26 @@ export default function PrinterSetting({
         const IconComponent = getIconComponent(template.icon);
         const isSelected = selectedId === template.id;
 
-        return (
+        const setField = (name, value) => handleChange({ target: { name, value } });
+
+  const applyCalibrationPreset = (preset) => {
+    if (preset.printerType && preset.printerType !== "any") {
+      setField("printer_type", preset.printerType);
+    }
+    Object.entries(preset.values || {}).forEach(([k, v]) => setField(k, v));
+    toast.success(`Applied "${preset.label}" — click Save Settings to persist.`);
+  };
+
+  const handleTestPrint = () => {
+    const type = isThermal ? "thermal" : "a4";
+    const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
+    printUrlViaIframe(`/print/${type}-preview/${tpl}`);
+  };
+
+  const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
+  const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
+
+  return (
           <div
             key={template.id}
             role="button"
@@ -235,6 +328,25 @@ export default function PrinterSetting({
       })}
     </div>
   );
+
+  const setField = (name, value) => handleChange({ target: { name, value } });
+
+  const applyCalibrationPreset = (preset) => {
+    if (preset.printerType && preset.printerType !== "any") {
+      setField("printer_type", preset.printerType);
+    }
+    Object.entries(preset.values || {}).forEach(([k, v]) => setField(k, v));
+    toast.success(`Applied "${preset.label}" — click Save Settings to persist.`);
+  };
+
+  const handleTestPrint = () => {
+    const type = isThermal ? "thermal" : "a4";
+    const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
+    printUrlViaIframe(`/print/${type}-preview/${tpl}`);
+  };
+
+  const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
+  const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
 
   return (
     <>
@@ -382,6 +494,183 @@ export default function PrinterSetting({
                   : a4Templates.find(t => t.id === form.a4_template)?.name} Template
               </span>
               This template will be used for all {isThermal ? "thermal printer" : "A4 printer"} sales invoices.
+            </div>
+          </div>
+        </div>
+
+        {/* ===== Printer Calibration & Custom Dimensions ===== */}
+        <div className="settings-section-card mt-5">
+          <div className="settings-block-heading">
+            <div className="settings-block-icon">
+              <ScaleIcon />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="settings-block-title">Printer Calibration &amp; Dimensions</h3>
+              <p className="settings-block-note">
+                Fine-tune paper width, hardware margins, font scale, and contrast for your exact printer model.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleTestPrint}
+              disabled={disableInputs}
+              className="products-action theme-btn-secondary"
+            >
+              <PrinterIcon className="w-4 h-4" />
+              Test Print
+            </button>
+          </div>
+
+          <div className="mt-4 space-y-4">
+            {/* 1-Click Presets */}
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
+                Quick Calibration Presets
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {CALIBRATION_PRESETS.filter((p) => p.printerType === "any" || p.printerType === (isThermal ? "thermal" : "a4")).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={disableInputs}
+                    onClick={() => applyCalibrationPreset(preset)}
+                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700/80 px-3 py-2 hover:border-blue-500/60 hover:bg-blue-500/5 transition"
+                  >
+                    <div className="text-xs font-semibold">{preset.label}</div>
+                    <div className="text-[11px] opacity-70 mt-0.5">{preset.tagline}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick Width Pills */}
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
+                Printable Width ({isThermal ? "Thermal Roll" : "A4 Page"})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {widthPills.map((pill) => {
+                  const active = currentWidthMm === pill.value;
+                  return (
+                    <button
+                      key={pill.value}
+                      type="button"
+                      disabled={disableInputs}
+                      onClick={() => setField("print_paper_width_mm", pill.value)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                        active
+                          ? "bg-blue-600 text-white border-blue-600"
+                          : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Numeric Dimension & Margin Controls */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Width (mm, 0=Auto)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={300}
+                  disabled={disableInputs}
+                  value={form.print_paper_width_mm ?? 0}
+                  onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Margin Top (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={40}
+                  disabled={disableInputs}
+                  value={form.print_margin_top_mm ?? 0}
+                  onChange={(e) => setField("print_margin_top_mm", Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Margin Bottom (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  disabled={disableInputs}
+                  value={form.print_margin_bottom_mm ?? 6}
+                  onChange={(e) => setField("print_margin_bottom_mm", Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Margin Left (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={40}
+                  disabled={disableInputs}
+                  value={form.print_margin_left_mm ?? 0}
+                  onChange={(e) => setField("print_margin_left_mm", Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Margin Right (mm)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={40}
+                  disabled={disableInputs}
+                  value={form.print_margin_right_mm ?? 0}
+                  onChange={(e) => setField("print_margin_right_mm", Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Font Scale (%)</label>
+                <input
+                  type="number"
+                  min={70}
+                  max={150}
+                  disabled={disableInputs}
+                  value={form.print_font_scale ?? 100}
+                  onChange={(e) => setField("print_font_scale", Number(e.target.value) || 100)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Contrast + Logo */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label className="block text-xs font-medium mb-1">Print Contrast / Darkness</label>
+                <select
+                  disabled={disableInputs}
+                  value={form.print_contrast_mode || "normal"}
+                  onChange={(e) => setField("print_contrast_mode", e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                >
+                  <option value="normal">Normal</option>
+                  <option value="high_contrast">High Contrast (Pure Black #000)</option>
+                  <option value="extra_bold">Extra Dark &amp; Bold (Thermal 203 DPI)</option>
+                </select>
+              </div>
+              <label className="flex items-center gap-2.5 pt-4 cursor-pointer text-sm">
+                <input
+                  type="checkbox"
+                  disabled={disableInputs}
+                  checked={form.print_show_logo !== false}
+                  onChange={(e) => setField("print_show_logo", e.target.checked)}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>Show Store Logo on Printed Receipts &amp; Invoices</span>
+              </label>
             </div>
           </div>
         </div>

@@ -161,11 +161,11 @@ router.get('/print', async (req, res, next) => {
     const setting = sRows[0] || {};
     const type = ['a4', 'thermal'].includes(String(req.query.type || setting.printer_type || 'a4').toLowerCase())
       ? String(req.query.type || setting.printer_type || 'a4').toLowerCase() : 'a4';
-    const thermalTpl = String(setting.thermal_template || 'standard').toLowerCase();
-    const thermalMm = ['minimal', 'compact'].includes(thermalTpl) ? 58 : 80;
+    const { getPrintCalibration } = require('../services/printCalibration');
+    const cal = getPrintCalibration(setting, type, type === 'thermal' ? setting.thermal_template : setting.a4_template);
     const pageCss = type === 'thermal'
-      ? `@page{size:${thermalMm}mm auto;margin:2mm;}body{font-family:Arial,sans-serif;margin:0 auto;width:${thermalMm}mm;padding:6px;color:#111;font-size:10px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:9.5px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}`
-      : `@page{size:A4 portrait;margin:10mm;}body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}`;
+      ? `${cal.pageCss}body{font-family:Arial,sans-serif;margin:0 auto;width:${cal.widthCss};padding:4px;color:#111;font-size:${(10 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:${(9.5 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}${cal.contrastCss}`
+      : `${cal.pageCss}body{font-family:Arial,sans-serif;margin:0 auto;width:${cal.widthCss};padding:16px;color:#111;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}${cal.contrastCss}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
     const { data, summary } = await buildLedgerView(pool, customerId, from, to);
