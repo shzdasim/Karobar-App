@@ -43,6 +43,21 @@ const GITHUB_TIMEOUT_MS = 10000;
 const APP_ROOT = path.join(__dirname, '..', '..');
 const SNAPSHOT_PATH = path.join(os.homedir(), 'workspace', 'Karobar-App.muse-github-snapshot-sync.json');
 
+// User-facing app version from the ROOT package.json (e.g. "3.0.16").
+// NOTE: APP_ROOT here is actually server/ (routes -> src -> server), so the
+// root package.json is one level above it — server/package.json is 1.0.0.
+let appVersionCache = null;
+function readAppVersion() {
+  if (appVersionCache !== null) return appVersionCache;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, '..', 'package.json'), 'utf8'));
+    appVersionCache = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
+  } catch {
+    appVersionCache = null;
+  }
+  return appVersionCache;
+}
+
 function execFileAsync(cmd, args, opts) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, { timeout: GIT_TIMEOUT_MS, ...opts }, (err, stdout) => {
@@ -177,6 +192,7 @@ router.get('/system/version', async (req, res, next) => {
       runtime: 'node',
       repository: REPO,
       branch: await readLocalBranch(),
+      current_version: readAppVersion(),
       current_commit: local.commit_sha,
       current_commit_short: local.commit_short,
       commit_sha: local.commit_sha,
@@ -204,6 +220,7 @@ router.get('/system/check-update', authMiddleware, requirePerm('system.view'), a
       runtime: 'node',
       repository: REPO,
       branch: await readLocalBranch(),
+      current_version: readAppVersion(),
       current_commit: local.commit_sha,
       current_commit_short: local.commit_short,
       latest_commit: remote.ok ? remote.commit_sha : null,

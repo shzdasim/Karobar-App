@@ -1,12 +1,22 @@
 // resources/js/components/AppUpdateNotification.jsx
-// App Update banner — web-adapted port of the .NET AppUpdateNotification
-// (native-win/resources/js/components/AppUpdateNotification.jsx).
+// End-user update banner — shows only what a shop owner needs: that a new
+// version is available, which version they are on, and a plain-language
+// summary. It never shows commit hashes, branch names, git commands,
+// timestamps, raw commit messages, or a GitHub link.
 //
-// WEB ADAPTATION: there is no self-install in the Node app — updates arrive
-// via `git pull` on the `nodejs` branch. So this banner only reports that a
-// newer commit exists (remote message + date) and tells the operator how to
-// pull it; the action button opens the branch commits page on GitHub instead
-// of downloading anything. Data comes from GET /api/system/check-update
+// TWO CONTEXTS:
+// - Inside the Electron desktop app this renders NOTHING. The shell's own
+//   updater popup (electron/updater-popup) owns updates there — it downloads
+//   the patch, shows progress, and restarts the app. The git-based banner
+//   would be wrong in an installed app (no git checkout, git pull cannot
+//   work) and would nag about every code push, not real releases.
+// - In the browser (plain Node server install) there is NO self-install:
+//   no endpoint can download + apply + restart the server, so there is no
+//   "Update now" button here — a dead button would be worse than none.
+//   The banner is informational: a new version is available, your data
+//   stays untouched, "Later" dismisses it for a day. The administrator
+//   installs the update the usual way.
+// Data comes from GET /api/system/check-update
 // (server/src/routes/appUpdate.js); the check is cached server-side for
 // 15 minutes (?force=1 on a manual check bypasses it).
 //
@@ -18,7 +28,6 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
-  ArrowPathIcon,
   SparklesIcon,
   XMarkIcon,
 } from "@heroicons/react/24/outline";
@@ -27,6 +36,14 @@ import { GlassCard, GlassSectionHeader } from "./Glass.jsx";
 const UPDATE_DISMISSED_UNTIL_KEY = "karobar_update_dismissed_until";
 const MANUAL_CHECK_TOAST_ID = "karobar-manual-update-check";
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+// True inside the Electron desktop app: the tab preloads expose
+// window.karobarShell (shell/preload.cjs) and window.karobarElectron
+// (shell/tab-preload.cjs). The shell's updater popup owns updates there.
+function isElectronApp() {
+  if (typeof window === "undefined") return false;
+  return Boolean(window.karobarShell || window.karobarElectron);
+}
 
 function isPrintContext() {
   if (typeof window === "undefined") return false;
@@ -53,13 +70,6 @@ function isDismissedForToday() {
   return Date.now() < getDismissedUntilMs();
 }
 
-function formatDate(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString();
-}
-
 export default function AppUpdateNotification() {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [isDismissed, setIsDismissed] = useState(() => isDismissedForToday());
@@ -79,7 +89,9 @@ export default function AppUpdateNotification() {
   }, []);
 
   const checkForUpdates = useCallback(async ({ manual = false } = {}) => {
-    if (isPrintContext()) return;
+    // In the desktop app the shell's updater popup owns updates — this
+    // banner never runs there (no check, no toasts).
+    if (isElectronApp() || isPrintContext()) return;
 
     if (!manual && isDismissedForToday()) {
       setIsDismissed(true);
@@ -140,16 +152,18 @@ export default function AppUpdateNotification() {
             // ignore
           }
           setIsDismissed(false);
-          toast.success(
-            `Update available: newer commit ${data.latest_commit_short || ""} on the nodejs branch.`,
-            { id: MANUAL_CHECK_TOAST_ID, duration: 5000 }
-          );
+          toast.success("A new version of Karobar-App is available.", {
+            id: MANUAL_CHECK_TOAST_ID,
+            duration: 5000,
+          });
         } else {
           setIsDismissed(isDismissedForToday());
         }
       } else if (showManualFeedback) {
         toast.success(
-          `Karobar-App is up to date (${data.current_commit_short || "unknown commit"} • nodejs branch)`,
+          data.current_version
+            ? `Karobar-App v${data.current_version} is up to date.`
+            : "Karobar-App is up to date.",
           { id: MANUAL_CHECK_TOAST_ID, duration: 4000 }
         );
       }
@@ -200,7 +214,7 @@ export default function AppUpdateNotification() {
   }, [isDismissed, checkForUpdates]);
 
   useEffect(() => {
-    if (isPrintContext()) return undefined;
+    if (isElectronApp() || isPrintContext()) return undefined;
 
     // Initial check shortly after startup when online
     const initialTimer = setTimeout(() => {
@@ -236,9 +250,11 @@ export default function AppUpdateNotification() {
     };
   }, [checkForUpdates]);
 
-  if (isPrintContext() || !updateInfo?.update_available || isDismissed) {
+  if (isElectronApp() || isPrintContext() || !updateInfo?.update_available || isDismissed) {
     return null;
   }
+
+  const currentVersion = updateInfo.current_version || null;
 
   return (
     <div
@@ -254,7 +270,7 @@ export default function AppUpdateNotification() {
                 className="h-5 w-5 shrink-0"
                 style={{ color: "var(--theme-primary, #2563eb)" }}
               />
-              <span>Software Update Available</span>
+              <span>A new version is available</span>
             </span>
           }
           right={
@@ -271,70 +287,18 @@ export default function AppUpdateNotification() {
         />
 
         <div className="px-4 py-3.5 space-y-3">
-          {/* Commit comparison */}
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-200/80 dark:border-slate-700/80 bg-white/70 dark:bg-slate-800/70 px-3.5 py-2">
-            <div>
-              <div className="text-xs text-gray-500 dark:text-slate-400">
-                Running Commit
-              </div>
-              <div className="mt-0.5 font-mono text-sm font-semibold text-gray-900 dark:text-slate-100">
-                {updateInfo.current_commit_short || "unknown"}
-              </div>
-            </div>
-
-            <div className="flex flex-col items-center">
-              <span className="text-xs font-semibold text-gray-400 dark:text-slate-500">
-                →
-              </span>
-              <span className="mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
-                nodejs branch
-              </span>
-            </div>
-
-            <div className="text-right">
-              <div className="text-xs text-gray-500 dark:text-slate-400">
-                Latest Commit
-              </div>
-              <div
-                className="mt-0.5 font-mono text-sm font-semibold"
-                style={{ color: "var(--theme-primary, #2563eb)" }}
-              >
-                {updateInfo.latest_commit_short || "unknown"}
-              </div>
-            </div>
-          </div>
-
-          {/* Latest commit message + date */}
-          {(updateInfo.latest_message || updateInfo.latest_committed_at) && (
-            <div className="rounded-xl border border-gray-200/80 dark:border-slate-700/80 bg-white/60 dark:bg-slate-800/60 px-3.5 py-2">
-              <div className="mb-1 text-xs font-semibold text-gray-700 dark:text-slate-300">
-                Latest Change
-              </div>
-              {updateInfo.latest_message && (
-                <p className="text-xs leading-relaxed text-gray-600 dark:text-slate-300">
-                  {updateInfo.latest_message}
-                </p>
-              )}
-              {updateInfo.latest_committed_at && (
-                <p className="mt-1 text-[11px] text-gray-500 dark:text-slate-400">
-                  {formatDate(updateInfo.latest_committed_at)}
-                </p>
-              )}
-            </div>
+          {currentVersion && (
+            <p className="text-sm text-gray-700 dark:text-slate-300">
+              You are using Karobar-App{" "}
+              <span className="font-semibold">v{currentVersion}</span>.
+            </p>
           )}
-
-          {/* Pull hint — updates arrive via git, there is no self-install */}
-          <div className="rounded-xl border border-gray-200/80 dark:border-slate-700/80 bg-white/60 dark:bg-slate-800/60 px-3.5 py-2 text-xs text-gray-600 dark:text-slate-300">
-            <span className="font-semibold text-gray-900 dark:text-slate-100">
-              To update:
-            </span>{" "}
-            on the server run{" "}
-            <code className="font-mono text-[11px] bg-gray-100 dark:bg-slate-700 rounded px-1 py-0.5">
-              git pull origin nodejs
-            </code>{" "}
-            then restart the Node server. Your database and data are untouched
-            by a code pull.
-          </div>
+          <p className="text-sm leading-relaxed text-gray-600 dark:text-slate-300">
+            Includes bug fixes and improvements.
+          </p>
+          <p className="text-xs leading-relaxed text-gray-500 dark:text-slate-400">
+            Your data stays untouched by this update.
+          </p>
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
@@ -344,15 +308,6 @@ export default function AppUpdateNotification() {
             >
               Later
             </button>
-            <a
-              href={updateInfo.release_url || "https://github.com/shzdasim/Karobar-App/commits/nodejs"}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="g-btn-base theme-btn-primary inline-flex items-center justify-center gap-2 px-4 cursor-pointer"
-            >
-              <ArrowPathIcon className="h-4 w-4" />
-              <span>View Latest on GitHub</span>
-            </a>
           </div>
         </div>
       </GlassCard>
