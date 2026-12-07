@@ -154,7 +154,7 @@ jobs:
           cat > release/patch-manifest.json <<EOF
           {
             "version": "${{ needs.prepare.outputs.version }}",
-            "minShellVersion": "3.0.0",
+            "minShellVersion": "3.0.15",
             "size": $SIZE,
             "sha256": "$SHA",
             "url": "https://github.com/shzdasim/Karobar-App/releases/download/${{ needs.prepare.outputs.tag }}/karobar-patch.tar.gz"

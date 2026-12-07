@@ -380,7 +380,7 @@ function createTab(urlPathOrFull = '/') {
 
   const view = new WebContentsView({
     webPreferences: {
-      preload: path.join(__dirname, 'shell', 'tab-preload.cjs'),
+      preload: path.join(getRuntimePaths().shellDir, 'tab-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
