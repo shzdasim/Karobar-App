@@ -70,6 +70,9 @@ let activeTabId = null;
 let nextTabSeq = 1;
 let openSidebarInNewTab = false;
 let manualUpdateCheck = false;
+let updatePopupView = null;
+let updatePopupVisible = false;
+let lastUpdateInfo = null;
 
 let setupState = {
   installDir: null,
@@ -244,6 +247,21 @@ function layoutActiveTab() {
       t.view.setVisible(false);
     }
   }
+  if (updatePopupView && mainWindow && !mainWindow.isDestroyed()) {
+    if (updatePopupVisible) {
+      const popupW = 360;
+      const popupH = 164;
+      updatePopupView.setVisible(true);
+      updatePopupView.setBounds({
+        x: Math.max(0, bounds.width - popupW - 14),
+        y: Math.max(TAB_BAR_HEIGHT, bounds.height - popupH - 14),
+        width: popupW,
+        height: popupH,
+      });
+    } else {
+      updatePopupView.setVisible(false);
+    }
+  }
 }
 
 function serializeTabState() {
@@ -366,6 +384,10 @@ function createTab(urlPathOrFull = '/') {
   };
   tabs.push(tab);
   mainWindow.contentView.addChildView(view);
+  if (updatePopupView) {
+    // Keep the bottom-right update popup above newly created tabs
+    mainWindow.contentView.addChildView(updatePopupView);
+  }
 
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url }) => {
@@ -644,33 +666,47 @@ function sendUpdateStatus(payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('updater:status', payload);
   }
+  if (updatePopupView && !updatePopupView.webContents.isDestroyed()) {
+    updatePopupView.webContents.send('updater:status', payload);
+  }
+}
+
+function showUpdatePopup(visible) {
+  updatePopupVisible = Boolean(visible);
+  layoutActiveTab();
+}
+
+function startUpdateDownload() {
+  sendUpdateStatus({
+    status: 'downloading',
+    version: lastUpdateInfo?.version || '',
+    percent: 0,
+    transferred: 0,
+    total: 0,
+  });
+  showUpdatePopup(true);
+  autoUpdater.downloadUpdate().catch((err) => {
+    const raw = String(err?.message || err || 'Download failed');
+    sendUpdateStatus({ status: 'error', message: raw.split('\n')[0].slice(0, 220) });
+    showUpdatePopup(true);
+  });
 }
 
 function setupAutoUpdater() {
+  autoUpdater.logger = console;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('update-available', (info) => {
+    lastUpdateInfo = info;
+    manualUpdateCheck = false;
     sendUpdateStatus({ status: 'available', version: info.version });
-    if (manualUpdateCheck && mainWindow) {
-      manualUpdateCheck = false;
-      dialog
-        .showMessageBox(mainWindow, {
-          type: 'info',
-          title: 'Update Available',
-          message: `Karobar App v${info.version} is available.`,
-          detail: 'Only changed files will be downloaded (differential update). Download now?',
-          buttons: ['Download Update', 'Later'],
-          defaultId: 0,
-        })
-        .then(({ response }) => {
-          if (response === 0) autoUpdater.downloadUpdate().catch(() => {});
-        });
-    }
+    showUpdatePopup(true);
   });
 
   autoUpdater.on('update-not-available', () => {
     sendUpdateStatus({ status: 'idle' });
+    showUpdatePopup(false);
     if (manualUpdateCheck && mainWindow) {
       manualUpdateCheck = false;
       dialog.showMessageBox(mainWindow, {
@@ -682,44 +718,33 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('download-progress', (progress) => {
-    sendUpdateStatus({ status: 'downloading', percent: progress.percent || 0 });
+    sendUpdateStatus({
+      status: 'downloading',
+      version: lastUpdateInfo?.version || '',
+      percent: progress.percent || 0,
+      transferred: progress.transferred || 0,
+      total: progress.total || 0,
+    });
+    showUpdatePopup(true);
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    lastUpdateInfo = info;
     sendUpdateStatus({ status: 'downloaded', version: info.version });
-    if (mainWindow) {
-      dialog
-        .showMessageBox(mainWindow, {
-          type: 'info',
-          title: 'Update Ready',
-          message: `Karobar App v${info.version} has been downloaded.`,
-          detail: 'Restart now to install the update? Your data and database remain untouched.',
-          buttons: ['Restart & Install', 'Later'],
-          defaultId: 0,
-        })
-        .then(({ response }) => {
-          if (response === 0) {
-            stopBackend();
-            autoUpdater.quitAndInstall();
-          }
-        });
-    }
+    showUpdatePopup(true);
   });
 
   autoUpdater.on('error', (err) => {
     const raw = String(err?.message || err || '');
     console.warn('[updater]', raw);
+    const isMissingYml = /404|Cannot find latest/i.test(raw);
+    const shortMsg = isMissingYml
+      ? 'No compatible Electron update metadata (latest.yml) was found on the latest GitHub release.'
+      : raw.split('\n')[0].slice(0, 220) || 'Could not reach GitHub Releases.';
+    sendUpdateStatus({ status: 'error', message: shortMsg });
     if (manualUpdateCheck && mainWindow) {
       manualUpdateCheck = false;
-      const isMissingYml = /404|Cannot find latest/i.test(raw);
-      const shortMsg = isMissingYml
-        ? 'No compatible Electron update metadata (latest.yml) was found on the latest GitHub release.'
-        : raw.split('\n')[0].slice(0, 220) || 'Could not reach GitHub Releases.';
-      dialog.showMessageBox(mainWindow, {
-        type: 'info',
-        title: 'Update Check',
-        message: shortMsg,
-      });
+      showUpdatePopup(true);
     }
   });
 }
@@ -736,7 +761,14 @@ function triggerUpdateCheck(manual = false) {
     return;
   }
   manualUpdateCheck = manual;
-  autoUpdater.checkForUpdates().catch(() => {});
+  autoUpdater.checkForUpdates().catch((err) => {
+    if (manual) {
+      manualUpdateCheck = false;
+      const raw = String(err?.message || err || 'Could not check for updates.');
+      sendUpdateStatus({ status: 'error', message: raw.split('\n')[0].slice(0, 220) });
+      showUpdatePopup(true);
+    }
+  });
 }
 
 // ---- Windows ----
@@ -788,11 +820,25 @@ async function openMainWindow(config) {
   mainWindow.on('closed', () => {
     tabs = [];
     activeTabId = null;
+    updatePopupView = null;
+    updatePopupVisible = false;
     mainWindow = null;
   });
 
   attachShortcuts(mainWindow.webContents);
   await mainWindow.loadFile(path.join(__dirname, 'shell', 'index.html'));
+
+  updatePopupView = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'updater-popup', 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  updatePopupView.setBackgroundColor('#00000000');
+  updatePopupView.setVisible(false);
+  mainWindow.contentView.addChildView(updatePopupView);
+  await updatePopupView.webContents.loadFile(path.join(__dirname, 'updater-popup', 'index.html'));
 
   buildApplicationMenu();
   createTab('/');
@@ -871,10 +917,13 @@ ipcMain.handle('tabs:nav', (_e, action) => {
 });
 
 ipcMain.handle('updater:action', (_e, action) => {
-  if (action === 'download') autoUpdater.downloadUpdate().catch(() => {});
-  else if (action === 'install') {
+  if (action === 'download') {
+    startUpdateDownload();
+  } else if (action === 'install') {
     stopBackend();
     autoUpdater.quitAndInstall();
+  } else if (action === 'dismiss') {
+    showUpdatePopup(false);
   }
 });
 

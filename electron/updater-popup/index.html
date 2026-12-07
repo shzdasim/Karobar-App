@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Karobar Update</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 6px;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif;
+      color: #f1f5f9;
+      overflow: hidden;
+      user-select: none;
+    }
+    .card {
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid rgba(59, 130, 246, 0.4);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #3b82f6;
+      flex-shrink: 0;
+    }
+    .dot.downloading { background: #f59e0b; }
+    .dot.ready { background: #10b981; }
+    .dot.error { background: #ef4444; }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .close-btn {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 16px;
+      cursor: pointer;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .close-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .sub {
+      font-size: 12px;
+      color: #94a3b8;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .progress-track {
+      height: 7px;
+      background: #1e293b;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #3b82f6, #10b981);
+      transition: width 0.2s ease;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .btn {
+      border: none;
+      border-radius: 7px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-ghost {
+      background: transparent;
+      color: #94a3b8;
+    }
+    .btn-ghost:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .btn-primary {
+      background: #3b82f6;
+      color: #fff;
+    }
+    .btn-primary:hover { background: #2563eb; }
+    .btn-success {
+      background: #10b981;
+      color: #052e20;
+    }
+    .btn-success:hover { background: #34d399; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="title-wrap">
+        <span class="dot" id="dot"></span>
+        <span class="title" id="title">Update Available</span>
+      </div>
+      <button type="button" class="close-btn" id="btn-dismiss" title="Dismiss">&times;</button>
+    </div>
+
+    <div class="sub" id="sub">A new version of Karobar App is ready to download.</div>
+
+    <div class="progress-wrap hidden" id="progress-wrap">
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+      <div class="progress-meta">
+        <span id="progress-pct">0%</span>
+        <span id="progress-bytes">Preparing…</span>
+      </div>
+    </div>
+
+    <div class="actions" id="actions">
+      <button type="button" class="btn btn-ghost" id="btn-later">Later</button>
+      <button type="button" class="btn btn-primary" id="btn-primary">Download &amp; Install</button>
+    </div>
+  </div>
+
+  <script>
+    const dot = document.getElementById('dot');
+    const title = document.getElementById('title');
+    const sub = document.getElementById('sub');
+    const progressWrap = document.getElementById('progress-wrap');
+    const progressFill = document.getElementById('progress-fill');
+    const progressPct = document.getElementById('progress-pct');
+    const progressBytes = document.getElementById('progress-bytes');
+    const actions = document.getElementById('actions');
+    const btnLater = document.getElementById('btn-later');
+    const btnPrimary = document.getElementById('btn-primary');
+    const btnDismiss = document.getElementById('btn-dismiss');
+
+    let state = { status: 'idle' };
+
+    function fmtMb(bytes) {
+      if (!bytes) return '0 MB';
+      return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+    }
+
+    function render(data) {
+      state = data || { status: 'idle' };
+      dot.className = 'dot';
+      progressWrap.classList.add('hidden');
+      actions.classList.remove('hidden');
+      btnLater.classList.remove('hidden');
+      btnPrimary.className = 'btn btn-primary';
+
+      if (state.status === 'available') {
+        title.textContent = `Update v${state.version} Available`;
+        sub.textContent = 'Only changed files will be downloaded. Your database stays untouched.';
+        btnPrimary.textContent = 'Download & Install';
+      } else if (state.status === 'downloading') {
+        dot.classList.add('downloading');
+        title.textContent = `Downloading v${state.version || ''}…`;
+        sub.textContent = 'Downloading update package in background…';
+        progressWrap.classList.remove('hidden');
+        const pct = Math.max(0, Math.min(100, Math.round(state.percent || 0)));
+        progressFill.style.width = `${pct}%`;
+        progressPct.textContent = `${pct}%`;
+        progressBytes.textContent = state.total
+          ? `${fmtMb(state.transferred)} / ${fmtMb(state.total)}`
+          : 'Starting download…';
+        actions.classList.add('hidden');
+      } else if (state.status === 'downloaded') {
+        dot.classList.add('ready');
+        title.textContent = `Update v${state.version} Ready`;
+        sub.textContent = 'Download complete. Restart Karobar App now to apply the update.';
+        btnPrimary.className = 'btn btn-success';
+        btnPrimary.textContent = 'Restart & Install';
+      } else if (state.status === 'error') {
+        dot.classList.add('error');
+        title.textContent = 'Update Failed';
+        sub.textContent = state.message || 'Could not download update.';
+        btnPrimary.textContent = 'Retry';
+      }
+    }
+
+    btnDismiss.addEventListener('click', () => window.karobarUpdater.action('dismiss'));
+    btnLater.addEventListener('click', () => window.karobarUpdater.action('dismiss'));
+    btnPrimary.addEventListener('click', () => {
+      if (state.status === 'available' || state.status === 'error') {
+        window.karobarUpdater.action('download');
+      } else if (state.status === 'downloaded') {
+        window.karobarUpdater.action('install');
+      }
+    });
+
+    window.karobarUpdater.onStatus(render);
+  </script>
+</body>
+</html>
