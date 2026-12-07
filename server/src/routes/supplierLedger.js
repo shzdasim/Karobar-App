@@ -123,6 +123,13 @@ router.get('/print', async (req, res, next) => {
     const supplier = sRows[0];
     const [setRows] = await pool.query('SELECT * FROM settings ORDER BY id LIMIT 1');
     const setting = setRows[0] || {};
+    const type = ['a4', 'thermal'].includes(String(req.query.type || setting.printer_type || 'a4').toLowerCase())
+      ? String(req.query.type || setting.printer_type || 'a4').toLowerCase() : 'a4';
+    const thermalTpl = String(setting.thermal_template || 'standard').toLowerCase();
+    const thermalMm = ['minimal', 'compact'].includes(thermalTpl) ? 58 : 80;
+    const pageCss = type === 'thermal'
+      ? `@page{size:${thermalMm}mm auto;margin:2mm;}body{font-family:Arial,sans-serif;margin:0 auto;width:${thermalMm}mm;padding:6px;color:#111;font-size:10px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:9.5px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}`
+      : `@page{size:A4 portrait;margin:10mm;}body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
     const { data, summary } = await buildSupplierView(pool, supplierId, from, to);
@@ -147,7 +154,7 @@ router.get('/print', async (req, res, next) => {
         <td style="text-align:right">${r2(balance).toFixed(2)}</td></tr>`;
     }).join('');
     res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Supplier Ledger — ${esc(supplier.name)}</title>
-      <style>body{font-family:Arial,sans-serif;margin:24px;color:#111}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:13px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}</style></head>
+      <style>${pageCss}</style></head>
       <body><h1>${esc(setting.store_name || setting.name || 'Karobar')}</h1><h2>Supplier Ledger — ${esc(supplier.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
       <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Paid on invoice: ${summary.paid_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments debited: ${summary.payments_debited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
       <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Paid</th><th style="text-align:right">Debited</th><th style="text-align:right">Credit rem.</th><th style="text-align:right">Running</th></tr></thead>

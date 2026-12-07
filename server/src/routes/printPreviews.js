@@ -211,7 +211,7 @@ function sampleBanner() {
 // Renders one sample invoice document. `paper` is 'thermal' | 'a4';
 // `colorMode` is the share-preview look (grey page, white card, accent
 // header) mirroring .NET's colorMode share rendering.
-function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false }) {
+function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, isSample = true }) {
   const sym = setting.currency_symbol || 'Rs.';
   const money = (n) => `${sym} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const isMinimal = template === 'minimal';
@@ -257,7 +257,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false })
   }).join('');
 
   const metaGrid = `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:11px;">
+    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:${paper === 'thermal' ? '10px' : '11px'};">
       <div><span style="color:#555;">Date:</span> <b>${esc(doc.date)}</b></div>
       <div><span style="color:#555;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>
       ${doc.refLabel ? `<div><span style="color:#555;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>` : ''}
@@ -278,7 +278,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false })
     totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining)]);
     if (doc.totalDueLabel && doc.totalDue) totalsRows.push([doc.totalDueLabel, money(doc.totalDue)]);
   }
-  const totals = `<table style="margin-left:auto;width:260px;"><tbody>${totalsRows.map(([k, v]) => `<tr><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;">${v}</td></tr>`).join('')}</tbody></table>`;
+  const totals = `<table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : '260px'};"><tbody>${totalsRows.map(([k, v]) => `<tr><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;">${v}</td></tr>`).join('')}</tbody></table>`;
 
   const footerNote = doc.remarks && !isMinimal && !isCompact
     ? `<p style="color:#555;font-size:11px;">Remarks: ${esc(doc.remarks)}</p>` : '';
@@ -286,17 +286,28 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false })
   const footerSettingNote = setting.note ? `<p style="text-align:center;font-size:11px;color:#555;">${esc(setting.note)}</p>` : '';
   const staff = `<p style="color:#555;font-size:11px;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName || '')}</p>`;
 
+  const thermalMm = (isMinimal || isCompact) ? 58 : 80;
+  const pageRule = paper === 'thermal'
+    ? `@page{size:${thermalMm}mm auto;margin:2mm;}`
+    : `@page{size:A4 portrait;margin:10mm;}`;
   const pageStyle = colorMode
-    ? `html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}`
-    : `body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:12px;color:#111;font-size:${baseFont};line-height:1.4;}`;
+    ? `${pageRule}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}`
+    : `${pageRule}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${paper === 'thermal' ? '6px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}`;
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})</title>
+  const docTitle = isSample
+    ? `${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})`
+    : `${esc(doc.title)} ${esc(doc.docNo)}`;
+  const bannerHtml = isSample
+    ? sampleBanner().replace('<span class="sample-template-name"></span>', esc(`${template} ${paper}${colorMode ? ' share' : ''}`))
+    : '';
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${docTitle}</title>
 <style>${pageStyle}
 h1{font-size:18px;margin:0}.muted{color:#555;font-size:12px}
 table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:${paper === 'thermal' ? '11px' : '13px'};text-align:left}
 th{background:${colorMode ? accent : '#f3f3f3'};${colorMode ? 'color:#fff;' : ''}}
 @media print{.noprint{display:none}}</style></head><body>
-${sampleBanner().replace('<span class="sample-template-name"></span>', esc(`${template} ${paper}${colorMode ? ' share' : ''}`))}
+${bannerHtml}
 ${header}
 <div style="font-size:12px;"><b>${esc(doc.partyName)}</b> <span style="color:#555;">(${esc(doc.partyLabel)})</span></div>
 ${doc.partyPhone ? `<div style="color:#555;font-size:11px;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
@@ -423,4 +434,5 @@ router.get('/share-preview/:size/:template', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+router.renderInvoiceHtml = renderInvoiceHtml;
 module.exports = router;

@@ -145,54 +145,60 @@ router.get('/:id/print', async (req, res, next) => {
     const inv = invRows[0];
     const [custRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
     const [itemRows] = await pool.query(
-      `SELECT sii.*, p.name AS product_name, p.product_code, p.default_dosage FROM sale_invoice_items sii
+      `SELECT sii.*, p.name AS product_name, p.product_code, p.barcode, p.default_dosage FROM sale_invoice_items sii
        LEFT JOIN products p ON p.id = sii.product_id WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [inv.id]);
     const [setRows] = await pool.query(
-      'SELECT store_name, phone_number, address, currency_symbol, printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1'
+      'SELECT store_name, phone_number, address, license_number, currency_symbol, note, printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1'
     );
     const setting = setRows[0] || {};
-    const sym = setting.currency_symbol || 'Rs.';
-    const type = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const thermalTpl = String(req.query.template || setting.thermal_template || 'standard').toLowerCase();
-    const thermalMm = ['minimal', 'compact'].includes(thermalTpl) ? 58 : 80;
-    const width = type === 'thermal' ? `${thermalMm}mm` : '760px';
-    const pageCss = type === 'thermal'
-      ? `@page { size: ${thermalMm}mm auto; margin: 2mm; }`
-      : `@page { size: A4 portrait; margin: 10mm; }`;
-    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-    const money = (n) => `${esc(sym)} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const paper = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();
+    const VALID_TPLS = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+    const template = VALID_TPLS.includes(rawTpl) ? rawTpl : 'standard';
     const cust = custRows[0] || {};
     const netDue = await customerNetBalance(pool, Number(inv.customer_id)).catch(() => 0);
-    const rowsHtml = itemRows.map((it, i) => `<tr>
-      <td>${i + 1}</td><td>${esc(it.product_name || ('#' + it.product_id))}${it.batch_number ? `<br><small>Batch: ${esc(it.batch_number)}${it.expiry ? ' | Exp: ' + esc(String(it.expiry).slice(0, 10)) : ''}</small>` : ''}</td>
-      <td style="text-align:right">${esc(it.quantity)}</td><td style="text-align:right">${money(it.price)}</td>
-      <td style="text-align:right">${money(it.sub_total)}</td></tr>`).join('');
-    const remaining = Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0);
-    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Invoice ${esc(inv.posted_number)}</title>
-<style>${pageCss}
-body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${type === 'thermal' ? '6px' : '16px'};color:#111}
-h1{font-size:18px;margin:0}h2{font-size:14px;margin:16px 0 4px}.muted{color:#555;font-size:12px}
-table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:13px;text-align:left}
-th{background:#f3f3f3}.totals{margin-left:auto;width:260px}.totals td{border:none}
-@media print{.noprint{display:none}}</style></head><body>
-<h1>${esc(setting.store_name || 'Karobar App')}</h1><div class="muted">${esc(setting.address || '')}${setting.phone_number ? ' | ' + esc(setting.phone_number) : ''}</div>
-<h2>Sale Invoice ${esc(inv.posted_number)}</h2>
-<div class="muted">Date: ${esc(String(inv.date).slice(0, 10))} &nbsp;|&nbsp; Customer: ${esc(cust.name || '')}${cust.phone ? ' (' + esc(cust.phone) + ')' : ''} &nbsp;|&nbsp; Type: ${esc(inv.invoice_type)} / ${esc(inv.sale_type)}</div>
-${inv.doctor_name || inv.patient_name ? `<div class="muted">Doctor: ${esc(inv.doctor_name || '-')} &nbsp;|&nbsp; Patient: ${esc(inv.patient_name || '-')}</div>` : ''}
-<table><thead><tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table>
-<table class="totals"><tbody>
-<tr><td>Gross</td><td style="text-align:right">${money(inv.gross_amount)}</td></tr>
-<tr><td>Item discount</td><td style="text-align:right">-${money(inv.item_discount)}</td></tr>
-<tr><td>Bill discount</td><td style="text-align:right">-${money(inv.discount_amount)}</td></tr>
-<tr><td>Tax</td><td style="text-align:right">${money(inv.tax_amount)}</td></tr>
-<tr><td><b>Total</b></td><td style="text-align:right"><b>${money(inv.total)}</b></td></tr>
-<tr><td>Received</td><td style="text-align:right">${money(inv.total_receive)}</td></tr>
-<tr><td>Remaining (this bill)</td><td style="text-align:right">${money(remaining)}</td></tr>
-<tr><td>Customer total due</td><td style="text-align:right">${money(netDue)}</td></tr>
-</tbody></table>
-${inv.remarks ? `<p class="muted">Remarks: ${esc(inv.remarks)}</p>` : ''}
-<p class="noprint"><button onclick="window.print()">Print</button></p>
-</body></html>`);
+    const doc = {
+      kind: 'sale_invoice',
+      title: 'SALE INVOICE',
+      docNo: inv.posted_number || String(inv.id),
+      date: String(inv.date || '').slice(0, 10),
+      partyLabel: 'Customer',
+      partyName: cust.name || 'Walk-in Customer',
+      partyPhone: cust.phone || '',
+      partyAddress: cust.address || '',
+      modeLabel: 'Type',
+      modeValue: `${inv.invoice_type || 'cash'} / ${inv.sale_type || 'retail'}`,
+      doctorName: inv.doctor_name || '',
+      patientName: inv.patient_name || '',
+      gross: Number(inv.gross_amount || 0),
+      itemDiscount: Number(inv.item_discount || 0),
+      billDiscount: Number(inv.discount_amount || 0),
+      tax: Number(inv.tax_amount || 0),
+      total: Number(inv.total || 0),
+      received: Number(inv.total_receive || 0),
+      paidLabel: 'Received',
+      balanceLabel: 'Remaining (this bill)',
+      totalDueLabel: 'Customer total due',
+      totalDue: Number(netDue || 0),
+      remarks: inv.remarks || '',
+      closing: '',
+      staffLabel: 'Cashier',
+      staffName: '',
+      items: itemRows.map((it) => ({
+        name: it.product_name || ('#' + it.product_id),
+        code: it.product_code || '',
+        barcode: it.barcode || it.product_code || '',
+        qty: it.quantity,
+        bonus: it.bonus || 0,
+        price: it.price,
+        sub: it.sub_total,
+        batch: it.batch_number || '',
+        expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',
+        dosage: it.default_dosage || '',
+      })),
+    };
+    const { renderInvoiceHtml } = require('./printPreviews');
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper, isSample: false }));
   } catch (e) { next(e); }
 });
 
@@ -625,8 +631,12 @@ router.get('/:saleInvoice/print-url', requirePerm('sale-invoice.view', 'sale-inv
   try {
     const [rows] = await pool.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.saleInvoice]);
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
-    const type = req.query.type ? `?type=${encodeURIComponent(req.query.type)}` : '';
-    const url = `${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${type}`;
+    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
+    const s = setRows[0] || {};
+    const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+    const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
+    const url = `${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${qs}`;
     res.json({ url });
   } catch (e) { next(e); }
 });
