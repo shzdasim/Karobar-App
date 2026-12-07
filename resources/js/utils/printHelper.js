@@ -4,6 +4,10 @@
  */
 
 export function printUrlViaIframe(url) {
+  if (typeof window !== "undefined" && window.karobarElectron?.silentPrintUrl) {
+    const absUrl = new URL(url, window.location.origin).href;
+    return window.karobarElectron.silentPrintUrl(absUrl);
+  }
   return new Promise((resolve) => {
     try {
       const existing = document.getElementById("karobar-hidden-print-iframe");
@@ -55,6 +59,9 @@ export function printUrlViaIframe(url) {
 }
 
 export function printHtmlViaIframe(html) {
+  if (typeof window !== "undefined" && window.karobarElectron?.silentPrintHtml) {
+    return window.karobarElectron.silentPrintHtml(html);
+  }
   return new Promise((resolve) => {
     try {
       const existing = document.getElementById("karobar-hidden-print-iframe");

@@ -16,7 +16,9 @@ import { SaleSystemProvider } from "./context/SaleSystemContext.jsx";
 import { CurrencyProvider } from "./context/CurrencyContext.jsx";
 import Routing from "./routes/index.jsx";
 import { initAxiosAuth } from "./context/axiosSetup.js";
+import { installElectronIntegration } from "./utils/shortcutModifier.js";
 initAxiosAuth();
+installElectronIntegration();
 
 ReactDOM.createRoot(document.getElementById("app")).render(
   <BrowserRouter>

@@ -13,6 +13,7 @@ import {
   KeyIcon,
 } from "@heroicons/react/24/solid";
 import { useTheme } from "@/context/ThemeContext.jsx";
+import { getPrimaryModifierLabel } from "@/utils/shortcutModifier.js";
 
 const SHORTCUT_CATEGORIES = [
   {
@@ -178,7 +179,7 @@ function ShortcutItem({ item }) {
           {item.keys.map((k, i) => (
             <React.Fragment key={k}>
               {i > 0 && <span className="text-xs text-slate-400 font-bold">+</span>}
-              <KeyCap keyStr={k} />
+              <KeyCap keyStr={k === "Alt" ? getPrimaryModifierLabel() : k} />
             </React.Fragment>
           ))}
         </div>

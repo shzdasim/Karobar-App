@@ -351,6 +351,7 @@ function createTab(urlPathOrFull = '/') {
 
   const view = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'shell', 'tab-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -369,6 +370,10 @@ function createTab(urlPathOrFull = '/') {
   const wc = view.webContents;
   wc.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(baseUrl)) {
+      if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${baseUrl}/print/`)) {
+        silentPrintUrl(url).catch(() => {});
+        return { action: 'deny' };
+      }
       createTab(url);
       return { action: 'deny' };
     }
@@ -459,11 +464,11 @@ function buildApplicationMenu() {
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) },
         { type: 'separator' },
         {
-          label: 'Print Active Tab…',
+          label: 'Print Active Tab (Silent)',
           accelerator: 'CmdOrCtrl+P',
           click: () => {
             const active = getActiveTab();
-            if (active) active.view.webContents.print();
+            if (active) silentPrintWebContents(active.view.webContents);
           },
         },
         { type: 'separator' },
@@ -786,7 +791,57 @@ async function openMainWindow(config) {
   setTimeout(() => triggerUpdateCheck(false), 8000);
 }
 
+// ---- Silent Printing ----
+
+function silentPrintWebContents(wc) {
+  return new Promise((resolve) => {
+    if (!wc || wc.isDestroyed()) return resolve(false);
+    wc.print({ silent: true, printBackground: true }, (success, failureReason) => {
+      if (!success) {
+        console.warn('[print] silent print failed:', failureReason);
+      }
+      resolve(Boolean(success));
+    });
+  });
+}
+
+async function silentPrintTarget(loadTarget) {
+  const win = new BrowserWindow({
+    show: false,
+    width: 900,
+    height: 1100,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  try {
+    await loadTarget(win);
+    await new Promise((r) => setTimeout(r, 300));
+    return await silentPrintWebContents(win.webContents);
+  } catch (err) {
+    console.warn('[print] offscreen silent print error:', err?.message || err);
+    return false;
+  } finally {
+    if (!win.isDestroyed()) win.close();
+  }
+}
+
+function silentPrintUrl(url) {
+  return silentPrintTarget((win) => win.loadURL(String(url)));
+}
+
+function silentPrintHtml(html) {
+  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(html || ''))}`;
+  return silentPrintTarget((win) => win.loadURL(dataUrl));
+}
+
 // ---- Tab & Updater IPC ----
+
+ipcMain.handle('tab:silentPrint', (event) => silentPrintWebContents(event.sender));
+ipcMain.handle('tab:silentPrintUrl', (_e, url) => silentPrintUrl(url));
+ipcMain.handle('tab:silentPrintHtml', (_e, html) => silentPrintHtml(html));
 
 ipcMain.handle('tabs:getState', () => serializeTabState());
 ipcMain.handle('tabs:new', (_e, urlPath) => {
