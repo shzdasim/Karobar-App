@@ -33,6 +33,7 @@ files:
 mac:
   category: public.app-category.business
   icon: DATA/karobar-app.png
+  artifactName: "KarobarApp-${version}-${arch}.${ext}"
   target:
     - target: dmg
       arch:
@@ -45,6 +46,7 @@ mac:
 
 win:
   icon: DATA/karobar-app.png
+  artifactName: "KarobarApp-Setup-${version}.${ext}"
   target:
     - target: nsis
       arch:
@@ -60,6 +62,7 @@ linux:
   icon: DATA/karobar-app.png
   category: Office
   maintainer: Karobar App <support@karobarapp.com>
+  artifactName: "KarobarApp-${version}-${arch}.${ext}"
   target:
     - target: AppImage
       arch:
