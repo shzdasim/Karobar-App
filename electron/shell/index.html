@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Karobar App</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="tabbar" id="tabbar">
+    <div class="nav-controls">
+      <button type="button" class="nav-btn" id="btn-back" title="Back">&#8592;</button>
+      <button type="button" class="nav-btn" id="btn-forward" title="Forward">&#8594;</button>
+      <button type="button" class="nav-btn" id="btn-reload" title="Reload (Ctrl/Cmd+R)">&#8635;</button>
+      <button type="button" class="nav-btn" id="btn-home" title="Dashboard">&#8962;</button>
+    </div>
+
+    <div class="tabs-scroll" id="tabs-list"></div>
+
+    <button type="button" class="new-tab-btn" id="btn-new-tab" title="New Tab (Ctrl/Cmd+T)">+</button>
+
+    <div class="right-controls">
+      <button type="button" class="pos-btn" id="btn-new-pos" title="Open Barcode POS in New Tab">+ POS</button>
+      <button type="button" class="update-pill hidden" id="btn-update"></button>
+    </div>
+  </div>
+  <script src="renderer.js"></script>
+</body>
+</html>

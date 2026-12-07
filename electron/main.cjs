@@ -1,11 +1,20 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  WebContentsView,
+  Menu,
+  ipcMain,
+  dialog,
+  shell,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const http = require('http');
 const { fork } = require('child_process');
+const { autoUpdater } = require('electron-updater');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(APP_ROOT, 'server');
@@ -13,6 +22,7 @@ const SERVER_ENTRY = path.join(SERVER_DIR, 'src', 'index.js');
 const MIGRATE_ENTRY = path.join(SERVER_DIR, 'src', 'migrate.js');
 const SEED_ENTRY = path.join(SERVER_DIR, 'src', 'seed.js');
 const ICON_PATH = path.join(APP_ROOT, 'DATA', 'karobar-app.png');
+const TAB_BAR_HEIGHT = 42;
 
 const { getMachineId } = require(path.join(SERVER_DIR, 'src', 'services', 'machineId'));
 const { verifySignedKey, resolveTier, payloadExpiryISO, TIERS } = require(path.join(
@@ -53,6 +63,14 @@ let mainWindow = null;
 let setupWindow = null;
 let serverChild = null;
 let activePort = null;
+
+// ---- Tab State ----
+let tabs = []; // [{ id, title, url, loading, view }]
+let activeTabId = null;
+let nextTabSeq = 1;
+let openSidebarInNewTab = false;
+let manualUpdateCheck = false;
+
 let setupState = {
   installDir: null,
   sqlitePath: null,
@@ -83,10 +101,7 @@ function writeConfig(cfg) {
 }
 
 function getDefaultInstallDir() {
-  if (process.platform === 'win32') {
-    return path.join(app.getPath('documents'), 'KarobarApp');
-  }
-  if (process.platform === 'darwin') {
+  if (process.platform === 'win32' || process.platform === 'darwin') {
     return path.join(app.getPath('documents'), 'KarobarApp');
   }
   return path.join(app.getPath('home'), 'KarobarApp');
@@ -206,6 +221,512 @@ function stopBackend() {
   }
 }
 
+// ---- Chrome-Style Multi-Tab Manager ----
+
+function getActiveTab() {
+  return tabs.find((t) => t.id === activeTabId) || null;
+}
+
+function layoutActiveTab() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const bounds = mainWindow.getContentBounds();
+  const viewBounds = {
+    x: 0,
+    y: TAB_BAR_HEIGHT,
+    width: Math.max(0, bounds.width),
+    height: Math.max(0, bounds.height - TAB_BAR_HEIGHT),
+  };
+  for (const t of tabs) {
+    if (t.id === activeTabId) {
+      t.view.setVisible(true);
+      t.view.setBounds(viewBounds);
+    } else {
+      t.view.setVisible(false);
+    }
+  }
+}
+
+function serializeTabState() {
+  const active = getActiveTab();
+  const navHist = active?.view?.webContents?.navigationHistory;
+  return {
+    tabs: tabs.map((t) => ({
+      id: t.id,
+      title: t.title || 'Karobar App',
+      url: t.url,
+      loading: !!t.loading,
+    })),
+    activeTabId,
+    canGoBack: navHist ? navHist.canGoBack() : false,
+    canGoForward: navHist ? navHist.canGoForward() : false,
+  };
+}
+
+function broadcastTabs() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('tabs:updated', serializeTabState());
+  }
+  buildApplicationMenu();
+}
+
+function switchToTab(tabId) {
+  const target = tabs.find((t) => t.id === tabId);
+  if (!target) return;
+  activeTabId = target.id;
+  layoutActiveTab();
+  broadcastTabs();
+  target.view.webContents.focus();
+}
+
+function cycleTab(delta) {
+  if (tabs.length < 2) return;
+  const idx = tabs.findIndex((t) => t.id === activeTabId);
+  if (idx === -1) return;
+  const nextIdx = (idx + delta + tabs.length) % tabs.length;
+  switchToTab(tabs[nextIdx].id);
+}
+
+function closeTab(tabId) {
+  const idx = tabs.findIndex((t) => t.id === tabId);
+  if (idx === -1) return;
+  const [removed] = tabs.splice(idx, 1);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.contentView.removeChildView(removed.view);
+  }
+  try {
+    removed.view.webContents.close();
+  } catch (_) {}
+
+  if (tabs.length === 0) {
+    createTab('/');
+    return;
+  }
+  if (activeTabId === tabId) {
+    const fallback = tabs[Math.min(idx, tabs.length - 1)];
+    activeTabId = fallback.id;
+  }
+  layoutActiveTab();
+  broadcastTabs();
+}
+
+function attachShortcuts(wc) {
+  wc.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = process.platform === 'darwin' ? input.meta : input.ctrl;
+    if (!mod) return;
+    const key = String(input.key || '').toLowerCase();
+
+    if (key === 't' && !input.shift) {
+      event.preventDefault();
+      createTab('/');
+    } else if (key === 'w' && !input.shift) {
+      event.preventDefault();
+      if (activeTabId) closeTab(activeTabId);
+    } else if (key === 'tab') {
+      event.preventDefault();
+      cycleTab(input.shift ? -1 : 1);
+    } else if (key === 'r') {
+      event.preventDefault();
+      const active = getActiveTab();
+      if (active) {
+        if (input.shift) active.view.webContents.reloadIgnoringCache();
+        else active.view.webContents.reload();
+      }
+    } else if (/^[1-9]$/.test(key)) {
+      const idx = Number(key) - 1;
+      if (tabs[idx]) {
+        event.preventDefault();
+        switchToTab(tabs[idx].id);
+      }
+    }
+  });
+}
+
+function createTab(urlPathOrFull = '/') {
+  if (!mainWindow || !activePort) return null;
+  const baseUrl = `http://127.0.0.1:${activePort}`;
+  const fullUrl = urlPathOrFull.startsWith('http')
+    ? urlPathOrFull
+    : `${baseUrl}${urlPathOrFull.startsWith('/') ? '' : '/'}${urlPathOrFull}`;
+
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const tab = {
+    id: nextTabSeq++,
+    title: 'Loading…',
+    url: fullUrl,
+    loading: true,
+    view,
+  };
+  tabs.push(tab);
+  mainWindow.contentView.addChildView(view);
+
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(baseUrl)) {
+      createTab(url);
+      return { action: 'deny' };
+    }
+    shell.openExternal(url);
+    return { action: 'deny' };
+  });
+
+  wc.on('page-title-updated', (_e, title) => {
+    tab.title = title || 'Karobar App';
+    broadcastTabs();
+  });
+  wc.on('did-start-loading', () => {
+    tab.loading = true;
+    broadcastTabs();
+  });
+  wc.on('did-stop-loading', () => {
+    tab.loading = false;
+    const currentTitle = wc.getTitle();
+    if (currentTitle) tab.title = currentTitle;
+    tab.url = wc.getURL();
+    broadcastTabs();
+  });
+  wc.on('did-navigate', (_e, url) => {
+    tab.url = url;
+    broadcastTabs();
+  });
+  wc.on('did-navigate-in-page', (_e, url) => {
+    tab.url = url;
+    broadcastTabs();
+  });
+
+  attachShortcuts(wc);
+
+  activeTabId = tab.id;
+  layoutActiveTab();
+  broadcastTabs();
+  wc.loadURL(fullUrl);
+  return tab;
+}
+
+function navigateToRoute(routePath) {
+  if (!activePort) return;
+  const baseUrl = `http://127.0.0.1:${activePort}`;
+  const targetUrl = `${baseUrl}${routePath}`;
+  if (openSidebarInNewTab || !getActiveTab()) {
+    createTab(targetUrl);
+  } else {
+    const active = getActiveTab();
+    active.view.webContents.loadURL(targetUrl);
+  }
+}
+
+// ---- Native Top Menu Bar (File, Edit, View, Modules/Sidebar, Window) ----
+
+function buildApplicationMenu() {
+  const navItem = (label, routePath, accelerator) => ({
+    label,
+    ...(accelerator ? { accelerator } : {}),
+    click: () => navigateToRoute(routePath),
+  });
+
+  const template = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' },
+              { type: 'separator' },
+              { label: 'Check for Updates…', click: () => triggerUpdateCheck(true) },
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide' },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit' },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: 'File',
+      submenu: [
+        { label: 'New Tab', accelerator: 'CmdOrCtrl+T', click: () => createTab('/') },
+        { label: 'New Barcode POS Tab', accelerator: 'CmdOrCtrl+Shift+P', click: () => createTab('/sale-invoices/pos') },
+        { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) },
+        { type: 'separator' },
+        {
+          label: 'Print Active Tab…',
+          accelerator: 'CmdOrCtrl+P',
+          click: () => {
+            const active = getActiveTab();
+            if (active) active.view.webContents.print();
+          },
+        },
+        { type: 'separator' },
+        { label: 'Check for Updates…', click: () => triggerUpdateCheck(true) },
+        { type: 'separator' },
+        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' },
+        { role: 'redo' },
+        { type: 'separator' },
+        { role: 'cut' },
+        { role: 'copy' },
+        { role: 'paste' },
+        { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        {
+          label: 'Back',
+          accelerator: 'Alt+Left',
+          click: () => {
+            const nav = getActiveTab()?.view?.webContents?.navigationHistory;
+            if (nav?.canGoBack()) nav.goBack();
+          },
+        },
+        {
+          label: 'Forward',
+          accelerator: 'Alt+Right',
+          click: () => {
+            const nav = getActiveTab()?.view?.webContents?.navigationHistory;
+            if (nav?.canGoForward()) nav.goForward();
+          },
+        },
+        {
+          label: 'Reload Tab',
+          accelerator: 'CmdOrCtrl+R',
+          click: () => getActiveTab()?.view?.webContents?.reload(),
+        },
+        {
+          label: 'Force Reload Tab',
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: () => getActiveTab()?.view?.webContents?.reloadIgnoringCache(),
+        },
+        {
+          label: 'Toggle Developer Tools',
+          accelerator: 'CmdOrCtrl+Alt+I',
+          click: () => getActiveTab()?.view?.webContents?.toggleDevTools(),
+        },
+        { type: 'separator' },
+        {
+          label: 'Actual Size',
+          accelerator: 'CmdOrCtrl+0',
+          click: () => getActiveTab()?.view?.webContents?.setZoomLevel(0),
+        },
+        {
+          label: 'Zoom In',
+          accelerator: 'CmdOrCtrl+Plus',
+          click: () => {
+            const wc = getActiveTab()?.view?.webContents;
+            if (wc) wc.setZoomLevel(wc.getZoomLevel() + 0.5);
+          },
+        },
+        {
+          label: 'Zoom Out',
+          accelerator: 'CmdOrCtrl+-',
+          click: () => {
+            const wc = getActiveTab()?.view?.webContents;
+            if (wc) wc.setZoomLevel(wc.getZoomLevel() - 0.5);
+          },
+        },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'Modules',
+      submenu: [
+        navItem('Dashboard', '/'),
+        {
+          label: 'Open Module Links in New Tab',
+          type: 'checkbox',
+          checked: openSidebarInNewTab,
+          click: (item) => { openSidebarInNewTab = item.checked; },
+        },
+        { type: 'separator' },
+        {
+          label: 'Catalog & Parties',
+          submenu: [
+            navItem('Products', '/products'),
+            navItem('Batches & Expiry', '/batches'),
+            navItem('Catalog & Suppliers', '/catalog-masters'),
+            navItem('Customers & Doctors', '/parties'),
+            navItem('Barcode Studio', '/barcode-labels'),
+            navItem('Trade Schemes', '/trade-schemes'),
+            navItem('Bookers & Field Force', '/bookers'),
+          ],
+        },
+        {
+          label: 'Sales & Purchasing',
+          submenu: [
+            navItem('Barcode POS', '/sale-invoices/pos'),
+            navItem('Sale Invoices', '/sale-invoices'),
+            navItem('Purchase Invoices', '/purchase-invoices'),
+            navItem('Purchasing & Demands', '/purchasing'),
+            navItem('Sale Returns', '/sale-returns'),
+            navItem('Purchase Returns', '/purchase-returns'),
+            navItem('Stock Operations', '/stock-operations'),
+          ],
+        },
+        {
+          label: 'Finance & HR',
+          submenu: [
+            navItem('Customer Ledger', '/customer-ledger'),
+            navItem('Supplier Ledger', '/supplier-ledger'),
+            navItem('Finance & Accounting', '/finance'),
+            navItem('Party Credits', '/party-credits'),
+            navItem('HR, Payroll & Commissions', '/hr-payroll'),
+          ],
+        },
+        {
+          label: 'Reports',
+          submenu: [
+            navItem('Financial & Tax Reports', '/reports/financial'),
+            navItem('Sales, Purchases & Returns', '/reports/sales-purchases'),
+            navItem('Inventory & Stock Reports', '/reports/inventory'),
+          ],
+        },
+        {
+          label: 'Administration',
+          submenu: [
+            navItem('Settings', '/settings'),
+            navItem('Users & Roles', '/access-control'),
+            navItem('Backups & Data', '/data-management'),
+          ],
+        },
+      ],
+    },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { label: 'Next Tab', accelerator: 'Ctrl+Tab', click: () => cycleTab(1) },
+        { label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(-1) },
+        ...(tabs.length
+          ? [
+              { type: 'separator' },
+              ...tabs.map((t, idx) => ({
+                label: `${idx + 1}. ${t.title || 'Karobar App'}`,
+                type: 'radio',
+                checked: t.id === activeTabId,
+                click: () => switchToTab(t.id),
+              })),
+            ]
+          : []),
+      ],
+    },
+  ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ---- Differential Auto-Updater (electron-updater) ----
+
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({ status: 'available', version: info.version });
+    if (manualUpdateCheck && mainWindow) {
+      manualUpdateCheck = false;
+      dialog
+        .showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'Update Available',
+          message: `Karobar App v${info.version} is available.`,
+          detail: 'Only changed files will be downloaded (differential update). Download now?',
+          buttons: ['Download Update', 'Later'],
+          defaultId: 0,
+        })
+        .then(({ response }) => {
+          if (response === 0) autoUpdater.downloadUpdate().catch(() => {});
+        });
+    }
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({ status: 'idle' });
+    if (manualUpdateCheck && mainWindow) {
+      manualUpdateCheck = false;
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'Up to Date',
+        message: `Karobar App v${app.getVersion()} is up to date.`,
+      });
+    }
+  });
+
+  autoUpdater.on('download-progress', (progress) => {
+    sendUpdateStatus({ status: 'downloading', percent: progress.percent || 0 });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({ status: 'downloaded', version: info.version });
+    if (mainWindow) {
+      dialog
+        .showMessageBox(mainWindow, {
+          type: 'info',
+          title: 'Update Ready',
+          message: `Karobar App v${info.version} has been downloaded.`,
+          detail: 'Restart now to install the update? Your data and database remain untouched.',
+          buttons: ['Restart & Install', 'Later'],
+          defaultId: 0,
+        })
+        .then(({ response }) => {
+          if (response === 0) {
+            stopBackend();
+            autoUpdater.quitAndInstall();
+          }
+        });
+    }
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.warn('[updater]', err?.message || err);
+    if (manualUpdateCheck && mainWindow) {
+      manualUpdateCheck = false;
+      dialog.showErrorBox('Update Check Failed', err?.message || 'Could not reach GitHub Releases.');
+    }
+  });
+}
+
+function triggerUpdateCheck(manual = false) {
+  if (!app.isPackaged) {
+    if (manual && mainWindow) {
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'Development Mode',
+        message: 'Auto-updates only run in packaged production builds.',
+      });
+    }
+    return;
+  }
+  manualUpdateCheck = manual;
+  autoUpdater.checkForUpdates().catch(() => {});
+}
+
+// ---- Windows ----
+
 function createSetupWindow() {
   setupWindow = new BrowserWindow({
     width: 980,
@@ -232,35 +753,66 @@ function createSetupWindow() {
 }
 
 async function openMainWindow(config) {
-  const port = await startBackend(config);
+  await startBackend(config);
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: 1380,
+    height: 880,
     minWidth: 1024,
     minHeight: 680,
     center: true,
-    backgroundColor: '#f3f6fb',
+    backgroundColor: '#0f172a',
     icon: ICON_PATH,
     title: 'Karobar App',
     webPreferences: {
+      preload: path.join(__dirname, 'shell', 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(`http://127.0.0.1:${port}`)) {
-      return { action: 'allow' };
-    }
-    shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  await mainWindow.loadURL(`http://127.0.0.1:${port}`);
+  mainWindow.on('resize', layoutActiveTab);
   mainWindow.on('closed', () => {
+    tabs = [];
+    activeTabId = null;
     mainWindow = null;
   });
+
+  attachShortcuts(mainWindow.webContents);
+  await mainWindow.loadFile(path.join(__dirname, 'shell', 'index.html'));
+
+  buildApplicationMenu();
+  createTab('/');
+
+  setTimeout(() => triggerUpdateCheck(false), 8000);
 }
+
+// ---- Tab & Updater IPC ----
+
+ipcMain.handle('tabs:getState', () => serializeTabState());
+ipcMain.handle('tabs:new', (_e, urlPath) => {
+  const t = createTab(urlPath || '/');
+  return t ? t.id : null;
+});
+ipcMain.handle('tabs:switch', (_e, tabId) => switchToTab(tabId));
+ipcMain.handle('tabs:close', (_e, tabId) => closeTab(tabId));
+ipcMain.handle('tabs:nav', (_e, action) => {
+  const active = getActiveTab();
+  if (!active) return;
+  const wc = active.view.webContents;
+  const nav = wc.navigationHistory;
+  if (action === 'back' && nav?.canGoBack()) nav.goBack();
+  else if (action === 'forward' && nav?.canGoForward()) nav.goForward();
+  else if (action === 'reload') wc.reload();
+  else if (action === 'home' && activePort) wc.loadURL(`http://127.0.0.1:${activePort}/`);
+});
+
+ipcMain.handle('updater:action', (_e, action) => {
+  if (action === 'download') autoUpdater.downloadUpdate().catch(() => {});
+  else if (action === 'install') {
+    stopBackend();
+    autoUpdater.quitAndInstall();
+  }
+});
 
 // ---- Setup Wizard IPC Handlers ----
 
@@ -359,10 +911,8 @@ ipcMain.handle('setup:createAdmin', async (_e, installDir, adminData) => {
   setupState.adminEmail = user.email;
   setupState.adminPassword = adminData.password;
 
-  // Start backend now so the Import step can use /api/settings/sqlite-import/*
   const port = await startBackend({ sqlitePath, storageDir });
 
-  // Login to get bearer token
   const loginRes = await fetch(`http://127.0.0.1:${port}/api/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -404,7 +954,6 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
   const baseUrl = `http://127.0.0.1:${activePort}`;
   const authHeaders = { Authorization: `Bearer ${setupState.bearerToken}` };
 
-  // 1) Unlock sqlite-import with the newly created admin password
   const unlockRes = await fetch(`${baseUrl}/api/settings/sqlite-import/unlock`, {
     method: 'POST',
     headers: { ...authHeaders, 'Content-Type': 'application/json' },
@@ -415,7 +964,6 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
     throw new Error(unlockJson.message || 'Failed to unlock database importer.');
   }
 
-  // 2) Upload dump file via FormData (Node 22+ built-in fetch & FormData & Blob)
   const fileBuf = fs.readFileSync(filePath);
   const form = new FormData();
   form.append('file', new Blob([fileBuf]), path.basename(filePath));
@@ -434,7 +982,6 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
   }
 
   const token = uploadJson.token;
-  // Filter out any protected tables (users, licenses, etc.) explicitly as well
   const EXCLUDED = new Set([
     'users', 'licenses', 'roles', 'permissions', 'model_has_roles',
     'model_has_permissions', 'role_has_permissions', 'sessions',
@@ -461,8 +1008,7 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
     };
   }
 
-  // 3) Poll progress while committing
-  let pollTimer = setInterval(async () => {
+  const pollTimer = setInterval(async () => {
     try {
       const pRes = await fetch(`${baseUrl}/api/settings/sqlite-import/progress/${token}`, {
         headers: {
@@ -530,6 +1076,7 @@ ipcMain.handle('setup:completeAndLaunch', async () => {
 // ---- App Lifecycle ----
 
 app.whenReady().then(async () => {
+  setupAutoUpdater();
   const cfg = readConfig();
   if (cfg && cfg.setupCompleted && cfg.sqlitePath && fs.existsSync(cfg.sqlitePath)) {
     try {
