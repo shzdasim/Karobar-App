@@ -158,21 +158,9 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
   assert.match(popup, /onClick=\{onClose\}/);
   // "Open full page" leaves the popup for /whatsapp.
   assert.match(popup, /Open full page/);
-  // Narrow viewports: the card is clamped inside the viewport instead of
-  // sliding off the left edge when the icon sits mid-row (proven live at
-  // 480px wide: the unclamped card sat 129px off-screen), and the resize
-  // handler re-measures 150ms later so a transient innerWidth mid-change
-  // cannot leave it 7px off either. Belt and braces: the render itself
-  // clamps the right offset against a ResizeObserver-tracked viewport
-  // width, so containment never depends on measurement timing at all.
-  assert.match(popup, /if \(vw - right - width < 8\) right = Math\.max\(8, vw - width - 8\);/);
-  assert.match(popup, /setTimeout\(measure, 150\)/);
-  assert.match(popup, /right: Math\.max\(8, Math\.min\(pos\.right, vw - pos\.width - 8\)\)/);
-  assert.match(popup, /new ResizeObserver\(update\)/);
-  // Sizing uses the usable width (clientWidth, scrollbar excluded), not
-  // innerWidth — innerWidth's extra 15px is what left the card 7px
-  // off-screen at 480px wide even with the clamp in place.
-  assert.match(popup, /document\.documentElement\.clientWidth/);
+  // Right-side sidecar drawer: anchored to right edge with max-w-[100vw] containment.
+  assert.match(popup, /inset-y-0 right-0/);
+  assert.match(popup, /max-w-\[100vw\]/);
 
   const page = readSrc('resources/js/pages/WhatsApp.jsx');
   assert.match(page, /import WhatsAppInbox from "@\/components\/WhatsAppInbox\.jsx"/);

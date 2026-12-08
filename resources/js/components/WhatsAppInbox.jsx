@@ -74,13 +74,13 @@ function initialFor(conv) {
 function statusToneClass(tone) {
   switch (tone) {
     case "read":
-      return "text-sky-200 font-bold";
+      return "text-[#53BDEB] font-bold";
     case "failed":
-      return "text-rose-200 font-bold";
+      return "text-rose-500 dark:text-rose-400 font-bold";
     case "delivered":
-      return "text-emerald-100";
+      return "text-[#667781] dark:text-[#8696A0]";
     default:
-      return "text-emerald-200/80";
+      return "text-[#667781] dark:text-[#8696A0]";
   }
 }
 
@@ -413,36 +413,93 @@ export default function WhatsAppInbox({
 
   return (
     <div
-      className={`bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl overflow-hidden flex flex-col md:flex-row ${
+      className={`bg-white dark:bg-[#111B21] border border-[#E9EDEF] dark:border-[#222E35] rounded-xl overflow-hidden flex flex-col ${
         compact ? "min-h-[420px]" : "min-h-[480px]"
       } ${className}`}
     >
+      {/* Top Circular Contacts / Numbers Strip (latest WhatsApp mobile style) */}
+      {conversations.length > 0 && (
+        <div className="px-3 py-2.5 bg-[#F0F2F5] dark:bg-[#111B21] border-b border-[#E9EDEF] dark:border-[#222E35] shrink-0">
+          <div className="flex items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar">
+            {conversations.map((c) => {
+              const active = c.phone === selectedPhone;
+              const isNew =
+                c.last_direction === "inbound" &&
+                c.last_message_id &&
+                newIds.includes(c.last_message_id);
+              const shortLabel = (c.display_name || "").trim()
+                ? c.display_name.trim().split(/\s+/)[0]
+                : `+${c.phone.slice(-6)}`;
+              return (
+                <button
+                  key={`circle-${c.phone}`}
+                  type="button"
+                  onClick={() => selectConversation(c.phone)}
+                  title={`${displayName(c)} (+${c.phone})`}
+                  className="group shrink-0 flex flex-col items-center gap-1 cursor-pointer focus:outline-none"
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    <span
+                      className={`inline-grid h-12 w-12 place-items-center rounded-full text-sm font-bold transition-transform group-hover:scale-105 ${
+                        active
+                          ? "bg-[#008069] text-white ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
+                          : isNew
+                          ? "bg-[#25D366] text-white ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
+                          : "bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB] ring-1 ring-[#D1D7DB] dark:ring-[#374248]"
+                      }`}
+                    >
+                      {initialFor(c)}
+                    </span>
+                    {isNew && (
+                      <span
+                        className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#25D366] border-2 border-[#F0F2F5] dark:border-[#111B21]"
+                        aria-label="New message"
+                      />
+                    )}
+                  </span>
+                  <span
+                    className={`text-[11px] leading-tight max-w-[64px] truncate ${
+                      active || isNew
+                        ? "font-bold text-[#008069] dark:text-[#25D366]"
+                        : "font-medium text-[#54656F] dark:text-[#8696A0]"
+                    }`}
+                  >
+                    {shortLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
       {/* Conversations */}
       <div
-        className={`w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-gray-200 dark:border-slate-700 flex flex-col bg-slate-50/60 dark:bg-slate-900/30 ${
+        className={`w-full md:w-76 shrink-0 border-b md:border-b-0 md:border-r border-[#E9EDEF] dark:border-[#222E35] flex flex-col bg-white dark:bg-[#111B21] ${
           compact && mobileThread ? "hidden md:flex" : "flex"
         }`}
       >
-        <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-700 flex items-center justify-between gap-2">
-          <span className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-400">
-            Conversations
+        <div className="px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] border-b border-[#E9EDEF] dark:border-[#222E35] flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-[#54656F] dark:text-[#AEBAC1]">
+            Chats
           </span>
-          <span className="text-xs font-semibold text-gray-400 dark:text-slate-500">
+          <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold bg-[#25D366]/15 text-[#008069] dark:text-[#25D366]">
             {conversations.length}
           </span>
         </div>
         <div
           className={`overflow-y-auto flex-1 ${
-            compact ? "max-h-[380px] md:max-h-[520px]" : "max-h-72 md:max-h-[560px]"
+            compact ? "max-h-[420px] md:max-h-none" : "max-h-72 md:max-h-[560px]"
           }`}
         >
           {loading ? (
-            <div className="p-4 text-sm text-gray-500 dark:text-slate-400">
+            <div className="p-4 text-sm text-[#667781] dark:text-[#8696A0]">
               Loading conversations…
             </div>
           ) : conversations.length === 0 ? (
-            <div className="p-4 text-sm text-gray-600 dark:text-slate-300">
-              <p className="font-semibold text-gray-900 dark:text-slate-100">
+            <div className="p-4 text-sm text-[#54656F] dark:text-[#AEBAC1]">
+              <p className="font-semibold text-[#111B21] dark:text-[#E9EDEF]">
                 No WhatsApp messages yet.
               </p>
               <p className="mt-1">
@@ -464,17 +521,17 @@ export default function WhatsAppInbox({
                   key={c.phone}
                   type="button"
                   onClick={() => selectConversation(c.phone)}
-                  className={`w-full text-left px-3 py-3 border-b border-gray-100 dark:border-slate-700/60 hover:bg-white dark:hover:bg-slate-700/50 flex items-start gap-3 ${
+                  className={`w-full text-left px-3 py-3 border-b border-[#F0F2F5] dark:border-[#222E35] hover:bg-[#F5F6F6] dark:hover:bg-[#202C33] flex items-start gap-3 transition-colors ${
                     active
-                      ? "bg-emerald-50 dark:bg-emerald-900/25 border-l-4 border-l-emerald-500"
+                      ? "bg-[#F0F2F5] dark:bg-[#2A3942] border-l-4 border-l-[#25D366]"
                       : "border-l-4 border-l-transparent"
                   }`}
                 >
                   <span
-                    className={`shrink-0 inline-grid h-10 w-10 place-items-center rounded-full text-sm font-bold ${
-                      isNew
-                        ? "bg-emerald-600 text-white"
-                        : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-200"
+                    className={`shrink-0 inline-grid h-11 w-11 place-items-center rounded-full text-sm font-bold ${
+                      isNew || active
+                        ? "bg-[#00A884] text-white"
+                        : "bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB]"
                     }`}
                     aria-hidden="true"
                   >
@@ -485,13 +542,19 @@ export default function WhatsAppInbox({
                       <span
                         className={`text-sm truncate ${
                           isNew
-                            ? "font-extrabold text-gray-900 dark:text-slate-100"
-                            : "font-semibold text-gray-900 dark:text-slate-100"
+                            ? "font-extrabold text-[#111B21] dark:text-[#E9EDEF]"
+                            : "font-semibold text-[#111B21] dark:text-[#E9EDEF]"
                         }`}
                       >
                         {displayName(c)}
                       </span>
-                      <span className="text-[11px] text-gray-400 dark:text-slate-500 shrink-0">
+                      <span
+                        className={`text-[11px] shrink-0 ${
+                          isNew
+                            ? "font-semibold text-[#00A884] dark:text-[#25D366]"
+                            : "text-[#667781] dark:text-[#8696A0]"
+                        }`}
+                      >
                         {formatListTime(c.last_message_timestamp)}
                       </span>
                     </span>
@@ -499,20 +562,20 @@ export default function WhatsAppInbox({
                       <span
                         className={`text-xs truncate ${
                           isNew
-                            ? "font-semibold text-gray-700 dark:text-slate-200"
-                            : "text-gray-500 dark:text-slate-400"
+                            ? "font-semibold text-[#111B21] dark:text-[#E9EDEF]"
+                            : "text-[#667781] dark:text-[#8696A0]"
                         }`}
                       >
                         {c.last_direction === "outbound" ? "You: " : ""}
                         {snippetFor(c)}
                       </span>
                       {isNew && (
-                        <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-white">
+                        <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#25D366] text-[#111B21]">
                           New
                         </span>
                       )}
                     </span>
-                    <span className="block text-[11px] text-gray-400 dark:text-slate-500 mt-0.5">
+                    <span className="block text-[11px] text-[#8696A0] mt-0.5">
                       +{c.phone} · {c.message_count} message
                       {c.message_count === 1 ? "" : "s"}
                     </span>
@@ -526,59 +589,66 @@ export default function WhatsAppInbox({
 
       {/* Thread */}
       <div
-        className={`flex-1 flex flex-col min-w-0 ${
+        className={`flex-1 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
           compact && !mobileThread ? "hidden md:flex" : "flex"
         }`}
       >
         {!selectedConv ? (
-          <div className="flex-1 flex items-center justify-center p-8 text-center text-sm text-gray-500 dark:text-slate-400">
-            Select a conversation to read it and reply.
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-[#54656F] dark:text-[#8696A0]">
+            <div className="w-12 h-12 rounded-full bg-[#25D366]/15 flex items-center justify-center mb-3">
+              <ChatBubbleLeftRightIcon className="w-6 h-6 text-[#008069] dark:text-[#25D366]" />
+            </div>
+            Select a conversation or tap a contact circle above to read &amp; reply.
           </div>
         ) : (
           <>
-            <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-700 flex items-center gap-3">
+            <div className="px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] border-b border-[#E9EDEF] dark:border-[#222E35] flex items-center gap-3 shrink-0">
               {compact && (
                 <button
                   type="button"
                   onClick={() => setMobileThread(false)}
                   aria-label="Back to conversations"
-                  className="md:hidden shrink-0 p-1.5 rounded-lg text-gray-500 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-700 cursor-pointer"
+                  className="md:hidden shrink-0 p-1.5 rounded-full text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <ArrowLeftIcon className="w-5 h-5" />
                 </button>
               )}
               <span
-                className="shrink-0 inline-grid h-9 w-9 place-items-center rounded-full bg-emerald-600 text-white text-sm font-bold"
+                className="shrink-0 inline-grid h-9 w-9 place-items-center rounded-full bg-[#00A884] text-white text-sm font-bold"
                 aria-hidden="true"
               >
                 {initialFor(selectedConv)}
               </span>
               <div className="min-w-0 flex-1">
-                <div className="font-bold text-sm text-gray-900 dark:text-slate-100 truncate">
+                <div className="font-bold text-sm text-[#111B21] dark:text-[#E9EDEF] truncate">
                   {displayName(selectedConv)}
                 </div>
-                <div className="text-xs text-gray-500 dark:text-slate-400 truncate">
-                  +{selectedConv.phone} · replies send from the linked shop
-                  number
+                <div className="text-xs text-[#667781] dark:text-[#8696A0] truncate">
+                  +{selectedConv.phone} · linked shop WhatsApp
                 </div>
               </div>
-              <span className="text-xs text-gray-400 dark:text-slate-500 shrink-0">
+              <span className="text-xs text-[#667781] dark:text-[#8696A0] shrink-0">
                 {selectedConv.message_count} message
                 {selectedConv.message_count === 1 ? "" : "s"}
               </span>
             </div>
 
             <div
-              className={`flex-1 overflow-y-auto p-4 space-y-2.5 bg-slate-50 dark:bg-slate-900/40 ${
-                compact ? "max-h-[380px] md:max-h-[420px]" : "max-h-[420px] md:max-h-[460px]"
+              className={`flex-1 overflow-y-auto p-4 space-y-2 ${
+                compact ? "max-h-none" : "max-h-[420px] md:max-h-[460px]"
               }`}
+              style={{
+                backgroundImage:
+                  "radial-gradient(rgba(11, 20, 26, 0.045) 1px, transparent 0)",
+                backgroundSize: "18px 18px",
+              }}
             >
               {threadLoading && thread.length === 0 ? (
-                <div className="text-sm text-gray-500 dark:text-slate-400">
+                <div className="text-sm text-[#667781] dark:text-[#8696A0]">
                   Loading messages…
                 </div>
               ) : thread.length === 0 ? (
-                <div className="text-sm text-gray-500 dark:text-slate-400">
+                <div className="text-sm text-[#667781] dark:text-[#8696A0]">
                   No messages in this conversation.
                 </div>
               ) : (
@@ -591,18 +661,18 @@ export default function WhatsAppInbox({
                       className={`flex ${inbound ? "justify-start" : "justify-end"}`}
                     >
                       <div
-                        className={`max-w-[75%] rounded-2xl px-3.5 py-2.5 text-sm shadow-sm ${
+                        className={`max-w-[78%] rounded-xl px-3.5 py-2 text-sm shadow-xs ${
                           inbound
-                            ? "bg-white dark:bg-slate-700 text-gray-900 dark:text-slate-100 rounded-bl-md border border-gray-200 dark:border-slate-600"
-                            : "bg-emerald-600 text-white rounded-br-md"
+                            ? "bg-white dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] rounded-tl-none"
+                            : "bg-[#D9FDD3] dark:bg-[#005C4B] text-[#111B21] dark:text-[#E9EDEF] rounded-tr-none"
                         }`}
                       >
                         {m.message_type && m.message_type !== "text" && (
                           <div
                             className={`text-[11px] font-bold uppercase tracking-wide mb-1 ${
                               inbound
-                                ? "text-gray-400 dark:text-slate-400"
-                                : "text-emerald-100"
+                                ? "text-[#008069] dark:text-[#25D366]"
+                                : "text-[#008069] dark:text-[#A6F4C5]"
                             }`}
                           >
                             {m.message_type}
@@ -612,13 +682,9 @@ export default function WhatsAppInbox({
                           {m.body || snippetFor({ last_body: null, last_message_type: m.message_type })}
                         </div>
                         <div
-                          className={`text-[11px] mt-1.5 flex items-center gap-1.5 ${
+                          className={`text-[11px] mt-1 flex items-center gap-1.5 ${
                             inbound ? "justify-start" : "justify-end"
-                          } ${
-                            inbound
-                              ? "text-gray-400 dark:text-slate-400"
-                              : "text-emerald-100"
-                          }`}
+                          } text-[#667781] dark:text-[#8696A0]`}
                         >
                           <span>{formatMessageTime(m.message_timestamp)}</span>
                           {status?.label && (
@@ -628,7 +694,7 @@ export default function WhatsAppInbox({
                           )}
                         </div>
                         {!inbound && m.status === "failed" && m.error && (
-                          <div className="mt-1 text-[11px] text-rose-100 break-words">
+                          <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-300 break-words">
                             {m.error}
                           </div>
                         )}
@@ -640,7 +706,7 @@ export default function WhatsAppInbox({
               <div ref={messagesEndRef} />
             </div>
 
-            <div className="p-3 border-t border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800">
+            <div className="px-3 py-2.5 border-t border-[#E9EDEF] dark:border-[#222E35] bg-[#F0F2F5] dark:bg-[#202C33] shrink-0">
               {canReply ? (
                 <div className="flex items-end gap-2">
                   <textarea
@@ -652,23 +718,23 @@ export default function WhatsAppInbox({
                         handleSend();
                       }
                     }}
-                    rows={2}
-                    placeholder={`Reply to +${selectedConv.phone}… (Enter to send)`}
+                    rows={1}
+                    placeholder={`Message +${selectedConv.phone}…`}
                     disabled={sending}
-                    className="flex-1 resize-none rounded-xl border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2.5 text-sm text-gray-900 dark:text-slate-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="flex-1 resize-none rounded-2xl border border-[#D1D7DB] dark:border-[#2A3942] bg-white dark:bg-[#2A3942] px-4 py-2.5 text-sm text-[#111B21] dark:text-[#E9EDEF] placeholder-[#667781] dark:placeholder-[#8696A0] focus:outline-none focus:ring-2 focus:ring-[#25D366]"
                   />
                   <button
                     type="button"
                     onClick={handleSend}
                     disabled={sending || !reply.trim()}
-                    className="h-10 px-4 rounded-xl text-sm font-semibold flex items-center gap-1.5 bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    className="h-10 px-4 rounded-full text-sm font-semibold flex items-center gap-1.5 bg-[#00A884] text-white hover:bg-[#008069] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-xs transition-colors"
                   >
                     <PaperAirplaneIcon className="w-4 h-4" />
                     <span>{sending ? "Sending…" : "Send"}</span>
                   </button>
                 </div>
               ) : (
-                <p className="text-xs text-gray-500 dark:text-slate-400">
+                <p className="text-xs text-[#667781] dark:text-[#8696A0]">
                   You can read messages but not reply — replying needs the
                   whatsapp.manage permission.
                 </p>
@@ -676,6 +742,7 @@ export default function WhatsAppInbox({
             </div>
           </>
         )}
+      </div>
       </div>
     </div>
   );

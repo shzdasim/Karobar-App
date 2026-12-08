@@ -34,6 +34,7 @@ import {
   shouldFireDesktop,
   splitNotifyBatch,
 } from "@/utils/whatsappFresh.js";
+import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -1042,7 +1043,7 @@ export default function Topbar({
                   borderRadius: 'var(--btn-radius, 0.75rem)',
                 }}
               >
-                <ChatBubbleLeftRightIcon className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <WhatsAppLogoIcon className="w-5 h-5 shrink-0" />
                 {whatsappUnreadCount > 0 && (
                   <span
                     className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white"
