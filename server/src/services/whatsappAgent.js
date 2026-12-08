@@ -234,8 +234,8 @@ async function doStartAgent() {
   }
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
   const retentionDays = await getMediaRetentionDays();
-  // Two attempts max: the second only happens when the first died with
-  // EADDRINUSE and a stale sidecar was successfully recovered.
+  // Two attempts max: the second only happens when the first died during
+  // startup and a stale sidecar was successfully recovered.
   for (let attempt = 0; attempt < 2; attempt++) {
     lastSpawnExit = null;
     const logFdOut = getLogFd();
@@ -276,11 +276,31 @@ async function doStartAgent() {
       logLine(`sidecar ready (pid ${child.pid}, status ${after.status})`);
       return { ok: true, ...after };
     }
-    if (lastSpawnExit && lastSpawnExit.code === 42 && attempt === 0) {
+    // A spawn that dies during startup with code 42 (current sidecar:
+    // EADDRINUSE) or code 0 (a sidecar from BEFORE the exit-42 change:
+    // EADDRINUSE used to exit 0 silently, with no log line) means the
+    // port is probably held by a stale sidecar from an earlier boot.
+    // Patch-updated installs keep the OLD sidecar file — the patch tar
+    // never carries scripts/ — so on a real PC this is the shape the
+    // failure takes. Try once to clear it and spawn again.
+    // recoverStaleSidecar() itself proves a sidecar is listening before
+    // it kills anything, so this is safe even when the exit had another
+    // cause: with a free port it reports recovered:false and we fail LOUD
+    // with the real exit code instead of looping forever.
+    if (lastSpawnExit && (lastSpawnExit.code === 42 || lastSpawnExit.code === 0) && attempt === 0) {
       const rec = await recoverStaleSidecar();
-      logLine(`EADDRINUSE recovery: ${JSON.stringify(rec)}`);
+      logLine(`EADDRINUSE recovery (exit ${lastSpawnExit.code}): ${JSON.stringify(rec)}`);
       if (rec.recovered) continue;
-      return { ok: false, message: describeStartFailure(lastSpawnExit), last_exit: lastSpawnExit, log_path: LOG_FILE };
+      // The port is still held (by a sidecar we could not stop, or by
+      // something else): say so plainly instead of the bare exit code.
+      // Reusing the code-42 wording keeps the one port-held message.
+      const held = rec.reason !== 'port holder is free, not a sidecar';
+      return {
+        ok: false,
+        message: held ? describeStartFailure({ code: 42 }) : describeStartFailure(lastSpawnExit),
+        last_exit: lastSpawnExit,
+        log_path: LOG_FILE,
+      };
     }
     logLine(`sidecar start failed: ${describeStartFailure(lastSpawnExit)}`);
     return { ok: false, message: describeStartFailure(lastSpawnExit), last_exit: lastSpawnExit, log_path: LOG_FILE };
