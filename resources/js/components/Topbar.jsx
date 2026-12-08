@@ -579,7 +579,7 @@ export default function Topbar({
                 } catch {
                   /* ignore */
                 }
-                navigate("/whatsapp");
+                navigate(`/whatsapp?phone=${encodeURIComponent(conv.phone)}`);
               };
             } catch {
               /* desktop notifications unavailable here */
@@ -606,7 +606,8 @@ export default function Topbar({
           subtitle: conv.last_body || "New message received",
           meta: `+${conv.phone}`,
           primaryLabel: "Open WhatsApp",
-          onPrimary: () => navigate("/whatsapp"),
+          onPrimary: () =>
+            navigate(`/whatsapp?phone=${encodeURIComponent(conv.phone)}`),
         });
         showDesktop(conv);
       });

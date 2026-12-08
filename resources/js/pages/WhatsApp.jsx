@@ -24,6 +24,7 @@
 // Topbar also toasts + desktop-notifies for arrivals while the user is on
 // any OTHER page; it stays silent here so nothing notifies twice.
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -93,6 +94,10 @@ export default function WhatsApp() {
 
   const [conversations, setConversations] = useState([]);
   const [selectedPhone, setSelectedPhone] = useState(null);
+  const [searchParams] = useSearchParams();
+  // Deep-link: a notification click lands on /whatsapp?phone=<digits> and
+  // must open that conversation (digits only; anything else is ignored).
+  const requestedPhone = (searchParams.get("phone") || "").replace(/\D/g, "");
   const [thread, setThread] = useState([]);
   const [loading, setLoading] = useState(true);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -292,14 +297,18 @@ export default function WhatsApp() {
     (async () => {
       const convs = await fetchConversations();
       if (!cancelled && convs && convs.length > 0) {
-        setSelectedPhone(convs[0].phone);
+        // Deep-link wins when it matches a real conversation; otherwise
+        // fall back to the first conversation (previous behaviour).
+        const match =
+          requestedPhone && convs.find((c) => c.phone === requestedPhone);
+        setSelectedPhone(match ? match.phone : convs[0].phone);
       }
       fetchAgentStatus();
     })();
     return () => {
       cancelled = true;
     };
-  }, [permsLoading, canView, fetchConversations, fetchAgentStatus]);
+  }, [permsLoading, canView, fetchConversations, fetchAgentStatus, requestedPhone]);
 
   // Open the selected thread.
   useEffect(() => {
