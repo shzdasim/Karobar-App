@@ -49,6 +49,15 @@ const SNAPSHOT_PATH = path.join(os.homedir(), 'workspace', 'Karobar-App.muse-git
 let appVersionCache = null;
 function readAppVersion() {
   if (appVersionCache !== null) return appVersionCache;
+  // Packaged Electron app: main.cjs sets KAROBAR_APP_VERSION to the
+  // effective (patch-aware) version. The root package.json is not present
+  // next to the asar/patch, so the file read below returns null there —
+  // the app would report no version at all. Prefer the env value when set.
+  const envVersion = (process.env.KAROBAR_APP_VERSION || '').trim();
+  if (envVersion) {
+    appVersionCache = envVersion;
+    return appVersionCache;
+  }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, '..', 'package.json'), 'utf8'));
     appVersionCache = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;

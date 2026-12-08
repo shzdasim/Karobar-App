@@ -161,6 +161,33 @@ function runServerScript(scriptPath, extraEnv) {
   });
 }
 
+// Run pending SQLite migrations on every normal launch, BEFORE the server
+// starts. Desktop installs never run `npm run migrate` and the setup wizard
+// only migrates once — so before this, any update that added a migration
+// (e.g. WhatsApp Phase 1's whatsapp_* tables) left the user's DB without
+// those tables until someone migrated by hand. The migrate script is
+// idempotent (schema-stamp check) and a no-op run costs ~0.3 s.
+// Uses the EFFECTIVE server dir (patch-aware): after a patch update the
+// patched migrate.js applies the patched migrations. NODE_PATH points at the
+// bundled server node_modules because the patch tar carries no node_modules
+// and migrate.js requires('dotenv') at the top level (CJS honours NODE_PATH).
+// On failure this rejects and openMainWindow's caller shows the startup
+// error dialog — loud failure beats running with missing tables.
+async function migrateDatabase(config) {
+  const paths = getRuntimePaths();
+  const migrateEntry = path.join(paths.serverDir, 'src', 'migrate.js');
+  if (!fs.existsSync(migrateEntry)) {
+    console.log('[migrate] skipping — no migrate script at', migrateEntry);
+    return;
+  }
+  console.log('[migrate] running', migrateEntry);
+  await runServerScript(migrateEntry, {
+    SQLITE_PATH: config.sqlitePath,
+    NODE_PATH: paths.bundledServerNodeModules,
+  });
+  console.log('[migrate] done');
+}
+
 function waitForServer(port, timeoutMs = 20000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
@@ -895,6 +922,7 @@ function createSetupWindow() {
 }
 
 async function openMainWindow(config) {
+  await migrateDatabase(config);
   await startBackend(config);
   mainWindow = new BrowserWindow({
     width: 1380,
