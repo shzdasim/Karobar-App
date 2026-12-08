@@ -1024,8 +1024,12 @@ process.on("SIGINT", () => { shutdown(); });
 
 server.on("error", (err) => {
   if (err.code === "EADDRINUSE") {
-    // Another instance is already running on this port
-    process.exit(0);
+    // Another instance is already holding this port. Exit 42 (not 0) so the
+    // server can tell "port held by a stale sidecar" apart from a clean exit
+    // and recover by killing the stale instance (see whatsappAgent.js).
+    // Exit 0 here used to make the death silent and indistinguishable.
+    console.error(`[WhatsApp Agent] Port ${PORT} already in use (EADDRINUSE) — another sidecar instance is holding it. Exiting with code 42.`);
+    process.exit(42);
   }
   console.error("WhatsApp Agent Server Error:", err);
   process.exit(1);

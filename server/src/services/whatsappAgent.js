@@ -39,7 +39,47 @@ const STORAGE_DIR = process.env.KAROBAR_STORAGE_DIR
   ? path.join(process.env.KAROBAR_STORAGE_DIR, 'app', 'whatsapp-agent')
   : path.join(ROOT_DIR, 'storage', 'app', 'whatsapp-agent');
 
+const LOG_FILE = path.join(STORAGE_DIR, 'whatsapp-agent.log');
+// Sidecar log (F1): the sidecar's stdout/stderr are piped here, and the
+// server appends its own spawn/exit/supervisor lines. On Windows the
+// Electron main console has no file, so without this there is NO record of
+// why the sidecar died — this file is the diagnostic source of truth.
+// Path on a shop PC: <installDir>\storage\app\whatsapp-agent\whatsapp-agent.log
 let agentChild = null;
+let logFd = null;
+let lastSpawnExit = null;
+let startInFlight = null;
+let ensureInFlight = false;
+
+function getLogPath() {
+  return LOG_FILE;
+}
+
+function rotateLogIfNeeded() {
+  try {
+    const st = fs.statSync(LOG_FILE);
+    if (st.size > 5 * 1024 * 1024) {
+      fs.renameSync(LOG_FILE, `${LOG_FILE}.old`);
+    }
+  } catch { /* no log yet, or rotation failed — append anyway */ }
+}
+
+function logLine(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try { fs.appendFileSync(LOG_FILE, line); } catch { /* logging must never break the agent */ }
+}
+
+// Synchronously opened append fd: spawn's stdio needs an already-open fd
+// (a createWriteStream has fd null until its async open completes).
+function getLogFd() {
+  if (logFd === null) {
+    rotateLogIfNeeded();
+    try {
+      logFd = fs.openSync(LOG_FILE, 'a');
+    } catch { logFd = null; }
+  }
+  return logFd;
+}
 
 // Supervisor backoff — mirrors scripts/whatsapp-agent-lib.mjs
 // (computeBackoffDelay): base 2s, x2, cap 60s, jitter +/-20%, reset on open.
@@ -93,13 +133,21 @@ async function callAgent(endpoint, { method = 'GET', body = null, timeoutMs = 60
 async function getStatus() {
   const res = await callAgent('/status', { timeoutMs: 2500 });
   if (res.status === 0) {
-    return { running: false, agent_running: false, status: 'stopped', connected: false, agent_url: AGENT_URL };
+    return { running: false, agent_running: false, status: 'stopped', connected: false, agent_url: AGENT_URL, log_path: LOG_FILE };
+  }
+  if (res.status === 401) {
+    // A sidecar IS listening, but it answers with a key from an EARLIER boot
+    // (a zombie that survived a server restart). It is NOT our sidecar: the
+    // server cannot talk to it, so report it as not-running + stale, so the
+    // supervisor can recover it instead of believing it is alive.
+    return { running: false, agent_running: false, status: 'stale', connected: false, stale_sidecar: true, agent_url: AGENT_URL, log_path: LOG_FILE };
   }
   const data = res.data || {};
   return {
     running: true,
     agent_running: true,
     agent_url: AGENT_URL,
+    log_path: LOG_FILE,
     connected: data.status === 'connected',
     ...data,
   };
@@ -115,7 +163,70 @@ async function getMediaRetentionDays() {
   }
 }
 
-async function startAgent() {
+// Probe the agent port WITHOUT the API key: a live sidecar answers 401 with
+// its marker body; a free port refuses the connection; anything else is a
+// different program holding the port.
+async function probePortHolder() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2000);
+    let resp;
+    try {
+      resp = await fetch(`${AGENT_URL}/status`, { signal: ctrl.signal });
+    } finally { clearTimeout(t); }
+    const text = await resp.text().catch(() => '');
+    if (resp.status === 401 && text.includes('Invalid Local WhatsApp Agent API Key')) return 'sidecar';
+    return 'other';
+  } catch {
+    return 'free';
+  }
+}
+
+// Kill a stale (zombie) sidecar and free the port, ONCE. Only ever kills a
+// pid recorded in OUR agent-runtime.json AND only when the port probe proves
+// a sidecar is listening. Never kills an arbitrary process.
+async function recoverStaleSidecar() {
+  const holder = await probePortHolder();
+  if (holder !== 'sidecar') return { recovered: false, reason: `port holder is ${holder}, not a sidecar` };
+  let pid = null;
+  try {
+    pid = JSON.parse(fs.readFileSync(path.join(STORAGE_DIR, 'agent-runtime.json'), 'utf8'))?.pid;
+  } catch { /* no runtime meta */ }
+  if (!Number.isInteger(pid) || pid <= 0) return { recovered: false, reason: 'no sidecar pid recorded' };
+  if (pid === process.pid) return { recovered: false, reason: 'refusing to kill the server itself' };
+  try { process.kill(pid, 0); } catch { return { recovered: false, reason: `recorded pid ${pid} is not alive` }; }
+  try { process.kill(pid, 'SIGTERM'); } catch (e) { return { recovered: false, reason: `could not stop pid ${pid}: ${e.message}` }; }
+  logLine(`killed stale sidecar pid ${pid} (EADDRINUSE recovery)`);
+  const start = Date.now();
+  while (Date.now() - start < 3000) {
+    if ((await probePortHolder()) === 'free') return { recovered: true, pid };
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { recovered: false, reason: `pid ${pid} stopped but the port did not free within 3s` };
+}
+
+function describeStartFailure(exit) {
+  if (exit && exit.code === 42) {
+    return `WhatsApp agent port ${AGENT_PORT} is already in use by another sidecar that could not be stopped automatically. Restart Karobar (or Windows) and try again.`;
+  }
+  if (exit) {
+    return `WhatsApp agent exited during startup (code ${exit.code}${exit.signal ? `, signal ${exit.signal}` : ''}). See ${LOG_FILE} for the last lines.`;
+  }
+  return `WhatsApp agent did not answer within 15 seconds of starting (slow start or stuck). See ${LOG_FILE} for the last lines.`;
+}
+
+async function waitForSidecar(child, timeoutMs) {
+  const start = Date.now();
+  for (;;) {
+    const after = await getStatus();
+    if (after.running) return after;
+    if (agentChild !== child || lastSpawnExit) return { running: false, agent_running: false, status: 'exited', connected: false };
+    if (Date.now() - start > timeoutMs) return { running: false, agent_running: false, status: 'timeout', connected: false };
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+async function doStartAgent() {
   const cur = await getStatus();
   if (cur.running) return { ok: true, already_running: true, ...cur };
   if (!fs.existsSync(AGENT_SCRIPT)) {
@@ -123,28 +234,67 @@ async function startAgent() {
   }
   fs.mkdirSync(STORAGE_DIR, { recursive: true });
   const retentionDays = await getMediaRetentionDays();
-  agentChild = spawn(process.execPath, [AGENT_SCRIPT], {
-    // cwd must be a REAL directory: in the packaged app ROOT_DIR is inside
-    // the asar (chdir into it fails), so use the storage dir instead. The
-    // sidecar resolves all of its own paths from env vars, not from cwd.
-    cwd: STORAGE_DIR,
-    detached: true,
-    stdio: 'ignore',
-    env: {
-      ...process.env,
-      WHATSAPP_AGENT_PORT: String(AGENT_PORT),
-      WHATSAPP_AGENT_HOST: AGENT_HOST,
-      WHATSAPP_AGENT_STORAGE_DIR: STORAGE_DIR,
-      WHATSAPP_AGENT_API_KEY: AGENT_KEY,
-      WHATSAPP_EVENTS_URL: EVENTS_URL,
-      WHATSAPP_MEDIA_RETENTION_DAYS: String(retentionDays),
-    },
-  });
-  agentChild.unref();
-  agentChild.on('exit', () => { agentChild = null; });
-  await new Promise((r) => setTimeout(r, 1200));
-  const after = await getStatus();
-  return { ok: after.running, ...after };
+  // Two attempts max: the second only happens when the first died with
+  // EADDRINUSE and a stale sidecar was successfully recovered.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    lastSpawnExit = null;
+    const logFdOut = getLogFd();
+    const child = spawn(process.execPath, [AGENT_SCRIPT], {
+      // cwd must be a REAL directory: in the packaged app ROOT_DIR is inside
+      // the asar (chdir into it fails), so use the storage dir instead. The
+      // sidecar resolves all of its own paths from env vars, not from cwd.
+      cwd: STORAGE_DIR,
+      detached: true,
+      // F1: sidecar stdout/stderr go to whatsapp-agent.log (was 'ignore' —
+      // on Windows that meant the sidecar's death left no trace anywhere).
+      stdio: ['ignore', logFdOut === null ? 'ignore' : logFdOut, logFdOut === null ? 'ignore' : logFdOut],
+      env: {
+        ...process.env,
+        WHATSAPP_AGENT_PORT: String(AGENT_PORT),
+        WHATSAPP_AGENT_HOST: AGENT_HOST,
+        WHATSAPP_AGENT_STORAGE_DIR: STORAGE_DIR,
+        WHATSAPP_AGENT_API_KEY: AGENT_KEY,
+        WHATSAPP_EVENTS_URL: EVENTS_URL,
+        WHATSAPP_MEDIA_RETENTION_DAYS: String(retentionDays),
+      },
+    });
+    agentChild = child;
+    child.unref();
+    child.on('exit', (code, signal) => {
+      // Only the CURRENT spawn may record its exit: a previous sidecar can
+      // still be shutting down gracefully (exit 0) when a new one spawns,
+      // and its late exit event must not be mistaken for the new child's.
+      if (agentChild === child) {
+        agentChild = null;
+        lastSpawnExit = { code, signal };
+      }
+      logLine(`sidecar exited (pid ${child.pid}, code ${code}, signal ${signal || 'none'})`);
+    });
+    logLine(`spawning sidecar (attempt ${attempt + 1}, pid ${child.pid}, port ${AGENT_PORT})`);
+    const after = await waitForSidecar(child, 15000);
+    if (after.running) {
+      logLine(`sidecar ready (pid ${child.pid}, status ${after.status})`);
+      return { ok: true, ...after };
+    }
+    if (lastSpawnExit && lastSpawnExit.code === 42 && attempt === 0) {
+      const rec = await recoverStaleSidecar();
+      logLine(`EADDRINUSE recovery: ${JSON.stringify(rec)}`);
+      if (rec.recovered) continue;
+      return { ok: false, message: describeStartFailure(lastSpawnExit), last_exit: lastSpawnExit, log_path: LOG_FILE };
+    }
+    logLine(`sidecar start failed: ${describeStartFailure(lastSpawnExit)}`);
+    return { ok: false, message: describeStartFailure(lastSpawnExit), last_exit: lastSpawnExit, log_path: LOG_FILE };
+  }
+  return { ok: false, message: 'WhatsApp agent did not start.', log_path: LOG_FILE };
+}
+
+// Single-flight: concurrent callers (UI Start + supervisor pass) share one
+// spawn instead of racing and orphaning each other on the same port.
+async function startAgent() {
+  if (startInFlight) return startInFlight;
+  startInFlight = doStartAgent();
+  try { return await startInFlight; }
+  finally { startInFlight = null; }
 }
 
 async function stopAgent() {
@@ -348,33 +498,50 @@ async function isWhatsappEnabled() {
     const [rows] = await pool.query('SELECT whatsapp_enabled FROM settings WHERE id = 1 LIMIT 1');
     return Number(rows?.[0]?.whatsapp_enabled) === 1;
   } catch {
-    return false;
+    // UNKNOWN, not false: a transient settings-read failure must never make
+    // the supervisor kill a running sidecar (F5).
+    return null;
   }
 }
 
 // One supervision pass: start the sidecar when enabled and dead, stop it
 // when disabled. Exported so index.js (and tests) can drive it directly.
 async function ensureAgent() {
-  let enabled = false;
-  try { enabled = await isWhatsappEnabled(); } catch { enabled = false; }
-  const status = await getStatus();
-  if (enabled && !status.running) {
-    const delay = supervisorFailures === 0 ? 0 : computeSupervisorDelay(supervisorFailures - 1);
-    if (delay > 0) await new Promise((r) => setTimeout(r, delay));
-    const started = await startAgent();
-    if (started.ok) supervisorFailures = 0;
-    else supervisorFailures += 1;
-    return { ensured: true, enabled, running: started.ok === true };
+  // Single-flight: the 30s interval can overlap a pass that is awaiting a
+  // backoff delay (up to ~60s); overlapping passes double-spawn and clobber
+  // agentChild. A busy pass is simply skipped.
+  if (ensureInFlight) return { ensured: false, skipped: 'busy', enabled: null, running: null };
+  ensureInFlight = true;
+  try {
+    const enabled = await isWhatsappEnabled();
+    if (enabled === null) {
+      // Transient settings-read failure: skip this pass. Never stop (or
+      // start) the sidecar on a read we could not make.
+      const status = await getStatus();
+      return { ensured: false, enabled: null, running: status.running, skipped: 'settings-unreadable' };
+    }
+    const status = await getStatus();
+    if (enabled && !status.running) {
+      const delay = supervisorFailures === 0 ? 0 : computeSupervisorDelay(supervisorFailures - 1);
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      const started = await startAgent();
+      if (started.ok) supervisorFailures = 0;
+      else { supervisorFailures += 1; logLine(`supervisor start failed: ${started.message || 'unknown'}`); }
+      return { ensured: true, enabled, running: started.ok === true };
+    }
+    if (!enabled && status.running && agentChild) {
+      // Server-managed sidecar only: never kill a sidecar the server did not
+      // spawn (e.g. a standalone `npm run whatsapp:agent`).
+      await stopAgent();
+      supervisorFailures = 0;
+      logLine('supervisor stopped the sidecar (whatsapp disabled)');
+      return { ensured: true, enabled, running: false };
+    }
+    if (enabled && status.running) supervisorFailures = 0;
+    return { ensured: false, enabled, running: status.running };
+  } finally {
+    ensureInFlight = false;
   }
-  if (!enabled && status.running && agentChild) {
-    // Server-managed sidecar only: never kill a sidecar the server did not
-    // spawn (e.g. a standalone `npm run whatsapp:agent`).
-    await stopAgent();
-    supervisorFailures = 0;
-    return { ensured: true, enabled, running: false };
-  }
-  if (enabled && status.running) supervisorFailures = 0;
-  return { ensured: false, enabled, running: status.running };
 }
 
 function startSupervisor({ intervalMs = 30000 } = {}) {
@@ -416,6 +583,7 @@ module.exports = {
   getAgentApiKey,
   getAgentStorageDir,
   getEventsUrl,
+  getLogPath,
   ensureAgent,
   startSupervisor,
   stopSupervisor,

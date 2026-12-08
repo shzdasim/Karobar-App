@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -144,6 +145,17 @@ const PROVIDER_META = {
 export default function WhatsAppSetting({ form, setForm, canUpdate, disableInputs }) {
   const isEditable = canUpdate !== undefined ? Boolean(canUpdate) : !disableInputs;
   const { isDark, theme } = useTheme();
+  const navigate = useNavigate();
+  // F6: a slow sidecar start can report "did not start" while it is still
+  // coming up — re-fetch status 3s after a failed start so the view
+  // self-corrects instead of freezing on "Agent Stopped".
+  const startRetryTimer = useRef(null);
+  useEffect(
+    () => () => {
+      if (startRetryTimer.current) clearTimeout(startRetryTimer.current);
+    },
+    []
+  );
   const [showToken, setShowToken] = useState(false);
   const [testPhone, setTestPhone] = useState("");
   const [testing, setTesting] = useState(false);
@@ -215,6 +227,17 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
     [setForm]
   );
 
+  // F6: a slow sidecar start can report "did not start" while it is still
+  // coming up — re-fetch status 3s after a failed start so the view
+  // self-corrects instead of freezing on "Agent Stopped".
+  const scheduleStartRetry = useCallback(() => {
+    if (startRetryTimer.current) clearTimeout(startRetryTimer.current);
+    startRetryTimer.current = setTimeout(
+      () => fetchLocalAgentStatus(true),
+      3000
+    );
+  }, [fetchLocalAgentStatus]);
+
   // Fetch status when local_agent is active, and poll every 3s while waiting for QR scan or connecting
   useEffect(() => {
     if (activeProvider !== "local_agent") return;
@@ -268,6 +291,8 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         toast.success("Free WhatsApp Agent started! Scan the QR code with your phone.");
       } else {
         toast.error(data.last_error || data.message || "WhatsApp Agent did not start.");
+        // Slow start: the sidecar may still be coming up — re-check shortly.
+        scheduleStartRetry();
       }
     } catch (err) {
       const errMsg =
@@ -283,6 +308,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         last_error: errMsg,
       }));
       toast.error(errMsg);
+      scheduleStartRetry();
     }
   };
 
@@ -648,6 +674,17 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                       <span>Stop</span>
                     </GlassBtn>
                   )}
+
+                  <GlassBtn
+                    type="button"
+                    onClick={() => navigate("/whatsapp")}
+                    className={`h-9 px-3 text-xs font-semibold flex items-center gap-1 ${btnClasses.secondary.className}`}
+                    style={btnClasses.secondary.style}
+                    title="Open the WhatsApp Inbox to read customer messages and reply"
+                  >
+                    <ChatBubbleLeftRightIcon className="w-4 h-4" />
+                    <span>Open Inbox</span>
+                  </GlassBtn>
                 </div>
               </div>
 

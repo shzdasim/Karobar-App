@@ -1,4 +1,6 @@
-// WhatsApp CRM Phase 1 routes — minimal store + read path (NO inbox UI).
+// WhatsApp CRM Phase 1 routes — minimal store + read path + minimal inbox
+// (conversations list + thread read + reply via /send). No AI, no
+// assignment, no labels — those are Phase 2 and not approved.
 //
 // Mounted at /api/whatsapp BEFORE the /api-wide auth routers in index.js
 // (same pattern as /api/booker): the sidecar events endpoint below carries
@@ -195,6 +197,31 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
   }
 });
 
+// Minimal inbox: one row per contact that has messages, with the latest
+// message + counts. The inbox page groups by phone from this list and reads
+// each thread via GET /messages?phone=... — no AI, no assignment, no labels.
+router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT c.phone, c.display_name, ' +
+      '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
+      '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
+      '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
+      '(SELECT m.status FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_status, ' +
+      '(SELECT m.message_timestamp FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_timestamp, ' +
+      '(SELECT m.id FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_id, ' +
+      '(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone) AS message_count, ' +
+      "(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.direction = 'inbound') AS inbound_count " +
+      'FROM whatsapp_contacts c ' +
+      'WHERE EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) ' +
+      'ORDER BY last_message_timestamp DESC, c.phone ASC LIMIT 100',
+    );
+    res.json({ ok: true, data: serialize(rows) });
+  } catch (e) {
+    next(e);
+  }
+});
+
 router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
   try {
     const b = req.body || {};
@@ -215,7 +242,8 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
   }
 });
 
-// Minimal paginated read path (the acceptance test's read path — NOT an inbox).
+// Paginated read path — the inbox thread view reads through here
+// (GET /messages?phone=<digits>), newest first.
 router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     const { perPage, page, offset } = pageParams(req, 25, 100);
