@@ -36,6 +36,10 @@ import {
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppSetting from "@/components/settings/WhatsAppSetting.jsx";
+import {
+  MAX_FRESH_MESSAGES,
+  displayNameForMessage,
+} from "@/utils/whatsappFresh.js";
 
 const SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 
@@ -195,8 +199,14 @@ export default function WhatsApp() {
     }
   };
 
+  // Conversation-level "NEW" highlighting: the latest message id of each
+  // conversation (unchanged behaviour — opening a thread clears it).
   const knownIdsRef = useRef(new Set());
-  const toastedIdsRef = useRef(new Set());
+  // Message-level fresh detection (same id-cursor approach as the Topbar
+  // hook): the watermark is the highest inbound message id processed so
+  // far; null = not seeded yet (first load seeds it, never toasts).
+  const watermarkRef = useRef(null);
+  const prevInboundTotalRef = useRef(null);
   const [newIds, setNewIds] = useState([]);
   const messagesEndRef = useRef(null);
 
@@ -223,32 +233,99 @@ export default function WhatsApp() {
       try {
         const { data } = await axios.get("/api/whatsapp/conversations");
         const convs = data?.data || [];
-        // New inbound arrivals while this page is open: toast once per
-        // message id (the first load seeds the known set, it never toasts).
-        const fresh = [];
+        const inboundTotal = (convs || []).reduce(
+          (n, c) => n + Number(c.inbound_count || 0),
+          0
+        );
+        // New inbound arrivals while this page is open: toast EACH message
+        // individually, by stable id. The old code toasted only each
+        // conversation's latest message, so three messages from one contact
+        // produced one toast, and an inbound followed by an outbound
+        // before the poll was skipped entirely (last_direction flips to
+        // "outbound"). On total growth this fetches the fresh inbound rows
+        // themselves (?after_id=<watermark>) instead.
+        const names = new Map();
+        for (const c of convs) {
+          if (c?.phone) names.set(String(c.phone), (c.display_name || "").trim());
+        }
+        if (watermarkRef.current === null) {
+          // First load: seed the watermark from the newest inbound rows —
+          // history never toasts.
+          try {
+            const seed = await axios.get("/api/whatsapp/messages", {
+              params: { direction: "inbound", per_page: MAX_FRESH_MESSAGES },
+            });
+            let maxId = 0;
+            for (const row of seed?.data?.data || []) {
+              const id = Number(row?.id || 0);
+              if (id > maxId) maxId = id;
+            }
+            watermarkRef.current = maxId;
+          } catch {
+            watermarkRef.current = 0;
+          }
+          prevInboundTotalRef.current = inboundTotal;
+        } else if (inboundTotal > prevInboundTotalRef.current) {
+          const growth = inboundTotal - prevInboundTotalRef.current;
+          try {
+            const res = await axios.get("/api/whatsapp/messages", {
+              params: {
+                direction: "inbound",
+                after_id: watermarkRef.current,
+                per_page: Math.min(growth, MAX_FRESH_MESSAGES),
+              },
+            });
+            const rows = res?.data?.data || [];
+            const fresh = [];
+            let maxId = watermarkRef.current;
+            for (const row of rows) {
+              const id = Number(row?.id || 0);
+              if (!Number.isInteger(id) || id <= 0) continue;
+              if (id > maxId) maxId = id;
+              fresh.push(row);
+            }
+            // Advance the watermarks ONLY after a successful read — a
+            // failed fetch must not swallow the messages.
+            watermarkRef.current = maxId;
+            prevInboundTotalRef.current = inboundTotal;
+            // Oldest first, so toasts read in arrival order.
+            fresh.sort((a, b) => Number(a.id) - Number(b.id));
+            for (const m of fresh) {
+              toast.success(
+                `New WhatsApp message from ${displayNameForMessage({
+                  phone: m.phone,
+                  display_name: names.get(String(m.phone)) || "",
+                })}`,
+                { duration: 6000 }
+              );
+            }
+          } catch {
+            /* toast is best-effort — the watermarks did NOT advance, so
+               the next poll retries. */
+          }
+        } else if (inboundTotal < prevInboundTotalRef.current) {
+          // Total only drops if rows were deleted / retention-swept.
+          prevInboundTotalRef.current = inboundTotal;
+        }
+        // Conversation-level "NEW" highlighting (unchanged): the latest
+        // message of a conversation the user hasn't opened yet.
+        const freshConv = [];
         for (const c of convs) {
           if (
             c.last_direction === "inbound" &&
             c.last_message_id &&
             !knownIdsRef.current.has(c.last_message_id)
           ) {
-            if (knownIdsRef.current.size > 0 && !toastedIdsRef.current.has(c.last_message_id)) {
-              toastedIdsRef.current.add(c.last_message_id);
-              fresh.push(c);
+            if (knownIdsRef.current.size > 0) {
+              freshConv.push(c);
             }
             knownIdsRef.current.add(c.last_message_id);
           }
         }
-        if (fresh.length) {
-          for (const c of fresh) {
-            toast.success(
-              `New WhatsApp message from ${displayName(c)}`,
-              { duration: 6000 }
-            );
-          }
+        if (freshConv.length) {
           setNewIds((prev) => [
             ...prev,
-            ...fresh.map((c) => c.last_message_id),
+            ...freshConv.map((c) => c.last_message_id),
           ]);
         }
         setConversations(convs);

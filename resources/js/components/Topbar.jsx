@@ -29,6 +29,12 @@ import {
 } from "./GuideBotTrigger.jsx";
 import axios from "axios";
 import { useWhatsAppUnread, displayNameForConversation } from "@/hooks/useWhatsAppUnread.js";
+import {
+  displayNameForMessage,
+  whatsappDeepLink,
+  shouldFireDesktop,
+  splitNotifyBatch,
+} from "@/utils/whatsappFresh.js";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -551,76 +557,83 @@ export default function Topbar({
   // WhatsApp — persistent unread badge + a notification for EVERY new
   // inbound message, anywhere in the app. The count and the arrival
   // detection live in useWhatsAppUnread (one source of truth, one 60s
-  // poll shared with the badge — no second polling loop). Toasts and the
-  // desktop notification are skipped while the user IS on /whatsapp,
-  // where the inbox itself toasts on its 10s poll — otherwise every
-  // arrival would notify twice. Desktop notifications are silent by
-  // default; clicking one opens the WhatsApp page.
+  // poll shared with the badge — no second polling loop). Each fresh
+  // message gets its own toast + desktop notification (at most
+  // MAX_NOTIFY_PER_CYCLE per cycle; the rest ride on one summary card —
+  // see splitNotifyBatch). Toasts and the desktop notification are
+  // skipped while the user IS on /whatsapp, where the inbox itself toasts
+  // on its 10s poll — otherwise every arrival would notify twice.
+  // Desktop notifications are silent by default; clicking one opens the
+  // exact conversation it came from.
   const canViewWhatsApp = has("whatsapp.view");
   const handleNewWhatsApp = useCallback(
     (fresh) => {
       if (!fresh?.length) return;
       if (pathname === "/whatsapp") return;
-      const showDesktop = (conv) => {
+      const showDesktop = (title, body, phone) => {
         try {
           if (typeof Notification === "undefined") return;
           const fire = () => {
             try {
-              const n = new Notification(
-                `WhatsApp — ${displayNameForConversation(conv)}`,
-                {
-                  body: conv.last_body || "New WhatsApp message",
-                  silent: true,
-                }
-              );
+              const n = new Notification(title, {
+                body: body || "New WhatsApp message",
+                silent: true,
+              });
               n.onclick = () => {
                 try {
                   window.focus();
                 } catch {
                   /* ignore */
                 }
-                navigate(`/whatsapp?phone=${encodeURIComponent(conv.phone)}`);
+                navigate(phone ? whatsappDeepLink(phone) : "/whatsapp");
               };
             } catch {
               /* desktop notifications unavailable here */
             }
           };
-          if (Notification.permission === "granted") fire();
+          if (shouldFireDesktop(Notification.permission)) fire();
           else if (Notification.permission === "default") {
             Notification.requestPermission()
               .then((p) => {
-                if (p === "granted") fire();
+                if (shouldFireDesktop(p)) fire();
               })
               .catch(() => {});
           }
+          // "denied": nothing fires, nothing throws; the toast below
+          // still shows.
         } catch {
           /* ignore */
         }
       };
-      fresh.slice(0, 2).forEach((conv) => {
+      const { individual, overflow } = splitNotifyBatch(fresh);
+      individual.forEach((msg) => {
         showLiveNotificationCard({
-          id: `live-whatsapp-${conv.last_message_id}`,
+          id: `live-whatsapp-${msg.id}`,
           category: "whatsapp",
           badge: "WhatsApp",
-          title: `New WhatsApp message from ${displayNameForConversation(conv)}`,
-          subtitle: conv.last_body || "New message received",
-          meta: `+${conv.phone}`,
+          title: `New WhatsApp message from ${displayNameForMessage(msg)}`,
+          subtitle: msg.body || "New message received",
+          meta: `+${msg.phone}`,
           primaryLabel: "Open WhatsApp",
-          onPrimary: () =>
-            navigate(`/whatsapp?phone=${encodeURIComponent(conv.phone)}`),
+          onPrimary: () => navigate(whatsappDeepLink(msg.phone)),
         });
-        showDesktop(conv);
+        showDesktop(
+          `WhatsApp — ${displayNameForMessage(msg)}`,
+          msg.body || "New WhatsApp message",
+          msg.phone
+        );
       });
-      if (fresh.length > 2) {
+      if (overflow > 0) {
         showLiveNotificationCard({
           id: "live-whatsapp-summary",
           category: "whatsapp",
           badge: "WhatsApp",
-          title: `+${fresh.length - 2} more new WhatsApp message(s)`,
+          title: `+${overflow} more new WhatsApp message(s)`,
           subtitle: `${fresh.length} new messages arrived.`,
           primaryLabel: "Open WhatsApp",
           onPrimary: () => navigate("/whatsapp"),
         });
+        showDesktop("WhatsApp", `+${overflow} more new WhatsApp messages`, null);
       }
     },
     [pathname, navigate, showLiveNotificationCard]

@@ -9,18 +9,28 @@
 // seen and dispatches "whatsapp-unread-changed", which re-runs the poll
 // immediately so the badge clears at once.
 //
-// New-arrival detection (for the Topbar toast + desktop notification):
-// the first poll baselines the total and seeds the known message ids, so
-// pre-existing messages never notify (e.g. after a refresh). A later poll
-// whose total grew fetches the conversations once to identify the fresh
-// inbound message(s) — that fetch only happens on growth, it is not a
-// second polling loop. Only inbound messages whose id was never seen
-// notify, and only while the total is still above the seen watermark, so
-// a message never notifies twice, never notifies once seen, and the
-// user's own sent (outbound) messages never notify.
+// New-arrival detection (for the Topbar toast + desktop notification) uses
+// a stable id cursor, NOT per-conversation last_message_id: the old
+// detection read only each conversation's latest message, so three messages
+// from one contact between polls produced ONE notification, and an inbound
+// followed by an outbound before the poll was skipped entirely (the
+// conversation's last_direction flips to "outbound"). On total growth this
+// hook now fetches the fresh inbound rows themselves —
+// GET /api/whatsapp/messages?direction=inbound&after_id=<watermark> — and
+// hands EVERY unseen row to onNewInbound individually (see
+// resources/js/utils/whatsappFresh.js). The watermark advances only after a
+// successful read: a failed fetch must not swallow the messages (the old
+// code advanced its total before fetching and lost them on error). The
+// first poll baselines the watermark from the newest inbound rows, so
+// pre-existing messages never notify (e.g. after a refresh).
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { usePermissions } from "@/api/usePermissions.js";
+import {
+  MAX_FRESH_MESSAGES,
+  selectFreshMessages,
+  unreadCountFor,
+} from "@/utils/whatsappFresh.js";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 const POLL_MS = 60000;
@@ -43,56 +53,103 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
   const canView = has("whatsapp.view");
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // null = not baselined yet (first poll seeds, never notifies).
+  // Watermark: highest inbound message id processed so far.
+  // null = not baselined yet (first poll seeds it, never notifies).
+  const watermarkRef = useRef(null);
   const prevTotalRef = useRef(null);
   const knownIdsRef = useRef(new Set());
   const onNewInboundRef = useRef(onNewInbound);
   onNewInboundRef.current = onNewInbound;
+  // The 60s interval and the read-watermark event can fire together; a
+  // second fetch while one is in flight is queued once instead of running
+  // concurrently (two overlapping runs could notify the same batch twice).
+  const inFlightRef = useRef(false);
+  const pendingRef = useRef(false);
 
   const fetchUnread = useCallback(async () => {
+    if (inFlightRef.current) {
+      pendingRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
     try {
+      // The first poll fetches a full page so the baseline watermark is
+      // the max id over the newest rows; later polls only need the total.
+      const isBaseline = watermarkRef.current === null;
       const { data } = await axios.get("/api/whatsapp/messages", {
-        params: { direction: "inbound", per_page: 1 },
+        params: { direction: "inbound", per_page: isBaseline ? MAX_FRESH_MESSAGES : 1 },
       });
       const total = Number(data?.total || 0);
       const seen = readSeenTotal();
-      setUnreadCount(Math.max(0, total - seen));
+      setUnreadCount(unreadCountFor(total, seen));
 
-      if (prevTotalRef.current === null) {
-        // Baseline: seed known ids so pre-existing messages never notify.
+      // Baseline: the newest inbound rows in this very response seed the
+      // watermark — everything at or below it is history, never notified.
+      // (The page is ordered by message timestamp, so the watermark
+      // is the max id over the page; a message inserted after the page's
+      // newest-timestamp row but before this poll is a benign one-toast
+      // edge — it arrived moments before the app opened, not history.)
+      if (isBaseline) {
         prevTotalRef.current = total;
-        try {
-          const convRes = await axios.get("/api/whatsapp/conversations");
-          for (const c of convRes?.data?.data || []) {
-            if (c.last_message_id) knownIdsRef.current.add(c.last_message_id);
-          }
-        } catch {
-          /* best-effort seeding — the badge above already updated */
+        const rows = data?.data || [];
+        let maxId = 0;
+        for (const row of rows) {
+          const id = Number(row?.id || 0);
+          if (id > maxId) maxId = id;
         }
+        watermarkRef.current = maxId;
         return;
       }
 
       if (total > prevTotalRef.current) {
-        prevTotalRef.current = total;
         // The inbox may already have marked these seen (it polls every
         // 10s while open) — in that case there is nothing to notify.
-        if (total <= seen) return;
+        if (total <= seen) {
+          prevTotalRef.current = total;
+          return;
+        }
+        const growth = total - prevTotalRef.current;
         try {
-          const convRes = await axios.get("/api/whatsapp/conversations");
-          const fresh = [];
+          // One extra request, only on growth, to resolve display names
+          // for the toast (message rows carry no display_name).
+          const [msgRes, convRes] = await Promise.all([
+            axios.get("/api/whatsapp/messages", {
+              params: {
+                direction: "inbound",
+                after_id: watermarkRef.current,
+                per_page: Math.min(growth, MAX_FRESH_MESSAGES),
+              },
+            }),
+            axios.get("/api/whatsapp/conversations"),
+          ]);
+          const names = new Map();
           for (const c of convRes?.data?.data || []) {
-            if (c.last_direction === "inbound" && c.last_message_id) {
-              if (!knownIdsRef.current.has(c.last_message_id)) {
-                fresh.push(c);
-              }
-              knownIdsRef.current.add(c.last_message_id);
+            if (c?.phone) names.set(String(c.phone), (c.display_name || "").trim());
+          }
+          const rows = msgRes?.data?.data || [];
+          const { fresh, knownIds, maxId } = selectFreshMessages(rows, knownIdsRef.current);
+          knownIdsRef.current = knownIds;
+          // Advance the watermarks ONLY after a successful read.
+          if (maxId > watermarkRef.current) watermarkRef.current = maxId;
+          prevTotalRef.current = total;
+          if (fresh.length && onNewInboundRef.current) {
+            try {
+              onNewInboundRef.current(
+                fresh.map((m) => ({
+                  id: m.id,
+                  phone: m.phone,
+                  display_name: names.get(String(m.phone)) || "",
+                  body: m.body,
+                  message_type: m.message_type,
+                }))
+              );
+            } catch {
+              /* a failing toast must not lose the watermark */
             }
           }
-          if (fresh.length && onNewInboundRef.current) {
-            onNewInboundRef.current(fresh);
-          }
         } catch {
-          /* badge already updated; the toast is best-effort */
+          /* badge already updated; the toast is best-effort — the
+             watermarks did NOT advance, so the next poll retries. */
         }
       } else if (total < prevTotalRef.current) {
         // Total only drops if rows were deleted / retention-swept.
@@ -100,6 +157,12 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       }
     } catch {
       /* unread badge is best-effort; a failed poll keeps the last value */
+    } finally {
+      inFlightRef.current = false;
+      if (pendingRef.current) {
+        pendingRef.current = false;
+        fetchUnread();
+      }
     }
   }, []);
 

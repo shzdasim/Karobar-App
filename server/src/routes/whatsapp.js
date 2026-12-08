@@ -280,6 +280,19 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
       where.push('direction = ?');
       params.push(req.query.direction);
     }
+    // Id cursor for reliable fresh-message detection: the notification layer
+    // fetches rows with id > the highest id it has already processed. The
+    // default ordering is (message_timestamp, id) — a late-arriving message
+    // with an old timestamp could fall outside a newest-K window, but an id
+    // cursor is exact regardless of timestamps. Invalid values are ignored
+    // (lenient, like the other filters) — never a 400.
+    if (req.query.after_id !== undefined && req.query.after_id !== null && req.query.after_id !== '') {
+      const afterId = Number(req.query.after_id);
+      if (Number.isInteger(afterId) && afterId > 0) {
+        where.push('id > ?');
+        params.push(afterId);
+      }
+    }
     if (req.query.status) {
       where.push('status = ?');
       params.push(String(req.query.status).slice(0, 32));
