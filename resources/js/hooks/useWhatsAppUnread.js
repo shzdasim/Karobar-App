@@ -2,12 +2,20 @@
 // and for detecting fresh inbound arrivals.
 //
 // The sidebar entry is gone (WhatsApp now lives in the Topbar), so the
-// Topbar owns this poll: every 60s it reads the cheap inbound total from
+// Topbar owns this poll: every 10s it reads the cheap inbound total from
 // GET /api/whatsapp/messages?direction=inbound&per_page=1 and subtracts the
 // seen total the inbox maintains in localStorage
 // ("karobar_whatsapp_inbox_seen_total"). Opening the inbox marks everything
 // seen and dispatches "whatsapp-unread-changed", which re-runs the poll
 // immediately so the badge clears at once.
+//
+// Why 10s, not 60s: the inbox page already polls every 10s, so the Topbar
+// was the laggard — a message could sit un-notified for up to a minute
+// while the inbox would have shown it in 10s. The per-cycle cost is one
+// cheap inbound-total query (a COUNT over the local SQLite instance; the
+// extra conversations fetch happens only on growth, exactly as before),
+// so 10s costs ~6 tiny queries a minute and nothing else changes — same
+// id-cursor detection, same dedupe, same caps.
 //
 // New-arrival detection (for the Topbar toast + desktop notification) uses
 // a stable id cursor, NOT per-conversation last_message_id: the old
@@ -33,7 +41,12 @@ import {
 } from "@/utils/whatsappFresh.js";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
-const POLL_MS = 60000;
+// 10s: matches the inbox page's own poll, so a new inbound message
+// notifies within ~10s (plus one poll cycle of network time) anywhere in
+// the app instead of up to 60s. One cheap inbound-total query per cycle;
+// the conversations fetch runs only on growth, as before.
+export const WHATSAPP_POLL_MS = 10000;
+const POLL_MS = WHATSAPP_POLL_MS;
 
 function readSeenTotal() {
   try {
@@ -60,7 +73,7 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
   const knownIdsRef = useRef(new Set());
   const onNewInboundRef = useRef(onNewInbound);
   onNewInboundRef.current = onNewInbound;
-  // The 60s interval and the read-watermark event can fire together; a
+  // The 10s interval and the read-watermark event can fire together; a
   // second fetch while one is in flight is queued once instead of running
   // concurrently (two overlapping runs could notify the same batch twice).
   const inFlightRef = useRef(false);

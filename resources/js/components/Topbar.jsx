@@ -31,7 +31,6 @@ import axios from "axios";
 import { useWhatsAppUnread, displayNameForConversation } from "@/hooks/useWhatsAppUnread.js";
 import {
   displayNameForMessage,
-  whatsappDeepLink,
   shouldFireDesktop,
   splitNotifyBatch,
 } from "@/utils/whatsappFresh.js";
@@ -41,6 +40,7 @@ const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
 const KeyboardShortcutsModal = lazy(() => import("@/components/KeyboardShortcutsModal.jsx"));
 const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
 const NotificationCenter = lazy(() => import("./NotificationCenter.jsx"));
+const WhatsAppPopup = lazy(() => import("./WhatsAppPopup.jsx"));
 const CashDrawerModal = lazy(() => import("./CashDrawerModal.jsx"));
 const AccountsModal = lazy(() => import("./AccountsModal.jsx"));
 
@@ -556,20 +556,39 @@ export default function Topbar({
 
   // WhatsApp — persistent unread badge + a notification for EVERY new
   // inbound message, anywhere in the app. The count and the arrival
-  // detection live in useWhatsAppUnread (one source of truth, one 60s
+  // detection live in useWhatsAppUnread (one source of truth, one 10s
   // poll shared with the badge — no second polling loop). Each fresh
   // message gets its own toast + desktop notification (at most
   // MAX_NOTIFY_PER_CYCLE per cycle; the rest ride on one summary card —
   // see splitNotifyBatch). Toasts and the desktop notification are
   // skipped while the user IS on /whatsapp, where the inbox itself toasts
-  // on its 10s poll — otherwise every arrival would notify twice.
-  // Desktop notifications are silent by default; clicking one opens the
-  // exact conversation it came from.
+  // on its 10s poll — otherwise every arrival would notify twice — and
+  // while the quick-inbox popup is open, where the popup's own inbox
+  // toasts instead (same reason).
+  // A toast / desktop notification click opens the POPUP card with that
+  // conversation selected — it never navigates to /whatsapp. The ?phone=
+  // deep-link still works for the full page (direct navigation /
+  // bookmarks); the popup reuses the same phone selection through the
+  // shared inbox component.
   const canViewWhatsApp = has("whatsapp.view");
+  const [whatsappPopupOpen, setWhatsappPopupOpen] = useState(false);
+  const [whatsappPopupPhone, setWhatsappPopupPhone] = useState("");
+  const whatsappBtnRef = useRef(null);
+  const openWhatsAppPopup = useCallback((phone) => {
+    setWhatsappPopupPhone(phone ? String(phone).replace(/\D/g, "") : "");
+    setWhatsappPopupOpen(true);
+  }, []);
+  // The full page IS the inbox: if the user navigates there (sidebar,
+  // "Open full page", bookmark) while the popup is open, close the card
+  // so there is only ever one inbox toasting.
+  useEffect(() => {
+    if (pathname === "/whatsapp") setWhatsappPopupOpen(false);
+  }, [pathname]);
   const handleNewWhatsApp = useCallback(
     (fresh) => {
       if (!fresh?.length) return;
       if (pathname === "/whatsapp") return;
+      if (whatsappPopupOpen) return;
       const showDesktop = (title, body, phone) => {
         try {
           if (typeof Notification === "undefined") return;
@@ -585,7 +604,7 @@ export default function Topbar({
                 } catch {
                   /* ignore */
                 }
-                navigate(phone ? whatsappDeepLink(phone) : "/whatsapp");
+                openWhatsAppPopup(phone);
               };
             } catch {
               /* desktop notifications unavailable here */
@@ -615,7 +634,7 @@ export default function Topbar({
           subtitle: msg.body || "New message received",
           meta: `+${msg.phone}`,
           primaryLabel: "Open WhatsApp",
-          onPrimary: () => navigate(whatsappDeepLink(msg.phone)),
+          onPrimary: () => openWhatsAppPopup(msg.phone),
         });
         showDesktop(
           `WhatsApp — ${displayNameForMessage(msg)}`,
@@ -631,12 +650,12 @@ export default function Topbar({
           title: `+${overflow} more new WhatsApp message(s)`,
           subtitle: `${fresh.length} new messages arrived.`,
           primaryLabel: "Open WhatsApp",
-          onPrimary: () => navigate("/whatsapp"),
+          onPrimary: () => openWhatsAppPopup(null),
         });
         showDesktop("WhatsApp", `+${overflow} more new WhatsApp messages`, null);
       }
     },
-    [pathname, navigate, showLiveNotificationCard]
+    [pathname, whatsappPopupOpen, openWhatsAppPopup, showLiveNotificationCard]
   );
   const { unreadCount: whatsappUnreadCount } = useWhatsAppUnread({
     onNewInbound: handleNewWhatsApp,
@@ -994,17 +1013,28 @@ export default function Topbar({
               )}
             </button>
 
-            {/* WhatsApp — one page for connection + inbox, always visible.
-                Sits in System Utilities beside the Notification Bell and the
-                Keyboard Shortcuts button. Badge shares the unread count
-                with the inbox (see useWhatsAppUnread). */}
+            {/* WhatsApp — quick-inbox popup card, anchored to this button.
+                The full page (connection panel, settings, everything)
+                lives in the sidebar. Badge shares the unread count with
+                the inbox (see useWhatsAppUnread); opening the popup marks
+                everything seen, so the badge clears. */}
             {canViewWhatsApp && (
               <button
+                ref={whatsappBtnRef}
                 type="button"
-                onClick={() => navigate("/whatsapp")}
-                title="WhatsApp — messages & connection"
+                onClick={() => {
+                  if (whatsappPopupOpen) {
+                    setWhatsappPopupOpen(false);
+                  } else {
+                    setWhatsappPopupPhone("");
+                    setWhatsappPopupOpen(true);
+                  }
+                }}
+                title="WhatsApp — quick inbox (full page in the sidebar)"
                 aria-label="Open WhatsApp"
-                className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-emerald-500/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'} ${pathname === "/whatsapp" ? "ring-2 ring-emerald-500/60" : ""}`}
+                aria-expanded={whatsappPopupOpen}
+                aria-haspopup="dialog"
+                className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-emerald-500/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'} ${pathname === "/whatsapp" || whatsappPopupOpen ? "ring-2 ring-emerald-500/60" : ""}`}
                 style={{
                   background: "color-mix(in srgb, #10b981 8%, var(--workspace-surface))",
                   border: "1px solid color-mix(in srgb, #10b981 18%, transparent)",
@@ -1154,6 +1184,19 @@ export default function Topbar({
             open={notifOpen}
             onClose={() => setNotifOpen(false)}
             initialTab={notifInitialTab}
+          />
+        )}
+
+        {canViewWhatsApp && whatsappPopupOpen && (
+          <WhatsAppPopup
+            open={whatsappPopupOpen}
+            initialPhone={whatsappPopupPhone}
+            anchorRef={whatsappBtnRef}
+            onClose={() => setWhatsappPopupOpen(false)}
+            onOpenFullPage={() => {
+              setWhatsappPopupOpen(false);
+              navigate("/whatsapp");
+            }}
           />
         )}
 

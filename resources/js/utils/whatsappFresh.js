@@ -16,7 +16,7 @@
 //
 // CAPS (documented, not silent): at most MAX_FRESH_MESSAGES rows are
 // fetched per poll cycle (the API caps per_page at 100; 50 inbound
-// WhatsApp messages inside one 60s poll window is far beyond any real
+// WhatsApp messages inside one 10s poll window is far beyond any real
 // shop flow). At most MAX_NOTIFY_PER_CYCLE of them get their own toast +
 // desktop notification; the rest ride on one summary card. The unread
 // badge always shows the full count, and the inbox shows every message —
@@ -81,4 +81,51 @@ export function splitNotifyBatch(fresh, cap = MAX_NOTIFY_PER_CYCLE) {
     individual: list.slice(0, cap),
     overflow: Math.max(0, list.length - cap),
   };
+}
+
+// --- Inbox presentation helpers (pure, unit-tested) ----------------------
+// message_timestamp is a unix timestamp in SECONDS (see
+// server/src/routes/whatsapp.js). Bubble time: same-day messages show
+// just the clock time ("14:32"), yesterday shows "Yesterday 14:32", older
+// messages show a short date + time ("05 Dec, 14:32"). The conversation
+// list uses the same shape so the two stay consistent.
+export function formatMessageTime(ts, nowMs = Date.now()) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const startOf = (ms) => {
+    const x = new Date(ms);
+    x.setHours(0, 0, 0, 0);
+    return x.getTime();
+  };
+  const dayMs = 24 * 60 * 60 * 1000;
+  const diffDays = Math.round((startOf(nowMs) - startOf(d.getTime())) / dayMs);
+  if (diffDays <= 0) return time;
+  if (diffDays === 1) return `Yesterday ${time}`;
+  return `${d.toLocaleDateString([], { day: '2-digit', month: 'short' })}, ${time}`;
+}
+
+export function formatListTime(ts, nowMs = Date.now()) {
+  return formatMessageTime(ts, nowMs);
+}
+
+// Delivery state for an OUTBOUND message, as the shop sees it. Server
+// statuses are sent / delivered / read / failed (inbound rows carry
+// "received"). The label is what the bubble shows next to the time; the
+// `tone` drives its colour (read = blue ticks, failed = red).
+export function messageStatusLabel(status) {
+  switch (String(status || '')) {
+    case 'read':
+      return { label: '✓✓ Read', tone: 'read' };
+    case 'delivered':
+      return { label: '✓✓ Delivered', tone: 'delivered' };
+    case 'failed':
+      return { label: '✕ Failed', tone: 'failed' };
+    case 'sent':
+      return { label: '✓ Sent', tone: 'sent' };
+    default:
+      return { label: '', tone: '' };
+  }
 }

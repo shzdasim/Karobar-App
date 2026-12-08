@@ -35,6 +35,7 @@ import {
   HandRaisedIcon,
   ServerIcon,
   QrCodeIcon,
+  ChatBubbleLeftRightIcon,
   BuildingLibraryIcon,
   ShieldExclamationIcon,
   MagnifyingGlassIcon,
@@ -158,10 +159,10 @@ export default function ClassicSidebar({
     };
   }, []);
 
-  // WhatsApp unread badge: removed with the sidebar entry — WhatsApp now
-  // lives in the Topbar (see useWhatsAppUnread), which owns the one
-  // inbound-total poll and the badge. Nothing here counts WhatsApp
-  // messages any more.
+  // WhatsApp unread badge: deliberately NOT counted here. The Topbar
+  // owns the one inbound-total poll and the badge (see useWhatsAppUnread)
+  // — a second poll in the sidebar would double the traffic and could
+  // drift. The sidebar entry below is just the link to the full page.
   const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
   const logoCandidates = [
     ...new Set([logoUrl, "/storage/logos/logo.png", "/logo.png"].filter(Boolean)),
@@ -413,6 +414,15 @@ export default function ClassicSidebar({
             path: "/settings",
             icon: <Cog6ToothIcon className="w-5 h-5" />,
             perm: "settings.view",
+          },
+          {
+            // WhatsApp — full page (connection panel, QR/status, all
+            // messages, settings). The quick inbox is the Topbar popup
+            // card; this entry is the everything route.
+            name: "WhatsApp Inbox",
+            path: "/whatsapp",
+            icon: <ChatBubbleLeftRightIcon className="w-5 h-5" />,
+            perm: "whatsapp.view",
           },
           {
             name: "Users & Roles",
