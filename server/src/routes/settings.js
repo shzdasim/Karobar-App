@@ -41,6 +41,7 @@ const SETTING_DEFAULTS = {
   sale_system: 'retail_wholesale', shop_type: 'pharmacy', currency_code: 'PKR',
   currency_symbol: 'Rs.', currency_position: 'before', currency_decimal_places: 2,
   expiry_warning_days: 90, cube_ai_enabled: 1, cube_groq_enabled: 1,
+  whatsapp_media_retention_days: 90,
   cube_groq_model: 'llama-3.3-70b-versatile', cube_groq_daily_limit: 250,
   cube_gemini_enabled: 1, cube_gemini_model: 'gemini-3.8-flash', cube_gemini_daily_limit: 250,
   enable_dosage_stickers: 1, enable_prescription_attachments: 1,
@@ -91,6 +92,10 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['fbr_pos_fee_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['fbr_pos_fee_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
   ['fbr_auto_sync', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  // WhatsApp CRM Phase 1: media retention (days) for customer media on the
+  // shop PC. 0 = keep forever. Also added by the Phase 1 migration; this is
+  // the runtime backstop for DBs the migrator has not touched yet.
+  ['whatsapp_media_retention_days', 'INT NOT NULL DEFAULT 90'],
   ['print_paper_width_mm', 'INT NOT NULL DEFAULT 0'],
   ['print_margin_left_mm', 'INT NOT NULL DEFAULT 0'],
   ['print_margin_right_mm', 'INT NOT NULL DEFAULT 0'],
@@ -149,7 +154,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'cube_gemini_api_key', 'cube_gemini_model', 'cube_gemini_daily_limit', 'whatsapp_enabled',
       'whatsapp_provider', 'whatsapp_access_token', 'whatsapp_phone_number_id', 'whatsapp_business_account_id',
       'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name',
-      'whatsapp_template_language', 'whatsapp_auto_fallback', 'note_en', 'note_ur', 'whatsapp_message_en',
+      'whatsapp_template_language', 'whatsapp_auto_fallback', 'whatsapp_media_retention_days', 'note_en', 'note_ur', 'whatsapp_message_en',
       'whatsapp_message_ur', 'share_paper_size', 'share_show_logo', 'is_setup_completed',
       'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version',
       'enable_dosage_stickers', 'enable_prescription_attachments',
@@ -209,6 +214,17 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         }
         updates[intField] = val;
       }
+    }
+    // WhatsApp CRM Phase 1: media retention days, 0 = keep forever, max 10 years.
+    if (updates.whatsapp_media_retention_days !== undefined && updates.whatsapp_media_retention_days !== null && updates.whatsapp_media_retention_days !== '') {
+      const val = Number(updates.whatsapp_media_retention_days);
+      if (!Number.isInteger(val) || val < 0 || val > 3650) {
+        return res.status(422).json({
+          message: 'The whatsapp_media_retention_days must be an integer between 0 and 3650.',
+          errors: { whatsapp_media_retention_days: ['The whatsapp_media_retention_days must be an integer between 0 and 3650.'] },
+        });
+      }
+      updates.whatsapp_media_retention_days = val;
     }
     if (updates.fbr_pos_fee_amount !== undefined && updates.fbr_pos_fee_amount !== null && updates.fbr_pos_fee_amount !== '') {
       const fee = Number(updates.fbr_pos_fee_amount);
@@ -548,6 +564,9 @@ router.get('/settings/whatsapp-agent/status', requirePerm('setting.view'), async
 });
 router.post('/settings/whatsapp-agent/start', requirePerm('setting.update'), async (req, res, next) => {
   try { res.json(await whatsappAgent.startAgent()); } catch (e) { next(e); }
+});
+router.post('/settings/whatsapp-agent/restart', requirePerm('setting.update'), async (req, res, next) => {
+  try { res.json(await whatsappAgent.restartAgent()); } catch (e) { next(e); }
 });
 router.post('/settings/whatsapp-agent/pair-code', requirePerm('setting.update'), async (req, res, next) => {
   try { res.json(await whatsappAgent.requestPairCode(req.body?.phone)); } catch (e) {

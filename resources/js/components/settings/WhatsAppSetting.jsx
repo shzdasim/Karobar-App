@@ -153,6 +153,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
   const [agentState, setAgentState] = useState({
     loading: false,
     starting: false,
+    restarting: false,
     agent_running: false,
     status: "stopped", // 'stopped' | 'starting' | 'connecting' | 'qr_ready' | 'connected' | 'disconnected' | 'error'
     qr_data_url: null,
@@ -160,7 +161,8 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
     user: null,
     last_error: null,
     agent_url: "http://127.0.0.1:3001",
-    api_key: "",
+    outbox_pending: 0,
+    outbox_dead: 0,
   });
   const [pairingPhone, setPairingPhone] = useState("");
   const [requestingPairCode, setRequestingPairCode] = useState(false);
@@ -195,28 +197,22 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
           ...prev,
           loading: false,
           starting: false,
-          agent_running: Boolean(data.agent_running),
-          status: data.status || (data.agent_running ? "connecting" : "stopped"),
+          restarting: false,
+          agent_running: Boolean(data.running ?? data.agent_running),
+          status: data.status || (data.running ? "connecting" : "stopped"),
           qr_data_url: data.qr_data_url || null,
           pairing_code: data.pairing_code || prev.pairing_code || null,
           user: data.user || null,
           last_error: data.last_error || null,
           agent_url: data.agent_url || "http://127.0.0.1:3001",
-          api_key: data.api_key || prev.api_key || "",
+          outbox_pending: data.outbox_pending ?? prev.outbox_pending ?? 0,
+          outbox_dead: data.outbox_dead ?? prev.outbox_dead ?? 0,
         }));
-
-        if (data.api_key && !form.whatsapp_access_token) {
-          setForm((prev) => ({
-            ...prev,
-            whatsapp_access_token: data.api_key,
-            whatsapp_api_url: data.agent_url || "http://127.0.0.1:3001",
-          }));
-        }
       } catch {
-        setAgentState((prev) => ({ ...prev, loading: false, starting: false }));
+        setAgentState((prev) => ({ ...prev, loading: false, starting: false, restarting: false }));
       }
     },
-    [form.whatsapp_access_token, setForm]
+    [setForm]
   );
 
   // Fetch status when local_agent is active, and poll every 3s while waiting for QR scan or connecting
@@ -248,14 +244,15 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
       setAgentState((prev) => ({
         ...prev,
         starting: false,
-        agent_running: Boolean(data.agent_running),
+        agent_running: Boolean(data.running ?? data.agent_running),
         status: data.status || "connecting",
         qr_data_url: data.qr_data_url || null,
         pairing_code: data.pairing_code || null,
         user: data.user || null,
         last_error: data.last_error || null,
         agent_url: data.agent_url || "http://127.0.0.1:3001",
-        api_key: data.api_key || prev.api_key,
+        outbox_pending: data.outbox_pending ?? prev.outbox_pending ?? 0,
+        outbox_dead: data.outbox_dead ?? prev.outbox_dead ?? 0,
       }));
 
       setForm((prev) => ({
@@ -263,7 +260,6 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         whatsapp_enabled: true,
         whatsapp_provider: "local_agent",
         whatsapp_api_url: data.agent_url || "http://127.0.0.1:3001",
-        whatsapp_access_token: data.api_key || prev.whatsapp_access_token,
       }));
 
       if (data.status === "connected") {
@@ -287,6 +283,28 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         last_error: errMsg,
       }));
       toast.error(errMsg);
+    }
+  };
+
+  const handleRestartLocalAgent = async () => {
+    setAgentState((s) => ({ ...s, restarting: true, last_error: null }));
+    try {
+      const { data } = await axios.post("/api/settings/whatsapp-agent/restart");
+      setAgentState((prev) => ({
+        ...prev,
+        restarting: false,
+        agent_running: Boolean(data.running ?? data.agent_running ?? prev.agent_running),
+        status: data.status || prev.status,
+        qr_data_url: data.qr_data_url || null,
+        pairing_code: null,
+        user: data.user || prev.user,
+        last_error: data.last_error || null,
+      }));
+      toast.success("WhatsApp Agent restarting — a fresh QR code will appear shortly.");
+      setTimeout(() => fetchLocalAgentStatus(true), 1500);
+    } catch (err) {
+      setAgentState((s) => ({ ...s, restarting: false }));
+      toast.error(err?.response?.data?.message || "Failed to restart WhatsApp Agent");
     }
   };
 
@@ -357,7 +375,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
     try {
       const payload = {
         whatsapp_provider: activeProvider,
-        whatsapp_access_token: form.whatsapp_access_token || agentState.api_key || "",
+        whatsapp_access_token: form.whatsapp_access_token || "",
         whatsapp_phone_number_id: form.whatsapp_phone_number_id || "",
         whatsapp_business_account_id: form.whatsapp_business_account_id || "",
         whatsapp_api_version: form.whatsapp_api_version || "v21.0",
@@ -591,6 +609,22 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                   {agentState.agent_running && (
                     <GlassBtn
                       type="button"
+                      disabled={agentState.restarting || !isEditable}
+                      onClick={handleRestartLocalAgent}
+                      className={`h-9 px-3 text-xs font-semibold flex items-center gap-1 ${btnClasses.secondary.className}`}
+                      style={btnClasses.secondary.style}
+                      title="Restart the WhatsApp socket and generate a fresh QR code"
+                    >
+                      <ArrowPathIcon
+                        className={`w-4 h-4 ${agentState.restarting ? "animate-spin" : ""}`}
+                      />
+                      <span>{agentState.restarting ? "Restarting..." : "Restart"}</span>
+                    </GlassBtn>
+                  )}
+
+                  {agentState.agent_running && (
+                    <GlassBtn
+                      type="button"
                       onClick={() => fetchLocalAgentStatus(false)}
                       className={`h-9 px-3 text-xs font-semibold flex items-center gap-1 ${btnClasses.secondary.className}`}
                       style={btnClasses.secondary.style}
@@ -752,6 +786,61 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                   <strong>Diagnostic Note:</strong> {agentState.last_error}
                 </div>
               )}
+
+              {(agentState.outbox_pending > 0 || agentState.outbox_dead > 0) && (
+                <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/70 text-xs text-blue-800 dark:text-blue-300 font-medium">
+                  {agentState.outbox_pending > 0 && (
+                    <span>
+                      {agentState.outbox_pending} incoming message event(s) waiting to sync into Karobar — they are saved on disk and will be delivered automatically.
+                    </span>
+                  )}
+                  {agentState.outbox_dead > 0 && (
+                    <span className="block mt-1 text-rose-700 dark:text-rose-300">
+                      {agentState.outbox_dead} event(s) could not be delivered after repeated retries and need attention — they are kept on disk, never deleted.
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Media retention (Phase 1) */}
+              <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
+                    Keep customer media for (days)
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-slate-400">
+                    Photos, voice notes and documents received on WhatsApp are stored on this PC and deleted automatically after this many days. 0 = keep forever.
+                  </p>
+                </div>
+                <GlassInput
+                  type="number"
+                  min="0"
+                  max="3650"
+                  value={form.whatsapp_media_retention_days ?? 90}
+                  disabled={!isEditable}
+                  onChange={(e) =>
+                    handleFieldChange(
+                      "whatsapp_media_retention_days",
+                      e.target.value === "" ? "" : Math.max(0, Math.min(3650, Number(e.target.value) || 0))
+                    )
+                  }
+                  className="w-24 h-9 text-center"
+                />
+              </div>
+
+              {/* Unofficial-connection risk disclosure (Phase 1 — must stay visible) */}
+              <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 flex items-start gap-3">
+                <ExclamationTriangleIcon className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
+                  <div className="font-bold">Important — please read before linking a number</div>
+                  <p>
+                    This connects through WhatsApp Web as a linked device using an unofficial method that Meta does not endorse or support. Meta can break the connection or restrict the linked number at any time, without warning and with no SLA — if that happens, scan a fresh QR code to reconnect.
+                  </p>
+                  <p>
+                    Always link a <strong>dedicated shop number</strong> — never your personal number. Keep volumes human and conversational; bulk or automated-style messaging sharply increases the risk of a restriction.
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 
@@ -767,13 +856,17 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                   type={showToken ? "text" : "password"}
                   name="whatsapp_access_token"
                   value={form.whatsapp_access_token || ""}
-                  disabled={!isEditable}
+                  disabled={!isEditable || activeProvider === "local_agent"}
                   onChange={(e) => handleFieldChange("whatsapp_access_token", e.target.value)}
                   autoComplete="off"
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  placeholder={providerConfig.tokenPlaceholder}
+                  placeholder={
+                    activeProvider === "local_agent"
+                      ? "Auto-managed — no key needed"
+                      : providerConfig.tokenPlaceholder
+                  }
                   className="w-full h-10 pr-10 font-mono text-xs"
                 />
                 <button
@@ -791,7 +884,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
               </div>
               {activeProvider === "local_agent" && (
                 <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-1">
-                  Auto-generated local security key used between Karobar ERP and the local Node.js WhatsApp bridge.
+                  Managed automatically — the server generates a fresh security key every time it starts. Nothing to enter here; the key is never stored.
                 </p>
               )}
             </div>

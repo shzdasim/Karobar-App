@@ -189,6 +189,18 @@ async function startBackend(config) {
   const paths = getRuntimePaths();
   const serverEntry = path.join(paths.serverDir, 'src', 'index.js');
   const port = await findFreePort(3001);
+  // WhatsApp sidecar (Phase 1): in the packaged app the sidecar is unpacked
+  // from the asar (see electron-builder.yml `asarUnpack`) — pass its real
+  // path so the server can spawn it. In dev the unpacked file does not
+  // exist and the server falls back to the repo scripts/ dir. NOTE: a patch
+  // update does not cover the sidecar (patchUpdater only picks server /
+  // public / shell paths) — sidecar changes ship with a full release.
+  const unpackedSidecar = path.join(
+    path.dirname(APP_ROOT),
+    'app.asar.unpacked',
+    'scripts',
+    'whatsapp-agent.mjs'
+  );
   const env = {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
@@ -202,6 +214,9 @@ async function startBackend(config) {
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
     KAROBAR_STAGING_DIR: path.join(config.storageDir, 'imports', 'sqlite'),
     KAROBAR_MACHINE_ID: getMachineId(),
+    ...(fs.existsSync(unpackedSidecar)
+      ? { WHATSAPP_AGENT_SCRIPT: unpackedSidecar }
+      : {}),
   };
 
   const safeCwd = path.dirname(config.sqlitePath || app.getPath('userData'));

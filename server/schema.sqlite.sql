@@ -367,7 +367,7 @@ CREATE TABLE IF NOT EXISTS settings (
   cube_gemini_model VARCHAR(255) NULL DEFAULT 'gemini-3.8-flash',
   cube_gemini_daily_limit INTEGER NULL DEFAULT 250,
   whatsapp_enabled INTEGER NOT NULL DEFAULT 0,
-  whatsapp_provider VARCHAR(255) NULL DEFAULT 'whapi_cloud',
+  whatsapp_provider VARCHAR(255) NULL DEFAULT 'local_agent',
   whatsapp_access_token TEXT NULL,
   whatsapp_phone_number_id VARCHAR(255) NULL,
   whatsapp_business_account_id VARCHAR(255) NULL,
@@ -377,6 +377,7 @@ CREATE TABLE IF NOT EXISTS settings (
   whatsapp_template_name VARCHAR(255) NULL,
   whatsapp_template_language VARCHAR(255) NULL DEFAULT 'en_US',
   whatsapp_auto_fallback INTEGER NOT NULL DEFAULT 1,
+  whatsapp_media_retention_days INTEGER NOT NULL DEFAULT 90,
   note_en TEXT NULL,
   note_ur TEXT NULL,
   whatsapp_message_en TEXT NULL,
@@ -2030,3 +2031,55 @@ CREATE INDEX IF NOT EXISTS idx_stocktake_items_session_status ON stocktake_items
 CREATE INDEX IF NOT EXISTS idx_products_stock_value ON products ("quantity", "avg_price", "unit_purchase_price", "pack_purchase_price", "pack_size");
 CREATE INDEX IF NOT EXISTS idx_batches_product_expiry ON batches ("product_id", "batch_number", "expiry_date");
 CREATE INDEX IF NOT EXISTS idx_jel_entry ON journal_entry_lines ("journal_entry_id", "id");
+
+-- WhatsApp CRM Phase 1 (2026-12-07): minimal store (see
+-- migrations-sqlite/2026-12-07-whatsapp-phase1.sql for the same tables).
+CREATE TABLE IF NOT EXISTS whatsapp_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  display_name VARCHAR(255) NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'connected',
+  connected_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_accounts_shop_phone_unique ON whatsapp_accounts ("shop_id", "phone");
+CREATE INDEX IF NOT EXISTS whatsapp_accounts_shop_idx ON whatsapp_accounts ("shop_id");
+
+CREATE TABLE IF NOT EXISTS whatsapp_contacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  display_name VARCHAR(255) NULL,
+  linked_customer_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT whatsapp_contacts_customer_fk FOREIGN KEY (linked_customer_id) REFERENCES customers (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_contacts_shop_phone_unique ON whatsapp_contacts ("shop_id", "phone");
+CREATE INDEX IF NOT EXISTS whatsapp_contacts_shop_idx ON whatsapp_contacts ("shop_id");
+CREATE INDEX IF NOT EXISTS whatsapp_contacts_customer_idx ON whatsapp_contacts ("linked_customer_id");
+
+CREATE TABLE IF NOT EXISTS whatsapp_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NULL,
+  remote_jid VARCHAR(128) NOT NULL,
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  direction VARCHAR(16) NOT NULL DEFAULT 'inbound',
+  message_type VARCHAR(32) NOT NULL DEFAULT 'text',
+  body TEXT NULL,
+  media_path VARCHAR(512) NULL,
+  media_mime VARCHAR(128) NULL,
+  media_size INTEGER NULL,
+  message_timestamp INTEGER NOT NULL DEFAULT 0,
+  status VARCHAR(32) NOT NULL DEFAULT 'received',
+  error VARCHAR(500) NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_provider_id_unique ON whatsapp_messages ("provider_message_id");
+CREATE INDEX IF NOT EXISTS whatsapp_messages_shop_idx ON whatsapp_messages ("shop_id");
+CREATE INDEX IF NOT EXISTS whatsapp_messages_phone_ts_idx ON whatsapp_messages ("phone", "message_timestamp");
+CREATE INDEX IF NOT EXISTS whatsapp_messages_remote_jid_idx ON whatsapp_messages ("remote_jid");

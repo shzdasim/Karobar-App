@@ -13,7 +13,9 @@
         "dev": "vite",
         "whatsapp:agent": "node scripts/whatsapp-agent.mjs",
         "electron:dev": "electron .",
-        "electron:build": "npm run build && electron-builder"
+        "electron:build": "npm run build && electron-builder",
+        "test": "node --test \"tests/Frontend/*.test.mjs\" \"server/tests/*.test.mjs\"",
+        "test:whatsapp": "node --test server/tests/whatsapp-agent-lib.test.mjs server/tests/whatsapp-phase1.test.mjs"
     },
     "devDependencies": {
         "@tailwindcss/postcss": "^4.3.3",
@@ -31,13 +33,14 @@
         "@fontsource/jetbrains-mono": "^5.3.0",
         "@heroicons/react": "^2.2.0",
         "@vitejs/plugin-react": "^6.1.1",
-        "@whiskeysockets/baileys": "^7.0.0-rc14",
+        "@whiskeysockets/baileys": "7.1.1",
         "electron-updater": "^6.8.11",
         "filepond": "^4.32.8",
         "filepond-plugin-file-validate-size": "^2.2.8",
         "filepond-plugin-file-validate-type": "^1.2.9",
         "filepond-plugin-image-exif-orientation": "^1.0.11",
         "filepond-plugin-image-preview": "^4.6.12",
+        "https-proxy-agent": "5.0.1",
         "maplibre-gl": "^6.21.0",
         "pino": "^10.4.0",
         "qrcode": "^1.5.4",

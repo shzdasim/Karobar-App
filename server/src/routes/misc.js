@@ -2,12 +2,11 @@
 // CubeAssistantController, and the customer whole-sale-prices closures in
 // routes/api.php.
 //
-// NOT CONFIGURED in this Node backend (same pattern Phase 1 used for
-// test-smtp / test-whatsapp): there is no mailer, no WhatsApp API client and
-// no AI service wired in. /share/email, /share/whatsapp and /cube/* validate
-// their input and return a clear "not configured" response instead of
-// pretending to send. /share/pdf returns a print-friendly HTML page for the
-// requested document (no PDF library in this backend).
+// The mailer, WhatsApp client (local Baileys agent + Cloud API fallback)
+// and Cube AI service ARE wired in here (see services/mailer.js,
+// services/whatsappAgent.js, services/cubeAi.js). /share/pdf returns a
+// print-friendly HTML page for the requested document when ?format=html
+// (no PDF library in this backend) and a pdfkit PDF otherwise.
 const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
@@ -299,7 +298,27 @@ async function assertShareDocExists(type, params) {
   return true;
 }
 
-function shareMetadata(type, params, ctx) {
+// WhatsApp share flags come from the real settings row (Phase 1 cleanup:
+// these used to be hardcoded `whatsapp_api_configured: false` +
+// `whatsapp_provider: 'whapi_cloud'` even though the local agent exists).
+// `wa` = { enabled, provider, country_code } from getShareWhatsappSettings().
+async function getShareWhatsappSettings() {
+  try {
+    const [rows] = await pool.query(
+      'SELECT whatsapp_enabled, whatsapp_provider, whatsapp_default_country_code FROM settings WHERE id = 1 LIMIT 1',
+    );
+    const s = rows?.[0] || {};
+    return {
+      enabled: Number(s.whatsapp_enabled) === 1,
+      provider: String(s.whatsapp_provider || 'local_agent'),
+      country_code: String(s.whatsapp_default_country_code || '92'),
+    };
+  } catch {
+    return { enabled: false, provider: 'local_agent', country_code: '92' };
+  }
+}
+
+function shareMetadata(type, params, ctx, wa = {}) {
   const paperSize = SUPPORTED_PAPER_SIZES.includes(params.size) ? params.size : 'a4';
   const design = SUPPORTED_PDF_DESIGNS.includes(params.template) ? params.template : 'standard';
   const phone = String(ctx.recipient_phone || '').replace(/\D/g, '');
@@ -338,9 +357,9 @@ function shareMetadata(type, params, ctx) {
     whatsapp_text_ur: whatsappText,
     whatsapp_url: normalizedPhone ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(whatsappText)}` : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`,
     whatsapp_url_ur: normalizedPhone ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(whatsappText)}` : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`,
-    whatsapp_api_configured: false,
-    whatsapp_provider: 'whapi_cloud',
-    whatsapp_default_country_code: '92',
+    whatsapp_api_configured: Boolean(wa.enabled && wa.provider),
+    whatsapp_provider: wa.provider || 'local_agent',
+    whatsapp_default_country_code: wa.country_code || '92',
     email_subject: emailSubject,
     email_subject_en: emailSubject,
     email_subject_ur: emailSubject,
@@ -363,7 +382,8 @@ router.get('/share/metadata', async (req, res, next) => {
     if (Object.keys(errors).length) return validationError(res, errors);
     if (!(await assertShareDocExists(params.type, params))) return res.status(404).json({ message: 'Not found' });
     const ctx = await resolveShareContext(params.type, params);
-    res.json(serialize(shareMetadata(params.type, params, ctx)));
+    const wa = await getShareWhatsappSettings();
+    res.json(serialize(shareMetadata(params.type, params, ctx, wa)));
   } catch (e) { next(e); }
 });
 
@@ -380,7 +400,8 @@ router.get('/share/pdf', async (req, res, next) => {
     if (Object.keys(errors).length) return validationError(res, errors);
     if (!(await assertShareDocExists(params.type, params))) return res.status(404).json({ message: 'Not found' });
     const ctx = await resolveShareContext(params.type, params);
-    const meta = shareMetadata(params.type, params, ctx);
+    const wa = await getShareWhatsappSettings();
+    const meta = shareMetadata(params.type, params, ctx, wa);
     if (String(req.query.format || '').toLowerCase() === 'html') {
       const doc = ctx.doc || {};
       const rows = Object.entries(doc)

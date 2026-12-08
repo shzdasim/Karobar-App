@@ -240,6 +240,7 @@ export default function Setting() {
     whatsapp_template_name: "",
     whatsapp_template_language: "en_US",
     whatsapp_auto_fallback: true,
+    whatsapp_media_retention_days: 90,
     cube_ai_enabled: true,
     cube_groq_enabled: true,
     cube_groq_api_key: "",
@@ -482,6 +483,11 @@ export default function Setting() {
           data.whatsapp_auto_fallback !== undefined
             ? Boolean(data.whatsapp_auto_fallback)
             : true,
+        whatsapp_media_retention_days:
+          data.whatsapp_media_retention_days !== undefined &&
+          data.whatsapp_media_retention_days !== null
+            ? Number(data.whatsapp_media_retention_days)
+            : 90,
         cube_ai_enabled:
           data.cube_ai_enabled !== undefined ? Boolean(data.cube_ai_enabled) : true,
         cube_groq_enabled:
@@ -646,6 +652,10 @@ export default function Setting() {
       fd.append(
         "whatsapp_auto_fallback",
         form.whatsapp_auto_fallback !== false ? "1" : "0"
+      );
+      fd.append(
+        "whatsapp_media_retention_days",
+        String(form.whatsapp_media_retention_days ?? 90)
       );
       fd.append("cube_ai_enabled", form.cube_ai_enabled ? "1" : "0");
       fd.append("cube_groq_enabled", form.cube_groq_enabled ? "1" : "0");

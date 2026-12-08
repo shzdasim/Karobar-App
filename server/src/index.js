@@ -73,6 +73,12 @@ app.use('/api/supplier-ledger', require('./routes/supplierLedger'));
 // routers and is rejected there.
 app.use('/api/booker', require('./routes/booker'));
 app.use('/api/field-force', require('./routes/fieldForce'));
+// WhatsApp CRM Phase 1 — same reason as /api/booker: the sidecar events
+// endpoint (/api/whatsapp/agent/events) carries its OWN authentication (the
+// per-boot sidecar key) and must never reach the web authMiddleware, which
+// would 401 it. The web routes in that router apply authMiddleware
+// themselves, after the events route.
+app.use('/api/whatsapp', require('./routes/whatsapp'));
 
 app.use('/api', require('./routes/auth'));
 // App Update (Phase C): mounted immediately after auth and BEFORE the
@@ -219,3 +225,26 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 require('./services/fieldForceWs').attachFieldForceWs(server);
+
+// WhatsApp CRM Phase 1: lazy sidecar supervisor — the first pass runs now,
+// but it only spawns the sidecar when whatsapp_enabled is 1 in settings, so
+// shops that never use WhatsApp pay nothing.
+const whatsappAgent = require('./services/whatsappAgent');
+whatsappAgent.startSupervisor();
+
+// Graceful shutdown (there were no SIGTERM/SIGINT handlers before): stop the
+// WhatsApp supervisor + sidecar, then close the HTTP server.
+let shuttingDownServer = false;
+function gracefulShutdown(signal) {
+  if (shuttingDownServer) return;
+  shuttingDownServer = true;
+  console.log(`[server] ${signal} received — shutting down`);
+  whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+module.exports = { app, server };

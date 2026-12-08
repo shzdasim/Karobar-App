@@ -165,7 +165,9 @@ const PERMISSIONS = [
   "user.delete",
   "user.manage",
   "user.update",
-  "user.view"
+  "user.view",
+  "whatsapp.manage",
+  "whatsapp.view"
 ];
 
 async function main() {

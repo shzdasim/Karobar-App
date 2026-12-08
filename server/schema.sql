@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS settings (
   cube_gemini_model VARCHAR(255) NULL DEFAULT 'gemini-3.8-flash',
   cube_gemini_daily_limit INT NULL DEFAULT 250,
   whatsapp_enabled TINYINT(1) NOT NULL DEFAULT 0,
-  whatsapp_provider VARCHAR(255) NULL DEFAULT 'whapi_cloud',
+  whatsapp_provider VARCHAR(255) NULL DEFAULT 'local_agent',
   whatsapp_access_token TEXT NULL,
   whatsapp_phone_number_id VARCHAR(255) NULL,
   whatsapp_business_account_id VARCHAR(255) NULL,
@@ -317,6 +317,7 @@ CREATE TABLE IF NOT EXISTS settings (
   whatsapp_template_name VARCHAR(255) NULL,
   whatsapp_template_language VARCHAR(255) NULL DEFAULT 'en_US',
   whatsapp_auto_fallback TINYINT(1) NOT NULL DEFAULT 1,
+  whatsapp_media_retention_days INT NOT NULL DEFAULT 90,
   note_en TEXT NULL,
   note_ur TEXT NULL,
   whatsapp_message_en TEXT NULL,
@@ -1766,3 +1767,55 @@ CREATE INDEX idx_stocktake_items_session_status ON stocktake_items (stocktake_se
 CREATE INDEX idx_products_stock_value ON products (quantity, avg_price, unit_purchase_price, pack_purchase_price, pack_size);
 CREATE INDEX idx_batches_product_expiry ON batches (product_id, batch_number, expiry_date);
 CREATE INDEX idx_jel_entry ON journal_entry_lines (journal_entry_id, id);
+
+-- WhatsApp CRM Phase 1 (2026-12-07): minimal store (see
+-- migrations/2026-12-07-whatsapp-phase1.sql for the same tables).
+CREATE TABLE IF NOT EXISTS whatsapp_accounts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  display_name VARCHAR(255) NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'connected',
+  connected_at TIMESTAMP NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY whatsapp_accounts_shop_phone_unique (shop_id, phone),
+  KEY whatsapp_accounts_shop_idx (shop_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_contacts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  display_name VARCHAR(255) NULL,
+  linked_customer_id BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY whatsapp_contacts_shop_phone_unique (shop_id, phone),
+  KEY whatsapp_contacts_shop_idx (shop_id),
+  KEY whatsapp_contacts_customer_idx (linked_customer_id),
+  CONSTRAINT whatsapp_contacts_customer_fk FOREIGN KEY (linked_customer_id) REFERENCES customers (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_messages (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NULL,
+  remote_jid VARCHAR(128) NOT NULL,
+  phone VARCHAR(32) NOT NULL DEFAULT '',
+  direction VARCHAR(16) NOT NULL DEFAULT 'inbound',
+  message_type VARCHAR(32) NOT NULL DEFAULT 'text',
+  body TEXT NULL,
+  media_path VARCHAR(512) NULL,
+  media_mime VARCHAR(128) NULL,
+  media_size BIGINT UNSIGNED NULL,
+  message_timestamp BIGINT NOT NULL DEFAULT 0,
+  status VARCHAR(32) NOT NULL DEFAULT 'received',
+  error VARCHAR(500) NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY whatsapp_messages_provider_id_unique (provider_message_id),
+  KEY whatsapp_messages_shop_idx (shop_id),
+  KEY whatsapp_messages_phone_ts_idx (phone, message_timestamp),
+  KEY whatsapp_messages_remote_jid_idx (remote_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
