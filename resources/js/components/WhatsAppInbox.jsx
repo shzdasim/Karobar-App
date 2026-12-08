@@ -35,6 +35,7 @@ import {
   ArrowLeftIcon,
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
+import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
 import {
   MAX_FRESH_MESSAGES,
   displayNameForMessage,
@@ -60,12 +61,6 @@ function snippetFor(conv) {
 
 function displayName(conv) {
   return (conv.display_name || "").trim() || `+${conv.phone}`;
-}
-
-function initialFor(conv) {
-  const name = displayName(conv || {});
-  const ch = (name.replace(/^\+/, "") || "W").trim().charAt(0).toUpperCase();
-  return ch || "W";
 }
 
 // Delivery-state colour inside an outbound (emerald) bubble. Read is the
@@ -274,9 +269,13 @@ export default function WhatsAppInbox({
   }, []);
 
   const selectConversation = useCallback(
-    (phone) => {
+    (phone, { openThread = true } = {}) => {
       setSelectedPhone(phone);
-      if (compact) setMobileThread(true);
+      // A user tap opens the thread; the initial auto-select does NOT —
+      // the dropdown opens on the LIST (all conversations + photos), and
+      // only a tap (or a notification click, which passes a phone)
+      // flips to the thread.
+      if (compact && openThread) setMobileThread(true);
       onSelectPhoneRef.current?.(phone);
     },
     [compact]
@@ -284,7 +283,8 @@ export default function WhatsAppInbox({
 
   // Initial load. The requested conversation (deep-link / notification
   // phone) wins when it matches a real conversation; otherwise fall back
-  // to the first conversation.
+  // to the first conversation. Auto-select does NOT flip to the thread —
+  // the panel opens on the list (see selectConversation).
   const requestedPhone = (initialPhone || "").replace(/\D/g, "");
   useEffect(() => {
     if (permsLoading || !canView) return;
@@ -294,7 +294,10 @@ export default function WhatsAppInbox({
       if (!cancelled && convs && convs.length > 0) {
         const match =
           requestedPhone && convs.find((c) => c.phone === requestedPhone);
-        selectConversation(match ? match.phone : convs[0].phone);
+        if (match) appliedRequestedPhoneRef.current = requestedPhone;
+        selectConversation(match ? match.phone : convs[0].phone, {
+          openThread: Boolean(match),
+        });
       }
     })();
     return () => {
@@ -304,11 +307,20 @@ export default function WhatsAppInbox({
   }, [permsLoading, canView, fetchConversations]);
 
   // A new requested phone while already open (e.g. a second notification
-  // click while the popup is up) selects that conversation too.
+  // click while the popup is up) selects that conversation too — but ONLY
+  // when the requested phone CHANGES. The old version re-selected on
+  // every poll (conversations is a new array each fetch), which yanked
+  // the user back to the notification's conversation ~10s after they had
+  // tapped a different one (proven live 2026-12-08: a reply typed in A's
+  // thread was recorded in D's thread instead).
+  const appliedRequestedPhoneRef = useRef("");
   useEffect(() => {
     if (!requestedPhone || conversations.length === 0) return;
+    if (appliedRequestedPhoneRef.current === requestedPhone) return;
     const match = conversations.find((c) => c.phone === requestedPhone);
-    if (match && match.phone !== selectedPhone) {
+    if (!match) return; // not loaded yet — retry when conversations arrive
+    appliedRequestedPhoneRef.current = requestedPhone;
+    if (match.phone !== selectedPhone) {
       selectConversation(match.phone);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -351,6 +363,44 @@ export default function WhatsAppInbox({
       window.removeEventListener("whatsapp-inbox-refresh", onRefresh);
     };
   }, [permsLoading, canView, selectedPhone, fetchConversations, fetchThread]);
+
+  // On-demand profile-photo refresh (2026-12-08): contacts that already
+  // existed before photos shipped have no photo until they message again,
+  // so once per mount — 800ms after the list first loads — ask the server
+  // to re-fetch the picture for up to 8 visible contacts that lack one.
+  // Debounced, once per phone per mount, fully silent: a hidden photo, a
+  // non-existent number or a down sidecar just keeps the initials avatar
+  // (the server answers { ok:false } for those, never an error toast).
+  // Contacts that message later get their photo from the inbound event
+  // itself, so this never needs to run again for them.
+  const photoRefreshAttemptedRef = useRef(new Set());
+  const photoRefreshScheduledRef = useRef(false);
+  useEffect(() => {
+    if (permsLoading || !canView || conversations.length === 0) return;
+    if (photoRefreshScheduledRef.current) return;
+    photoRefreshScheduledRef.current = true;
+    const timer = setTimeout(async () => {
+      const missing = conversations
+        .filter((c) => c?.phone && !c.photo_url && !photoRefreshAttemptedRef.current.has(c.phone))
+        .slice(0, 8);
+      if (missing.length === 0) return;
+      let refreshed = false;
+      for (const c of missing) {
+        photoRefreshAttemptedRef.current.add(c.phone);
+        try {
+          const { data } = await axios.post(
+            `/api/whatsapp/contacts/${encodeURIComponent(c.phone)}/refresh-photo`
+          );
+          if (data?.ok) refreshed = true;
+        } catch {
+          /* silent — initials stay */
+        }
+      }
+      if (refreshed) fetchConversations({ silent: true });
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permsLoading, canView, conversations.length]);
 
   // Keep the thread scrolled to the latest message.
   useEffect(() => {
@@ -439,17 +489,26 @@ export default function WhatsAppInbox({
                   className="group shrink-0 flex flex-col items-center gap-1 cursor-pointer focus:outline-none"
                 >
                   <span className="relative inline-flex items-center justify-center">
-                    <span
-                      className={`inline-grid h-12 w-12 place-items-center rounded-full text-sm font-bold transition-transform group-hover:scale-105 ${
+                    <WhatsAppAvatar
+                      photoUrl={c.photo_url || null}
+                      name={c.display_name || ""}
+                      phone={c.phone}
+                      title={`${displayName(c)} (+${c.phone})`}
+                      className={`h-12 w-12 transition-transform group-hover:scale-105 ${
                         active
-                          ? "bg-[#008069] text-white ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
+                          ? "ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
                           : isNew
-                          ? "bg-[#25D366] text-white ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
-                          : "bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB] ring-1 ring-[#D1D7DB] dark:ring-[#374248]"
+                          ? "ring-2 ring-[#25D366] ring-offset-2 ring-offset-[#F0F2F5] dark:ring-offset-[#111B21]"
+                          : "ring-1 ring-[#D1D7DB] dark:ring-[#374248]"
                       }`}
-                    >
-                      {initialFor(c)}
-                    </span>
+                      fallbackClassName={
+                        active
+                          ? "bg-[#008069] text-white"
+                          : isNew
+                          ? "bg-[#25D366] text-white"
+                          : "bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB]"
+                      }
+                    />
                     {isNew && (
                       <span
                         className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#25D366] border-2 border-[#F0F2F5] dark:border-[#111B21]"
@@ -473,11 +532,17 @@ export default function WhatsAppInbox({
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+      {/* In compact mode (the 380px dropdown) the panes ALWAYS stack —
+          list until a conversation is picked, then thread with Back — at
+          every viewport width. The old `md:` escapes showed both panes
+          side by side on a wide viewport, which crushes the thread to a
+          ~40px sliver inside a 380px panel. Page mode keeps the two-pane
+          layout exactly as it was. */}
+      <div className={`flex-1 min-h-0 flex ${compact ? "flex-col" : "flex-col md:flex-row"}`}>
       {/* Conversations */}
       <div
-        className={`w-full md:w-76 shrink-0 border-b md:border-b-0 md:border-r border-[#E9EDEF] dark:border-[#222E35] flex flex-col bg-white dark:bg-[#111B21] ${
-          compact && mobileThread ? "hidden md:flex" : "flex"
+        className={`${compact ? "w-full" : "w-full md:w-76"} shrink-0 ${compact ? "" : "border-b md:border-b-0 md:border-r"} border-[#E9EDEF] dark:border-[#222E35] flex flex-col bg-white dark:bg-[#111B21] ${
+          compact ? (mobileThread ? "hidden" : "flex") : "flex"
         }`}
       >
         <div className="px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] border-b border-[#E9EDEF] dark:border-[#222E35] flex items-center justify-between gap-2">
@@ -527,16 +592,17 @@ export default function WhatsAppInbox({
                       : "border-l-4 border-l-transparent"
                   }`}
                 >
-                  <span
-                    className={`shrink-0 inline-grid h-11 w-11 place-items-center rounded-full text-sm font-bold ${
+                  <WhatsAppAvatar
+                    photoUrl={c.photo_url || null}
+                    name={c.display_name || ""}
+                    phone={c.phone}
+                    className="h-11 w-11"
+                    fallbackClassName={
                       isNew || active
                         ? "bg-[#00A884] text-white"
                         : "bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB]"
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {initialFor(c)}
-                  </span>
+                    }
+                  />
                   <span className="flex-1 min-w-0">
                     <span className="flex items-center justify-between gap-2">
                       <span
@@ -570,6 +636,9 @@ export default function WhatsAppInbox({
                         {snippetFor(c)}
                       </span>
                       {isNew && (
+                        <span className="shrink-0 w-2 h-2 rounded-full bg-[#25D366]" aria-label="Unread" />
+                      )}
+                      {isNew && (
                         <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#25D366] text-[#111B21]">
                           New
                         </span>
@@ -590,7 +659,7 @@ export default function WhatsAppInbox({
       {/* Thread */}
       <div
         className={`flex-1 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
-          compact && !mobileThread ? "hidden md:flex" : "flex"
+          compact ? (mobileThread ? "flex" : "hidden") : "flex"
         }`}
       >
         {!selectedConv ? (
@@ -608,17 +677,18 @@ export default function WhatsAppInbox({
                   type="button"
                   onClick={() => setMobileThread(false)}
                   aria-label="Back to conversations"
-                  className="md:hidden shrink-0 p-1.5 rounded-full text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  className="shrink-0 p-1.5 rounded-full text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <ArrowLeftIcon className="w-5 h-5" />
                 </button>
               )}
-              <span
-                className="shrink-0 inline-grid h-9 w-9 place-items-center rounded-full bg-[#00A884] text-white text-sm font-bold"
-                aria-hidden="true"
-              >
-                {initialFor(selectedConv)}
-              </span>
+              <WhatsAppAvatar
+                photoUrl={selectedConv.photo_url || null}
+                name={selectedConv.display_name || ""}
+                phone={selectedConv.phone}
+                className="h-9 w-9"
+                fallbackClassName="bg-[#00A884] text-white"
+              />
               <div className="min-w-0 flex-1">
                 <div className="font-bold text-sm text-[#111B21] dark:text-[#E9EDEF] truncate">
                   {displayName(selectedConv)}

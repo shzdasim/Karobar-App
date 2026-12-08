@@ -1,18 +1,53 @@
-// WhatsAppPopup — sleek right-side WhatsApp sidecar drawer.
+// WhatsAppPopup — notification dropdown anchored below the Topbar
+// WhatsApp icon (2026-12-08, popup-notification-panel).
 //
-// Clicking the Topbar WhatsApp icon slides out this official WhatsApp-branded
-// side panel on the right edge of the viewport, rendering the shared
-// WhatsAppInbox component (with circular top contacts strip, live messages,
-// and unread/notification clearing) without altering any underlying logic.
-import React, { useEffect, useRef } from "react";
+// Modern web apps (GitHub, Slack, LinkedIn, Facebook) open notification
+// centres as a dropdown popover under the trigger — NOT as a full-height
+// side drawer. Malik asked for exactly that: ~380px wide (his 360–400px
+// range, centre of the 320–420px consensus), 8px below the icon, right
+// edges aligned, scale .96 + translateY(−4px) + fade ~200ms from the
+// top-right corner, internal scroll, no backdrop/scrim and NO body scroll
+// lock (a dropdown never blocks the rest of the app).
+//
+// Position is measured from the anchor button's rect (Topbar passes
+// anchorRef={whatsappBtnRef}); re-measured on open and on resize/scroll
+// while open, clamped so it never goes off-screen. Narrow widths
+// (≤600px): pinned under the bar, 8px from both screen edges, full
+// available width. The old anchored-dropdown version (commit f323e89,
+// 920px wide) was read for the clamp approach — NOT restored: the width,
+// palette and container are Malik's current design, not that one.
+//
+// Inside, the panel keeps the single-column flow (list → tap → thread
+// with Back, composer pinned) and Malik's WhatsApp palette
+// (#EFEAE2 / #0B141A, header #008069 / dark #202C33, logo icon). Escape /
+// X / click-outside / toggle close it; focus returns to the icon. The
+// full /whatsapp page is untouched.
+//
+// The header pill is LIVE state, not a label: "Live" only when the agent
+// is running AND a session is connected (GET /api/whatsapp/status —
+// agent.running + agent.connected; see utils/whatsappLive.js). Anything
+// else shows the honest state ("Not linked" when the agent is up but no
+// session, "Agent stopped" when it is down, "Offline" when the status
+// fetch itself failed). It is fetched on open and re-fetched every 10s
+// while open, matching the inbox poll — the popup owns this one poll loop.
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
+import axios from "axios";
 import {
   XMarkIcon,
   ArrowTopRightOnSquareIcon,
 } from "@heroicons/react/24/outline";
 import WhatsAppInbox from "./WhatsAppInbox.jsx";
 import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
+import { resolveWhatsAppLivePill } from "@/utils/whatsappLive.js";
+
+// Malik asked for 360–400px; 380px is the centre of that range and of the
+// 320–420px consensus in the research (NOTES.md §0).
+const PANEL_WIDTH = 380;
+const PANEL_GAP = 8;
+const PANEL_MAX_HEIGHT = 600;
+const NARROW_BREAKPOINT = 600;
 
 export default function WhatsAppPopup({
   open,
@@ -23,8 +58,85 @@ export default function WhatsAppPopup({
 }) {
   const navigate = useNavigate();
   const panelRef = useRef(null);
+  const wasOpenRef = useRef(false);
+  const [pos, setPos] = useState({
+    top: 64,
+    right: 8,
+    left: null,
+    width: PANEL_WIDTH,
+    height: PANEL_MAX_HEIGHT,
+  });
 
-  // Close on Escape
+  // Measure the anchor button and place the dropdown under it,
+  // right-aligned. Re-measure on open, on resize, and on scroll (the
+  // Topbar is sticky, so a scroll can move the anchor). Clamped so the
+  // panel never goes off-screen: right edge ≥ 8px from the viewport edge,
+  // bottom edge ≥ 16px above the viewport bottom.
+  // NOTE: clientWidth/clientHeight, NOT window.innerWidth/innerHeight —
+  // innerWidth includes the 15px vertical scrollbar, which put the panel
+  // 15px left of the icon (measured live 2026-12-08).
+  useEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const rect = anchorRef?.current?.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const top = rect ? rect.bottom + PANEL_GAP : 64;
+      const height = Math.max(
+        440,
+        Math.min(PANEL_MAX_HEIGHT, vh - top - 16, vh - 16)
+      );
+      if (vw <= NARROW_BREAKPOINT) {
+        // Narrow: pinned under the bar, 8px from both screen edges.
+        setPos({ top, right: null, left: 8, width: vw - 16, height });
+        return;
+      }
+      const width = Math.min(PANEL_WIDTH, vw - 16);
+      const right = rect ? Math.max(8, vw - rect.right) : 8;
+      setPos({ top, right, left: null, width, height });
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", measure, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", measure, true);
+    };
+  }, [open, anchorRef]);
+
+  // Live-pill state (GET /api/whatsapp/status, agent.running +
+  // agent.connected — see utils/whatsappLive.js). Fetched when the panel
+  // opens and every 10s while it stays open; a failed fetch leaves the
+  // agent null, which the helper renders as "Offline", never "Live".
+  const [agentStatus, setAgentStatus] = useState(null);
+  const [agentStatusLoaded, setAgentStatusLoaded] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const fetchStatus = async () => {
+      try {
+        const { data } = await axios.get("/api/whatsapp/status");
+        if (!cancelled) {
+          setAgentStatus(data?.agent ?? null);
+          setAgentStatusLoaded(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setAgentStatus(null);
+          setAgentStatusLoaded(true);
+        }
+      }
+    };
+    fetchStatus();
+    const timer = setInterval(fetchStatus, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [open]);
+
+  // Close on Escape (focus returns to the trigger, per the dropdown
+  // pattern — a dropdown must never trap the user).
   useEffect(() => {
     if (!open) return;
     const onEsc = (e) => {
@@ -34,7 +146,9 @@ export default function WhatsAppPopup({
     return () => window.removeEventListener("keydown", onEsc);
   }, [open, onClose]);
 
-  // Close on click-outside (excluding the Topbar WhatsApp toggle button)
+  // Close on click-outside (excluding the Topbar WhatsApp toggle button).
+  // No backdrop/scrim and no body scroll lock — a dropdown does not have
+  // them; the rest of the app stays usable while the panel is open.
   useEffect(() => {
     if (!open) return;
     const onDown = (e) => {
@@ -47,7 +161,40 @@ export default function WhatsAppPopup({
     return () => window.removeEventListener("mousedown", onDown);
   }, [open, onClose, anchorRef]);
 
+  // Focus returns to the Topbar icon when the panel closes.
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      anchorRef?.current?.focus?.();
+    }
+  }, [open, anchorRef]);
+
   if (!open) return null;
+
+  // The header pill: "Live" ONLY when linked + agent running (the helper
+  // maps the fetched agent state). Before the first status fetch lands
+  // the pill honestly says "Checking…" instead of flashing a state we
+  // have not confirmed yet. Tones stay in Malik's palette: green pulse
+  // for Live, amber for Not linked, muted white for stopped/offline.
+  const livePill = agentStatusLoaded
+    ? resolveWhatsAppLivePill(agentStatus)
+    : { label: "Checking…", tone: "muted", live: false };
+  const livePillClasses =
+    livePill.tone === "live"
+      ? "bg-[#25D366]/25 text-[#D9FDD3]"
+      : livePill.tone === "warn"
+        ? "bg-amber-400/25 text-amber-100"
+        : "bg-white/15 text-white/85";
+  const liveDotClasses =
+    livePill.tone === "live"
+      ? "bg-[#25D366] animate-pulse"
+      : livePill.tone === "warn"
+        ? "bg-amber-400"
+        : "bg-white/60";
 
   const openFullPage = () => {
     if (onOpenFullPage) onOpenFullPage();
@@ -58,78 +205,79 @@ export default function WhatsAppPopup({
   };
 
   return createPortal(
-    <>
-      {/* Subtle dim backdrop behind the right-side sidecar */}
-      <div
-        className="fixed inset-0 z-[99] bg-black/25 backdrop-blur-[1px] transition-opacity"
-        aria-hidden="true"
-      />
+    <div
+      ref={panelRef}
+      role="dialog"
+      aria-label="WhatsApp notifications"
+      className="fixed z-[100] flex flex-col overflow-hidden rounded-2xl border border-[#D1D7DB] dark:border-[#222E35] bg-[#EFEAE2] dark:bg-[#0B141A] shadow-2xl"
+      style={{
+        top: pos.top,
+        right: pos.right ?? undefined,
+        left: pos.left ?? undefined,
+        width: pos.width,
+        height: pos.height,
+        maxWidth: "calc(100vw - 16px)",
+        transformOrigin: "top right",
+        animation: "karobarWaDropIn 0.2s ease-out",
+      }}
+    >
+      <style>{`
+        @keyframes karobarWaDropIn {
+          from { opacity: 0; transform: scale(0.96) translateY(-4px); }
+          to { opacity: 1; transform: scale(1) translateY(0); }
+        }
+      `}</style>
 
-      {/* Sleek Right-Side WhatsApp Sidecar Panel */}
-      <aside
-        ref={panelRef}
-        role="dialog"
-        aria-label="WhatsApp sidecar"
-        className="fixed inset-y-0 right-0 z-[100] flex flex-col w-full sm:w-[500px] md:w-[680px] lg:w-[780px] max-w-[100vw] bg-[#EFEAE2] dark:bg-[#0B141A] shadow-2xl border-l border-[#D1D7DB] dark:border-[#222E35] overflow-hidden"
-        style={{
-          animation: "karobarWaSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1)",
-        }}
-      >
-        <style>{`
-          @keyframes karobarWaSlideIn {
-            from { transform: translateX(100%); opacity: 0.7; }
-            to { transform: translateX(0); opacity: 1; }
-          }
-        `}</style>
-
-        {/* Official WhatsApp Header Bar */}
-        <div className="flex items-center gap-3 px-4 py-3 bg-[#008069] dark:bg-[#202C33] text-white shrink-0 shadow-xs">
-          <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
-            <WhatsAppLogoIcon className="w-6 h-6" />
+      {/* Official WhatsApp Header Bar */}
+      <div className="flex items-center gap-3 px-4 py-3 bg-[#008069] dark:bg-[#202C33] text-white shrink-0 shadow-xs">
+        <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+          <WhatsAppLogoIcon className="w-6 h-6" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[15px] font-bold tracking-tight leading-tight flex items-center gap-2">
+            <span>WhatsApp</span>
+            <span
+              data-testid="whatsapp-live-pill"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${livePillClasses}`}
+            >
+              <span className={`w-1.5 h-1.5 rounded-full ${liveDotClasses}`} />
+              {livePill.label}
+            </span>
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-[15px] font-bold tracking-tight leading-tight flex items-center gap-2">
-              <span>WhatsApp</span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#25D366]/25 text-[#D9FDD3]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#25D366] animate-pulse" />
-                Live
-              </span>
-            </div>
-            <div className="text-[11px] text-white/80 dark:text-[#8696A0] leading-tight mt-0.5">
-              Messages &amp; notifications
-            </div>
+          <div className="text-[11px] text-white/80 dark:text-[#8696A0] leading-tight mt-0.5">
+            Messages &amp; notifications
           </div>
-
-          <button
-            type="button"
-            onClick={openFullPage}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
-          >
-            <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Open full page</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close WhatsApp sidecar"
-            title="Close (Esc)"
-            className="shrink-0 p-1.5 rounded-full text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
-          >
-            <XMarkIcon className="w-5 h-5" />
-          </button>
         </div>
 
-        {/* Shared WhatsApp Inbox */}
-        <div className="flex-1 min-h-0 overflow-hidden">
-          <WhatsAppInbox
-            compact
-            initialPhone={initialPhone}
-            className="h-full min-h-0 rounded-none border-0"
-          />
-        </div>
-      </aside>
-    </>,
+        <button
+          type="button"
+          onClick={openFullPage}
+          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
+        >
+          <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Open full page</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close WhatsApp notifications"
+          title="Close (Esc)"
+          className="shrink-0 p-1.5 rounded-full text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+        >
+          <XMarkIcon className="w-5 h-5" />
+        </button>
+      </div>
+
+      {/* Shared WhatsApp Inbox (single-column flow: list → thread + Back) */}
+      <div className="flex-1 min-h-0 overflow-hidden">
+        <WhatsAppInbox
+          compact
+          initialPhone={initialPhone}
+          className="h-full min-h-0 rounded-none border-0"
+        />
+      </div>
+    </div>,
     document.body
   );
 }

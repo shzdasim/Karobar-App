@@ -226,9 +226,12 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 
 require('./services/fieldForceWs').attachFieldForceWs(server);
 
-// WhatsApp CRM Phase 1: lazy sidecar supervisor — the first pass runs now,
-// but it only spawns the sidecar when whatsapp_enabled is 1 in settings, so
-// shops that never use WhatsApp pay nothing.
+// WhatsApp CRM Phase 1: sidecar supervisor — the first pass runs now and
+// auto-starts the sidecar when whatsapp_enabled is 1 in settings (the
+// Start button persists that flag, so a set-up shop's WhatsApp is ready
+// with nobody pressing anything; fresh installs have enabled=0, so
+// nothing starts). The supervisor keeps it alive and recovers stale
+// sidecars; see server/src/services/whatsappAgent.js for the full rule.
 const whatsappAgent = require('./services/whatsappAgent');
 whatsappAgent.startSupervisor();
 

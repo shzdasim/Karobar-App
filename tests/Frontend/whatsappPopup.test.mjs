@@ -158,9 +158,26 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
   assert.match(popup, /onClick=\{onClose\}/);
   // "Open full page" leaves the popup for /whatsapp.
   assert.match(popup, /Open full page/);
-  // Right-side sidecar drawer: anchored to right edge with max-w-[100vw] containment.
-  assert.match(popup, /inset-y-0 right-0/);
-  assert.match(popup, /max-w-\[100vw\]/);
+  // Notification DROPDOWN (2026-12-08, NOT the old right-side drawer):
+  // anchored below the icon, ~380px wide, no backdrop/scrim, no body
+  // scroll lock, scale + translateY + fade open animation from the
+  // top-right corner, re-measured on resize/scroll, narrow = pinned
+  // under the bar 8px from both edges.
+  assert.match(popup, /PANEL_WIDTH\s*=\s*380/);
+  assert.match(popup, /rect\.bottom \+ PANEL_GAP/);
+  assert.match(popup, /karobarWaDropIn/);
+  assert.match(popup, /scale\(0\.96\) translateY\(-4px\)/);
+  assert.match(popup, /transformOrigin:\s*"top right"/);
+  assert.match(popup, /addEventListener\("resize", measure\)/);
+  assert.match(popup, /addEventListener\("scroll", measure, true\)/);
+  assert.match(popup, /NARROW_BREAKPOINT\s*=\s*600/);
+  assert.doesNotMatch(popup, /inset-y-0 right-0/, 'the full-height drawer is gone');
+  assert.doesNotMatch(popup, /backdrop-blur/, 'a dropdown has no scrim/backdrop');
+  assert.doesNotMatch(popup, /karobarWaSlideIn/, 'the drawer slide-in animation is gone');
+  assert.doesNotMatch(popup, /overflow:\s*"hidden"/, 'no body scroll lock');
+  assert.doesNotMatch(popup, /document\.body\.style/, 'no body style manipulation');
+  // Focus returns to the trigger on close (a dropdown never traps).
+  assert.match(popup, /anchorRef\?\.\s*current\?\.\s*focus/);
 
   const page = readSrc('resources/js/pages/WhatsApp.jsx');
   assert.match(page, /import WhatsAppInbox from "@\/components\/WhatsAppInbox\.jsx"/);
@@ -200,4 +217,153 @@ test('opening the popup marks seen: inbox markSeen writes the seen total + event
   // The popup mounts the inbox on open, so markSeen runs on popup open.
   const popup = readSrc('resources/js/components/WhatsAppPopup.jsx');
   assert.match(popup, /if \(!open\) return null;/);
+});
+
+// --- (c) Profile photos in the list (2026-12-08) ---------------------------
+// The inbox shows a real photo in all three avatar spots (strip, list
+// rows, thread header) and falls back to initials on ANY failure — never
+// a broken image. The photo URL is always the app's own authenticated
+// route, never a WhatsApp CDN URL.
+test('avatars render the stored photo in all three spots, with an onError initials fallback', () => {
+  const avatar = readSrc('resources/js/components/WhatsAppAvatar.jsx');
+  // Auth is Bearer-token only (no cookies), so a plain <img src={photoUrl}>
+  // would 401 and every photo would fall back to initials (proven live).
+  // The avatar fetches the bytes Bearer-authed and renders a blob URL.
+  assert.match(avatar, /responseType:\s*"blob"/);
+  assert.match(avatar, /URL\.createObjectURL\(blob\)/);
+  assert.match(avatar, /URL\.revokeObjectURL/);
+  assert.doesNotMatch(avatar, /src=\{photoUrl\}/, 'a raw photoUrl as img src can never authenticate');
+  assert.match(avatar, /<img/);
+  assert.match(avatar, /src=\{src\}/);
+  assert.match(avatar, /onError=\{\(\) => setFailed\(true\)\}/);
+  assert.match(avatar, /object-cover/);
+  // A non-image body must not render as a broken image either.
+  assert.match(avatar, /blob\.type\.startsWith\("image\/"\)/);
+  // One fetch per photo URL per session, shared by the three spots.
+  assert.match(avatar, /blobCache/);
+  // No WhatsApp CDN URL is ever rendered: the only URL fetched is the
+  // photoUrl prop handed in (the server's own route).
+  assert.doesNotMatch(avatar, /whatsapp\.net/);
+  assert.doesNotMatch(avatar, /cdn/);
+  assert.doesNotMatch(avatar, /profilePictureUrl/);
+
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(inbox, /import WhatsAppAvatar from "\.\/WhatsAppAvatar\.jsx"/);
+  // All three spots pass the conversation's photo_url to the avatar.
+  assert.equal((inbox.match(/<WhatsAppAvatar/g) || []).length, 3, 'strip + list row + thread header');
+  assert.match(inbox, /photoUrl=\{c\.photo_url \|\| null\}/);
+  assert.match(inbox, /photoUrl=\{selectedConv\.photo_url \|\| null\}/);
+  // The old initials-only avatar spans are gone (no hand-rolled circles).
+  assert.doesNotMatch(inbox, /inline-grid h-12 w-12 place-items-center/);
+  assert.doesNotMatch(inbox, /inline-grid h-11 w-11 place-items-center/);
+  assert.doesNotMatch(inbox, /inline-grid h-9 w-9 place-items-center/);
+  // Unread rows carry the 8px unread dot (research pattern) next to New.
+  assert.match(inbox, /w-2 h-2 rounded-full bg-\[#25D366\]/);
+});
+
+test('inbox refreshes missing photos once per mount, debounced and silent', () => {
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  // Debounced (800ms), capped at 8 contacts, once per phone per mount.
+  assert.match(inbox, /setTimeout\(async \(\) => \{/);
+  assert.match(inbox, /800\)/);
+  assert.match(inbox, /\.slice\(0, 8\)/);
+  assert.match(inbox, /photoRefreshAttemptedRef/);
+  assert.match(inbox, /photoRefreshScheduledRef/);
+  // Only contacts that lack a photo are refreshed, via the server route.
+  assert.match(inbox, /!c\.photo_url/);
+  assert.match(inbox, /\/api\/whatsapp\/contacts\/\$\{encodeURIComponent\(c\.phone\)\}\/refresh-photo/);
+  // Failures are swallowed silently (no toast, no error state) and a
+  // successful refresh re-fetches the list.
+  assert.match(inbox, /\} catch \{\s*\/\* silent/);
+  assert.match(inbox, /if \(refreshed\) fetchConversations\(\{ silent: true \}\)/);
+  // The refresh never runs on every poll — it is scheduled once per mount.
+  assert.match(inbox, /if \(photoRefreshScheduledRef\.current\) return;/);
+});
+
+test('server exposes photo_url on conversations and serves photos through its own route', () => {
+  const route = readSrc('server/src/routes/whatsapp.js');
+  assert.match(route, /c\.profile_photo_path/);
+  assert.match(route, /photo_url: c\.profile_photo_path/);
+  assert.match(route, /\/api\/whatsapp\/contacts\/\$\{encodeURIComponent\(String\(c\.phone\)\)\}\/photo/);
+  assert.match(route, /router\.get\('\/contacts\/:phone\/photo'/);
+  assert.match(route, /router\.post\('\/contacts\/:phone\/refresh-photo'/);
+  // The stored path is validated like media_path (relative, profiles dir).
+  assert.ok(route.includes('media\\/profiles\\/\\d{1,32}\\.(jpg|jpeg|png|webp)$'),
+    'profile_photo_path must be validated as a media/profiles/<phone>.<ext> relative path');
+  // No WhatsApp CDN URL is ever stored or served.
+  assert.doesNotMatch(route, /profilePictureUrl/);
+  assert.doesNotMatch(route, /whatsapp\.net/);
+  // The sidecar is the ONLY place that calls profilePictureUrl (via the
+  // shared lib — the socket lives in the sidecar process, nowhere else).
+  const agent = readSrc('scripts/whatsapp-agent.mjs');
+  assert.match(agent, /POST.*\/refresh-profile-photo/);
+  assert.match(agent, /downloadProfilePhoto\(\{ sock, phone/);
+  const lib = readSrc('scripts/whatsapp-agent-lib.mjs');
+  assert.match(lib, /sock\.profilePictureUrl/);
+  assert.match(lib, /export async function downloadProfilePhoto/);
+});
+
+test('profile_photo_path migration exists on both drivers and fresh schemas carry the column', () => {
+  const sqliteMig = readSrc('server/migrations-sqlite/2026-12-08-whatsapp-profile-photo.sql');
+  assert.match(sqliteMig, /ALTER TABLE whatsapp_contacts ADD COLUMN profile_photo_path VARCHAR\(255\) NULL/);
+  const mysqlMig = readSrc('server/migrations/2026-12-08-whatsapp-profile-photo.sql');
+  assert.match(mysqlMig, /ALTER TABLE whatsapp_contacts ADD COLUMN profile_photo_path VARCHAR\(255\) NULL/);
+  // Fresh installs get the column from the schemas (never an edit to the
+  // phase-1 migration files).
+  assert.match(readSrc('server/schema.sqlite.sql'), /profile_photo_path VARCHAR\(255\) NULL/);
+  assert.match(readSrc('server/schema.sql'), /profile_photo_path VARCHAR\(255\) NULL/);
+  assert.doesNotMatch(readSrc('server/migrations-sqlite/2026-12-07-whatsapp-phase1.sql'), /profile_photo_path/);
+  assert.doesNotMatch(readSrc('server/migrations/2026-12-07-whatsapp-phase1.sql'), /profile_photo_path/);
+});
+
+// --- (d) Compact mode is single-column at EVERY viewport width ----------
+// The dropdown is 380px wide; the old `md:` escapes showed list + thread
+// side by side on a wide viewport, crushing the thread to a ~40px sliver.
+// In compact mode the panes must stack (list XOR thread) with a Back
+// button that is visible at every width. Page mode keeps two-pane.
+test('compact inbox stacks list/thread at all widths; page mode keeps two-pane', () => {
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  // No md: escape can ever show the hidden pane in compact mode.
+  assert.doesNotMatch(inbox, /compact && mobileThread \? "hidden md:flex"/);
+  assert.doesNotMatch(inbox, /compact && !mobileThread \? "hidden md:flex"/);
+  assert.match(inbox, /compact \? \(mobileThread \? "hidden" : "flex"\)/);
+  assert.match(inbox, /compact \? \(mobileThread \? "flex" : "hidden"\)/);
+  // The list is full-width in compact mode (no md:w-76 squeeze).
+  assert.match(inbox, /compact \? "w-full" : "w-full md:w-76"/);
+  // The Back button is not hidden at md+ widths in compact mode (it only
+  // renders in compact mode, so md:hidden would strand the user in the
+  // thread with no way back).
+  assert.doesNotMatch(inbox, /aria-label="Back to conversations"[\s\S]{0,200}md:hidden/);
+  // Page mode (non-compact) still has the two-pane md: layout.
+  assert.match(inbox, /flex-col md:flex-row/);
+});
+
+// --- (f) A notification phone must not yank the user back on every poll --
+// The requested-phone effect used to re-select on every conversations
+// refetch, so ~10s after tapping a different conversation the panel
+// jumped back to the notification's conversation (proven live: a reply
+// typed in A's thread landed in D's thread). It must apply once per
+// requested phone only.
+test('requested phone applies once per phone, never on every poll', () => {
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(inbox, /appliedRequestedPhoneRef/);
+  assert.match(inbox, /if \(appliedRequestedPhoneRef\.current === requestedPhone\) return;/);
+  assert.match(inbox, /appliedRequestedPhoneRef\.current = requestedPhone;/);
+});
+// A notification panel shows all conversations first; only a tap (or a
+// notification click carrying a phone) flips to the thread. The old
+// compact auto-select flipped to the thread on every open, so the list
+// (and its photos) was never what the user saw first.
+// --- (e) The dropdown opens on the LIST, not the thread -------------------
+// A notification panel shows all conversations first; only a tap (or a
+// notification click carrying a phone) flips to the thread. The old
+// compact auto-select flipped to the thread on every open, so the list
+// (and its photos) was never what the user saw first.
+test('dropdown opens on the list: auto-select does not flip to the thread', () => {
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(inbox, /openThread = true/);
+  assert.match(inbox, /if \(compact && openThread\) setMobileThread\(true\)/);
+  assert.match(inbox, /openThread: Boolean\(match\)/);
+  // A notification phone still opens its thread (toast/desktop clicks).
+  assert.match(inbox, /selectConversation\(match\.phone\)/);
 });

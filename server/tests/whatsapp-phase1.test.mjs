@@ -25,6 +25,11 @@ const TEST_RUN = `wa-phase1-${process.pid}`;
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `${TEST_RUN}-`));
 const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');
 const SIDECAR_STORAGE = path.join(scratchDir, 'sidecar-storage');
+// Server-side agent storage (where profile photos + media live for the
+// /media/:id and /contacts/:phone/photo routes). Scratch-only: the real
+// sidecar test below uses its own WHATSAPP_AGENT_STORAGE_DIR.
+const AGENT_STORAGE = path.join(scratchDir, 'agent-storage');
+process.env.KAROBAR_STORAGE_DIR = AGENT_STORAGE;
 
 // Env for THIS process (the server is imported dynamically in before(), so
 // these must be set at module load — not only on the migrate/seed children).
@@ -49,6 +54,7 @@ const stub = {
   failSend: null, // null | 'http500' | 'destroy'
   reportDown: false,
   eventsReceived: [],
+  refreshPhoto: null, // null | { ok: true, profile_photo_path } | { ok: false, reason }
 };
 
 function stubHandler(req, res) {
@@ -89,6 +95,16 @@ function stubHandler(req, res) {
       const id = `STUB-MSG-${stub.sendCalls}`;
       stub.sendTextIds.push(id);
       sendJson(200, { ok: true, sent: true, message_id: id, recipient: '923001234567@s.whatsapp.net' });
+    });
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/refresh-profile-photo') {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      if (stub.refreshPhoto === 'http500') return sendJson(500, { ok: false, message: 'stub refresh failed' });
+      if (stub.refreshPhoto) return sendJson(200, stub.refreshPhoto);
+      return sendJson(200, { ok: false, reason: 'no_profile_photo' });
     });
     return;
   }
@@ -203,6 +219,7 @@ function resetStub() {
   stub.failSend = null;
   stub.reportDown = false;
   stub.eventsReceived = [];
+  stub.refreshPhoto = null;
 }
 
 // --- (a) Inbound upsert -> event delivery -> persistence; duplicates -> 1 row ---
@@ -428,4 +445,156 @@ test('real sidecar: SIGTERM exits 0, auth dir survives, restart re-initializes',
   }, { label: 'restarted sidecar /status' });
   assert.ok(['starting', 'connecting', 'qr_ready', 'connected', 'disconnected', 'error'].includes(status.status));
   assert.equal(status.pid, sidecarChild.pid);
+});
+
+// --- (g) Profile photos (2026-12-08) ---------------------------------------
+// The sidecar downloads the picture; the server stores only the relative
+// path and serves the file through its own authenticated route. A stub
+// JPEG stands in for a real WhatsApp profile picture — no real account.
+const FAKE_PHOTO = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+function photoFileFor(phone, ext = 'jpg') {
+  const dir = path.join(AGENT_STORAGE, 'app', 'whatsapp-agent', 'media', 'profiles');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${phone}.${ext}`);
+  fs.writeFileSync(file, FAKE_PHOTO);
+  return file;
+}
+
+test('photos: inbound event stores profile_photo_path; conversations expose photo_url; photo route serves the file', async () => {
+  resetStub();
+  const phone = '923009991111';
+  const event = {
+    event_type: 'message',
+    provider_message_id: 'TEST-PHOTO-001',
+    remote_jid: `${phone}@s.whatsapp.net`,
+    phone,
+    account_phone: '923000000001',
+    direction: 'inbound',
+    message_type: 'text',
+    body: 'Hello with a photo',
+    push_name: 'Photo Customer',
+    message_timestamp: 1796000100,
+    status: 'received',
+    profile_photo_path: `media/profiles/${phone}.jpg`,
+  };
+  const first = await api('/api/whatsapp/agent/events', { method: 'POST', key: AGENT_KEY, body: event });
+  assert.equal(first.status, 200, JSON.stringify(first.json));
+  assert.equal(first.json.stored, true);
+
+  // The conversation exposes the app's OWN photo route — never a WhatsApp CDN URL.
+  const convs = await api('/api/whatsapp/conversations', { token: bearer });
+  assert.equal(convs.status, 200);
+  const conv = convs.json.data.find((c) => c.phone === phone);
+  assert.ok(conv, 'conversation must exist');
+  assert.equal(conv.profile_photo_path, `media/profiles/${phone}.jpg`);
+  assert.equal(conv.photo_url, `/api/whatsapp/contacts/${phone}/photo`);
+  assert.doesNotMatch(conv.photo_url, /whatsapp\.net|cdn/);
+
+  // File missing from disk -> 410 (not a 500, not a broken image URL).
+  const missing = await api(`/api/whatsapp/contacts/${phone}/photo`, { token: bearer });
+  assert.equal(missing.status, 410);
+
+  // File on disk -> 200 image/jpeg with the exact bytes.
+  photoFileFor(phone);
+  const resp = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/whatsapp/contacts/${phone}/photo`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  });
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await resp.arrayBuffer()), FAKE_PHOTO);
+
+  // Photo route requires auth + permission like the rest of the inbox.
+  const anon = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/whatsapp/contacts/${phone}/photo`);
+  assert.equal(anon.status, 401);
+  // Unknown contact -> 404; contact without a photo -> 404.
+  const unknown = await api('/api/whatsapp/contacts/923009992222/photo', { token: bearer });
+  assert.equal(unknown.status, 404);
+});
+
+test('photos: bad profile_photo_path is 422 and stores nothing; an event without a photo leaves photo_url null', async () => {
+  resetStub();
+  const bad = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: 'TEST-PHOTO-002',
+      remote_jid: '923009993333@s.whatsapp.net', phone: '923009993333',
+      message_type: 'text', body: 'bad path', message_timestamp: 1796000200,
+      profile_photo_path: 'https://cdn.whatsapp.net/evil.jpg',
+    },
+  });
+  assert.equal(bad.status, 422);
+  const traversal = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: 'TEST-PHOTO-003',
+      remote_jid: '923009993333@s.whatsapp.net', phone: '923009993333',
+      message_type: 'text', body: 'traversal', message_timestamp: 1796000201,
+      profile_photo_path: 'media/profiles/../../etc/passwd',
+    },
+  });
+  assert.equal(traversal.status, 422);
+
+  const plain = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: 'TEST-PHOTO-004',
+      remote_jid: '923009994444@s.whatsapp.net', phone: '923009994444',
+      message_type: 'text', body: 'no photo at all', message_timestamp: 1796000202,
+    },
+  });
+  assert.equal(plain.status, 200);
+  const convs = await api('/api/whatsapp/conversations', { token: bearer });
+  const conv = convs.json.data.find((c) => c.phone === '923009994444');
+  assert.ok(conv);
+  assert.equal(conv.profile_photo_path, null);
+  assert.equal(conv.photo_url, null);
+});
+
+test('photos: duplicate delivery still refreshes the stored photo; refresh-photo asks the sidecar and stores the result', async () => {
+  resetStub();
+  const phone = '923009991111';
+  // Duplicate of TEST-PHOTO-001 with a NEW photo path: stored:false, but
+  // the contact row's photo must still update (the update runs before the
+  // message insert, by design).
+  const dup = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: 'TEST-PHOTO-001',
+      remote_jid: `${phone}@s.whatsapp.net`, phone,
+      message_type: 'text', body: 'Hello with a photo', message_timestamp: 1796000100,
+      profile_photo_path: `media/profiles/${phone}.png`,
+    },
+  });
+  assert.equal(dup.status, 200);
+  assert.equal(dup.json.duplicate, true);
+  let convs = await api('/api/whatsapp/conversations', { token: bearer });
+  let conv = convs.json.data.find((c) => c.phone === phone);
+  assert.equal(conv.profile_photo_path, `media/profiles/${phone}.png`);
+
+  // On-demand refresh: the stub sidecar returns a path; the server stores
+  // it and the photo route serves it.
+  photoFileFor(phone, 'png');
+  stub.refreshPhoto = { ok: true, profile_photo_path: `media/profiles/${phone}.png` };
+  const refreshed = await api(`/api/whatsapp/contacts/${phone}/refresh-photo`, { method: 'POST', token: bearer });
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.json));
+  assert.equal(refreshed.json.ok, true);
+  assert.equal(refreshed.json.photo_url, `/api/whatsapp/contacts/${phone}/photo`);
+  convs = await api('/api/whatsapp/conversations', { token: bearer });
+  conv = convs.json.data.find((c) => c.phone === phone);
+  assert.equal(conv.profile_photo_path, `media/profiles/${phone}.png`);
+
+  // Hidden photo / non-existent number: the sidecar answers ok:false and
+  // the server returns { ok:false, reason } — NOT an error, so the
+  // frontend just keeps the initials avatar.
+  stub.refreshPhoto = { ok: false, reason: 'no_profile_photo' };
+  const hidden = await api('/api/whatsapp/contacts/923009994444/refresh-photo', { method: 'POST', token: bearer });
+  assert.equal(hidden.status, 200);
+  assert.equal(hidden.json.ok, false);
+  assert.equal(hidden.json.reason, 'no_profile_photo');
+
+  // Unknown contact -> 404; refresh requires auth.
+  const unknown = await api('/api/whatsapp/contacts/923009995555/refresh-photo', { method: 'POST', token: bearer });
+  assert.equal(unknown.status, 404);
+  const anon = await api(`/api/whatsapp/contacts/${phone}/refresh-photo`, { method: 'POST' });
+  assert.equal(anon.status, 401);
 });

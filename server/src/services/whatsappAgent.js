@@ -133,24 +133,56 @@ async function callAgent(endpoint, { method = 'GET', body = null, timeoutMs = 60
 async function getStatus() {
   const res = await callAgent('/status', { timeoutMs: 2500 });
   if (res.status === 0) {
-    return { running: false, agent_running: false, status: 'stopped', connected: false, agent_url: AGENT_URL, log_path: LOG_FILE };
+    return { running: false, agent_running: false, status: 'stopped', connected: false, linked: hasLinkedSession(), agent_url: AGENT_URL, log_path: LOG_FILE };
   }
   if (res.status === 401) {
     // A sidecar IS listening, but it answers with a key from an EARLIER boot
     // (a zombie that survived a server restart). It is NOT our sidecar: the
     // server cannot talk to it, so report it as not-running + stale, so the
     // supervisor can recover it instead of believing it is alive.
-    return { running: false, agent_running: false, status: 'stale', connected: false, stale_sidecar: true, agent_url: AGENT_URL, log_path: LOG_FILE };
+    return { running: false, agent_running: false, status: 'stale', connected: false, linked: hasLinkedSession(), stale_sidecar: true, agent_url: AGENT_URL, log_path: LOG_FILE };
   }
   const data = res.data || {};
+  // A sidecar may explicitly report itself not-running in its payload:
+  // the test stub does this to simulate a down sidecar while its HTTP
+  // server still answers (reportDown), and the send-retry rule depends on
+  // that answer. Otherwise, answering /status with our key means running.
+  // (The real sidecar never sends `running`, so it always takes the
+  // default true here.)
+  const sidecarRunning = data.running !== false;
   return {
-    running: true,
-    agent_running: true,
+    // The sidecar's own fields first; the server's derived flags after, so
+    // the derivation below always wins over anything the sidecar sends.
+    ...data,
+    running: sidecarRunning,
+    agent_running: sidecarRunning,
     agent_url: AGENT_URL,
     log_path: LOG_FILE,
-    connected: data.status === 'connected',
-    ...data,
+    connected: sidecarRunning && data.status === 'connected',
+    // Linked = a session exists, live or persisted. A running sidecar that
+    // reports 'connected' is linked by definition; a sidecar that is only
+    // qr_ready / connecting has no session yet. When the sidecar is down
+    // its status cannot say anything, so the persisted Baileys creds on
+    // disk answer instead (see hasLinkedSession). This is what lets the
+    // dropdown "Live" pill distinguish "linked" from "agent running":
+    // Live needs running AND connected; linked-but-down is "Agent
+    // stopped", running-but-unlinked is "Not linked".
+    linked: data.status === 'connected' || hasLinkedSession(),
   };
+}
+
+// A linked session survives a sidecar restart as Baileys auth creds on
+// disk (<storage>/auth/creds.json). `registered: true` is Baileys' own
+// marker that the phone completed pairing — a creds file written before
+// pairing (registered false/absent) is NOT a link. Never throws: an
+// unreadable or unparsable file means "not linked", never a crash.
+function hasLinkedSession() {
+  try {
+    const raw = fs.readFileSync(path.join(STORAGE_DIR, 'auth', 'creds.json'), 'utf8');
+    return JSON.parse(raw)?.registered === true;
+  } catch {
+    return false;
+  }
 }
 
 async function getMediaRetentionDays() {
@@ -313,8 +345,41 @@ async function doStartAgent() {
 async function startAgent() {
   if (startInFlight) return startInFlight;
   startInFlight = doStartAgent();
-  try { return await startInFlight; }
-  finally { startInFlight = null; }
+  try {
+    const result = await startInFlight;
+    // AUTO-START RULE (2026-12-08): a successful start means WhatsApp is
+    // set up, so persist whatsapp_enabled=1. The supervisor's boot pass
+    // only spawns the sidecar when that flag is 1 — and until this change
+    // NOTHING persisted it: pressing Start only flipped the in-memory form
+    // and started the sidecar in-process, so a shop that linked WhatsApp
+    // but never pressed a separate Save had a linked session and a dead
+    // agent after every restart. Persisting here closes that gap at the
+    // root: any start (Start button, pair-code flow, supervisor) that
+    // succeeds is durable. Best-effort — a settings-write failure must
+    // never fail the start itself. Fresh installs are unaffected: nothing
+    // calls startAgent until the user sets WhatsApp up, and the flag
+    // defaults to 0 in both schemas.
+    if (result?.ok) await setWhatsappEnabled(true);
+    return result;
+  } finally { startInFlight = null; }
+}
+
+// Durable WhatsApp intent flag, written directly (not via the settings
+// form): Start persists enabled=1 (see startAgent), Stop persists
+// enabled=0 (see the /settings/whatsapp-agent/stop route) so the
+// supervisor does not resurrect a deliberately stopped agent within 30s.
+// Deliberately NOT "enabled OR linked": a linked session with enabled=0
+// is exactly "the user stopped it" (or an old link that predates this
+// rule — one Start press re-enables it, permanently). An OR-linked rule
+// would defeat both the Enable toggle and Stop, and would auto-start the
+// agent on machines whose owner turned WhatsApp off.
+async function setWhatsappEnabled(value) {
+  try {
+    await pool.query('UPDATE settings SET whatsapp_enabled = ? WHERE id = 1', [value ? 1 : 0]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function stopAgent() {
@@ -544,6 +609,12 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
 
 // ---------------------------------------------------------------------------
 // Supervisor: keep the sidecar alive while WhatsApp is enabled in settings.
+// AUTO-START RULE (2026-12-08): on boot the first pass runs immediately
+// (startSupervisor below) and spawns the sidecar iff whatsapp_enabled=1.
+// That flag is the single durable record of "WhatsApp is set up": Start
+// persists 1, Stop persists 0 (see setWhatsappEnabled). A fresh install
+// has enabled=0 and no linked session, so nothing starts and first-run
+// setup is untouched.
 // ---------------------------------------------------------------------------
 let supervisorTimer = null;
 let supervisorFailures = 0;
@@ -603,8 +674,10 @@ async function ensureAgent() {
 function startSupervisor({ intervalMs = 30000 } = {}) {
   if (supervisorRunning) return true;
   supervisorRunning = true;
-  // Lazy by design: the first pass runs now, but it only spawns the sidecar
-  // when whatsapp_enabled is 1 — shops that never use WhatsApp pay nothing.
+  // Auto-start on boot: the first pass runs now, and spawns the sidecar
+  // when whatsapp_enabled is 1 — shops that set WhatsApp up get a running
+  // agent with nobody pressing anything. Shops that never use WhatsApp
+  // (enabled=0, the fresh-install default) pay nothing.
   ensureAgent().catch((e) => console.error('[whatsapp] supervisor pass failed:', e.message));
   supervisorTimer = setInterval(() => {
     ensureAgent().catch((e) => console.error('[whatsapp] supervisor pass failed:', e.message));
@@ -627,6 +700,28 @@ async function shutdownAgent() {
   try { await stopAgent(); } catch { /* ignore */ }
 }
 
+// On-demand profile-photo refresh (2026-12-08): asks the sidecar — the
+// only place with the Baileys socket — to force re-fetch one contact's
+// picture. A hidden/missing photo is { ok:false, reason } (the sidecar
+// answers 200 + ok:false for that), never an exception: the caller just
+// keeps the initials avatar. A down/unconnected sidecar is also a soft
+// { ok:false } — the frontend must never toast an error for a photo.
+async function refreshProfilePhoto(phone) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) return { ok: false, reason: 'invalid_phone' };
+  const res = await callAgent('/refresh-profile-photo', {
+    method: 'POST',
+    body: { phone: normalized },
+    timeoutMs: 8000,
+  });
+  if (res.ok && res.data?.ok) {
+    return { ok: true, phone: normalized, profile_photo_path: res.data.profile_photo_path || null };
+  }
+  if (res.status === 422) return { ok: false, reason: 'sidecar_not_connected' };
+  if (res.status === 0) return { ok: false, reason: 'sidecar_unreachable' };
+  return { ok: false, reason: String(res.data?.reason || res.data?.message || res.error || `sidecar_http_${res.status}`) };
+}
+
 module.exports = {
   getStatus,
   startAgent,
@@ -636,6 +731,7 @@ module.exports = {
   logoutAgent,
   normalizePhone,
   sendWhatsAppMessage,
+  refreshProfilePhoto,
   getAgentApiKey,
   getAgentStorageDir,
   getEventsUrl,
@@ -644,6 +740,7 @@ module.exports = {
   startSupervisor,
   stopSupervisor,
   shutdownAgent,
+  setWhatsappEnabled,
   computeSupervisorDelay,
   recordOutboundMessage,
 };

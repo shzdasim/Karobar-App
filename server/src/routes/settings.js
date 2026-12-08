@@ -578,7 +578,15 @@ router.post('/settings/whatsapp-agent/logout', requirePerm('setting.update'), as
   try { res.json(await whatsappAgent.logoutAgent()); } catch (e) { next(e); }
 });
 router.post('/settings/whatsapp-agent/stop', requirePerm('setting.update'), async (req, res, next) => {
-  try { res.json(await whatsappAgent.stopAgent()); } catch (e) { next(e); }
+  try {
+    const stopped = await whatsappAgent.stopAgent();
+    // Stop must stick: persist whatsapp_enabled=0 so the supervisor does
+    // not resurrect the agent on its next 30s pass (or the next boot).
+    // Stop is process control, not an unlink — the linked session stays,
+    // and one Start press re-enables auto-start permanently.
+    await whatsappAgent.setWhatsappEnabled(false);
+    res.json(stopped);
+  } catch (e) { next(e); }
 });
 router.post('/settings/test-cube-ai', requirePerm('setting.update'), async (req, res, next) => {
   try {

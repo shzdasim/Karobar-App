@@ -16,6 +16,10 @@ import {
   validateMediaMime,
   collectStreamWithLimit,
   mediaFileName,
+  profilePhotoPath,
+  isValidProfilePhotoPath,
+  downloadProfilePhoto,
+  PROFILE_PHOTO_MAX_BYTES,
   Outbox,
 } from '../../scripts/whatsapp-agent-lib.mjs';
 
@@ -218,4 +222,105 @@ test('outbox: after MAX_ATTEMPTS an event moves to dead — never silently dropp
   // Dead events survive a reload.
   const reloaded = new Outbox({ filePath: file, postEvent: async () => ({ ok: true }) });
   assert.equal(reloaded.deadCount, 1);
+});
+
+// --- Contact profile photos (2026-12-08) ---------------------------------
+// The sidecar downloads the picture once; the server stores only the
+// relative path. A stub sock + a tiny local HTTP server stand in for
+// Baileys + the WhatsApp CDN — no real account anywhere here.
+import http from 'node:http';
+
+const FAKE_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+
+function photoServer(t, { mime = 'image/jpeg', body = FAKE_JPEG, status = 200 } = {}) {
+  const server = http.createServer((req, res) => {
+    res.writeHead(status, { 'Content-Type': mime });
+    res.end(body);
+  });
+  t.after(() => new Promise((r) => server.close(r)));
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+    resolve(`http://127.0.0.1:${server.address().port}/photo.jpg`);
+  }));
+}
+
+test('profile photo: path shape is media/profiles/<digits>.<ext>, nothing else validates', () => {
+  assert.equal(profilePhotoPath('923001234567'), 'media/profiles/923001234567.jpg');
+  assert.equal(profilePhotoPath('923001234567', 'png'), 'media/profiles/923001234567.png');
+  assert.equal(profilePhotoPath(''), null);
+  assert.equal(isValidProfilePhotoPath('media/profiles/923001234567.jpg'), true);
+  assert.equal(isValidProfilePhotoPath('media/profiles/923001234567.png'), true);
+  assert.equal(isValidProfilePhotoPath('media/profiles/923001234567.webp'), true);
+  // Traversal, absolute paths, CDN URLs and wrong dirs are all rejected.
+  assert.equal(isValidProfilePhotoPath('media/profiles/../../etc/passwd'), false);
+  assert.equal(isValidProfilePhotoPath('/etc/passwd'), false);
+  assert.equal(isValidProfilePhotoPath('https://cdn.whatsapp.net/photo.jpg'), false);
+  assert.equal(isValidProfilePhotoPath('media/2026-12-08/x.jpg'), false);
+  assert.equal(isValidProfilePhotoPath('media/profiles/923001234567.exe'), false);
+  assert.equal(isValidProfilePhotoPath(null), false);
+});
+
+test('profile photo: stub sock + stub CDN downloads the picture to disk (0600)', async (t) => {
+  const url = await photoServer(t);
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-photo-'));
+  t.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+  const sock = { profilePictureUrl: async (jid) => { assert.equal(jid, '923001234567@s.whatsapp.net'); return url; } };
+  const res = await downloadProfilePhoto({ sock, phone: '923001234567', mediaDir });
+  assert.equal(res.profile_photo_path, 'media/profiles/923001234567.jpg');
+  assert.equal(res.reason, null);
+  const saved = path.join(mediaDir, 'profiles', '923001234567.jpg');
+  assert.ok(fs.existsSync(saved), 'file must be on disk');
+  assert.deepEqual(fs.readFileSync(saved), FAKE_JPEG);
+  assert.equal(fs.statSync(saved).mode & 0o777, 0o600, 'photo file must be 0600 like media');
+});
+
+test('profile photo: a fresh file on disk is reused without a network call', async (t) => {
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-photo-'));
+  t.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(mediaDir, 'profiles'), { recursive: true });
+  fs.writeFileSync(path.join(mediaDir, 'profiles', '923001234567.jpg'), FAKE_JPEG);
+  let calls = 0;
+  const sock = { profilePictureUrl: async () => { calls += 1; return 'http://127.0.0.1/never.jpg'; } };
+  const res = await downloadProfilePhoto({ sock, phone: '923001234567', mediaDir });
+  assert.equal(res.profile_photo_path, 'media/profiles/923001234567.jpg');
+  assert.equal(res.cached, true);
+  assert.equal(calls, 0, 'cached photo must not hit the network');
+  // force: true bypasses the cache and re-downloads.
+  const url = await photoServer(t);
+  const sock2 = { profilePictureUrl: async () => url };
+  const forced = await downloadProfilePhoto({ sock: sock2, phone: '923001234567', mediaDir, force: true });
+  assert.equal(forced.profile_photo_path, 'media/profiles/923001234567.jpg');
+  assert.equal(forced.cached, undefined);
+});
+
+test('profile photo: every failure mode returns null + reason, never throws', async (t) => {
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-photo-'));
+  t.after(() => fs.rmSync(mediaDir, { recursive: true, force: true }));
+  // No socket at all (sidecar not connected).
+  assert.deepEqual(await downloadProfilePhoto({ sock: null, phone: '923001234567', mediaDir }), { profile_photo_path: null, reason: 'no_socket' });
+  // No phone.
+  assert.deepEqual(await downloadProfilePhoto({ sock: {}, phone: '', mediaDir }), { profile_photo_path: null, reason: 'no_phone' });
+  // profilePictureUrl throws (non-existent number / hidden photo / Baileys error).
+  const throwing = { profilePictureUrl: async () => { throw new Error('404 not found'); } };
+  const r1 = await downloadProfilePhoto({ sock: throwing, phone: '923001234567', mediaDir });
+  assert.equal(r1.profile_photo_path, null);
+  assert.match(r1.reason, /profile_url_failed/);
+  // No photo (Baileys returns null for accounts without one).
+  const nullUrl = { profilePictureUrl: async () => null };
+  const r2 = await downloadProfilePhoto({ sock: nullUrl, phone: '923001234567', mediaDir });
+  assert.equal(r2.profile_photo_path, null);
+  assert.equal(r2.reason, 'no_profile_photo');
+  // Disallowed MIME (an HTML error page, not an image).
+  const htmlUrl = await photoServer(t, { mime: 'text/html', body: Buffer.from('<html/>') });
+  const htmlSock = { profilePictureUrl: async () => htmlUrl };
+  const r3 = await downloadProfilePhoto({ sock: htmlSock, phone: '923001234567', mediaDir });
+  assert.equal(r3.profile_photo_path, null);
+  assert.match(r3.reason, /disallowed_photo_mime/);
+  // Oversize body is rejected.
+  const bigUrl = await photoServer(t, { body: Buffer.alloc(PROFILE_PHOTO_MAX_BYTES + 1) });
+  const bigSock = { profilePictureUrl: async () => bigUrl };
+  const r4 = await downloadProfilePhoto({ sock: bigSock, phone: '923001234567', mediaDir });
+  assert.equal(r4.profile_photo_path, null);
+  assert.match(r4.reason, /photo_too_large_or_empty/);
+  // Nothing was written to disk by any failure.
+  assert.equal(fs.existsSync(path.join(mediaDir, 'profiles')), false);
 });

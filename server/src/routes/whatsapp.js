@@ -79,6 +79,15 @@ function validateEvent(body) {
         errors.media_path = ['media_path must be a media/<yyyy-mm-dd>/<file> relative path.'];
       }
     }
+    // Profile photo: same discipline as media_path — a relative path the
+    // sidecar downloaded into media/profiles/<phone>.<ext>, never a
+    // WhatsApp CDN URL (those expire/rotate and would leak a token).
+    // Anything else is a 422; a missing photo is simply null, never an error.
+    if (body.profile_photo_path !== undefined && body.profile_photo_path !== null) {
+      if (!/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(str(body.profile_photo_path))) {
+        errors.profile_photo_path = ['profile_photo_path must be a media/profiles/<phone>.<ext> relative path.'];
+      }
+    }
     if (body.media_mime !== undefined && body.media_mime !== null && !ALLOWED_MEDIA_MIME.has(str(body.media_mime))) {
       errors.media_mime = ['media_mime is not in the allow-list.'];
     }
@@ -110,6 +119,7 @@ function validateEvent(body) {
       mediaPath: typeof body.media_path === 'string' ? body.media_path : null,
       mediaMime: typeof body.media_mime === 'string' ? body.media_mime : null,
       mediaSize: body.media_size === undefined || body.media_size === null ? null : Number(body.media_size),
+      profilePhotoPath: typeof body.profile_photo_path === 'string' ? body.profile_photo_path : null,
       status: str(body.status) || 'received',
       error: typeof body.error === 'string' ? body.error.slice(0, 500) : null,
     },
@@ -169,6 +179,16 @@ router.post('/agent/events', async (req, res, next) => {
         'INSERT IGNORE INTO whatsapp_contacts (shop_id, phone, display_name) VALUES (1, ?, ?)',
         [data.phone, data.pushName],
       ).catch(() => {});
+      // Profile photo: stored on the contact row whenever the sidecar
+      // attached one. This runs BEFORE the message insert, so even a
+      // duplicate delivery (which returns early below) still refreshes
+      // the photo. A null path leaves the stored photo untouched.
+      if (data.profilePhotoPath) {
+        await pool.query(
+          'UPDATE whatsapp_contacts SET profile_photo_path = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [data.profilePhotoPath, data.phone],
+        ).catch(() => {});
+      }
     }
     try {
       const [result] = await pool.query(
@@ -226,7 +246,7 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
 router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     const [rows] = await pool.query(
-      'SELECT c.phone, c.display_name, ' +
+      'SELECT c.phone, c.display_name, c.profile_photo_path, ' +
       '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
       '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
       '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
@@ -239,7 +259,15 @@ router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next
       'WHERE EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) ' +
       'ORDER BY last_message_timestamp DESC, c.phone ASC LIMIT 100',
     );
-    res.json({ ok: true, data: serialize(rows) });
+    // photo_url is the app's OWN authenticated route — never a WhatsApp
+    // CDN URL (those expire/rotate). Null when no photo is stored yet.
+    const data = serialize(rows).map((c) => ({
+      ...c,
+      photo_url: c.profile_photo_path
+        ? `/api/whatsapp/contacts/${encodeURIComponent(String(c.phone))}/photo`
+        : null,
+    }));
+    res.json({ ok: true, data });
   } catch (e) {
     next(e);
   }
@@ -339,6 +367,80 @@ router.get('/media/:id', requirePerm('whatsapp.view'), async (req, res, next) =>
     res.set('Content-Length', String(row.media_size || fs.statSync(resolved).size));
     res.set('Content-Disposition', 'inline');
     fs.createReadStream(resolved).pipe(res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Serve a contact's stored profile photo — authed, same discipline as
+// /media/:id: the stored path must match media/profiles/<phone>.<ext> and
+// resolve inside the storage media dir (path-traversal guarded). 404 when
+// the contact has no photo, 410 when the file is gone from disk. The
+// browser only ever sees this route, never a WhatsApp CDN URL.
+const PROFILE_PHOTO_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+router.get('/contacts/:phone/photo', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+    if (!phone) return res.status(404).json({ message: 'Not found' });
+    const [rows] = await pool.query(
+      'SELECT profile_photo_path FROM whatsapp_contacts WHERE phone = ? LIMIT 1',
+      [phone],
+    );
+    const row = rows?.[0];
+    if (!row || !row.profile_photo_path) return res.status(404).json({ message: 'No profile photo for this contact' });
+    const rel = String(row.profile_photo_path);
+    const m = /^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.exec(rel);
+    if (!m) return res.status(403).json({ message: 'Invalid profile photo path' });
+    const storageDir = whatsappAgent.getAgentStorageDir();
+    const mediaRoot = path.resolve(storageDir, 'media');
+    const resolved = path.resolve(storageDir, rel);
+    if (!resolved.startsWith(mediaRoot + path.sep)) {
+      return res.status(403).json({ message: 'Invalid profile photo path' });
+    }
+    if (!fs.existsSync(resolved)) {
+      return res.status(410).json({ message: 'Profile photo file no longer on disk' });
+    }
+    res.set('Content-Type', PROFILE_PHOTO_MIME[m[1]] || 'image/jpeg');
+    res.set('Content-Length', String(fs.statSync(resolved).size));
+    res.set('Content-Disposition', 'inline');
+    // Profile photos change at most weekly; a short cache is safe because
+    // a re-fetch writes a new file only when the picture actually changed.
+    res.set('Cache-Control', 'private, max-age=3600');
+    fs.createReadStream(resolved).pipe(res);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// On-demand profile-photo refresh for contacts that already existed before
+// photos shipped (they get no photo from inbound messages until they
+// message again). Asks the sidecar — the only place with the Baileys
+// socket — to force re-fetch this contact's picture, then stores the
+// returned path on the contact row. A hidden/missing photo is
+// { ok:false, reason } (200), never an error: the frontend just keeps the
+// initials avatar. 422 only when the sidecar is not connected at all.
+router.post('/contacts/:phone/refresh-photo', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+    if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
+    const [rows] = await pool.query(
+      'SELECT id FROM whatsapp_contacts WHERE phone = ? LIMIT 1',
+      [phone],
+    );
+    if (!rows?.length) return res.status(404).json({ ok: false, message: 'Unknown contact.' });
+    const result = await whatsappAgent.refreshProfilePhoto(phone);
+    if (!result.ok) {
+      return res.json({ ok: false, phone, reason: result.reason || result.message || 'refresh_failed' });
+    }
+    const rel = String(result.profile_photo_path || '');
+    if (!/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(rel)) {
+      return res.json({ ok: false, phone, reason: 'bad_photo_path_from_sidecar' });
+    }
+    await pool.query(
+      'UPDATE whatsapp_contacts SET profile_photo_path = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+      [rel, phone],
+    );
+    return res.json({ ok: true, phone, profile_photo_path: rel, photo_url: `/api/whatsapp/contacts/${encodeURIComponent(phone)}/photo` });
   } catch (e) {
     next(e);
   }

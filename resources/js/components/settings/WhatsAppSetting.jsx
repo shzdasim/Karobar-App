@@ -384,6 +384,11 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         qr_data_url: null,
         pairing_code: null,
       }));
+      // Stop persists whatsapp_enabled=0 server-side (so the supervisor
+      // does not restart the agent); mirror it in the form so a later
+      // Save here does not silently re-enable auto-start. The linked
+      // session is untouched — Start re-enables it.
+      setForm((prev) => ({ ...prev, whatsapp_enabled: false }));
       toast.success("Local WhatsApp Agent stopped");
     } catch {
       toast.error("Failed to stop agent");

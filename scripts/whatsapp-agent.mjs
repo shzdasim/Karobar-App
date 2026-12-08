@@ -14,6 +14,7 @@
  *   POST /pair-code      -> Request 8-digit phone number pairing code { phone: "923001234567" }
  *   POST /send-text      -> Send a text message { phone, text }
  *   POST /send-document  -> Send actual PDF Buffer + caption { phone, filename, document_base64, caption }
+ *   POST /refresh-profile-photo -> Re-fetch a contact's profile picture { phone } (force, 200 + ok:false when hidden/missing)
  *   POST /logout         -> Unlink current WhatsApp device & clear auth state
  *   POST /restart        -> Restart WhatsApp socket & refresh QR code
  *   POST /shutdown       -> Flush the outbox, close the socket, stop the agent
@@ -64,6 +65,9 @@ import {
   collectStreamWithLimit,
   mediaDayDir,
   mediaFileName,
+  profilePhotoPath,
+  isValidProfilePhotoPath,
+  downloadProfilePhoto,
   MAX_MEDIA_BYTES,
   Outbox,
 } from "./whatsapp-agent-lib.mjs";
@@ -392,6 +396,17 @@ async function handleUpsertMessage(wamessage) {
   if (hasMedia(wamessage)) {
     const media = await downloadInboundMedia(wamessage, event.provider_message_id);
     Object.assign(event, media);
+  }
+  // Profile photo (best-effort, never blocks the message): fetch the
+  // sender's picture into media/profiles/<phone>.<ext> and attach the
+  // relative path to the event. A missing/hidden photo or any fetch
+  // failure just leaves profile_photo_path null — the event still stores
+  // and the avatar falls back to initials. Cached for 7 days per contact.
+  if (event.phone) {
+    try {
+      const photo = await downloadProfilePhoto({ sock, phone: event.phone, mediaDir: MEDIA_DIR });
+      if (photo.profile_photo_path) event.profile_photo_path = photo.profile_photo_path;
+    } catch { /* best-effort only */ }
   }
   if (!event.body && !event.media_path && !event.media_error) {
     // A message with neither text nor media (e.g. a bare reaction/protocol
@@ -976,6 +991,38 @@ const server = http.createServer(async (req, res) => {
         ok: false,
         message: `Failed to send text via Local WhatsApp Agent: ${err?.message || err}`,
       });
+    }
+    return;
+  }
+
+  // Refresh a contact's profile photo on demand (2026-12-08): contacts
+  // that already existed before photos shipped get no photo from inbound
+  // messages until they message again, so the frontend calls this for
+  // visible contacts that lack one (debounced, once per contact per
+  // mount). Force re-fetch: bypasses the 7-day cache. A missing/hidden
+  // photo is a 200 { ok:false, reason } — NOT an error — so the caller
+  // never retries in a loop and the list never breaks. Only 422 when the
+  // socket is not connected at all.
+  if (req.method === "POST" && pathname === "/refresh-profile-photo") {
+    try {
+      const body = await parseJsonBody(req);
+      const phone = String(body.phone || "").replace(/\D+/g, "");
+      if (!phone) {
+        sendJson(res, 422, { ok: false, message: "phone is required." });
+        return;
+      }
+      if (!sock || connectionStatus !== "connected") {
+        sendJson(res, 422, { ok: false, message: "WhatsApp is not connected." });
+        return;
+      }
+      const photo = await downloadProfilePhoto({ sock, phone, mediaDir: MEDIA_DIR, force: true });
+      if (photo.profile_photo_path && isValidProfilePhotoPath(photo.profile_photo_path)) {
+        sendJson(res, 200, { ok: true, phone, profile_photo_path: photo.profile_photo_path });
+      } else {
+        sendJson(res, 200, { ok: false, phone, reason: photo.reason || "no_profile_photo" });
+      }
+    } catch (err) {
+      sendJson(res, 422, { ok: false, message: `Could not refresh profile photo: ${err?.message || err}` });
     }
     return;
   }

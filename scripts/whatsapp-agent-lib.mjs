@@ -203,6 +203,119 @@ export function mediaFileName(providerMessageId, ext) {
 }
 
 // ---------------------------------------------------------------------------
+// Contact profile photos (2026-12-08, popup-notification-panel).
+//
+// WhatsApp profile-picture URLs are signed CDN URLs that expire/rotate —
+// storing one rots the avatar silently, and it would leak a WhatsApp token
+// to the browser. So the sidecar (the only place with the Baileys socket)
+// downloads the picture once into the storage media dir and only the
+// relative path (same shape as media_path) ever travels to the server,
+// which serves the file through its own authenticated route. The browser
+// only ever sees the app's own /api/whatsapp/contacts/:phone/photo URL.
+//
+// Path shape: media/profiles/<digits>.<jpg|png|webp> — validated on both
+// ends; anything else is rejected, never trusted.
+// ---------------------------------------------------------------------------
+export const PROFILE_PHOTO_MAX_BYTES = 512 * 1024; // 512 KB — a profile picture is small
+export const PROFILE_PHOTO_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // re-fetch at most weekly
+const PROFILE_PHOTO_EXT_BY_MIME = Object.freeze({
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+});
+
+export function profilePhotoPath(phone, ext = "jpg") {
+  const digits = String(phone || "").replace(/\D+/g, "");
+  if (!digits) return null;
+  const cleanExt = PROFILE_PHOTO_EXT_BY_MIME[`image/${ext}`] || String(ext || "jpg").replace(/[^a-z0-9]/gi, "").slice(0, 8) || "jpg";
+  return `media/profiles/${digits}.${cleanExt}`;
+}
+
+export function isValidProfilePhotoPath(p) {
+  return /^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(String(p || ""));
+}
+
+// Best-effort profile-picture fetch. Returns { profile_photo_path } on
+// success or { profile_photo_path: null, reason } on ANY failure — callers
+// must never let a photo failure break the message event. `sock` is the
+// Baileys socket (only profilePictureUrl is used); `fetchImpl` defaults to
+// the global fetch and is injectable in tests. A fresh-enough file on disk
+// is reused without a network call unless `force` is set (the on-demand
+// refresh path). `mediaDir` is the sidecar's storage media dir.
+export async function downloadProfilePhoto({ sock, phone, mediaDir, fetchImpl = fetch, force = false } = {}) {
+  const digits = String(phone || "").replace(/\D+/g, "");
+  if (!digits) return { profile_photo_path: null, reason: "no_phone" };
+  if (!sock || typeof sock.profilePictureUrl !== "function") {
+    return { profile_photo_path: null, reason: "no_socket" };
+  }
+  if (!mediaDir) return { profile_photo_path: null, reason: "no_media_dir" };
+  const dir = path.join(mediaDir, "profiles");
+  // Cache: a photo fetched within the last 7 days is reused (unless the
+  // caller forced a refresh) — one network call per contact per week, not
+  // one per inbound message.
+  if (!force) {
+    try {
+      for (const ext of ["jpg", "jpeg", "png", "webp"]) {
+        const existing = path.join(dir, `${digits}.${ext}`);
+        const stat = fs.statSync(existing);
+        if (Date.now() - stat.mtimeMs < PROFILE_PHOTO_MAX_AGE_MS) {
+          return { profile_photo_path: `media/profiles/${digits}.${ext}`, reason: null, cached: true };
+        }
+      }
+    } catch { /* no fresh file — fetch below */ }
+  }
+  let url;
+  try {
+    url = await sock.profilePictureUrl(`${digits}@s.whatsapp.net`);
+  } catch (err) {
+    // Non-existent number, hidden photo (privacy), or a Baileys error —
+    // all are ordinary, none may break the message.
+    return { profile_photo_path: null, reason: `profile_url_failed:${String(err?.message || err).slice(0, 80)}` };
+  }
+  if (!url || typeof url !== "string") {
+    return { profile_photo_path: null, reason: "no_profile_photo" };
+  }
+  let resp;
+  try {
+    resp = await fetchImpl(url);
+  } catch (err) {
+    return { profile_photo_path: null, reason: `photo_download_failed:${String(err?.message || err).slice(0, 80)}` };
+  }
+  if (!resp || !resp.ok) {
+    return { profile_photo_path: null, reason: `photo_http_${resp?.status || "?"}` };
+  }
+  const mime = String(resp.headers?.get?.("content-type") || "").split(";")[0].trim().toLowerCase();
+  const ext = PROFILE_PHOTO_EXT_BY_MIME[mime];
+  if (!ext) return { profile_photo_path: null, reason: `disallowed_photo_mime:${mime || "unknown"}` };
+  let buffer;
+  try {
+    const ab = await resp.arrayBuffer();
+    buffer = Buffer.from(ab);
+  } catch (err) {
+    return { profile_photo_path: null, reason: `photo_read_failed:${String(err?.message || err).slice(0, 80)}` };
+  }
+  if (buffer.length === 0 || buffer.length > PROFILE_PHOTO_MAX_BYTES) {
+    return { profile_photo_path: null, reason: "photo_too_large_or_empty" };
+  }
+  const relPath = `media/profiles/${digits}.${ext}`;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const fullPath = path.join(dir, `${digits}.${ext}`);
+    fs.writeFileSync(fullPath, buffer, { mode: 0o600 });
+    try { fs.chmodSync(fullPath, 0o600); } catch { /* best-effort */ }
+    // A re-fetch that changed format (jpg -> png) leaves a stale sibling;
+    // remove the other extensions so the cache check above never finds the
+    // old one first.
+    for (const other of ["jpg", "jpeg", "png", "webp"]) {
+      if (other !== ext) { try { fs.unlinkSync(path.join(dir, `${digits}.${other}`)); } catch { /* absent */ } }
+    }
+  } catch (err) {
+    return { profile_photo_path: null, reason: `photo_save_failed:${String(err?.message || err).slice(0, 80)}` };
+  }
+  return { profile_photo_path: relPath, reason: null };
+}
+
+// ---------------------------------------------------------------------------
 // Outbox — at-least-once delivery of sidecar events to the main backend.
 // ---------------------------------------------------------------------------
 // Persisted as JSON next to the auth dir; writes are atomic (tmp + rename)

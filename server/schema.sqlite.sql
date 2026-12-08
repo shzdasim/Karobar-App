@@ -2052,6 +2052,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   shop_id INTEGER NOT NULL DEFAULT 1,
   phone VARCHAR(32) NOT NULL,
   display_name VARCHAR(255) NULL,
+  profile_photo_path VARCHAR(255) NULL,
   linked_customer_id INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
