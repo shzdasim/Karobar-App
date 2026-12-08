@@ -40,6 +40,31 @@ export function extractPhoneFromJid(jid) {
   return part.split(":")[0].replace(/\D+/g, "");
 }
 
+// A LID (Linked Identity) JID: the account's routing identity, NOT a phone
+// number. Its user part is a long numeric ID (e.g. 28110661619765) that looks
+// like a phone number but is not one — +28 is not a country code.
+export function isLidJid(jid) {
+  return String(jid || "").endsWith("@lid");
+}
+
+// The phone number behind a Baileys message key. When the sender uses LID
+// addressing (increasingly common), key.remoteJid is `<lid>@lid` and the
+// real phone JID is key.remoteJidAlt (`<phone>@s.whatsapp.net`, populated by
+// Baileys' decode-wa-message from the addressing context). Using remoteJid
+// alone stores the LID digits as the "phone" — and every reply then goes to
+// `<lid-digits>@s.whatsapp.net`, a JID that does not exist, which Baileys
+// still acks with an ID (sendMessage resolves on socket write) so the
+// message shows a false ✓ sent and is never delivered. Prefer the alt JID
+// for @lid remotes; fall back to remoteJid when there is no alt (the LID
+// digits are then the only identifier we have — the send path must use the
+// @lid JID itself, never the digits as a phone number).
+export function extractPhoneFromKey(key) {
+  const remoteJid = String(key?.remoteJid || "");
+  const remoteJidAlt = String(key?.remoteJidAlt || "");
+  if (isLidJid(remoteJid) && remoteJidAlt) return extractPhoneFromJid(remoteJidAlt);
+  return extractPhoneFromJid(remoteJid);
+}
+
 export function isGroupJid(jid) {
   return String(jid || "").endsWith("@g.us");
 }

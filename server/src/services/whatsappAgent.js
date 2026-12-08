@@ -349,6 +349,22 @@ async function logoutAgent() {
   return { ok: res.ok, ...(res.data || {}) };
 }
 
+async function getLatestLidJidForPhone(phone) {
+  // LID-addressed chats must be sent to their `<lid>@lid` JID, not to
+  // `<lid-digits>@s.whatsapp.net` (a JID that does not exist — Baileys still
+  // acks the send, producing a false ✓ sent that is never delivered).
+  // The stored remote_jid of the latest message in the thread is the
+  // authoritative target.
+  const [rows] = await pool.query(
+    `SELECT remote_jid FROM whatsapp_messages
+      WHERE phone = ? AND remote_jid LIKE '%@lid'
+      ORDER BY id DESC LIMIT 1`,
+    [phone]
+  );
+  const jid = rows?.[0]?.remote_jid;
+  return typeof jid === "string" && /^\d+@lid$/.test(jid) ? jid : null;
+}
+
 function normalizePhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -385,10 +401,24 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
   }
 }
 
-async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null }) {
+async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null, jid = null }) {
   const normalized = normalizePhone(phone);
   if (!normalized) {
     throw Object.assign(new Error('Valid phone number is required.'), { status: 422 });
+  }
+  // Target JID: the chat's stored remote_jid when it is a real JID (passed
+  // in, or the latest @lid remote_jid for this phone). A LID-addressed chat
+  // MUST be sent to its @lid JID — sending the LID digits as
+  // `<digits>@s.whatsapp.net` addresses a JID that does not exist, and
+  // Baileys still resolves sendMessage with an ID (it only waits for the
+  // socket write), producing a false ✓ sent that is never delivered.
+  let sendJid = typeof jid === 'string' && /^\d+@(lid|s\.whatsapp\.net)$/.test(jid) ? jid : null;
+  if (!sendJid) {
+    try {
+      sendJid = await getLatestLidJidForPhone(normalized);
+    } catch {
+      sendJid = null;
+    }
   }
   const messageType = documentBase64 && filename ? 'document' : 'text';
   const status = await getStatus();
@@ -397,6 +427,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
     const payload = documentBase64 && filename
       ? { phone: normalized, filename, document_base64: documentBase64, caption: message }
       : { phone: normalized, message };
+    if (sendJid) payload.jid = sendJid;
     const timeoutMs = documentBase64 ? 15000 : 12000;
     let res = await callAgent(endpoint, { method: 'POST', body: payload, timeoutMs });
     // RETRY RULE (see header): retry exactly once, and ONLY when the sidecar
@@ -413,6 +444,10 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
       const providerMessageId = res.data?.message_id || null;
       const recordedId = await recordOutboundMessage({
         phone: normalized,
+        // The ACTUAL target the sidecar sent to (its `recipient`), so the
+        // row's remote_jid stays the @lid JID for LID chats — never the
+        // constructed `<phone>@s.whatsapp.net` default.
+        remoteJid: res.data?.recipient || sendJid || null,
         body: message,
         messageType,
         providerMessageId,
@@ -426,6 +461,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
     const reason = res.data?.message || res.error || `Local WhatsApp agent error (${res.status || 'unreachable'})`;
     const recordedId = await recordOutboundMessage({
       phone: normalized,
+      remoteJid: sendJid || null,
       body: message,
       messageType,
       providerMessageId: null,

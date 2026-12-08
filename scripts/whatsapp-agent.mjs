@@ -52,6 +52,7 @@ const { HttpsProxyAgent } = httpsProxyAgentPkg;
 import {
   computeBackoffDelay,
   extractPhoneFromJid,
+  extractPhoneFromKey,
   extractMessageText,
   extractMessageType,
   hasMedia,
@@ -345,7 +346,10 @@ function buildInboundEvent(wamessage) {
     event_type: "message",
     provider_message_id: providerMessageId,
     remote_jid: remoteJid,
-    phone: extractPhoneFromJid(remoteJid),
+    // LID addressing: remoteJid may be `<lid>@lid` — extractPhoneFromKey
+    // prefers remoteJidAlt (the real phone JID) for those, so the stored
+    // phone is a real number and replies go to a routable JID.
+    phone: extractPhoneFromKey(key),
     account_phone: connectedUser?.phone || null,
     direction: "inbound",
     message_type: extractMessageType(wamessage),
@@ -411,13 +415,36 @@ function receiptStatusFromCode(statusCode) {
 
 function handleMessageUpdate(update) {
   const key = update?.key || {};
-  const status = receiptStatusFromCode(update?.update?.status);
-  if (!key.id || !status) return;
+  const statusCode = update?.update?.status;
+  if (!key.id || statusCode === undefined || statusCode === null) return;
+  // Server REJECTION (WAMessageStatus.ERROR = 0): the server refused the
+  // message (bad JID, restricted account, ...). Baileys surfaces it only
+  // here — sendMessage already resolved on socket write, so without this
+  // the row would sit at a false ✓ sent forever. Forward it as a failed
+  // receipt so the row flips to 'failed' with the server's error code.
+  if (statusCode === 0) {
+    const errCode = update?.update?.messageStubParameters?.[0];
+    const event = {
+      event_type: "receipt",
+      provider_message_id: String(key.id),
+      remote_jid: String(key.remoteJid || ""),
+      phone: extractPhoneFromKey(key),
+      account_phone: connectedUser?.phone || null,
+      status: "failed",
+      error: errCode ? `server_rejected:${errCode}` : "server_rejected",
+      message_timestamp: Math.floor(Date.now() / 1000),
+    };
+    outbox.enqueue(event);
+    scheduleOutboxFlush();
+    return;
+  }
+  const status = receiptStatusFromCode(statusCode);
+  if (!status) return;
   const event = {
     event_type: "receipt",
     provider_message_id: String(key.id),
     remote_jid: String(key.remoteJid || ""),
-    phone: extractPhoneFromJid(key.remoteJid),
+    phone: extractPhoneFromKey(key),
     account_phone: connectedUser?.phone || null,
     status,
     message_timestamp: Math.floor(Date.now() / 1000),
@@ -436,7 +463,7 @@ function handleReceiptUpdate(update) {
     event_type: "receipt",
     provider_message_id: String(key.id),
     remote_jid: String(key.remoteJid || ""),
-    phone: extractPhoneFromJid(key.remoteJid),
+    phone: extractPhoneFromKey(key),
     account_phone: connectedUser?.phone || null,
     status,
     message_timestamp: Math.floor(Date.now() / 1000),
@@ -782,6 +809,46 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Resolve the JID a send goes to. Returns { jid } or { error } (error is
+  // a user-facing 422 message — the send must NOT proceed).
+  //
+  // - `jid` (from the server, the chat's stored remote_jid) wins when it is
+  //   a real JID: LID-addressed chats MUST be sent to their `<lid>@lid`
+  //   JID. The LID digits are not a phone number — sending them as
+  //   `<digits>@s.whatsapp.net` addresses a JID that does not exist, and
+  //   Baileys still resolves sendMessage with an ID (it only waits for the
+  //   socket write), producing a false ✓ sent that is never delivered.
+  // - Otherwise the phone is resolved via onWhatsApp. If the lookup runs
+  //   cleanly and the number is NOT on WhatsApp, refuse instead of sending
+  //   to the constructed JID (same false-sent trap). A lookup that throws
+  //   (timeout) keeps the old best-effort behaviour — the send proceeds,
+  //   and a server rejection surfaces later via the ERROR receipt.
+  async function resolveSendTarget({ phone, jid }) {
+    const jidInput = String(jid || "").trim();
+    if (/^\d+@(lid|s\.whatsapp\.net)$/.test(jidInput)) {
+      return { jid: jidInput };
+    }
+    const rawPhone = String(phone || "").replace(/\D+/g, "");
+    if (!rawPhone) return { error: "Recipient phone number is required." };
+    let targetJid = `${rawPhone}@s.whatsapp.net`;
+    let lookupSettled = false;
+    let lookupFound = false;
+    try {
+      const [lookup] = await sock.onWhatsApp(rawPhone);
+      lookupSettled = true;
+      if (lookup?.exists && lookup?.jid) {
+        targetJid = lookup.jid;
+        lookupFound = true;
+      }
+    } catch {
+      // Lookup timed out: proceed with the constructed JID (old behaviour).
+    }
+    if (lookupSettled && !lookupFound) {
+      return { error: `+${rawPhone} is not on WhatsApp. Check the number and try again.` };
+    }
+    return { jid: targetJid };
+  }
+
   // Send PDF Document
   if (req.method === "POST" && pathname === "/send-document") {
     try {
@@ -791,7 +858,7 @@ const server = http.createServer(async (req, res) => {
       const caption = String(body.caption || body.message || "").trim();
       let base64Data = String(body.document_base64 || body.document || body.media || "").trim();
 
-      if (!rawPhone) {
+      if (!rawPhone && !String(body.jid || "").trim()) {
         sendJson(res, 422, {
           ok: false,
           message: "Recipient phone number is required.",
@@ -822,16 +889,12 @@ const server = http.createServer(async (req, res) => {
       }
 
       const pdfBuffer = Buffer.from(base64Data, "base64");
-      let targetJid = `${rawPhone}@s.whatsapp.net`;
-
-      try {
-        const [lookup] = await sock.onWhatsApp(rawPhone);
-        if (lookup?.exists && lookup?.jid) {
-          targetJid = lookup.jid;
-        }
-      } catch {
-        // Proceed with standard JID if lookup times out
+      const resolved = await resolveSendTarget({ phone: rawPhone, jid: body.jid });
+      if (resolved.error) {
+        sendJson(res, 422, { ok: false, message: resolved.error });
+        return;
       }
+      const targetJid = resolved.jid;
 
       const sentMsg = await sock.sendMessage(targetJid, {
         document: pdfBuffer,
@@ -864,7 +927,7 @@ const server = http.createServer(async (req, res) => {
       const rawPhone = String(body.phone || body.to || "").replace(/\D+/g, "");
       const text = String(body.text || body.message || "").trim();
 
-      if (!rawPhone) {
+      if (!rawPhone && !String(body.jid || "").trim()) {
         sendJson(res, 422, {
           ok: false,
           message: "Recipient phone number is required.",
@@ -890,16 +953,12 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      let targetJid = `${rawPhone}@s.whatsapp.net`;
-
-      try {
-        const [lookup] = await sock.onWhatsApp(rawPhone);
-        if (lookup?.exists && lookup?.jid) {
-          targetJid = lookup.jid;
-        }
-      } catch {
-        // Proceed with standard JID if lookup times out
+      const resolved = await resolveSendTarget({ phone: rawPhone, jid: body.jid });
+      if (resolved.error) {
+        sendJson(res, 422, { ok: false, message: resolved.error });
+        return;
       }
+      const targetJid = resolved.jid;
 
       const sentMsg = await sock.sendMessage(targetJid, {
         text,

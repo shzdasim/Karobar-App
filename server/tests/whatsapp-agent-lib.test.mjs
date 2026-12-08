@@ -9,6 +9,8 @@ import { Readable } from 'node:stream';
 import {
   computeBackoffDelay,
   extractPhoneFromJid,
+  extractPhoneFromKey,
+  isLidJid,
   extractMessageText,
   extractMessageType,
   validateMediaMime,
@@ -47,6 +49,50 @@ test('extractPhoneFromJid strips the domain, :lid suffix and non-digits', () => 
   assert.equal(extractPhoneFromJid('12345@g.us'), '12345');
   assert.equal(extractPhoneFromJid(''), '');
   assert.equal(extractPhoneFromJid(null), '');
+});
+
+// --- LID addressing: the LID digits are NOT a phone number ---
+test('isLidJid only matches @lid JIDs (bare digits are not LIDs)', () => {
+  assert.equal(isLidJid('28110661619765@lid'), true);
+  assert.equal(isLidJid('923001234567@s.whatsapp.net'), false);
+  assert.equal(isLidJid('28110661619765'), false); // bare digits: NOT a LID
+  assert.equal(isLidJid(''), false);
+  assert.equal(isLidJid(null), false);
+});
+
+test('extractPhoneFromKey prefers remoteJidAlt for @lid remotes (Malik live case)', () => {
+  // The exact live case: Malik's personal number arrived as a LID remote
+  // with the real phone in remoteJidAlt. Storing the LID digits as the
+  // phone produced the phantom "+28110661619765" conversation, and replies
+  // to `<lid-digits>@s.whatsapp.net` were never delivered.
+  assert.equal(
+    extractPhoneFromKey({ remoteJid: '28110661619765@lid', remoteJidAlt: '923041234567@s.whatsapp.net' }),
+    '923041234567',
+  );
+  assert.equal(
+    extractPhoneFromKey({ remoteJid: '28110661619765@lid', remoteJidAlt: '923001234567@s.whatsapp.net' }),
+    '923001234567',
+  );
+});
+
+test('extractPhoneFromKey falls back to remoteJid when there is no alt', () => {
+  // No alt: the LID digits are the only identifier we have. The send path
+  // must then use the @lid JID itself, never the digits as a phone number.
+  assert.equal(
+    extractPhoneFromKey({ remoteJid: '28110661619765@lid', remoteJidAlt: undefined }),
+    '28110661619765',
+  );
+  assert.equal(
+    extractPhoneFromKey({ remoteJid: '923001234567@s.whatsapp.net', remoteJidAlt: undefined }),
+    '923001234567',
+  );
+  // A non-LID remote ignores the alt entirely.
+  assert.equal(
+    extractPhoneFromKey({ remoteJid: '923001234567@s.whatsapp.net', remoteJidAlt: '923009999999@s.whatsapp.net' }),
+    '923001234567',
+  );
+  assert.equal(extractPhoneFromKey({}), '');
+  assert.equal(extractPhoneFromKey(null), '');
 });
 
 // --- Message extraction ---

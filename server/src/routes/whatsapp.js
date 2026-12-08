@@ -88,7 +88,11 @@ function validateEvent(body) {
     }
   }
   if (eventType === 'receipt') {
-    if (!['sent', 'delivered', 'read'].includes(str(body.status))) errors.status = ['Receipt status must be sent, delivered or read.'];
+    // 'failed' is a real receipt state: the sidecar forwards it when the
+    // server rejects a send (WAMessageStatus.ERROR) — without it, a message
+    // sent to a bad JID would sit at a false ✓ sent forever.
+    if (!['sent', 'delivered', 'read', 'failed'].includes(str(body.status))) errors.status = ['Receipt status must be sent, delivered, read or failed.'];
+    if (body.error !== undefined && body.error !== null && (typeof body.error !== 'string' || body.error.length > 500)) errors.error = ['error must be a string (max 500 chars).'];
   }
   if (Object.keys(errors).length) return { errors };
   return {
@@ -107,6 +111,7 @@ function validateEvent(body) {
       mediaMime: typeof body.media_mime === 'string' ? body.media_mime : null,
       mediaSize: body.media_size === undefined || body.media_size === null ? null : Number(body.media_size),
       status: str(body.status) || 'received',
+      error: typeof body.error === 'string' ? body.error.slice(0, 500) : null,
     },
   };
 }
@@ -121,12 +126,16 @@ router.post('/agent/events', async (req, res, next) => {
 
     if (data.eventType === 'receipt') {
       // Forward-only status progression; unknown provider ids update 0 rows.
+      // A server rejection ('failed') can only overturn a message that was
+      // relay-accepted ('sent') or still sitting at 'received'.
       const allowedPrev = data.status === 'read'
         ? ['received', 'sent', 'delivered']
-        : data.status === 'delivered' ? ['received', 'sent'] : ['received'];
+        : data.status === 'delivered' ? ['received', 'sent']
+        : data.status === 'failed' ? ['received', 'sent']
+        : ['received'];
       const [upd] = await pool.query(
-        `UPDATE whatsapp_messages SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND status IN (${allowedPrev.map(() => '?').join(', ')})`,
-        [data.status, data.providerMessageId, ...allowedPrev],
+        `UPDATE whatsapp_messages SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND status IN (${allowedPrev.map(() => '?').join(', ')})`,
+        [data.status, data.status === 'failed' ? data.error : null, data.providerMessageId, ...allowedPrev],
       );
       return res.json({ ok: true, stored: true, updated: upd?.affectedRows || 0 });
     }
@@ -140,6 +149,20 @@ router.post('/agent/events', async (req, res, next) => {
         'INSERT IGNORE INTO whatsapp_accounts (shop_id, phone, display_name, status, connected_at) VALUES (1, ?, ?, ?, CURRENT_TIMESTAMP)',
         [data.accountPhone, data.pushName, 'connected'],
       ).catch(() => {});
+    }
+    // LID merge: when the sender is LID-addressed (remote_jid `<lid>@lid`)
+    // and the sidecar resolved the real phone (from remoteJidAlt), re-key
+    // any earlier rows stored under the bare LID digits (the old sidecar
+    // stored the LID as the phone) to the true phone, and drop the LID
+    // contact — so the thread unifies under the real number instead of
+    // living as a phantom "+28..." conversation. Nothing to merge when the
+    // phone IS the LID digits (no alt was available) or the phone is empty.
+    if (data.phone && data.remoteJid.endsWith('@lid')) {
+      const lidDigits = data.remoteJid.split('@')[0].replace(/\D/g, '');
+      if (lidDigits && lidDigits !== data.phone) {
+        await pool.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [data.phone, lidDigits]).catch(() => {});
+        await pool.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
+      }
     }
     if (data.phone) {
       await pool.query(
