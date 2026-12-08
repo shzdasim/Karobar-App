@@ -138,6 +138,11 @@ jobs:
       - name: Package lightweight app patch (~4-5 MB)
         run: |
           mkdir -p release
+          # minShellVersion comes from package.json (see the comment there):
+          # bump it whenever a release changes anything a patch can never
+          # deliver (sidecar, root deps, shell) so old installs are offered
+          # the full installer instead of an insufficient patch.
+          MIN_SHELL=$(node -p "require('./package.json').minShellVersion || '3.0.16'")
           tar -czf release/karobar-patch.tar.gz \
             public/build \
             public/logo.png \
@@ -154,7 +159,7 @@ jobs:
           cat > release/patch-manifest.json <<EOF
           {
             "version": "${{ needs.prepare.outputs.version }}",
-            "minShellVersion": "3.0.16",
+            "minShellVersion": "$MIN_SHELL",
             "size": $SIZE,
             "sha256": "$SHA",
             "url": "https://github.com/shzdasim/Karobar-App/releases/download/${{ needs.prepare.outputs.tag }}/karobar-patch.tar.gz"
@@ -191,3 +196,24 @@ jobs:
           make_latest: true
           generate_release_notes: true
           files: dist-artifacts/*
+
+      - name: Remove stale installer assets from the rolling release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          # The rolling `electron-latest` release accumulates one installer
+          # per version (138 assets at 3.0.22); a user downloading by hand
+          # can easily grab a stale Setup exe and "update" to a build without
+          # the latest features. Keep only this version's assets plus the
+          # unversioned rolling files (patch, manifest, update metadata).
+          # Safe for versioned tags too: their assets all contain $VERSION.
+          gh api "repos/${{ github.repository }}/releases/tags/$TAG" --jq '.assets[] | [.id, .name] | @tsv' | while IFS="$(printf '\t')" read -r id name; do
+            case "$name" in
+              karobar-patch.tar.gz|patch-manifest.json|latest.yml|latest-linux.yml|latest-mac.yml|builder-debug.yml) continue ;;
+            esac
+            case "$name" in *"$VERSION"*) continue ;; esac
+            echo "Deleting stale asset: $name"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
+          done
