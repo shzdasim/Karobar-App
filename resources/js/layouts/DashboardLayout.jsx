@@ -124,7 +124,7 @@ export default function DashboardLayout({ children }) {
     "/customers": "Customers",
     "/customers/create": "Add Customer",
     "/bookers": "Bookers",
-    "/whatsapp": "WhatsApp Inbox",
+    "/whatsapp": "WhatsApp",
     "/finance": "Finance & Accounting",
     "/access-control": "Users & Roles",
     "/data-management": "Backups & Data",

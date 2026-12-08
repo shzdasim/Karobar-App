@@ -36,6 +36,7 @@ import {
   KeyIcon,
   ServerIcon,
   ArrowRightIcon,
+  ChatBubbleLeftRightIcon,
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -515,6 +516,14 @@ export default function PageSearchModal({ isOpen, onClose }) {
       },
 
       // System & Settings
+      {
+        name: "WhatsApp",
+        path: "/whatsapp",
+        section: "System & Settings",
+        keywords: "whatsapp inbox messages chat qr link connection reply",
+        icon: ChatBubbleLeftRightIcon,
+        perm: "whatsapp.view",
+      },
       {
         name: "Settings",
         path: "/settings",

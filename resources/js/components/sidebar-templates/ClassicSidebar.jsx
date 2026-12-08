@@ -1,13 +1,11 @@
 // resources/js/components/sidebar-templates/ClassicSidebar.jsx
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import axios from "axios";
 import {
   HomeIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ChevronDownIcon,
-  ChatBubbleLeftRightIcon,
   BuildingStorefrontIcon,
   UsersIcon,
   Squares2X2Icon,
@@ -160,48 +158,10 @@ export default function ClassicSidebar({
     };
   }, []);
 
-  // WhatsApp unread badge: inbound messages received since the inbox was
-  // last opened (the inbox marks everything seen on open). Polls the cheap
-  // inbound total every 60s; the inbox dispatches "whatsapp-unread-changed"
-  // when it marks messages seen so the badge clears immediately.
-  const [whatsappUnreadCount, setWhatsappUnreadCount] = useState(0);
-  useEffect(() => {
-    if (permsLoading || !has("whatsapp.view")) {
-      setWhatsappUnreadCount(0);
-      return;
-    }
-    let cancelled = false;
-    const fetchUnread = async () => {
-      try {
-        const { data } = await axios.get("/api/whatsapp/messages", {
-          params: { direction: "inbound", per_page: 1 },
-        });
-        if (cancelled) return;
-        const total = Number(data?.total || 0);
-        let seen = 0;
-        try {
-          seen = Number(
-            localStorage.getItem("karobar_whatsapp_inbox_seen_total") || 0
-          );
-        } catch {
-          /* ignore */
-        }
-        setWhatsappUnreadCount(Math.max(0, total - seen));
-      } catch {
-        /* unread badge is best-effort; a failed poll keeps the last value */
-      }
-    };
-    fetchUnread();
-    const timer = setInterval(fetchUnread, 60000);
-    const onChanged = () => fetchUnread();
-    window.addEventListener("whatsapp-unread-changed", onChanged);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-      window.removeEventListener("whatsapp-unread-changed", onChanged);
-    };
-  }, [permsLoading, has]);
-
+  // WhatsApp unread badge: removed with the sidebar entry — WhatsApp now
+  // lives in the Topbar (see useWhatsAppUnread), which owns the one
+  // inbound-total poll and the badge. Nothing here counts WhatsApp
+  // messages any more.
   const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
   const logoCandidates = [
     ...new Set([logoUrl, "/storage/logos/logo.png", "/logo.png"].filter(Boolean)),
@@ -453,12 +413,6 @@ export default function ClassicSidebar({
             path: "/settings",
             icon: <Cog6ToothIcon className="w-5 h-5" />,
             perm: "settings.view",
-          },
-          {
-            name: "WhatsApp Inbox",
-            path: "/whatsapp",
-            icon: <ChatBubbleLeftRightIcon className="w-5 h-5" />,
-            perm: "whatsapp.view",
           },
           {
             name: "Users & Roles",
@@ -886,11 +840,7 @@ export default function ClassicSidebar({
                 effectiveCollapsed || isSearching || Boolean(expandedSections[section.key]);
               const hasActiveChild = section.items.some((it) => isItemActive(it));
               const sectionAlertCount =
-                section.key === "inventory"
-                  ? expiryAlertCount
-                  : section.key === "system"
-                  ? whatsappUnreadCount
-                  : 0;
+                section.key === "inventory" ? expiryAlertCount : 0;
               const hasSectionAlert = sectionAlertCount > 0;
 
               let lastSubGroup = null;
@@ -1053,11 +1003,6 @@ export default function ClassicSidebar({
                                   expiryAlertCount > 0 && (
                                     <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-800" />
                                   )}
-                                {effectiveCollapsed &&
-                                  item.path === "/whatsapp" &&
-                                  whatsappUnreadCount > 0 && (
-                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-800" />
-                                  )}
                               </span>
 
                               {!effectiveCollapsed && (
@@ -1069,12 +1014,6 @@ export default function ClassicSidebar({
                                     expiryAlertCount > 0 && (
                                       <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shadow-xs shrink-0">
                                         {expiryAlertCount}
-                                      </span>
-                                    )}
-                                  {item.path === "/whatsapp" &&
-                                    whatsappUnreadCount > 0 && (
-                                      <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-white shadow-xs shrink-0">
-                                        {whatsappUnreadCount}
                                       </span>
                                     )}
                                 </span>

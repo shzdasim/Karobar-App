@@ -680,7 +680,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                     onClick={() => navigate("/whatsapp")}
                     className={`h-9 px-3 text-xs font-semibold flex items-center gap-1 ${btnClasses.secondary.className}`}
                     style={btnClasses.secondary.style}
-                    title="Open the WhatsApp Inbox to read customer messages and reply"
+                    title="Open the WhatsApp page to read customer messages and reply"
                   >
                     <ChatBubbleLeftRightIcon className="w-4 h-4" />
                     <span>Open Inbox</span>

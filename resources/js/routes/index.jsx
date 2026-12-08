@@ -69,7 +69,7 @@ const CreateDoctor = registerLazy(() => import("../pages/Doctors/Create.jsx"), [
 const EditDoctor = registerLazy(() => import("../pages/Doctors/Edit.jsx"));
 const TradeSchemesIndex = registerLazy(() => import("../pages/TradeSchemes/index.jsx"), ["/trade-schemes"]);
 const BookersIndex = registerLazy(() => import("../pages/Bookers/index.jsx"), ["/bookers"]);
-const WhatsAppInbox = registerLazy(() => import("../pages/WhatsAppInbox.jsx"), ["/whatsapp"]);
+const WhatsApp = registerLazy(() => import("../pages/WhatsApp.jsx"), ["/whatsapp"]);
 const BookerOrderRequests = registerLazy(() => import("../pages/Bookers/OrderRequests.jsx"), ["/bookers/order-requests"]);
 const BookerShopApprovals = registerLazy(() => import("../pages/Bookers/ShopApprovals.jsx"), ["/bookers/shop-approvals"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
@@ -288,7 +288,7 @@ export default function AppRoutes() {
           <Route path="/doctors/:id/edit" element={<EditDoctor />} />
           <Route path="/trade-schemes" element={<TradeSchemesIndex />} />
           <Route path="/bookers" element={<BookersIndex />} />
-          <Route path="/whatsapp" element={<WhatsAppInbox />} />
+          <Route path="/whatsapp" element={<WhatsApp />} />
           <Route path="/bookers/routes" element={<LegacyRedirect to="/bookers?tab=routes" />} />
           <Route path="/bookers/order-requests" element={<LegacyRedirect to="/bookers?tab=order-requests" />} />
           <Route path="/bookers/shop-approvals" element={<LegacyRedirect to="/bookers?tab=shop-approvals" />} />

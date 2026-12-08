@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   SwatchIcon,
   ChatBubbleLeftRightIcon,
@@ -16,7 +17,6 @@ import {
 } from "@heroicons/react/24/outline";
 import { GlassCard } from "@/components/Glass.jsx";
 import { useTheme } from "@/context/ThemeContext";
-import WhatsAppSetting from "./WhatsAppSetting.jsx";
 import SmtpSetting from "./SmtpSetting.jsx";
 
 export const DEFAULT_CLOSING_NOTE_EN =
@@ -226,6 +226,7 @@ export default function DocumentSharingSetting({
   setFiles,
 }) {
   const { isDark } = useTheme();
+  const navigate = useNavigate();
   const [subTab, setSubTab] = useState(initialSubTab || "pdf_design");
   const [previewTemplate, setPreviewTemplate] = useState(null);
   const [activeMessageField, setActiveMessageField] = useState("whatsapp_message_en");
@@ -464,7 +465,7 @@ export default function DocumentSharingSetting({
     {
       id: "whatsapp",
       label: "WhatsApp Integration",
-      desc: "Direct PDF attachment delivery",
+      desc: "Connection & inbox — now on the WhatsApp page",
       icon: ChatBubbleLeftRightIcon,
       badge: form.whatsapp_enabled ? "Active" : "Browser Mode",
       badgePositive: Boolean(form.whatsapp_enabled),
@@ -1360,14 +1361,44 @@ export default function DocumentSharingSetting({
         </div>
       )}
 
-      {/* Sub-tab 2: WhatsApp Integration */}
+      {/* Sub-tab 2: WhatsApp Integration — moved to the WhatsApp page.
+          This tab no longer renders the QR / status UI (WhatsAppSetting
+          lives on /whatsapp only, so there is exactly one copy); it just
+          links there. The PDF design, closing note and outbound WhatsApp
+          message formats stay here — they are document-sharing settings. */}
       {subTab === "whatsapp" && (
-        <WhatsAppSetting
-          form={form}
-          setForm={setForm}
-          disableInputs={disableInputs}
-          canUpdate={!disableInputs}
-        />
+        <GlassCard className="p-6">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+            <div className="p-3 rounded-xl bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 shrink-0">
+              <ChatBubbleLeftRightIcon className="w-6 h-6" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h3 className="text-base font-bold text-gray-900 dark:text-slate-100">
+                WhatsApp lives on its own page now
+              </h3>
+              <p className="mt-1 text-sm text-gray-600 dark:text-slate-300 leading-relaxed">
+                Linking the shop number (QR code / 8-digit code), connection
+                status, provider and the message inbox are all on the{" "}
+                <strong>WhatsApp</strong> page in the top navigation bar —
+                so new messages are always one click away and notify you
+                wherever you are in the app.
+              </p>
+              <p className="mt-2 text-sm text-gray-600 dark:text-slate-300 leading-relaxed">
+                This tab keeps the shared-document settings: PDF design,
+                closing note, and the English / Urdu WhatsApp message formats
+                used when an invoice PDF is sent.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate("/whatsapp")}
+                className="mt-4 h-10 px-4 rounded-xl text-sm font-semibold flex items-center gap-2 bg-emerald-600 text-white hover:bg-emerald-700"
+              >
+                <ChatBubbleLeftRightIcon className="w-4 h-4" />
+                <span>Open WhatsApp</span>
+              </button>
+            </div>
+          </div>
+        </GlassCard>
       )}
 
       {/* Sub-tab 3: Email / SMTP */}

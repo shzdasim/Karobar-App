@@ -1,6 +1,6 @@
 // src/components/Topbar.jsx
 import React, { Suspense, lazy, useEffect, useRef, useState, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import {
   ClockIcon,
@@ -10,6 +10,7 @@ import {
   BuildingLibraryIcon,
   MagnifyingGlassIcon,
   CommandLineIcon,
+  ChatBubbleLeftRightIcon,
   CubeIcon,
   ExclamationTriangleIcon,
   HandRaisedIcon,
@@ -27,6 +28,7 @@ import {
   useGuideBotOpenState,
 } from "./GuideBotTrigger.jsx";
 import axios from "axios";
+import { useWhatsAppUnread, displayNameForConversation } from "@/hooks/useWhatsAppUnread.js";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -67,6 +69,7 @@ export default function Topbar({
   const hasBaselinedNotifsRef = useRef(false);
 
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { user, logout } = useAuth();
   const { theme } = useTheme();
   const { formatCurrency } = useCurrency();
@@ -183,6 +186,11 @@ export default function Topbar({
           icon: ClockIcon,
           accent: "border-l-4 border-l-rose-500",
           badgeCls: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300",
+        },
+        whatsapp: {
+          icon: ChatBubbleLeftRightIcon,
+          accent: "border-l-4 border-l-emerald-500",
+          badgeCls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300",
         },
       };
       const cfg = styleMap[category] || styleMap["low-stock"];
@@ -540,6 +548,86 @@ export default function Topbar({
     };
   }, [permsLoading, has, user?.id, navigate, showLiveNotificationCard]);
 
+  // WhatsApp — persistent unread badge + a notification for EVERY new
+  // inbound message, anywhere in the app. The count and the arrival
+  // detection live in useWhatsAppUnread (one source of truth, one 60s
+  // poll shared with the badge — no second polling loop). Toasts and the
+  // desktop notification are skipped while the user IS on /whatsapp,
+  // where the inbox itself toasts on its 10s poll — otherwise every
+  // arrival would notify twice. Desktop notifications are silent by
+  // default; clicking one opens the WhatsApp page.
+  const canViewWhatsApp = has("whatsapp.view");
+  const handleNewWhatsApp = useCallback(
+    (fresh) => {
+      if (!fresh?.length) return;
+      if (pathname === "/whatsapp") return;
+      const showDesktop = (conv) => {
+        try {
+          if (typeof Notification === "undefined") return;
+          const fire = () => {
+            try {
+              const n = new Notification(
+                `WhatsApp — ${displayNameForConversation(conv)}`,
+                {
+                  body: conv.last_body || "New WhatsApp message",
+                  silent: true,
+                }
+              );
+              n.onclick = () => {
+                try {
+                  window.focus();
+                } catch {
+                  /* ignore */
+                }
+                navigate("/whatsapp");
+              };
+            } catch {
+              /* desktop notifications unavailable here */
+            }
+          };
+          if (Notification.permission === "granted") fire();
+          else if (Notification.permission === "default") {
+            Notification.requestPermission()
+              .then((p) => {
+                if (p === "granted") fire();
+              })
+              .catch(() => {});
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+      fresh.slice(0, 2).forEach((conv) => {
+        showLiveNotificationCard({
+          id: `live-whatsapp-${conv.last_message_id}`,
+          category: "whatsapp",
+          badge: "WhatsApp",
+          title: `New WhatsApp message from ${displayNameForConversation(conv)}`,
+          subtitle: conv.last_body || "New message received",
+          meta: `+${conv.phone}`,
+          primaryLabel: "Open WhatsApp",
+          onPrimary: () => navigate("/whatsapp"),
+        });
+        showDesktop(conv);
+      });
+      if (fresh.length > 2) {
+        showLiveNotificationCard({
+          id: "live-whatsapp-summary",
+          category: "whatsapp",
+          badge: "WhatsApp",
+          title: `+${fresh.length - 2} more new WhatsApp message(s)`,
+          subtitle: `${fresh.length} new messages arrived.`,
+          primaryLabel: "Open WhatsApp",
+          onPrimary: () => navigate("/whatsapp"),
+        });
+      }
+    },
+    [pathname, navigate, showLiveNotificationCard]
+  );
+  const { unreadCount: whatsappUnreadCount } = useWhatsAppUnread({
+    onNewInbound: handleNewWhatsApp,
+  });
+
   // License status
   const { loading: licLoading, valid: licValid, remainingMs } = useLicense();
   const leftTxt = formatRemaining(remainingMs);
@@ -891,6 +979,39 @@ export default function Topbar({
                 </span>
               )}
             </button>
+
+            {/* WhatsApp — one page for connection + inbox, always visible.
+                Sits in System Utilities beside the Notification Bell and the
+                Keyboard Shortcuts button. Badge shares the unread count
+                with the inbox (see useWhatsAppUnread). */}
+            {canViewWhatsApp && (
+              <button
+                type="button"
+                onClick={() => navigate("/whatsapp")}
+                title="WhatsApp — messages & connection"
+                aria-label="Open WhatsApp"
+                className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-emerald-500/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'} ${pathname === "/whatsapp" ? "ring-2 ring-emerald-500/60" : ""}`}
+                style={{
+                  background: "color-mix(in srgb, #10b981 8%, var(--workspace-surface))",
+                  border: "1px solid color-mix(in srgb, #10b981 18%, transparent)",
+                  color: "var(--workspace-ink)",
+                  borderRadius: 'var(--btn-radius, 0.75rem)',
+                }}
+              >
+                <ChatBubbleLeftRightIcon className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                {whatsappUnreadCount > 0 && (
+                  <span
+                    className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white"
+                    style={{
+                      background: 'linear-gradient(to bottom right, #ef4444, #dc2626)',
+                      boxShadow: '0 2px 6px rgba(239,68,68,0.5)',
+                    }}
+                  >
+                    {whatsappUnreadCount > 99 ? "99+" : whatsappUnreadCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
