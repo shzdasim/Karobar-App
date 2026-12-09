@@ -86,31 +86,44 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
     }
     inFlightRef.current = true;
     try {
-      // The first poll fetches a full page so the baseline watermark is
-      // the max id over the newest rows; later polls only need the total.
+      // The first poll fetches the total (unfiltered — the badge counts
+      // ALL inbound, so synced unread correctly raises it) plus, on
+      // baseline only, the newest LIVE rows to seed the watermark.
+      // Seeding from live rows only (source=live) means synced history
+      // rows can never enter the watermark; the growth fetch below is
+      // source=live too, so a history-sync batch landing mid-poll can
+      // never toast or desktop-notify.
       const isBaseline = watermarkRef.current === null;
       const { data } = await axios.get("/api/whatsapp/messages", {
-        params: { direction: "inbound", per_page: isBaseline ? MAX_FRESH_MESSAGES : 1 },
+        params: { direction: "inbound", per_page: 1 },
       });
       const total = Number(data?.total || 0);
       const seen = readSeenTotal();
       setUnreadCount(unreadCountFor(total, seen));
 
-      // Baseline: the newest inbound rows in this very response seed the
-      // watermark — everything at or below it is history, never notified.
-      // (The page is ordered by message timestamp, so the watermark
-      // is the max id over the page; a message inserted after the page's
-      // newest-timestamp row but before this poll is a benign one-toast
-      // edge — it arrived moments before the app opened, not history.)
+      // Baseline: the newest LIVE inbound rows seed the watermark —
+      // everything at or below it is history, never notified. (A message
+      // inserted after the page's newest-timestamp row but before this
+      // poll is a benign one-toast edge — it arrived moments before the
+      // app opened, not history.) History rows (source='history') never
+      // notify: every row fetch feeding the watermark or a growth batch
+      // passes source=live, while the badge total stays unfiltered so
+      // synced unread still raises it.
       if (isBaseline) {
         prevTotalRef.current = total;
-        const rows = data?.data || [];
-        let maxId = 0;
-        for (const row of rows) {
-          const id = Number(row?.id || 0);
-          if (id > maxId) maxId = id;
+        try {
+          const seed = await axios.get("/api/whatsapp/messages", {
+            params: { direction: "inbound", source: "live", per_page: MAX_FRESH_MESSAGES },
+          });
+          let maxId = 0;
+          for (const row of seed?.data?.data || []) {
+            const id = Number(row?.id || 0);
+            if (id > maxId) maxId = id;
+          }
+          watermarkRef.current = maxId;
+        } catch {
+          watermarkRef.current = 0;
         }
-        watermarkRef.current = maxId;
         return;
       }
 
@@ -129,6 +142,9 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
             axios.get("/api/whatsapp/messages", {
               params: {
                 direction: "inbound",
+                // source=live: synced history rows landing between polls
+                // must never notify — they are history, not arrivals.
+                source: "live",
                 after_id: watermarkRef.current,
                 per_page: Math.min(growth, MAX_FRESH_MESSAGES),
               },

@@ -22,6 +22,11 @@
 //   onSelectPhone — optional, told whenever the selected conversation
 //     changes (the popup uses it to keep its header in sync; the page
 //     ignores it).
+//   historySync — optional, the sidecar's history-sync state from
+//     GET /api/whatsapp/status (agent.history_sync), passed down by the
+//     page / popup, which own the status poll. Renders the "Syncing
+//     chats…" banner while a link-time sync runs and a brief "Synced …"
+//     line when it finishes; null when no sync has run.
 // No AI, no assignment, no labels, no CRM features — Phase 2, not approved.
 // Text only for now: media messages show their type (the media endpoint
 // needs auth, so no direct link).
@@ -84,6 +89,7 @@ export default function WhatsAppInbox({
   compact = false,
   toastOnArrival = true,
   onSelectPhone,
+  historySync = null,
   className = "",
 }) {
   const { loading: permsLoading, has } = usePermissions();
@@ -98,6 +104,9 @@ export default function WhatsAppInbox({
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
   const [forbidden, setForbidden] = useState(false);
+  // Phase 2.1 Phase A — per-conversation automation pause: true while the
+  // pause/resume POST is in flight, so the header button cannot double-fire.
+  const [automationPausing, setAutomationPausing] = useState(false);
   // Compact (popup) narrow widths: the list and the thread stack — show
   // the list until a conversation is picked, then the thread with a Back
   // button. Desktop widths always show both side by side.
@@ -115,6 +124,43 @@ export default function WhatsAppInbox({
   const messagesEndRef = useRef(null);
   const onSelectPhoneRef = useRef(onSelectPhone);
   onSelectPhoneRef.current = onSelectPhone;
+
+  // Per-row "New": EITHER the server's per-chat unread_count (set by a
+  // history sync, raised by live inbound) OR the session-only known-ids
+  // rule below. One pill, two sources — never two competing pills.
+  // Opening the thread zeroes unread_count (server) and drops the id from
+  // newIds, so both sources clear together.
+  const isConversationNew = useCallback(
+    (c) => {
+      if (!c) return false;
+      if (Number(c.unread_count || 0) > 0) return true;
+      return (
+        c.last_direction === "inbound" &&
+        Boolean(c.last_message_id) &&
+        newIds.includes(c.last_message_id)
+      );
+    },
+    [newIds]
+  );
+
+  // "Synced N chats, M messages" shows briefly after a sync finishes,
+  // then clears on its own (10s). Keyed on completed_at so a second sync
+  // re-shows it.
+  const [syncDoneAt, setSyncDoneAt] = useState(null);
+  const [syncDoneVisible, setSyncDoneVisible] = useState(false);
+  useEffect(() => {
+    if (
+      historySync?.state === "done" &&
+      historySync?.completed_at &&
+      historySync.completed_at !== syncDoneAt
+    ) {
+      setSyncDoneAt(historySync.completed_at);
+      setSyncDoneVisible(true);
+      const t = setTimeout(() => setSyncDoneVisible(false), 10000);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [historySync, syncDoneAt]);
 
   const markSeen = useCallback((convs) => {
     const total = (convs || []).reduce(
@@ -155,11 +201,12 @@ export default function WhatsAppInbox({
           if (c?.phone) names.set(String(c.phone), (c.display_name || "").trim());
         }
         if (watermarkRef.current === null) {
-          // First load: seed the watermark from the newest inbound rows —
-          // history never toasts.
+          // First load: seed the watermark from the newest LIVE inbound
+          // rows — history never toasts. source=live keeps synced rows
+          // (source='history') out of the watermark entirely.
           try {
             const seed = await axios.get("/api/whatsapp/messages", {
-              params: { direction: "inbound", per_page: MAX_FRESH_MESSAGES },
+              params: { direction: "inbound", source: "live", per_page: MAX_FRESH_MESSAGES },
             });
             let maxId = 0;
             for (const row of seed?.data?.data || []) {
@@ -177,6 +224,9 @@ export default function WhatsAppInbox({
             const res = await axios.get("/api/whatsapp/messages", {
               params: {
                 direction: "inbound",
+                // source=live: a history-sync batch landing mid-poll must
+                // never toast — synced rows are history, not arrivals.
+                source: "live",
                 after_id: watermarkRef.current,
                 per_page: Math.min(growth, MAX_FRESH_MESSAGES),
               },
@@ -330,6 +380,21 @@ export default function WhatsAppInbox({
   useEffect(() => {
     if (selectedPhone) {
       fetchThread(selectedPhone);
+      // Opening a thread zeroes its per-chat unread on the server
+      // (POST /conversations/:phone/read) and clears the local "New"
+      // state at once; the next conversations poll confirms it from the
+      // server. Best-effort — a failed call just leaves the pill until
+      // the next poll.
+      axios
+        .post(
+          `/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/read`
+        )
+        .catch(() => {});
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.phone === selectedPhone ? { ...c, unread_count: 0 } : c
+        )
+      );
       setNewIds((prev) =>
         prev.filter(
           (id) =>
@@ -409,6 +474,54 @@ export default function WhatsAppInbox({
     }
   }, [thread.length]);
 
+  // Phase 2.1 Phase A — per-conversation automation pause. POSTs the
+  // contract endpoint and updates local state from the response, so the
+  // banner flips without waiting for the next 10s poll. Same permission
+  // gate as replying (whatsapp.manage). The server's automation_paused
+  // wins over the optimistic value; a failed call leaves the UI exactly
+  // as it was. Conversations arrive with automation_paused (0/1) from
+  // GET /api/whatsapp/conversations; rows that predate the backend
+  // change carry no flag and read as not paused (Number(undefined) = 0).
+  const isAutomationPaused = useCallback(
+    (conv) => Number(conv?.automation_paused || 0) === 1,
+    []
+  );
+
+  const handleToggleAutomationPause = async () => {
+    if (!selectedPhone || automationPausing) return;
+    const current = conversations.find((c) => c.phone === selectedPhone);
+    const nextPaused = !isAutomationPaused(current);
+    setAutomationPausing(true);
+    try {
+      const { data } = await axios.post(
+        `/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/automation-pause`,
+        { paused: nextPaused }
+      );
+      const paused = Boolean(
+        data?.automation_paused ?? nextPaused
+      );
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.phone === selectedPhone
+            ? { ...c, automation_paused: paused ? 1 : 0 }
+            : c
+        )
+      );
+      toast.success(
+        paused
+          ? "Automation paused — staff replies only for this chat."
+          : "Automation resumed for this chat."
+      );
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message ||
+          "Could not change the automation pause."
+      );
+    } finally {
+      setAutomationPausing(false);
+    }
+  };
+
   const handleSend = async () => {
     const text = reply.trim();
     if (!text || !selectedPhone || sending) return;
@@ -467,16 +580,50 @@ export default function WhatsAppInbox({
         compact ? "min-h-[420px]" : "min-h-[480px]"
       } ${className}`}
     >
+      {/* History-sync progress (2026-12-09): while a link-time sync runs,
+          "Syncing chats…" with live counts; when it finishes, a brief
+          "Synced N chats, M messages" (10s, then it clears itself). A
+          paused sync says so honestly instead of spinning forever. The
+          state comes from the page / popup's /status poll via the
+          historySync prop — the inbox adds no polling loop of its own. */}
+      {historySync?.state === "syncing" && (
+        <div
+          data-testid="whatsapp-sync-banner"
+          className="px-4 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-amber-200 dark:border-amber-800/70 shrink-0"
+        >
+          Syncing chats… {Number(historySync.chats || 0)} chats ·{" "}
+          {Number(historySync.messages || 0)} messages
+          {typeof historySync.progress === "number"
+            ? ` · ${historySync.progress}%`
+            : ""}
+        </div>
+      )}
+      {historySync?.state === "paused" && (
+        <div
+          data-testid="whatsapp-sync-banner"
+          className="px-4 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-amber-200 dark:border-amber-800/70 shrink-0"
+        >
+          Chat sync paused — {Number(historySync.chats || 0)} chats ·{" "}
+          {Number(historySync.messages || 0)} messages synced so far.
+          Re-link WhatsApp to sync again.
+        </div>
+      )}
+      {historySync?.state === "done" && syncDoneVisible && (
+        <div
+          data-testid="whatsapp-sync-banner"
+          className="px-4 py-2 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-b border-emerald-200 dark:border-emerald-800/70 shrink-0"
+        >
+          Synced {Number(historySync.chats || 0)} chats,{" "}
+          {Number(historySync.messages || 0)} messages
+        </div>
+      )}
       {/* Top Circular Contacts / Numbers Strip (latest WhatsApp mobile style) */}
       {conversations.length > 0 && (
         <div className="px-3 py-2.5 bg-[#F0F2F5] dark:bg-[#111B21] border-b border-[#E9EDEF] dark:border-[#222E35] shrink-0">
           <div className="flex items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar">
             {conversations.map((c) => {
               const active = c.phone === selectedPhone;
-              const isNew =
-                c.last_direction === "inbound" &&
-                c.last_message_id &&
-                newIds.includes(c.last_message_id);
+              const isNew = isConversationNew(c);
               const shortLabel = (c.display_name || "").trim()
                 ? c.display_name.trim().split(/\s+/)[0]
                 : `+${c.phone.slice(-6)}`;
@@ -577,10 +724,7 @@ export default function WhatsAppInbox({
           ) : (
             conversations.map((c) => {
               const active = c.phone === selectedPhone;
-              const isNew =
-                c.last_direction === "inbound" &&
-                c.last_message_id &&
-                newIds.includes(c.last_message_id);
+              const isNew = isConversationNew(c);
               return (
                 <button
                   key={c.phone}
@@ -643,6 +787,26 @@ export default function WhatsAppInbox({
                           New
                         </span>
                       )}
+                      {/* Final safety (R12) — list-level delivery flag: a
+                          conversation whose latest message is a failed or
+                          delivery-uncertain outbound must not look like a
+                          normal sent chat in the list. The thread already
+                          shows "✕ Failed" / "Delivery uncertain" per
+                          bubble; this is the list equivalent, driven by
+                          last_status + last_automation_uncertain from
+                          GET /conversations. Inbound rows never carry
+                          status "failed", so the outbound gate is enough. */}
+                      {c.last_direction === "outbound" &&
+                        c.last_status === "failed" &&
+                        (Number(c.last_automation_uncertain || 0) === 1 ? (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200">
+                            Delivery uncertain
+                          </span>
+                        ) : (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-200">
+                            ✕ Failed
+                          </span>
+                        ))}
                     </span>
                     <span className="block text-[11px] text-[#8696A0] mt-0.5">
                       +{c.phone} · {c.message_count} message
@@ -701,7 +865,38 @@ export default function WhatsAppInbox({
                 {selectedConv.message_count} message
                 {selectedConv.message_count === 1 ? "" : "s"}
               </span>
+              {canReply && (
+                <button
+                  type="button"
+                  onClick={handleToggleAutomationPause}
+                  disabled={automationPausing}
+                  data-testid="whatsapp-automation-pause-toggle"
+                  title={
+                    isAutomationPaused(selectedConv)
+                      ? "Resume automatic product replies for this chat"
+                      : "Pause automatic product replies for this chat — staff replies only"
+                  }
+                  className="shrink-0 h-8 px-2.5 rounded-lg text-xs font-semibold border border-[#D1D7DB] dark:border-[#2A3942] bg-white dark:bg-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-[#F0F2F5] dark:hover:bg-[#374248] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {automationPausing
+                    ? "Saving…"
+                    : isAutomationPaused(selectedConv)
+                    ? "Resume automation"
+                    : "Pause automation"}
+                </button>
+              )}
             </div>
+
+            {/* Phase 2.1 Phase A — automation is paused for this chat:
+                the engine sends nothing here; staff replies only. */}
+            {isAutomationPaused(selectedConv) && (
+              <div
+                data-testid="whatsapp-automation-paused-banner"
+                className="px-4 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-amber-200 dark:border-amber-800/70 shrink-0"
+              >
+                Automation paused — staff replies only
+              </div>
+            )}
 
             <div
               className={`flex-1 overflow-y-auto p-4 space-y-2 ${
@@ -757,12 +952,31 @@ export default function WhatsAppInbox({
                           } text-[#667781] dark:text-[#8696A0]`}
                         >
                           <span>{formatMessageTime(m.message_timestamp)}</span>
+                          {/* Phase 2.1 Phase A — automated outbound replies
+                              (automated = 1 from GET /api/whatsapp/messages)
+                              are labelled so staff can tell them apart from
+                              a human reply at a glance. Inbound rows never
+                              carry the label. */}
+                          {!inbound && Number(m.automated || 0) === 1 && (
+                            <span className="font-semibold text-[#008069] dark:text-[#A6F4C5]">
+                              Automated
+                            </span>
+                          )}
                           {status?.label && (
                             <span className={statusToneClass(status.tone)}>
                               {status.label}
                             </span>
                           )}
                         </div>
+                        {/* Phase 2.1 Phase A — the engine was not sure
+                            about this reply (automation_uncertain = 1):
+                            surface it so staff check it instead of
+                            assuming it went out correctly. */}
+                        {Number(m.automation_uncertain || 0) === 1 && (
+                          <div className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                            Delivery uncertain — please check
+                          </div>
+                        )}
                         {!inbound && m.status === "failed" && m.error && (
                           <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-300 break-words">
                             {m.error}

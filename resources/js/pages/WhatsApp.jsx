@@ -61,11 +61,17 @@ export default function WhatsApp() {
   };
 
   // Initial load: agent status only — the inbox loads itself.
+  // Re-polled every 10s while the page is open (same cadence as the
+  // popup's own status poll and the inbox poll): the history-sync banner
+  // needs live state to move from "Syncing chats…" to "Synced …", and the
+  // connected pill stays honest without a manual Refresh.
   useEffect(() => {
     if (permsLoading || !canView) return;
     fetchAgentStatus().catch((err) => {
       if (err?.response?.status === 403) setForbidden(true);
     });
+    const timer = setInterval(fetchAgentStatus, 10000);
+    return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permsLoading, canView]);
 
@@ -175,8 +181,14 @@ export default function WhatsApp() {
       )}
 
       {/* Inbox — the shared component (also rendered by the Topbar popup
-          card). The ?phone= deep-link above selects the conversation. */}
-      <WhatsAppInbox initialPhone={requestedPhone} />
+          card). The ?phone= deep-link above selects the conversation.
+          historySync comes from this page's own /status poll (above) so
+          the inbox can show the link-time sync banner without adding a
+          polling loop of its own. */}
+      <WhatsAppInbox
+        initialPhone={requestedPhone}
+        historySync={agentStatus?.history_sync ?? null}
+      />
     </div>
   );
 }

@@ -57,7 +57,10 @@ test('inbox page is inbox-only: no connection panel, inbox + deep-link kept', ()
   assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state');
   assert.doesNotMatch(page, /Save connection settings/, 'no connection save button');
   // The inbox itself is unchanged: shared component, ?phone= deep-link.
-  assert.match(page, /<WhatsAppInbox initialPhone=\{requestedPhone\} \/>/);
+  // (2026-12-09: the render also passes historySync from the page's
+  // /status poll so the inbox can show the link-time sync banner — the
+  // component and the deep-link are the same.)
+  assert.match(page, /<WhatsAppInbox[\s\S]*?initialPhone=\{requestedPhone\}[\s\S]*?historySync=\{agentStatus\?\.history_sync \?\? null\}[\s\S]*?\/>/);
   assert.match(page, /searchParams\.get\("phone"\)/);
   // The header keeps a read-only status pill and points at Settings for
   // linking instead of embedding the panel.

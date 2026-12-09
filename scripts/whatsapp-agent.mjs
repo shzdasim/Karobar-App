@@ -8,6 +8,14 @@
  * under strict size/type limits, and every event is delivered at-least-once
  * to the main backend via a persisted outbox (never silently dropped).
  *
+ * History sync (2026-12-09): on first link Baileys fires
+ * `messaging-history.set` with the phone's chats/contacts/messages. The
+ * sidecar accumulates each chunk (capped: 100 chats / 50 msgs per chat /
+ * 2000 msgs total / 500 contacts) and POSTs it as ONE batch to
+ * /agent/history-sync. History rows are stored with source='history' and
+ * never notify; fromMe history messages store as outbound/sent; groups
+ * are skipped; historical media is NOT downloaded (type + text only).
+ *
  * Endpoints (127.0.0.1:3002 by default, x-api-key required on ALL of them):
  *   GET  /status         -> Live connection state, QR code Data URL, pairing code, connected phone,
  *                            outbox pending/dead counts + last error, skip counters
@@ -69,6 +77,11 @@ import {
   isValidProfilePhotoPath,
   downloadProfilePhoto,
   MAX_MEDIA_BYTES,
+  buildLidPnMap,
+  resolveHistoryChatPhone,
+  resolveHistoryContactPhone,
+  historyContactDisplayName,
+  capHistoryBatch,
   Outbox,
 } from "./whatsapp-agent-lib.mjs";
 
@@ -92,6 +105,11 @@ const MEDIA_DIR = path.join(BASE_STORAGE_DIR, "media");
 const OUTBOX_FILE = path.join(BASE_STORAGE_DIR, "outbox.json");
 const META_FILE = path.join(BASE_STORAGE_DIR, "agent-runtime.json");
 const EVENTS_URL = (process.env.WHATSAPP_EVENTS_URL || "").trim();
+// History sync posts to the sibling endpoint of the events URL:
+// <server>/api/whatsapp/agent/events -> <server>/api/whatsapp/agent/history-sync
+const HISTORY_SYNC_URL = EVENTS_URL.endsWith("/events")
+  ? EVENTS_URL.slice(0, -"/events".length) + "/history-sync"
+  : "";
 const MEDIA_RETENTION_DAYS = Math.max(0, parseInt(process.env.WHATSAPP_MEDIA_RETENTION_DAYS || "90", 10) || 0);
 
 fs.mkdirSync(AUTH_DIR, { recursive: true });
@@ -136,6 +154,269 @@ let shuttingDown = false;
 const skipped = { from_me: 0, group: 0, broadcast: 0, no_key: 0, no_content: 0 };
 let inboundSeen = 0;
 let inboundStored = 0;
+
+// ---------------------------------------------------------------------------
+// History sync (2026-12-09, link-time sync): on first link Baileys fires
+// `messaging-history.set` with the phone's chats/contacts/messages — the
+// same data WhatsApp Web shows after linking. The sidecar forwards each
+// chunk as ONE batched POST to /agent/history-sync (direct fetch with
+// batch-level retry, NOT the one-by-one outbox). The server stores the
+// batch idempotently (UNIQUE provider_message_id) and the batch is marked
+// source='history' so it can NEVER toast or desktop-notify (see the
+// source=live filter on the fresh-message fetches).
+//
+// Reconnects do NOT re-push history (Baileys: accountSyncCounter > 0 skips
+// the wait and goes Online immediately — the device already has its data),
+// so there is no re-sync path here: live messages cover the gap, and a
+// fresh sync needs unlink + re-link. Baileys' only on-demand API is the
+// per-chat fetchMessageHistory (oldest-msg key + count), not a
+// whole-account re-sync, so no "Sync now" button was built either.
+// ---------------------------------------------------------------------------
+const historySync = {
+  state: "idle", // 'idle' | 'syncing' | 'done' | 'paused'
+  sync_type: null,
+  progress: null,
+  chats: 0,
+  contacts: 0,
+  messages: 0,
+  started_at: null,
+  completed_at: null,
+  error: null,
+};
+// Pending batch, accumulated across chunks and cleared only on a successful
+// POST (a failed POST keeps everything for the retry timer). Keyed so
+// overlapping chunks dedupe in memory before they reach the server.
+const pendingHistory = {
+  chats: new Map(), // phone -> { phone, name, unread_count, conversation_timestamp }
+  contacts: new Map(), // phone -> { phone, display_name }
+  messages: new Map(), // provider_message_id -> history event
+};
+const historySkipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
+let historyRetryTimer = null;
+
+async function postHistoryBatch(payload) {
+  if (!HISTORY_SYNC_URL) return { ok: false, error: "history_sync_url_not_configured" };
+  // Batch-level retry: 3 attempts, short backoff. The POST is idempotent
+  // server-side (INSERT IGNORE on provider_message_id), so a retry after
+  // a dropped response is safe — it re-stores nothing.
+  let lastError = "unknown";
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const resp = await fetch(HISTORY_SYNC_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.ok) return { ok: true, status: resp.status, data: json };
+      lastError = json?.message || `http_${resp.status}`;
+      // A 4xx is a bad payload, not a transient failure — retrying the
+      // same batch would never help, so stop and surface it.
+      if (resp.status >= 400 && resp.status < 500) return { ok: false, status: resp.status, error: lastError };
+    } catch (err) {
+      lastError = err?.message || String(err);
+    } finally {
+      clearTimeout(t);
+    }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt === 1 ? 500 : 1500));
+  }
+  return { ok: false, error: lastError };
+}
+
+async function flushHistoryBatch() {
+  if (pendingHistory.chats.size === 0 && pendingHistory.contacts.size === 0 && pendingHistory.messages.size === 0) {
+    return { ok: true, empty: true };
+  }
+  const batch = capHistoryBatch({
+    chats: [...pendingHistory.chats.values()],
+    contacts: [...pendingHistory.contacts.values()],
+    messages: [...pendingHistory.messages.values()],
+  });
+  const payload = {
+    account_phone: connectedUser?.phone || null,
+    chats: batch.chats,
+    contacts: batch.contacts,
+    messages: batch.messages,
+    sync_type: historySync.sync_type,
+    progress: historySync.progress,
+    is_latest: false,
+    dropped: batch.dropped,
+  };
+  const result = await postHistoryBatch(payload);
+  if (result.ok) {
+    // The capped batch IS the working set: rows the cap dropped are
+    // intentionally never synced, so the whole pending set clears.
+    pendingHistory.chats.clear();
+    pendingHistory.contacts.clear();
+    pendingHistory.messages.clear();
+    historySync.error = null;
+    if (historyRetryTimer) {
+      clearTimeout(historyRetryTimer);
+      historyRetryTimer = null;
+    }
+    console.log(`[WhatsApp Agent] History sync batch stored: ${batch.messages.length} messages, ${batch.chats.length} chats, ${batch.contacts.length} contacts` +
+      (batch.dropped.messages || batch.dropped.chats || batch.dropped.contacts
+        ? ` (dropped by cap: ${batch.dropped.messages} msgs, ${batch.dropped.chats} chats, ${batch.dropped.contacts} contacts)`
+        : ""));
+  } else {
+    historySync.error = String(result.error || "history_post_failed").slice(0, 200);
+    lastError = `history_sync_failed:${historySync.error}`;
+    console.error(`[WhatsApp Agent] History sync batch failed: ${historySync.error} — will retry`);
+    if (!historyRetryTimer) {
+      historyRetryTimer = setTimeout(() => {
+        historyRetryTimer = null;
+        flushHistoryBatch().catch(() => {});
+      }, 30000);
+      historyRetryTimer.unref?.();
+    }
+  }
+  return result;
+}
+
+// A history WAMessage converted to the server's event shape. Same
+// conversion as live (buildInboundEvent + extractMessageText/Type, LID
+// resolution via extractPhoneFromKey) with ONE exception: fromMe history
+// messages are the shop's own messages sent from the phone, so they are
+// stored as outbound/sent (WhatsApp Web shows them in threads). The live
+// handler skips fromMe echoes only because those duplicate Karobar-sent
+// rows. Media is NOT downloaded for history rows: body + type only, so a
+// media-only history row stores body=null + type and the thread renders
+// its type label ("Photo"/"Video"/...) instead of empty text.
+function buildHistoryEvent(wamessage) {
+  const event = buildInboundEvent(wamessage);
+  const fromMe = Boolean(wamessage?.key?.fromMe);
+  if (fromMe) {
+    event.direction = "outbound";
+    event.status = "sent";
+  }
+  event.source = "history";
+  event.media_path = null;
+  event.media_mime = null;
+  event.media_size = null;
+  event.media_error = null;
+  return event;
+}
+
+function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, progress, syncType }) {
+  const lidMap = buildLidPnMap(lidPnMappings);
+  if (historySync.state !== "syncing") {
+    // A new sync (e.g. after unlink + re-link) restarts the clock: the
+    // previous sync's started_at must not leak into this one.
+    historySync.started_at = new Date().toISOString();
+  }
+  historySync.state = "syncing";
+  historySync.sync_type = typeof syncType === "number" ? syncType : historySync.sync_type;
+  historySync.progress = typeof progress === "number" ? progress : historySync.progress;
+  historySync.completed_at = null;
+
+  for (const chat of chats || []) {
+    const phone = resolveHistoryChatPhone(chat, lidMap);
+    if (!phone) {
+      // Groups are the only chats that resolve to '' with a real id;
+      // count them, never crash, never store a group row.
+      if (chat?.id && isGroupJid(chat.id)) historySkipped.group += 1;
+      continue;
+    }
+    const ts = Number(chat.conversationTimestamp) || 0;
+    const name = [chat.displayName, chat.name, chat.username].find((v) => typeof v === "string" && v.trim())?.trim().slice(0, 255) || null;
+    const prev = pendingHistory.chats.get(phone);
+    if (!prev || ts >= (prev.conversation_timestamp || 0)) {
+      pendingHistory.chats.set(phone, {
+        phone,
+        name: name || prev?.name || null,
+        unread_count: Math.max(0, Number(chat.unreadCount) || 0),
+        conversation_timestamp: ts,
+      });
+    }
+  }
+
+  for (const contact of contacts || []) {
+    const phone = resolveHistoryContactPhone(contact, lidMap);
+    if (!phone) continue;
+    const name = historyContactDisplayName(contact);
+    const prev = pendingHistory.contacts.get(phone);
+    if (!prev) pendingHistory.contacts.set(phone, { phone, display_name: name });
+    else if (!prev.display_name && name) pendingHistory.contacts.set(phone, { phone, display_name: name });
+  }
+
+  for (const wamessage of messages || []) {
+    const key = wamessage?.key || {};
+    const remoteJid = String(key.remoteJid || "");
+    if (!key.id || !remoteJid) {
+      historySkipped.no_key += 1;
+      continue;
+    }
+    if (isGroupJid(remoteJid)) {
+      historySkipped.group += 1;
+      continue;
+    }
+    if (isBroadcastJid(remoteJid) || isStatusJid(remoteJid)) {
+      historySkipped.broadcast += 1;
+      continue;
+    }
+    rememberMessage(wamessage);
+    const event = buildHistoryEvent(wamessage);
+    if (!event.phone) {
+      historySkipped.no_key += 1;
+      continue;
+    }
+    // A history row with neither text nor a meaningful media type is a
+    // bare protocol frame — count it, do not store an empty row. Media
+    // rows (type image/video/audio/document/sticker/...) store with
+    // body=null + type; the thread renders the type label.
+    const hasText = typeof event.body === "string" && event.body.length > 0;
+    const hasTypeLabel = event.message_type && event.message_type !== "text" && event.message_type !== "other";
+    if (!hasText && !hasTypeLabel) {
+      historySkipped.no_content += 1;
+      continue;
+    }
+    if (!pendingHistory.messages.has(event.provider_message_id)) {
+      pendingHistory.messages.set(event.provider_message_id, event);
+    }
+  }
+
+  historySync.chats = pendingHistory.chats.size;
+  historySync.contacts = pendingHistory.contacts.size;
+  historySync.messages = pendingHistory.messages.size;
+}
+
+function handleHistoryStatus({ syncType, status }) {
+  historySync.sync_type = typeof syncType === "number" ? syncType : historySync.sync_type;
+  if (status === "complete") {
+    historySync.state = "done";
+    historySync.progress = 100;
+    historySync.completed_at = new Date().toISOString();
+    // Final flush: the last chunk may still be pending.
+    flushHistoryBatch().catch(() => {});
+  } else if (status === "paused") {
+    historySync.state = "paused";
+    flushHistoryBatch().catch(() => {});
+  }
+}
+
+// Live contact name arrivals after link: same merge rule as history
+// (fill-empty on the server), so names keep arriving without a re-sync.
+function handleLiveContacts(contacts) {
+  const lidMap = new Map();
+  let added = false;
+  for (const contact of contacts || []) {
+    const phone = resolveHistoryContactPhone(contact, lidMap);
+    if (!phone) continue;
+    const name = historyContactDisplayName(contact);
+    const prev = pendingHistory.contacts.get(phone);
+    if (!prev) {
+      pendingHistory.contacts.set(phone, { phone, display_name: name });
+      added = true;
+    } else if (!prev.display_name && name) {
+      pendingHistory.contacts.set(phone, { phone, display_name: name });
+      added = true;
+    }
+  }
+  if (added) flushHistoryBatch().catch(() => {});
+}
 
 // Minimal in-memory message store for Baileys retries (getMessage).
 // Last ~200 messages only; a DB-backed store is a Phase 2 item.
@@ -504,6 +785,10 @@ async function initWhatsAppSocket() {
         sock.ev.removeAllListeners("messages.upsert");
         sock.ev.removeAllListeners("messages.update");
         sock.ev.removeAllListeners("message-receipt.update");
+        sock.ev.removeAllListeners("messaging-history.set");
+        sock.ev.removeAllListeners("messaging-history.status");
+        sock.ev.removeAllListeners("contacts.upsert");
+        sock.ev.removeAllListeners("contacts.update");
         sock.end(undefined);
       } catch {
         // ignore cleanup error
@@ -553,14 +838,57 @@ async function initWhatsAppSocket() {
     });
 
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
-      // `type` is "notify" for live messages, "append" for history sync —
-      // both are stored; the backend dedupes by provider_message_id.
+      // `type` is "notify" for live messages and "append" for offline /
+      // retried messages — both are stored; the backend dedupes by
+      // provider_message_id. History-sync messages do NOT arrive here:
+      // they come only via `messaging-history.set` (below).
       for (const m of messages || []) {
         try { await handleUpsertMessage(m); } catch (err) {
           lastError = `upsert_failed:${err?.message || err}`.slice(0, 200);
           console.error(`[WhatsApp Agent] ${lastError}`);
         }
       }
+    });
+
+    // History sync (2026-12-09): Baileys consolidates the phone's history
+    // chunks into ONE `messaging-history.set` emit per sync type (see
+    // lib/Utils/event-buffer.js) and fires it on first link; late chunks
+    // still arrive via processMessage regardless of phase, so this listener
+    // stays registered for the socket's whole life. Each emit is merged
+    // into the pending batch (capped) and POSTed to /agent/history-sync.
+    sock.ev.on("messaging-history.set", (payload) => {
+      try {
+        mergeHistorySet({
+          chats: payload?.chats,
+          contacts: payload?.contacts,
+          messages: payload?.messages,
+          lidPnMappings: payload?.lidPnMappings,
+          isLatest: payload?.isLatest,
+          progress: payload?.progress,
+          syncType: payload?.syncType,
+        });
+        flushHistoryBatch().catch(() => {});
+      } catch (err) {
+        historySync.error = `history_merge_failed:${err?.message || err}`.slice(0, 200);
+        console.error(`[WhatsApp Agent] ${historySync.error}`);
+      }
+    });
+
+    sock.ev.on("messaging-history.status", (payload) => {
+      try {
+        handleHistoryStatus(payload || {});
+      } catch { /* status is best-effort — never break the socket */ }
+    });
+
+    // Live contact arrivals after link (names / pushnames): same
+    // fill-empty merge as history, so names keep arriving without a
+    // re-sync. `contacts.update` carries partial contacts — the same
+    // resolver + fill-empty rule applies.
+    sock.ev.on("contacts.upsert", (contacts) => {
+      try { handleLiveContacts(contacts); } catch { /* best-effort */ }
+    });
+    sock.ev.on("contacts.update", (contacts) => {
+      try { handleLiveContacts(contacts); } catch { /* best-effort */ }
     });
 
     sock.ev.on("messages.update", (updates) => {
@@ -758,6 +1086,8 @@ const server = http.createServer(async (req, res) => {
       inbound_seen: inboundSeen,
       inbound_stored: inboundStored,
       skipped,
+      history_sync: { ...historySync },
+      history_skipped: { ...historySkipped },
       media_retention_days: MEDIA_RETENTION_DAYS,
       events_url_configured: Boolean(EVENTS_URL),
       reconnect_attempt: reconnectAttempt,

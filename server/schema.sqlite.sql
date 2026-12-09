@@ -367,6 +367,7 @@ CREATE TABLE IF NOT EXISTS settings (
   cube_gemini_model VARCHAR(255) NULL DEFAULT 'gemini-3.8-flash',
   cube_gemini_daily_limit INTEGER NULL DEFAULT 250,
   whatsapp_enabled INTEGER NOT NULL DEFAULT 0,
+  whatsapp_automation_enabled INTEGER NOT NULL DEFAULT 0,
   whatsapp_provider VARCHAR(255) NULL DEFAULT 'local_agent',
   whatsapp_access_token TEXT NULL,
   whatsapp_phone_number_id VARCHAR(255) NULL,
@@ -2053,6 +2054,9 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   phone VARCHAR(32) NOT NULL,
   display_name VARCHAR(255) NULL,
   profile_photo_path VARCHAR(255) NULL,
+  unread_count INTEGER NOT NULL DEFAULT 0,
+  automation_paused INTEGER NOT NULL DEFAULT 0,
+  automation_paused_at DATETIME NULL,
   linked_customer_id INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2077,6 +2081,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   message_timestamp INTEGER NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT 'received',
   error VARCHAR(500) NULL,
+  source VARCHAR(16) NOT NULL DEFAULT 'live',
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -2084,3 +2089,81 @@ CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_provider_id_unique ON whatsa
 CREATE INDEX IF NOT EXISTS whatsapp_messages_shop_idx ON whatsapp_messages ("shop_id");
 CREATE INDEX IF NOT EXISTS whatsapp_messages_phone_ts_idx ON whatsapp_messages ("phone", "message_timestamp");
 CREATE INDEX IF NOT EXISTS whatsapp_messages_remote_jid_idx ON whatsapp_messages ("remote_jid");
+
+-- WhatsApp product-inquiry automation, Phase A (2026-12-09):
+-- deterministic engine store (see
+-- migrations-sqlite/2026-12-09-whatsapp-automation.sql for the same tables).
+CREATE TABLE IF NOT EXISTS whatsapp_automation_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NOT NULL,
+  phone VARCHAR(32) NOT NULL,
+  message_id INTEGER NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME NULL,
+  lease_token VARCHAR(64) NULL,
+  claimed_at DATETIME NULL,
+  worker_id VARCHAR(64) NULL,
+  error TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_automation_queue_shop_provider_unique ON whatsapp_automation_queue ("shop_id", "provider_message_id");
+CREATE INDEX IF NOT EXISTS whatsapp_automation_queue_status_next_idx ON whatsapp_automation_queue ("status", "next_attempt_at");
+CREATE INDEX IF NOT EXISTS whatsapp_automation_queue_phone_idx ON whatsapp_automation_queue ("phone");
+
+CREATE TABLE IF NOT EXISTS whatsapp_automation_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NULL,
+  phone VARCHAR(32) NOT NULL,
+  incoming_message_id INTEGER NULL,
+  intent VARCHAR(32) NULL,
+  normalized_inquiry TEXT NULL,
+  matching_method VARCHAR(32) NULL,
+  candidate_product_ids TEXT NULL,
+  selected_product_id INTEGER NULL,
+  match_decision VARCHAR(32) NULL,
+  available_units INTEGER NULL,
+  available_packs INTEGER NULL,
+  requested_quantity INTEGER NULL,
+  requested_packs INTEGER NULL,
+  pack_size INTEGER NULL,
+  retail_unit_price DECIMAL(10,2) NULL,
+  retail_pack_price DECIMAL(10,2) NULL,
+  price_source VARCHAR(32) NULL,
+  automation_enabled INTEGER NOT NULL DEFAULT 0,
+  conversation_paused INTEGER NOT NULL DEFAULT 0,
+  decision VARCHAR(32) NOT NULL,
+  queue_job_id INTEGER NULL,
+  outgoing_message_id INTEGER NULL,
+  processing_ms INTEGER NULL,
+  error_code VARCHAR(64) NULL,
+  error_message TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS whatsapp_automation_log_phone_idx ON whatsapp_automation_log ("phone");
+CREATE INDEX IF NOT EXISTS whatsapp_automation_log_provider_idx ON whatsapp_automation_log ("provider_message_id");
+CREATE INDEX IF NOT EXISTS whatsapp_automation_log_created_idx ON whatsapp_automation_log ("created_at");
+
+-- WhatsApp product-inquiry automation, Phase A corrective pass 2
+-- (2026-12-09): persistent reply rate limit + per-phone dispatch lock
+-- (see migrations-sqlite/2026-12-09-whatsapp-automation-pass2.sql).
+CREATE TABLE IF NOT EXISTS whatsapp_automation_rate_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  attempted_at DATETIME NOT NULL,
+  queue_job_id INTEGER NULL,
+  provider_message_id VARCHAR(128) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS whatsapp_automation_rate_attempts_phone_at_idx ON whatsapp_automation_rate_attempts ("phone", "attempted_at");
+
+CREATE TABLE IF NOT EXISTS whatsapp_automation_dispatch_lock (
+  phone VARCHAR(32) NOT NULL PRIMARY KEY,
+  token VARCHAR(64) NOT NULL,
+  acquired_at DATETIME NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

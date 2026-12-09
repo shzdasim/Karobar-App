@@ -181,10 +181,18 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
 
   const page = readSrc('resources/js/pages/WhatsApp.jsx');
   assert.match(page, /import WhatsAppInbox from "@\/components\/WhatsAppInbox\.jsx"/);
-  assert.match(page, /<WhatsAppInbox initialPhone=\{requestedPhone\} \/>/);
+  // (2026-12-09: the render also passes historySync from the page's
+  // /status poll so the inbox can show the link-time sync banner.)
+  assert.match(page, /<WhatsAppInbox[\s\S]*?initialPhone=\{requestedPhone\}[\s\S]*?historySync=\{agentStatus\?\.history_sync \?\? null\}[\s\S]*?\/>/);
   // The inbox logic moved out of the page: no duplicated fetch/poll here.
   assert.doesNotMatch(page, /after_id/);
-  assert.doesNotMatch(page, /setInterval\(/);
+  // (2026-12-09: the page re-polls /status every 10s — its own single
+  // status loop, mirroring the popup's — so the sync banner moves from
+  // "Syncing chats…" to "Synced …" without a manual Refresh. That is a
+  // status poll, not a second inbox poll: exactly one interval, and it
+  // calls fetchAgentStatus, nothing inbox-shaped.)
+  assert.equal((page.match(/setInterval\(/g) || []).length, 1, 'page has exactly one interval (status)');
+  assert.match(page, /setInterval\(fetchAgentStatus, 10000\)/);
 });
 
 // --- (b) Sidebar entry returns, opening the full page -----------------------

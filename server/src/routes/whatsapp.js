@@ -17,6 +17,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
+const automationQueue = require('../services/whatsappAutomationQueue');
 
 const router = express.Router();
 
@@ -32,6 +33,41 @@ const MESSAGE_TYPES = new Set([
   'text', 'image', 'video', 'audio', 'document', 'sticker', 'contact',
   'location', 'liveLocation', 'reaction', 'pollCreation', 'pollUpdate', 'other',
 ]);
+// History-sync caps (2026-12-09) — the sidecar enforces these before
+// sending (see scripts/whatsapp-agent-lib.mjs); the server re-applies the
+// same bounds as defence in depth, so a misbehaving or future sidecar can
+// never land an unbounded batch in one transaction.
+const HISTORY_SYNC_CAPS = {
+  chats: 100,
+  messagesPerChat: 50,
+  messagesTotal: 2000,
+  contacts: 500,
+};
+// Hard payload limits: anything above these is a bad sender, not a sync.
+const HISTORY_SYNC_MAX_RAW = { chats: 500, contacts: 1000, messages: 5000 };
+
+// Contacts merge rule (2026-12-09): upsert by (shop_id, phone), filling
+// display_name ONLY when the stored name is empty — never overwrite a
+// stored name, never touch profile_photo_path (only the photo pipeline
+// writes it). The CASE WHEN form has no commas inside one assignment:
+// the SQLite shim splits ON DUPLICATE KEY UPDATE assignments on ','.
+const CONTACT_UPSERT_SQL =
+  'INSERT INTO whatsapp_contacts (shop_id, phone, display_name) VALUES (1, ?, ?) ' +
+  "ON DUPLICATE KEY UPDATE display_name = CASE WHEN display_name IS NULL OR display_name = '' THEN VALUES(display_name) ELSE display_name END, updated_at = CURRENT_TIMESTAMP";
+
+// LID merge (shared by /events and /history-sync): when a LID-addressed
+// remote (`<lid>@lid`) resolved to a real phone, re-key any rows stored
+// under the bare LID digits to the true phone and drop the LID contact —
+// so the thread unifies under the real number instead of living as a
+// phantom "+28..." conversation. Nothing to merge when the phone IS the
+// LID digits (no alt was available) or the phone is empty.
+async function mergeLidContact(conn, phone, remoteJid) {
+  if (!phone || !String(remoteJid || '').endsWith('@lid')) return;
+  const lidDigits = String(remoteJid).split('@')[0].replace(/\D/g, '');
+  if (!lidDigits || lidDigits === phone) return;
+  await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
+  await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
+}
 // ---------------------------------------------------------------------------
 // Sidecar events — sidecar-key auth ONLY (no web authMiddleware here).
 // ---------------------------------------------------------------------------
@@ -167,18 +203,11 @@ router.post('/agent/events', async (req, res, next) => {
     // contact — so the thread unifies under the real number instead of
     // living as a phantom "+28..." conversation. Nothing to merge when the
     // phone IS the LID digits (no alt was available) or the phone is empty.
-    if (data.phone && data.remoteJid.endsWith('@lid')) {
-      const lidDigits = data.remoteJid.split('@')[0].replace(/\D/g, '');
-      if (lidDigits && lidDigits !== data.phone) {
-        await pool.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [data.phone, lidDigits]).catch(() => {});
-        await pool.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
-      }
-    }
+    if (data.phone) await mergeLidContact(pool, data.phone, data.remoteJid);
     if (data.phone) {
-      await pool.query(
-        'INSERT IGNORE INTO whatsapp_contacts (shop_id, phone, display_name) VALUES (1, ?, ?)',
-        [data.phone, data.pushName],
-      ).catch(() => {});
+      // Contacts merge rule (2026-12-09): fill display_name only when the
+      // stored name is empty — never overwrite a stored name.
+      await pool.query(CONTACT_UPSERT_SQL, [data.phone, data.pushName]).catch(() => {});
       // Profile photo: stored on the contact row whenever the sidecar
       // attached one. This runs BEFORE the message insert, so even a
       // duplicate delivery (which returns early below) still refreshes
@@ -192,13 +221,41 @@ router.post('/agent/events', async (req, res, next) => {
     }
     try {
       const [result] = await pool.query(
-        'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        "INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live')",
         [
           data.providerMessageId, data.remoteJid, data.phone, data.direction,
           data.messageType, data.body, data.mediaPath, data.mediaMime,
           data.mediaSize, data.messageTimestamp, 'received',
         ],
       );
+      // Per-chat unread (2026-12-09): a live inbound row raises the
+      // contact's unread_count by 1. Only on a real insert — a duplicate
+      // delivery (1062 below) must not double-count. Outbound rows never
+      // raise unread; opening the thread zeroes it (see /read below).
+      if (data.direction === 'inbound' && data.phone) {
+        await pool.query(
+          'UPDATE whatsapp_contacts SET unread_count = unread_count + 1, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [data.phone],
+        ).catch(() => {});
+      }
+      // Phase 2.1 Phase A — automation enqueue: AFTER the successful
+      // insert, BEFORE the response, only for a live inbound TEXT in a
+      // 1:1 chat. Duplicates return early above (1062) and never reach
+      // here. An enqueue failure must NEVER fail the event response —
+      // the message is already stored; the automation just misses one
+      // inbound, and the failure is logged.
+      if (data.direction === 'inbound' && data.messageType === 'text' &&
+          !String(data.remoteJid || '').endsWith('@g.us') && data.phone) {
+        try {
+          await automationQueue.enqueue(pool, {
+            providerMessageId: data.providerMessageId,
+            phone: data.phone,
+            messageId: result?.insertId || null,
+          });
+        } catch (enqueueErr) {
+          console.error('[whatsapp-automation] enqueue failed for', data.providerMessageId, enqueueErr?.message || enqueueErr);
+        }
+      }
       return res.json({ ok: true, stored: true, duplicate: false, id: result?.insertId || null });
     } catch (err) {
       if (err?.errno === 1062) {
@@ -209,6 +266,220 @@ router.post('/agent/events', async (req, res, next) => {
     }
   } catch (e) {
     next(e);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// History sync — sidecar-key auth ONLY (same as /events above).
+//
+// On first link the sidecar forwards Baileys' `messaging-history.set`
+// payloads as ONE batched POST per chunk: { account_phone, chats[],
+// contacts[], messages[], sync_type, progress, is_latest }. Chats carry
+// the resolved phone + unreadCount; messages are already in the /events
+// shape with direction (inbound, or outbound for the shop's own fromMe
+// history) and source='history'. Groups were skipped sidecar-side; the
+// server re-checks every row (defence in depth) and counts skips.
+//
+// The whole batch lands in ONE transaction with INSERT IGNORE (dedupe via
+// UNIQUE provider_message_id): an overlap with live upserts — or a retried
+// batch — returns duplicate counts, never double-stores. History rows are
+// source='history', so the fresh-message fetches (source=live) can never
+// toast or desktop-notify for them, while the badge total still counts all
+// inbound. Contacts merge with the fill-empty rule; chat unread counts are
+// set from the sync payload; historical media is never downloaded (media
+// fields must be null — a batch carrying media is a 422).
+// ---------------------------------------------------------------------------
+function validateHistorySync(body) {
+  const errors = {};
+  if (!body || typeof body !== 'object') return { errors: { body: ['History sync payload must be a JSON object.'] } };
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const accountPhone = str(body.account_phone);
+  if (accountPhone && !/^\d{1,32}$/.test(accountPhone)) errors.account_phone = ['account_phone must be digits only (max 32).'];
+  const chats = Array.isArray(body.chats) ? body.chats : null;
+  const contacts = Array.isArray(body.contacts) ? body.contacts : null;
+  const messages = Array.isArray(body.messages) ? body.messages : null;
+  if (!chats) errors.chats = ['chats must be an array.'];
+  if (!contacts) errors.contacts = ['contacts must be an array.'];
+  if (!messages) errors.messages = ['messages must be an array.'];
+  if (chats && chats.length > HISTORY_SYNC_MAX_RAW.chats) errors.chats = [`chats exceeds ${HISTORY_SYNC_MAX_RAW.chats} rows.`];
+  if (contacts && contacts.length > HISTORY_SYNC_MAX_RAW.contacts) errors.contacts = [`contacts exceeds ${HISTORY_SYNC_MAX_RAW.contacts} rows.`];
+  if (messages && messages.length > HISTORY_SYNC_MAX_RAW.messages) errors.messages = [`messages exceeds ${HISTORY_SYNC_MAX_RAW.messages} rows.`];
+  if (Object.keys(errors).length) return { errors };
+
+  const cleanChats = [];
+  (chats || []).forEach((c, i) => {
+    if (!c || typeof c !== 'object') { errors[`chats[${i}]`] = ['chat must be an object.']; return; }
+    const phone = str(c.phone);
+    if (!/^\d{1,32}$/.test(phone)) { errors[`chats[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    cleanChats.push({
+      phone,
+      name: typeof c.name === 'string' ? c.name.slice(0, 255) : null,
+      unreadCount: Math.max(0, Math.floor(Number(c.unread_count) || 0)),
+      conversationTimestamp: Math.max(0, Math.floor(Number(c.conversation_timestamp) || 0)),
+    });
+  });
+  const cleanContacts = [];
+  (contacts || []).forEach((c, i) => {
+    if (!c || typeof c !== 'object') { errors[`contacts[${i}]`] = ['contact must be an object.']; return; }
+    const phone = str(c.phone);
+    if (!/^\d{1,32}$/.test(phone)) { errors[`contacts[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    cleanContacts.push({
+      phone,
+      displayName: typeof c.display_name === 'string' ? c.display_name.slice(0, 255) : null,
+    });
+  });
+  const cleanMessages = [];
+  const skipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
+  (messages || []).forEach((m, i) => {
+    if (!m || typeof m !== 'object') { errors[`messages[${i}]`] = ['message must be an object.']; return; }
+    const providerMessageId = str(m.provider_message_id);
+    const remoteJid = str(m.remote_jid);
+    if (!providerMessageId || providerMessageId.length > 128) { skipped.no_key += 1; return; }
+    if (!remoteJid || remoteJid.length > 128) { skipped.no_key += 1; return; }
+    if (remoteJid.endsWith('@g.us')) { skipped.group += 1; return; }
+    if (remoteJid.endsWith('@broadcast') || remoteJid.endsWith('@status')) { skipped.broadcast += 1; return; }
+    const phone = str(m.phone);
+    if (phone && !/^\d{1,32}$/.test(phone)) { errors[`messages[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    if (!phone) { skipped.no_key += 1; return; }
+    const direction = str(m.direction);
+    if (!['inbound', 'outbound'].includes(direction)) { errors[`messages[${i}].direction`] = ['direction must be "inbound" or "outbound".']; return; }
+    const messageType = str(m.message_type) || 'text';
+    if (!MESSAGE_TYPES.has(messageType)) { errors[`messages[${i}].message_type`] = ['Unknown message_type.']; return; }
+    if (m.media_path !== undefined && m.media_path !== null) { errors[`messages[${i}].media_path`] = ['History messages never carry media (body + type only).']; return; }
+    if (m.media_mime !== undefined && m.media_mime !== null) { errors[`messages[${i}].media_mime`] = ['History messages never carry media.']; return; }
+    if (m.media_size !== undefined && m.media_size !== null) { errors[`messages[${i}].media_size`] = ['History messages never carry media.']; return; }
+    const body = typeof m.body === 'string' ? m.body.slice(0, 65535) : null;
+    const hasText = typeof body === 'string' && body.length > 0;
+    const hasTypeLabel = messageType !== 'text' && messageType !== 'other';
+    if (!hasText && !hasTypeLabel) { skipped.no_content += 1; return; }
+    const ts = Number(m.message_timestamp);
+    cleanMessages.push({
+      providerMessageId,
+      remoteJid,
+      phone,
+      direction,
+      messageType,
+      body,
+      messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Math.floor(Date.now() / 1000),
+      status: direction === 'outbound' ? 'sent' : 'received',
+    });
+  });
+  if (Object.keys(errors).length) return { errors };
+  return {
+    data: {
+      accountPhone: accountPhone || null,
+      chats: cleanChats,
+      contacts: cleanContacts,
+      messages: cleanMessages,
+      skipped,
+      syncType: body.sync_type === undefined || body.sync_type === null ? null : Number(body.sync_type),
+      progress: body.progress === undefined || body.progress === null ? null : Number(body.progress),
+      isLatest: body.is_latest === true,
+    },
+  };
+}
+
+router.post('/agent/history-sync', async (req, res, next) => {
+  let conn = null;
+  try {
+    if (!isSidecarKey(req)) {
+      return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
+    }
+    const { errors, data } = validateHistorySync(req.body);
+    if (errors) return validationError(res, errors);
+
+    // Server-side caps (same bounds as the sidecar): most recent chats by
+    // conversationTimestamp, most recent messages per chat then overall,
+    // first 500 contacts. Anything beyond is dropped, never stored.
+    const chats = [...data.chats]
+      .sort((a, b) => b.conversationTimestamp - a.conversationTimestamp)
+      .slice(0, HISTORY_SYNC_CAPS.chats);
+    const contacts = data.contacts.slice(0, HISTORY_SYNC_CAPS.contacts);
+    const perChat = new Map();
+    for (const m of data.messages) {
+      if (!perChat.has(m.phone)) perChat.set(m.phone, []);
+      perChat.get(m.phone).push(m);
+    }
+    let messages = [];
+    for (const list of perChat.values()) {
+      list.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
+      messages.push(...list.slice(0, HISTORY_SYNC_CAPS.messagesPerChat));
+    }
+    messages.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
+    const droppedMessages = Math.max(0, messages.length - HISTORY_SYNC_CAPS.messagesTotal);
+    messages = messages.slice(0, HISTORY_SYNC_CAPS.messagesTotal);
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    try {
+      if (data.accountPhone) {
+        await conn.query(
+          'INSERT IGNORE INTO whatsapp_accounts (shop_id, phone, display_name, status, connected_at) VALUES (1, ?, ?, ?, CURRENT_TIMESTAMP)',
+          [data.accountPhone, null, 'connected'],
+        ).catch(() => {});
+      }
+      // Contacts first (fill-empty merge), then chat rows (same merge +
+      // unread from the sync payload), then the messages themselves.
+      const touchedContacts = new Set();
+      for (const c of contacts) {
+        if (touchedContacts.has(c.phone)) continue;
+        touchedContacts.add(c.phone);
+        await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.displayName]);
+      }
+      let chatsStored = 0;
+      for (const c of chats) {
+        touchedContacts.add(c.phone);
+        await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.name]);
+        await conn.query(
+          'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [c.unreadCount, c.phone],
+        );
+        chatsStored += 1;
+      }
+      let storedMessages = 0;
+      for (let i = 0; i < messages.length; i += 200) {
+        const chunk = messages.slice(i, i + 200);
+        const placeholders = chunk.map(() => "(1, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 'history')").join(', ');
+        const params = [];
+        for (const m of chunk) {
+          params.push(m.providerMessageId, m.remoteJid, m.phone, m.direction, m.messageType, m.body, m.messageTimestamp, m.status);
+        }
+        const [result] = await conn.query(
+          'INSERT IGNORE INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, source) VALUES ' + placeholders,
+          params,
+        );
+        storedMessages += Number(result?.affectedRows || 0);
+      }
+      // LID merges, once per distinct @lid remote in the batch.
+      const lidRemotes = new Map();
+      for (const m of messages) {
+        if (m.remoteJid.endsWith('@lid')) lidRemotes.set(m.remoteJid, m.phone);
+      }
+      for (const [remoteJid, phone] of lidRemotes) {
+        await mergeLidContact(conn, phone, remoteJid);
+      }
+      await conn.commit();
+      return res.json({
+        ok: true,
+        stored: {
+          messages: storedMessages,
+          duplicates: messages.length - storedMessages,
+          contacts: touchedContacts.size,
+          chats: chatsStored,
+        },
+        skipped: { ...data.skipped, messages_dropped_by_cap: droppedMessages },
+        sync_type: data.syncType,
+        progress: data.progress,
+        is_latest: data.isLatest,
+      });
+    } catch (e) {
+      try { await conn.rollback(); } catch { /* ignore */ }
+      throw e;
+    }
+  } catch (e) {
+    next(e);
+  } finally {
+    try { conn?.release?.(); } catch { /* ignore */ }
   }
 });
 
@@ -245,20 +516,54 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
 // each thread via GET /messages?phone=... — no AI, no assignment, no labels.
 router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query(
-      'SELECT c.phone, c.display_name, c.profile_photo_path, ' +
+    // automation_paused lives on the contact row (Phase A). A DB whose
+    // Phase A migration has not run yet has no such column — fall back to
+    // the pre-A query with automation_paused: 0 instead of 500ing the
+    // whole inbox. Any other error still propagates.
+    const withPaused =
+      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.automation_paused, ' +
       '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
       '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
       '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
       '(SELECT m.status FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_status, ' +
+      // Final safety (R12): whether the latest message is an automated
+      // reply whose delivery is uncertain (audit log decision
+      // 'uncertain'), so the inbox list can flag it without opening the
+      // thread. 0 when the latest message is not such a reply.
+      '(SELECT CASE WHEN EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id AND l.decision = \'uncertain\') THEN 1 ELSE 0 END FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_automation_uncertain, ' +
       '(SELECT m.message_timestamp FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_timestamp, ' +
       '(SELECT m.id FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_id, ' +
       '(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone) AS message_count, ' +
       "(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.direction = 'inbound') AS inbound_count " +
       'FROM whatsapp_contacts c ' +
       'WHERE EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) ' +
-      'ORDER BY last_message_timestamp DESC, c.phone ASC LIMIT 100',
-    );
+      'ORDER BY last_message_timestamp DESC, c.phone ASC LIMIT 100';
+    let rows;
+    try {
+      [rows] = await pool.query(withPaused);
+    } catch (e) {
+      if (!/no such table|no such column|unknown column|1146/i.test(String(e?.message || ''))) throw e;
+      // No automation log table (or no automation_paused column) yet:
+      // fall back to the pre-A shape with last_automation_uncertain 0.
+      try {
+        [rows] = await pool.query(withPaused.replace(
+          "(SELECT CASE WHEN EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id AND l.decision = 'uncertain') THEN 1 ELSE 0 END FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_automation_uncertain, ",
+          '',
+        ));
+      } catch (e2) {
+        if (!/no such column|unknown column/i.test(String(e2?.message || ''))) throw e2;
+        // Both the log table and the automation_paused column are
+        // missing: strip the uncertain subquery as well as the column.
+        [rows] = await pool.query(withPaused
+          .replace(
+            "(SELECT CASE WHEN EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id AND l.decision = 'uncertain') THEN 1 ELSE 0 END FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_automation_uncertain, ",
+            '',
+          )
+          .replace('c.unread_count, c.automation_paused, ', 'c.unread_count, '));
+        rows = (rows || []).map((r) => ({ ...r, automation_paused: 0 }));
+      }
+      rows = (rows || []).map((r) => ({ ...r, last_automation_uncertain: 0 }));
+    }
     // photo_url is the app's OWN authenticated route — never a WhatsApp
     // CDN URL (those expire/rotate). Null when no photo is stored yet.
     const data = serialize(rows).map((c) => ({
@@ -286,6 +591,22 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
       filename: b.filename || null,
       documentBase64: b.document_base64 || b.documentBase64 || null,
     });
+    // Phase 2.1 Phase A — staff takeover: a successful manual send pauses
+    // automation for this contact (explicit resume only) and cancels its
+    // pending/processing queue jobs, so the engine can never reply over a
+    // human. Best-effort — it must never fail the send response.
+    if (result.ok) {
+      try {
+        const phone = String(result.normalized_phone || b.phone).replace(/\D/g, '');
+        if (phone) {
+          await pool.query(
+            'UPDATE whatsapp_contacts SET automation_paused = 1, automation_paused_at = NOW(), updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+            [phone],
+          ).catch(() => {});
+          await automationQueue.cancelPendingForPhone(pool, phone).catch(() => {});
+        }
+      } catch { /* best-effort only */ }
+    }
     res.json({ ok: result.ok, ...result });
   } catch (e) {
     if (e.status === 422) return res.status(422).json({ ok: false, message: e.message });
@@ -301,12 +622,20 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     const where = [];
     const params = [];
     if (req.query.phone) {
-      where.push('phone = ?');
+      where.push('m.phone = ?');
       params.push(String(req.query.phone).replace(/\D/g, '').slice(0, 32));
     }
     if (req.query.direction && ['inbound', 'outbound'].includes(req.query.direction)) {
-      where.push('direction = ?');
+      where.push('m.direction = ?');
       params.push(req.query.direction);
+    }
+    // Source filter (2026-12-09): the fresh-message fetches (inbox +
+    // Topbar hook) pass source=live on their after_id growth fetch, so
+    // history-sync rows can never toast or desktop-notify. Lenient, like
+    // the other filters — an unknown value is ignored, never a 400.
+    if (req.query.source && ['live', 'history'].includes(String(req.query.source))) {
+      where.push('m.source = ?');
+      params.push(String(req.query.source));
     }
     // Id cursor for reliable fresh-message detection: the notification layer
     // fetches rows with id > the highest id it has already processed. The
@@ -317,22 +646,120 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     if (req.query.after_id !== undefined && req.query.after_id !== null && req.query.after_id !== '') {
       const afterId = Number(req.query.after_id);
       if (Number.isInteger(afterId) && afterId > 0) {
-        where.push('id > ?');
+        where.push('m.id > ?');
         params.push(afterId);
       }
     }
     if (req.query.status) {
-      where.push('status = ?');
+      where.push('m.status = ?');
       params.push(String(req.query.status).slice(0, 32));
     }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql}`, params);
+    const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql.replace(/m\./g, '')}`, params);
     const total = Number(countRows?.[0]?.n || 0);
-    const [rows] = await pool.query(
-      `SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, error, created_at, updated_at FROM whatsapp_messages ${whereSql} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
-      [...params, perPage, offset],
-    );
+    // Phase 2.1 Phase A — automated flags: an outbound row the automation
+    // log claims as its own send (outgoing_message_id) is automated; an
+    // 'uncertain' decision marks it automation_uncertain (it may or may
+    // not have gone out — a human should check). A DB without the Phase A
+    // tables falls back to the plain query with both flags 0.
+    let rows;
+    try {
+      [rows] = await pool.query(
+        'SELECT m.id, m.shop_id, m.provider_message_id, m.remote_jid, m.phone, m.direction, m.message_type, m.body, m.media_path, m.media_mime, m.media_size, m.message_timestamp, m.status, m.error, m.source, m.created_at, m.updated_at, ' +
+        'CASE WHEN l.id IS NOT NULL THEN 1 ELSE 0 END AS automated, ' +
+        "CASE WHEN l.decision = 'uncertain' THEN 1 ELSE 0 END AS automation_uncertain " +
+        'FROM whatsapp_messages m LEFT JOIN whatsapp_automation_log l ON l.outgoing_message_id = m.id ' +
+        `${whereSql} ORDER BY m.message_timestamp DESC, m.id DESC LIMIT ? OFFSET ?`,
+        [...params, perPage, offset],
+      );
+    } catch (e) {
+      if (!/no such table|no such column|unknown column|1146/i.test(String(e?.message || ''))) throw e;
+      [rows] = await pool.query(
+        'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, error, source, created_at, updated_at FROM whatsapp_messages ' +
+        `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, perPage, offset],
+      );
+      rows = (rows || []).map((r) => ({ ...r, automated: 0, automation_uncertain: 0 }));
+    }
     res.json(paginate(req, total, serialize(rows), perPage, page));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Phase 2.1 Phase A — automation state: the global kill-switch, read
+// fresh from settings every time (never cached). A DB without the Phase A
+// column reports enabled:false — automation cannot run there anyway.
+router.get('/automation/state', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    let enabled = false;
+    try {
+      const [rows] = await pool.query('SELECT whatsapp_automation_enabled FROM settings WHERE id = 1 LIMIT 1');
+      enabled = Number(rows?.[0]?.whatsapp_automation_enabled) === 1;
+    } catch {
+      enabled = false;
+    }
+    return res.json({ ok: true, enabled });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Phase 2.1 Phase A — pause / resume automation for one conversation.
+// Pausing also cancels that phone's pending/processing queue jobs. Resume
+// is explicit only: nothing auto-unpauses a contact (not a restart, not a
+// new inbound). The contact row is created if it does not exist yet, so a
+// pause issued ahead of the first message still sticks.
+router.post('/conversations/:phone/automation-pause', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+    if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
+    const paused = req.body?.paused === true;
+    try {
+      await pool.query(
+        'INSERT IGNORE INTO whatsapp_contacts (shop_id, phone, display_name) VALUES (1, ?, NULL)',
+        [phone],
+      );
+      if (paused) {
+        await pool.query(
+          'UPDATE whatsapp_contacts SET automation_paused = 1, automation_paused_at = NOW(), updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [phone],
+        );
+      } else {
+        await pool.query(
+          'UPDATE whatsapp_contacts SET automation_paused = 0, automation_paused_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [phone],
+        );
+      }
+    } catch (e) {
+      if (/no such column|unknown column/i.test(String(e?.message || ''))) {
+        return res.status(503).json({ ok: false, message: 'WhatsApp automation schema is not installed yet.' });
+      }
+      throw e;
+    }
+    if (paused) {
+      try { await automationQueue.cancelPendingForPhone(pool, phone); } catch { /* best-effort */ }
+    }
+    return res.json({ ok: true, phone, automation_paused: paused });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Mark a conversation read (2026-12-09): opening a thread zeroes its
+// per-chat unread_count. Called by the inbox when a thread is opened /
+// selected; best-effort on the client, idempotent here. whatsapp.view is
+// enough — this only clears the reader's own unread state, it changes no
+// message and sends nothing.
+router.post('/conversations/:phone/read', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+    if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
+    await pool.query(
+      'UPDATE whatsapp_contacts SET unread_count = 0, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+      [phone],
+    );
+    return res.json({ ok: true, phone, unread_count: 0 });
   } catch (e) {
     next(e);
   }

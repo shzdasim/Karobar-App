@@ -316,6 +316,136 @@ export async function downloadProfilePhoto({ sock, phone, mediaDir, fetchImpl = 
 }
 
 // ---------------------------------------------------------------------------
+// History sync (2026-12-09, link-time sync): when WhatsApp is linked, Baileys
+// fires `messaging-history.set` with the phone's chats/contacts/messages
+// (see NOTES.md §0 for the Baileys 7.1.1 research). The sidecar forwards
+// those in ONE batched POST per chunk to the server's /agent/history-sync
+// endpoint — never through the one-by-one outbox. Caps are enforced HERE,
+// in the sidecar, before sending: the phone's RECENT volume is unbounded
+// from our side, and the shop's working set is far smaller than these
+// bounds (a 2000-row bulk insert is fast; the conversations list itself
+// caps at 100).
+// ---------------------------------------------------------------------------
+export const MAX_HISTORY_CHATS = 100; // most recent by conversationTimestamp
+export const MAX_HISTORY_MESSAGES_PER_CHAT = 50; // most recent per chat
+export const MAX_HISTORY_MESSAGES_TOTAL = 2000; // most recent overall
+export const MAX_HISTORY_CONTACTS = 500;
+
+// LID -> PN map from Baileys' `lidPnMappings` ({ lid, pn } JIDs): the
+// lookup key/value are the DIGITS (not full JIDs) so both sides compare
+// cleanly.
+export function buildLidPnMap(lidPnMappings) {
+  const map = new Map();
+  for (const m of Array.isArray(lidPnMappings) ? lidPnMappings : []) {
+    const lid = extractPhoneFromJid(m?.lid);
+    const pn = extractPhoneFromJid(m?.pn);
+    if (lid && pn && lid !== pn) map.set(lid, pn);
+  }
+  return map;
+}
+
+// The phone behind a history-sync chat (proto.IConversation): prefer the
+// explicit PN JID, then the LID->PN mapping for a @lid chat id, then the id
+// itself when it is a plain PN JID. Group/broadcast/status chats resolve
+// to '' here — the caller skips them (the phone-keyed schema cannot
+// represent group JIDs and replies would break).
+export function resolveHistoryChatPhone(chat, lidMap) {
+  if (!chat) return "";
+  const id = String(chat.id || "");
+  if (isGroupJid(id) || isBroadcastJid(id) || isStatusJid(id)) return "";
+  if (chat.pnJid) return extractPhoneFromJid(chat.pnJid);
+  const idDigits = extractPhoneFromJid(id);
+  if (isLidJid(id) && lidMap?.get(idDigits)) return lidMap.get(idDigits);
+  if (!isLidJid(id)) return idDigits;
+  return "";
+}
+
+// The phone behind a history-sync contact: prefer phoneNumber, then pnJid,
+// then the LID->PN mapping for a @lid id, then the id itself when it is a
+// plain PN JID. A bare LID with no mapping resolves to '' (unresolvable —
+// the server must not store LID digits as a phone when a mapping exists
+// nowhere; the contact is skipped, never stored under a phantom number).
+export function resolveHistoryContactPhone(contact, lidMap) {
+  if (!contact) return "";
+  if (contact.phoneNumber) return extractPhoneFromJid(contact.phoneNumber);
+  if (contact.pnJid) return extractPhoneFromJid(contact.pnJid);
+  const id = String(contact.id || "");
+  const idDigits = extractPhoneFromJid(id);
+  if (isLidJid(id)) return lidMap?.get(idDigits) || "";
+  return idDigits;
+}
+
+// Contact display name, first non-empty wins: Baileys' processHistoryMessage
+// already prefers displayName || name || username for chat-derived contacts;
+// PUSH_NAME syncs carry notify only.
+export function historyContactDisplayName(contact) {
+  if (!contact) return null;
+  for (const v of [contact.name, contact.notify, contact.verifiedName]) {
+    if (typeof v === "string" && v.trim()) return v.trim().slice(0, 255);
+  }
+  return null;
+}
+
+function historyTs(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+// Cap a history batch to the constants above. Pure: inputs are plain
+// arrays of sidecar-shaped rows (chats carry phone + conversation_timestamp,
+// messages carry phone + message_timestamp + provider_message_id, contacts
+// carry phone + display_name). Returns the capped arrays plus dropped
+// counts — dropped rows are intentionally never synced, never retried.
+// Chats: most recent first by conversationTimestamp. Messages: most recent
+// per chat, then most recent overall. Contacts: first occurrence per phone
+// wins (preferring one with a name), order otherwise preserved.
+export function capHistoryBatch({ chats = [], contacts = [], messages = [] } = {}) {
+  const sortedChats = [...chats]
+    .filter((c) => c && c.phone)
+    .sort((a, b) => historyTs(b.conversation_timestamp) - historyTs(a.conversation_timestamp));
+  const keptChats = sortedChats.slice(0, MAX_HISTORY_CHATS);
+
+  const seenContacts = new Map();
+  for (const c of contacts || []) {
+    if (!c || !c.phone) continue;
+    const prev = seenContacts.get(c.phone);
+    if (!prev) seenContacts.set(c.phone, c);
+    else if (!prev.display_name && c.display_name) seenContacts.set(c.phone, c);
+  }
+  const allContacts = [...seenContacts.values()];
+  const keptContacts = allContacts.slice(0, MAX_HISTORY_CONTACTS);
+
+  const byChat = new Map();
+  for (const m of messages || []) {
+    if (!m || !m.provider_message_id || !m.phone) continue;
+    if (!byChat.has(m.phone)) byChat.set(m.phone, new Map());
+    // Same provider id twice (overlapping chunks): keep the first.
+    if (!byChat.get(m.phone).has(m.provider_message_id)) {
+      byChat.get(m.phone).set(m.provider_message_id, m);
+    }
+  }
+  const perChat = [];
+  for (const [, map] of byChat) {
+    const sorted = [...map.values()].sort((a, b) => historyTs(b.message_timestamp) - historyTs(a.message_timestamp));
+    perChat.push(...sorted.slice(0, MAX_HISTORY_MESSAGES_PER_CHAT));
+  }
+  perChat.sort((a, b) => historyTs(b.message_timestamp) - historyTs(a.message_timestamp));
+  const keptMessages = perChat.slice(0, MAX_HISTORY_MESSAGES_TOTAL);
+
+  const totalMessages = [...byChat.values()].reduce((n, m) => n + m.size, 0);
+  return {
+    chats: keptChats,
+    contacts: keptContacts,
+    messages: keptMessages,
+    dropped: {
+      chats: Math.max(0, sortedChats.length - keptChats.length),
+      contacts: Math.max(0, allContacts.length - keptContacts.length),
+      messages: Math.max(0, totalMessages - keptMessages.length),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Outbox — at-least-once delivery of sidecar events to the main backend.
 // ---------------------------------------------------------------------------
 // Persisted as JSON next to the auth dir; writes are atomic (tmp + rename)

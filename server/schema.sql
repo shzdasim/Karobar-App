@@ -307,6 +307,7 @@ CREATE TABLE IF NOT EXISTS settings (
   cube_gemini_model VARCHAR(255) NULL DEFAULT 'gemini-3.8-flash',
   cube_gemini_daily_limit INT NULL DEFAULT 250,
   whatsapp_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  whatsapp_automation_enabled INT NOT NULL DEFAULT 0,
   whatsapp_provider VARCHAR(255) NULL DEFAULT 'local_agent',
   whatsapp_access_token TEXT NULL,
   whatsapp_phone_number_id VARCHAR(255) NULL,
@@ -1789,6 +1790,9 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   phone VARCHAR(32) NOT NULL,
   display_name VARCHAR(255) NULL,
   profile_photo_path VARCHAR(255) NULL,
+  unread_count INT NOT NULL DEFAULT 0,
+  automation_paused INT NOT NULL DEFAULT 0,
+  automation_paused_at DATETIME NULL,
   linked_customer_id BIGINT UNSIGNED NULL,
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -1813,10 +1817,89 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   message_timestamp BIGINT NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT 'received',
   error VARCHAR(500) NULL,
+  source VARCHAR(16) NOT NULL DEFAULT 'live',
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY whatsapp_messages_provider_id_unique (provider_message_id),
   KEY whatsapp_messages_shop_idx (shop_id),
   KEY whatsapp_messages_phone_ts_idx (phone, message_timestamp),
   KEY whatsapp_messages_remote_jid_idx (remote_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- WhatsApp product-inquiry automation, Phase A (2026-12-09):
+-- deterministic engine store (see
+-- migrations/2026-12-09-whatsapp-automation.sql for the same tables).
+CREATE TABLE IF NOT EXISTS whatsapp_automation_queue (
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id INT NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NOT NULL,
+  phone VARCHAR(32) NOT NULL,
+  message_id INT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  attempts INT NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME NULL,
+  lease_token VARCHAR(64) NULL,
+  claimed_at DATETIME NULL,
+  worker_id VARCHAR(64) NULL,
+  error TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY whatsapp_automation_queue_shop_provider_unique (shop_id, provider_message_id),
+  KEY whatsapp_automation_queue_status_next_idx (status, next_attempt_at),
+  KEY whatsapp_automation_queue_phone_idx (phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_automation_log (
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id INT NOT NULL DEFAULT 1,
+  provider_message_id VARCHAR(128) NULL,
+  phone VARCHAR(32) NOT NULL,
+  incoming_message_id INT NULL,
+  intent VARCHAR(32) NULL,
+  normalized_inquiry TEXT NULL,
+  matching_method VARCHAR(32) NULL,
+  candidate_product_ids TEXT NULL,
+  selected_product_id INT NULL,
+  match_decision VARCHAR(32) NULL,
+  available_units INT NULL,
+  available_packs INT NULL,
+  requested_quantity INT NULL,
+  requested_packs INT NULL,
+  pack_size INT NULL,
+  retail_unit_price DECIMAL(10,2) NULL,
+  retail_pack_price DECIMAL(10,2) NULL,
+  price_source VARCHAR(32) NULL,
+  automation_enabled INT NOT NULL DEFAULT 0,
+  conversation_paused INT NOT NULL DEFAULT 0,
+  decision VARCHAR(32) NOT NULL,
+  queue_job_id INT NULL,
+  outgoing_message_id INT NULL,
+  processing_ms INT NULL,
+  error_code VARCHAR(64) NULL,
+  error_message TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY whatsapp_automation_log_phone_idx (phone),
+  KEY whatsapp_automation_log_provider_idx (provider_message_id),
+  KEY whatsapp_automation_log_created_idx (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- WhatsApp product-inquiry automation, Phase A corrective pass 2
+-- (2026-12-09): persistent reply rate limit + per-phone dispatch lock
+-- (see migrations/2026-12-09-whatsapp-automation-pass2.sql).
+CREATE TABLE IF NOT EXISTS whatsapp_automation_rate_attempts (
+  id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id INT NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  attempted_at DATETIME NOT NULL,
+  queue_job_id INT NULL,
+  provider_message_id VARCHAR(128) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY whatsapp_automation_rate_attempts_phone_at_idx (phone, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_automation_dispatch_lock (
+  phone VARCHAR(32) NOT NULL PRIMARY KEY,
+  token VARCHAR(64) NOT NULL,
+  acquired_at DATETIME NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

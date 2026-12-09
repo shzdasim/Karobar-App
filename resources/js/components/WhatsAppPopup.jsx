@@ -274,6 +274,7 @@ export default function WhatsAppPopup({
         <WhatsAppInbox
           compact
           initialPhone={initialPhone}
+          historySync={agentStatus?.history_sync ?? null}
           className="h-full min-h-0 rounded-none border-0"
         />
       </div>

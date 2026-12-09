@@ -1,0 +1,958 @@
+// WhatsApp Product Inquiry Automation — deterministic engine (Phase 2.1 Phase A).
+//
+// Answers "Do you have Panadol?", "Brufen 400 ka rate kya hai?", "5 pack
+// mil jayenge?" from Karobar's real DB. NO AI, no Cube/Groq/Gemini, no
+// orders/invoices/stock changes/payments/medical advice/substitution/bulk.
+//
+// Worker B's services (dedicated modules, required directly — there are
+// NO local fallbacks: if a dependency module fails to load, this module
+// fails to load too, and the worker treats that as a fatal engine error,
+// never a silent send. If a service THROWS during matching or pricing,
+// the job fails closed with no automated reply; a missing/invalid price
+// VALUE (null prices) is different — it still answers "price on request".
+// A stock-service throw keeps its existing behaviour: an
+// unable-to-check reply with no stock quoted.)
+//   whatsappProductMatch.parseInquiry(text) ->
+//     { normalized, barcode, quantity, unit ('pack'|'unit'|null), unitWord,
+//       strengthTokens, formTokens, productText }
+//   whatsappProductMatch.matchProduct(conn, parsed) ->
+//     { decision, method, candidates, selectedId, matchedQuery }
+//     decisions: 'exact_barcode' | 'exact_name' | 'unique_prefix' |
+//                'ambiguous' | 'unsafe_match' | 'unmatched'
+//     candidates: [{ id, name, formulation, pack_size, unit_sale_price,
+//                    pack_sale_price, available_units? }]
+//     matchedQuery: the product query that actually matched (the
+//       successful prefix attempt, e.g. 'brufen 400'), or null when
+//       nothing matched — the engine echoes THIS in its
+//       ambiguous/unmatched replies, never the whole incoming message.
+//   whatsappRetailPricing.getRetailPrice(conn, product) ->
+//     { unit_price, pack_price, source ('product'|'fefo_batch'|'none'),
+//       batch_id, batch_expiry }
+//   whatsappStock.getSellableStock(conn, ids) ->
+//     Map(id -> { available_units, available_packs, pack_size, ... })
+//   whatsappUnits: packsToUnits / unitsToPacks / validatePackSize — pack
+//     sizes are validated strictly (an invalid pack_size throws, never a
+//     silent default of 1); strips have NO known size in the catalogue, so
+//     a "5 strips" request is never converted to units or packs.
+//   whatsappAutomationLimits.reserveReplyAttempt(pool, phone, job) —
+//     at most 10 automated reply attempts per phone per rolling hour
+//     (DB-persisted, survives restarts; the check+insert is atomic per
+//     phone — see that module); acquire/releaseDispatchLock — a
+//     per-phone lock held only across the send() call, so two workers
+//     can never dispatch to the same conversation concurrently.
+//
+// Pricing rule (Malik, 2026-12-09): RETAIL only — FEFO batch price first,
+// else the product's stored pack/unit sale price. NEVER the wholesale
+// chain (resolveBookerPrice) and NEVER unit x pack_size for the pack price:
+// the stored pack_sale_price is authoritative. A price is NEVER derived:
+// a missing unit price is quoted as pack-only, never pack/pack_size.
+// Stock rule: available_units = MAX(0, products.quantity - expired batch
+// qty), i.e. bookerOrders.availableStockForProducts — never raw
+// products.quantity, which still counts expired batches.
+//
+// PRICING RULE, CORRECTED (final gate, Items 1 + 2 — the paragraph above
+// is SUPERSEDED, kept only as history): the stored pack_sale_price is NOT
+// authoritative for a retail quote, because the retail POS never charges
+// it. Traced from the real POS path and proven with controlled sales (see
+// whatsappRetailPricing.js header and
+// ~/workspace/karobar-whatsapp-crm/whatsapp-automation/final-gate/POS-TRACE.md):
+// the retail form submits ONE price per row — the UNIT price — and has no
+// pack_price input; invoiceCalc charges lineGross = r2(qty-in-units x
+// unit price), and the line's pack_price is derived FROM the unit price
+// (r2(price x packSize)) or ignored when supplied. So the amount a
+// customer actually pays for N packs is packs x pack_size units at the
+// FEFO unit price(s) — e.g. Panadol on the -num test-DB copy (unit 3.81,
+// stored pack 762.92): Rs 762.00 per pack, Rs 3,810.00 for 5 packs, NOT
+// Rs 762.92 / Rs 3,814.60. (On the older copy the stored unit is 3.8146,
+// so 200 x 3.8146 = 762.92 exactly and the two rules coincide for that
+// product — the engine computes from the stored unit price either way, so
+// it follows whichever value the live DB holds.)
+// Every quantity total therefore comes from getRetailPriceForQuantity's
+// FEFO breakdown (live batches + unbatched stock at the product unit
+// price), never from requestedPacks x packPrice. The stored pack price is
+// still recorded in the audit log (retail_pack_price) but is NEVER quoted
+// to a customer — not in a total, not as a "per pack" phrase. A missing
+// or invalid UNIT price fails closed to "price on request": no unit price
+// is ever derived from a pack price (the POS derivation is path-dependent
+// — form toFixed(2) vs invoiceCalc r4 — so it cannot be established
+// reliably). The one known divergence: invoiceCalc integer-rounds the
+// WHOLE invoice total and bill discount/tax are bill-level, so the quote
+// is the POS line total before those bill-level steps (at most Rs 0.50
+// per invoice from rounding).
+//
+// Send contract (verified in server/src/services/whatsappAgent.js):
+// sendWhatsAppMessage() returns { ok:true, status:'sent',
+// recorded_message_id } on success. On failure it returns ok:false with
+// status 'not_connected' ONLY when no channel exists at all (sidecar down
+// AND no Cloud API configured) — dispatch was then impossible, so that is
+// the one DEFINITIVE failure and the only one ever retried (once).
+// status 'failed' means the sidecar answered with an error OR stayed
+// unreachable after the one allowed retry: the message MAY already have
+// gone out, so it is AMBIGUOUS — logged 'uncertain', never retried, never
+// re-sent. A thrown send error is ambiguous too. The real sender also
+// records its own outbound whatsapp_messages row (status sent/failed),
+// which is why the staff-takeover check below excludes rows the automation
+// log already claims as its own sends.
+//
+// Requiring this module starts NOTHING (no timers, no sends at load).
+'use strict';
+
+const queue = require('./whatsappAutomationQueue');
+const limits = require('./whatsappAutomationLimits');
+// Dedicated services, required directly at module top (no try/catch
+// fallback — see the header comment). These are the ONLY implementations
+// of matching, pricing, stock and unit conversion.
+const { parseInquiry, matchProduct: dedicatedMatchProduct } = require('./whatsappProductMatch');
+const { getRetailPrice: dedicatedGetRetailPrice, getRetailPriceForQuantity: dedicatedGetRetailPriceForQuantity } = require('./whatsappRetailPricing');
+const { getSellableStock: dedicatedGetSellableStock } = require('./whatsappStock');
+const { validatePackSize, packsToUnits, unitsToPacks } = require('./whatsappUnits');
+const units = { validatePackSize, packsToUnits, unitsToPacks };
+
+// ---------------------------------------------------------------------------
+// Templates — replies are built from these ONLY, with verified DB values.
+// (Wordings authored here: the parent brief's exact wordings were not in
+// this worker's task packet. Product name is always the DB name; internal
+// IDs, prices-as-guesses and wholesale prices never appear.)
+// ---------------------------------------------------------------------------
+
+function r2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function fmtMoney(n) {
+  return `Rs ${r2(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+// Per-UNIT display price. Totals are always 2dp (fmtMoney), but a stored
+// unit price can carry 4dp (Panadol: 3.8146 on the older test-DB copy), and
+// rounding it to 2dp for display would make the reply arithmetically
+// false (1000 x "Rs 3.81" is Rs 3,810, not the quoted Rs 3,814.60). So a
+// unit price is shown with 2dp when it has none beyond that, else with
+// up to 4dp — exactly the rate the total was computed from.
+function fmtUnit(n) {
+  return `Rs ${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+}
+
+function fmtNum(n) {
+  return String(Number(n || 0).toLocaleString('en-US'));
+}
+
+function validPrice(n) {
+  return n !== null && n !== undefined && Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : null;
+}
+
+// Display name: the DB name with irregular spacing collapsed (the
+// catalogue holds names like "BRUFEN  200MG TAB"). Applied to the `name`
+// argument of EVERY template call, and to the ambiguous names list — a
+// customer-facing reply never shows a double-spaced name.
+function displayName(name) {
+  return String(name ?? '').replace(/\s+/g, ' ').trim();
+}
+
+// Price phrase for a SPLIT quote (Pass 2, item 2): the requested quantity
+// spans live batches with different retail unit prices, so no single "per
+// unit" price is true. Lists each priced segment in FEFO order, e.g.
+// "Rs 10.00 per unit for the first 100 units, Rs 12.00 per unit for the
+// next 50 units". Unit prices use fmtUnit (up to 4dp) so the phrase stays
+// arithmetically true for 4dp stored prices (see fmtUnit).
+function splitPricePhrase(segments) {
+  return segments.map((s, i) => {
+    const when = i === 0 ? 'for the first' : 'for the next';
+    return `${fmtUnit(s.unit_price)} per unit ${when} ${fmtNum(s.units)} units`;
+  }).join(', ');
+}
+
+// Price phrase from VERIFIED UNIT prices only — never a pack price. The
+// retail POS charges units x unit price (see the header), so a stored
+// pack price is not a quotable price: quoting "Rs 762.92 per pack" would
+// promise a pack charge the till never makes (it charges Rs 762.00 on a
+// DB whose unit price is 3.81). Returns '' when no unit price is verified.
+function pricePhrase(unitPrice) {
+  const unit = validPrice(unitPrice);
+  if (unit === null) return '';
+  return `${fmtUnit(unit)} per unit`;
+}
+
+const TEMPLATES = {
+  // Product found, in stock, no quantity asked.
+  available: ({ name, packs, units, priceText }) =>
+    `Yes, ${name} is available. We have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
+    `Price: ${priceText}.`,
+  // Quantity asked and fully available. reqText describes the ask
+  // ("5 pack(s) (1,000 units)" or "500 units"); totalFor matches it.
+  availableQty: ({ name, reqText, packs, units, priceText, total, totalFor }) =>
+    `Yes, ${name} is available. You asked for ${reqText} — ` +
+    `we have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
+    `Price: ${priceText}, total ${fmtMoney(total)} for ${totalFor}.`,
+  // Some stock, but less than asked for. reqText describes the ask
+  // ("5 pack(s) (1,000 units)" or "200 units"); priceText is the
+  // per-batch phrase for the AVAILABLE quantity only (final gate, Item 2)
+  // and total is the POS-equivalent total for that available quantity —
+  // never a price for the requested quantity, which is not in stock.
+  partial: ({ name, reqText, packs, units, priceText, total }) =>
+    `We have only ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) of ${name} in stock, ` +
+    `which is less than the ${reqText} you asked for. ` +
+    `Price for the available ${fmtNum(units)} units: ${priceText}, total ${fmtMoney(total)}. ` +
+    `Please confirm if you would like the available quantity.`,
+  outOfStock: ({ name }) =>
+    `Sorry, ${name} is currently out of stock. Would you like our staff to assist you?`,
+  // Availability is verified, but no retail price exists (or pricing failed):
+  // report stock, never invent a price, never fall back to wholesale.
+  priceOnRequest: ({ name, packs, units }) =>
+    `Yes, ${name} is available. We have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
+    `Price is available on request — please confirm and we will share the current price.`,
+  priceOnRequestQty: ({ name, reqPacks, reqUnits, packs, units }) =>
+    `Yes, ${name} is available. You asked for ${fmtNum(reqPacks)} pack(s) (${fmtNum(reqUnits)} units) — ` +
+    `we have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
+    `Price is available on request — please confirm and we will share the current price.`,
+  // In-stock but the pack size is invalid, so no pack claim can be made:
+  // report verified units only, never a pack count.
+  availableUnitsOnly: ({ name, units, priceText }) =>
+    `Yes, ${name} is available. We have ${fmtNum(units)} units in stock. ` +
+    (priceText ? `Price: ${priceText}.` : 'Price is available on request — please confirm and we will share the current price.'),
+  // More than one candidate (or look-alikes that match nothing): list them,
+  // select nothing, ask.
+  ambiguous: ({ query, names }) =>
+    `We found more than one product matching "${query}": ${names.map((n) => displayName(n)).join(', ')}. Could you please confirm which one you need — the exact product, strength, or pack?`,
+  // Nothing matched at all. Text only: the automation never asks for a
+  // photo (Phase A processes text inquiries only).
+  unmatched: ({ query }) =>
+    `Sorry, we could not find "${query}" in our stock. Please check the spelling, and our team will help you.`,
+  // Stock could not be verified (stock service threw): never quote stock.
+  unableToCheck: () =>
+    `Sorry, we are unable to check stock right now. Our team will reply to you shortly.`,
+};
+
+function buildAutomationReply(kind, data) {
+  const fn = TEMPLATES[kind];
+  if (!fn) throw new Error(`unknown automation reply template: ${kind}`);
+  return fn(data);
+}
+
+// Intent is derived by the ENGINE from the parse (the matcher's parse
+// carries no intent field): a quantity phrase makes it a quantity inquiry.
+function deriveIntent(parsed) {
+  if (!parsed) return 'unknown';
+  if (parsed.quantity !== null && parsed.quantity !== undefined && parsed.unit) return 'quantity_inquiry';
+  if (parsed.productText) return 'product_inquiry';
+  return 'unknown';
+}
+
+// ---------------------------------------------------------------------------
+// Settings / contact reads (fresh every time — no caching)
+// ---------------------------------------------------------------------------
+
+async function isAutomationEnabled(pool) {
+  const [rows] = await pool.query('SELECT whatsapp_automation_enabled FROM settings WHERE id = 1 LIMIT 1');
+  return Number(rows?.[0]?.whatsapp_automation_enabled) === 1;
+}
+
+async function isConversationPaused(pool, phone) {
+  const [rows] = await pool.query(
+    'SELECT automation_paused FROM whatsapp_contacts WHERE phone = ? LIMIT 1',
+    [phone],
+  );
+  return Number(rows?.[0]?.automation_paused || 0) === 1;
+}
+
+async function pauseConversation(pool, phone) {
+  await pool.query(
+    'UPDATE whatsapp_contacts SET automation_paused = 1, automation_paused_at = NOW(), updated_at = NOW() WHERE phone = ?',
+    [phone],
+  );
+}
+
+// Staff takeover: any outbound row for this phone, timestamped AT OR
+// AFTER the inbound message, that the automation log does NOT claim as
+// its own send. (Automation's own sends are outbound rows too —
+// sendWhatsAppMessage records them — so the NOT EXISTS on the log is
+// what separates "staff replied" from "we replied".) A manual staff
+// reply from the phone itself arrives the same way (history-sync
+// fromMe rows are outbound too).
+//
+// `>=`, not `>`: timestamps are integer epoch seconds on both sides
+// (the route floors inbound timestamps; recordOutboundMessage floors
+// the outbound one), so a reply landing in the SAME second as the
+// inbound shares its timestamp. Strict `>` missed that case: a first
+// automated send whose process crashed before its log update (R3
+// window W1) left an unclaimed outbound row that the net could not
+// see, and recovery sent a duplicate. `>=` treats a same-second
+// outbound row as a reply that already happened — staff's or our own
+// — and blocks the re-send (safe direction). Residual trade-off: two
+// inbounds from the same phone in the same second, where the first
+// job's reply also lands in that second, can block the second job's
+// reply — a lost inquiry, never a duplicate.
+async function hasStaffRepliedSince(pool, phone, inboundTimestamp) {
+  const [rows] = await pool.query(
+    'SELECT m.id FROM whatsapp_messages m WHERE m.phone = ? AND m.direction = \'outbound\' AND m.message_timestamp >= ? ' +
+    'AND NOT EXISTS (SELECT 1 FROM whatsapp_automation_log l WHERE l.outgoing_message_id = m.id) ' +
+    'ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1',
+    [phone, Number(inboundTimestamp) || 0],
+  );
+  return Boolean(rows?.length);
+}
+
+// Crash-after-send guard (R3 window W2): did a PREVIOUS attempt of this
+// exact queue job already send its reply? Decision 'answered' /
+// 'clarified' is written ONLY by sendReply's ok:true branch, after
+// send() returned ok:true — so a log row with one of those decisions
+// for this queue_job_id is proof the customer already got the reply,
+// even when the process died after the log update but before
+// completeJob ran. (The claimed outbound row is deliberately excluded
+// from hasStaffRepliedSince, so without this check the gate would pass
+// and recovery would send a SECOND time.)
+// Deliberately keyed on the DECISION, not on outgoing_message_id: the
+// not_connected branch also writes an outgoing_message_id (the FAILED
+// row's id) with decision 'error', and a legitimate retry of that job
+// must not be blocked. Returns the row ({ id, decision,
+// outgoing_message_id }) or null.
+async function findAlreadySentLogRow(pool, jobId) {
+  const [rows] = await pool.query(
+    "SELECT id, decision, outgoing_message_id FROM whatsapp_automation_log WHERE queue_job_id = ? AND decision IN ('answered', 'clarified') ORDER BY id DESC LIMIT 1",
+    [jobId],
+  );
+  return rows?.[0] || null;
+}
+
+// ---------------------------------------------------------------------------
+// Audit log (exactly one row per processed job)
+// ---------------------------------------------------------------------------
+
+const LOG_COLUMNS = [
+  'shop_id', 'provider_message_id', 'phone', 'incoming_message_id', 'intent',
+  'normalized_inquiry', 'matching_method', 'candidate_product_ids',
+  'selected_product_id', 'match_decision', 'available_units', 'available_packs',
+  'requested_quantity', 'requested_packs', 'pack_size', 'retail_unit_price',
+  'retail_pack_price', 'price_source', 'automation_enabled',
+  'conversation_paused', 'decision', 'queue_job_id', 'outgoing_message_id',
+  'processing_ms', 'error_code', 'error_message',
+];
+
+async function insertLogRow(pool, fields) {
+  const values = LOG_COLUMNS.map((c) => {
+    const v = fields[c];
+    if (c === 'candidate_product_ids') return v === undefined || v === null ? null : JSON.stringify(v);
+    return v === undefined ? null : v;
+  });
+  const [res] = await pool.query(
+    `INSERT INTO whatsapp_automation_log (${LOG_COLUMNS.join(', ')}) VALUES (${LOG_COLUMNS.map(() => '?').join(', ')})`,
+    values,
+  );
+  return res?.insertId || null;
+}
+
+async function updateLogRow(pool, logId, fields) {
+  const sets = [];
+  const params = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (!LOG_COLUMNS.includes(key)) continue;
+    sets.push(`${key} = ?`);
+    params.push(key === 'candidate_product_ids' && value !== null && value !== undefined ? JSON.stringify(value) : value);
+  }
+  if (!sets.length) return;
+  params.push(logId);
+  await pool.query(`UPDATE whatsapp_automation_log SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+// ---------------------------------------------------------------------------
+// Default sender (lazy — only resolved when no sendFn is injected)
+// ---------------------------------------------------------------------------
+
+function defaultSendFn(args) {
+  const whatsappAgent = require('./whatsappAgent');
+  return whatsappAgent.sendWhatsAppMessage(args);
+}
+
+// ---------------------------------------------------------------------------
+// The engine
+// ---------------------------------------------------------------------------
+
+// Process one claimed queue job. Returns { ok, decision, ... } and ALWAYS
+// leaves the job in a terminal-or-retried state plus exactly one audit-log
+// row — except when the DB itself is unavailable, in which case nothing is
+// sent and the failure is reported to the caller (the worker parks it).
+async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, priceFn = null, priceForQuantityFn = null, stockFn = null } = {}) {
+  const startedAt = Date.now();
+  const send = sendFn || defaultSendFn;
+  // NOTE: automation_enabled / conversation_paused are NOT NULL in the
+  // Worker A migration — initialise to 0, never null.
+  const base = {
+    shop_id: 1,
+    provider_message_id: job?.provider_message_id || null,
+    phone: job?.phone || null,
+    incoming_message_id: job?.message_id || null,
+    intent: null,
+    normalized_inquiry: null,
+    matching_method: null,
+    candidate_product_ids: null,
+    selected_product_id: null,
+    match_decision: null,
+    available_units: null,
+    available_packs: null,
+    requested_quantity: null,
+    requested_packs: null,
+    pack_size: null,
+    retail_unit_price: null,
+    retail_pack_price: null,
+    price_source: null,
+    automation_enabled: 0,
+    conversation_paused: 0,
+    decision: 'error',
+    queue_job_id: job?.id || null,
+    outgoing_message_id: null,
+    processing_ms: null,
+    error_code: null,
+    error_message: null,
+  };
+  const processingMs = () => Date.now() - startedAt;
+
+  // Finalize helper: write the one log row (insert, or update the
+  // pre-send 'pending' row when it exists) and settle the job.
+  let logId = null;
+  async function finish(decision, extra, settle) {
+    const fields = { ...base, ...extra, decision, processing_ms: processingMs() };
+    try {
+      if (logId) await updateLogRow(pool, logId, fields);
+      else await insertLogRow(pool, fields);
+    } catch (e) {
+      console.error('[whatsapp-automation] audit log write failed:', e.message);
+    }
+    try {
+      if (settle === 'complete') await queue.completeJob(pool, job.id);
+      else if (settle === 'cancel') await queue.cancelJob(pool, job.id);
+      else if (settle && settle.startsWith('fail')) {
+        await queue.failJob(pool, job.id, {
+          error: fields.error_message || fields.error_code || decision,
+          retryable: settle === 'fail-retryable',
+        });
+      } else if (settle === 'uncertain') await queue.markUncertain(pool, job.id, { error: fields.error_message || fields.error_code });
+    } catch (e) {
+      console.error('[whatsapp-automation] job settle failed:', e.message);
+    }
+    return { ok: decision === 'answered' || decision === 'clarified', decision, ...extra };
+  }
+
+  try {
+    if (!job || !job.provider_message_id || !job.phone) {
+      return await finish('error', { error_code: 'bad_job', error_message: 'Queue job is missing provider_message_id or phone.' }, 'fail');
+    }
+
+    // (a) Load the inbound message row (by id, else by provider id).
+    let inbound = null;
+    try {
+      if (job.message_id) {
+        const [rows] = await pool.query('SELECT * FROM whatsapp_messages WHERE id = ? LIMIT 1', [job.message_id]);
+        inbound = rows?.[0] || null;
+      }
+      if (!inbound) {
+        const [rows] = await pool.query(
+          'SELECT * FROM whatsapp_messages WHERE provider_message_id = ? LIMIT 1',
+          [job.provider_message_id],
+        );
+        inbound = rows?.[0] || null;
+      }
+    } catch (e) {
+      return await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    if (!inbound) {
+      return await finish('error', { error_code: 'inbound_missing', error_message: 'Inbound message row not found.' }, 'fail');
+    }
+    base.incoming_message_id = inbound.id;
+    const inboundTs = Number(inbound.message_timestamp) || 0;
+
+    // (b) Eligibility, re-checked at process time, read fresh (no caching).
+    let enabled;
+    try {
+      enabled = await isAutomationEnabled(pool);
+    } catch (e) {
+      return await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    base.automation_enabled = enabled ? 1 : 0;
+    if (!enabled) {
+      return await finish('skipped', { error_code: 'automation_disabled' }, 'complete');
+    }
+    let paused = false;
+    try {
+      paused = await isConversationPaused(pool, job.phone);
+    } catch (e) {
+      return await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    base.conversation_paused = paused ? 1 : 0;
+    if (paused) {
+      return await finish('skipped', { error_code: 'conversation_paused' }, 'cancel');
+    }
+
+    // (c) Skip anything that is not a live inbound text from a 1:1 chat.
+    // (The enqueue hook already filters these; this is the process-time
+    // re-check, so a job queued before a rule change can never reply.)
+    if (inbound.direction !== 'inbound' || inbound.source !== 'live' ||
+        String(inbound.remote_jid || '').endsWith('@g.us') ||
+        inbound.message_type !== 'text') {
+      return await finish('skipped', { error_code: 'not_eligible_message' }, 'complete');
+    }
+
+    // (d) Intent + matching via the dedicated services (injected
+    // matchFn/priceFn/stockFn are the test seam for the same services).
+    const doMatch = matchFn || dedicatedMatchProduct;
+    const doPrice = priceFn || dedicatedGetRetailPrice;
+    const doPriceForQuantity = priceForQuantityFn || dedicatedGetRetailPriceForQuantity;
+    const doStock = stockFn || dedicatedGetSellableStock;
+    const doParse = parseInquiry;
+
+    const parsed = doParse(String(inbound.body || ''));
+    base.intent = deriveIntent(parsed);
+    base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
+
+    let match;
+    try {
+      match = await doMatch(pool, parsed);
+    } catch (e) {
+      // Matching-service failure: fail closed — no reply, no retry.
+      return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    // The query echoed in clarification replies is the MATCHED query
+    // (e.g. 'brufen 400'), never the whole incoming message — the raw
+    // productText can still hold trailing filler words in Roman Urdu
+    // phrasing. Fall back to productText only when the matcher returned
+    // no matched query (unmatched).
+    const queryText = match?.matchedQuery || parsed?.productText || parsed?.normalized || base.normalized_inquiry;
+    base.matching_method = match?.method || null;
+    base.match_decision = match?.decision || null;
+    base.candidate_product_ids = (match?.candidates || []).map((c) => Number(c.id)).filter((n) => n > 0);
+    const selected = match?.selectedId
+      ? (match?.candidates || []).find((c) => Number(c.id) === Number(match.selectedId)) || null
+      : null;
+    base.selected_product_id = selected ? Number(selected.id) : null;
+
+    // (g) PRE-SEND SAFETY, re-checked immediately before EVERY send
+    // (clarifications and unable-to-check replies included): global flag
+    // off, conversation paused, or staff replied since the inbound arrived
+    // -> no send; a staff reply also pauses the contact. Then the reply
+    // rate limit: at most 10 automated reply attempts per customer per
+    // rolling hour, reserved here at the dispatch gate, before send.
+    // A denied reserve blocks the send terminally (decision 'skipped',
+    // error_code 'rate_limited' — the log `decision` column is a plain
+    // VARCHAR(32) with no CHECK constraint, so the existing 'skipped'
+    // decision plus the error_code is the encoding; no new decision
+    // value is invented). A reserve that THROWS (DB failure) propagates
+    // out of the gate: sendReply treats it as presend_check_failed and
+    // fails the job closed with no send.
+    function makePreSendGate() {
+      return async () => {
+        // Crash-after-send (R3 window W2) FIRST, before the flag / pause
+        // / staff checks and before the rate-limit reserve: a previous
+        // attempt of this job already sent the reply (proof: the log row
+        // below), so no further send may happen whatever the current
+        // flag/pause state is, and no rate attempt may be consumed.
+        // The caller settles the job quietly from the returned row.
+        const alreadySent = await findAlreadySentLogRow(pool, job.id);
+        if (alreadySent) return { block: true, reason: 'already_sent', alreadySent };
+        const enabledNow = await isAutomationEnabled(pool);
+        base.automation_enabled = enabledNow ? 1 : 0;
+        if (!enabledNow) return { block: true, reason: 'automation_disabled' };
+        const pausedNow = await isConversationPaused(pool, job.phone);
+        base.conversation_paused = pausedNow ? 1 : 0;
+        if (pausedNow) return { block: true, reason: 'conversation_paused' };
+        const staffReplied = await hasStaffRepliedSince(pool, job.phone, inboundTs);
+        if (staffReplied) {
+          await pauseConversation(pool, job.phone);
+          base.conversation_paused = 1;
+          return { block: true, reason: 'handed_over', handover: true };
+        }
+        const reserve = await limits.reserveReplyAttempt(pool, job.phone, job);
+        if (!reserve?.allowed) return { block: true, reason: 'rate_limited' };
+        return { block: false };
+      };
+    }
+    const sendOpts = { send, logIdRef: (id) => { logId = id; }, processingMs, finish, preSend: makePreSendGate(), inboundTs };
+
+    // Ambiguous / unsafe / unmatched: clarification reply, no product
+    // selected. 'unsafe_match' means look-alikes exist but none matches
+    // the requested strength/form — list them so the customer can pick.
+    if (!selected) {
+      const reply = match?.decision === 'ambiguous' || match?.decision === 'unsafe_match'
+        ? buildAutomationReply('ambiguous', {
+          query: queryText,
+          names: (match?.candidates || []).slice(0, 5).map((c) => c.name),
+        })
+        : buildAutomationReply('unmatched', { query: queryText });
+      return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+    }
+
+    const product = selected;
+    // Pack size is validated strictly (whatsappUnits): an invalid pack_size
+    // throws and is never silently defaulted to 1. When it is invalid we
+    // still answer from verified UNITS only — no pack claim is ever made.
+    let packSize = null;
+    let packSizeValid = true;
+    try {
+      packSize = units.validatePackSize(product.pack_size);
+    } catch {
+      packSizeValid = false;
+    }
+    base.pack_size = packSizeValid ? packSize : null;
+
+    // Quantity math (whole units in the log — the Worker A columns are
+    // INTEGER): "5 packs" of pack_size 200 = 1000 units. A strip request
+    // ("5 strips") has NO known size in the catalogue, so it is never
+    // converted to units or packs — the reply answers general availability.
+    const isStripRequest = /^(strips?|strip|patta|pattay)$/i.test(String(parsed?.unitWord || ''));
+    let requestedUnits = null;
+    let requestedPacks = null;
+    if (parsed?.quantity !== null && parsed?.quantity !== undefined && parsed?.unit && !isStripRequest) {
+      try {
+        if (parsed.unit === 'pack' && packSizeValid) {
+          requestedUnits = units.packsToUnits(parsed.quantity, packSize);
+          requestedPacks = Math.round(Number(parsed.quantity));
+        } else if (packSizeValid) {
+          requestedUnits = Math.round(Number(parsed.quantity));
+          requestedPacks = units.unitsToPacks(requestedUnits, packSize);
+        } else {
+          requestedUnits = Math.round(Number(parsed.quantity));
+          requestedPacks = null;
+        }
+      } catch {
+        requestedUnits = null;
+        requestedPacks = null;
+      }
+      base.requested_quantity = requestedUnits;
+      base.requested_packs = requestedPacks;
+    }
+
+    // (e) Verification: stock first (failure -> unable-to-check, no stock
+    // quoted, never products.quantity), then price (failure/missing ->
+    // availability still reported, price "on request", never wholesale).
+    let stock;
+    try {
+      const stockMap = await doStock(pool, [Number(product.id)]);
+      stock = stockMap?.get ? stockMap.get(Number(product.id)) : stockMap?.[Number(product.id)];
+    } catch (e) {
+      const reply = buildAutomationReply('unableToCheck', {});
+      return await sendReply(pool, job, base, reply, 'error', {
+        ...sendOpts,
+        extra: { error_code: 'stock_error', error_message: String(e?.message || e).slice(0, 500) },
+      });
+    }
+    if (!stock) {
+      const reply = buildAutomationReply('unableToCheck', {});
+      return await sendReply(pool, job, base, reply, 'error', {
+        ...sendOpts,
+        extra: { error_code: 'stock_error', error_message: 'Stock lookup returned no row for the selected product.' },
+      });
+    }
+    const availableUnits = Number(stock.available_units) || 0;
+    const availablePacks = packSizeValid
+      ? (Number(stock.available_packs ?? Math.floor(availableUnits / packSize)) || 0)
+      : null;
+    base.available_units = availableUnits;
+    base.available_packs = availablePacks;
+
+    let price = null;
+    try {
+      price = await doPrice(pool, product);
+    } catch (e) {
+      // Pricing-SERVICE failure: fail closed — no reply at all. This is
+      // different from a missing/invalid price VALUE (null prices), which
+      // still answers "price on request" below. Never fall back to
+      // wholesale, never send an availability reply on an unverified
+      // pricing dependency.
+      return await finish('error', { error_code: 'price_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    const unitPrice = validPrice(price?.unit_price);
+    // packPrice is recorded in the audit log below but NEVER quoted: the
+    // retail POS never charges the stored pack price (see the header).
+    // A product is quotable only when a UNIT price is verified — a pack
+    // price alone cannot be turned into a charge without deriving a unit
+    // price, and the POS derivation is path-dependent (see the pricing
+    // header), so pack-only means "price on request".
+    const packPrice = validPrice(price?.pack_price);
+    const hasPrice = unitPrice !== null;
+    base.retail_unit_price = unitPrice !== null ? r2(unitPrice) : null;
+    base.retail_pack_price = packPrice !== null ? r2(packPrice) : null;
+    base.price_source = price?.source || null;
+
+    // (f) Build the reply from templates only, with verified values.
+    // No price is ever derived. Every quantity total comes from the FEFO
+    // breakdown (see below) — the POS-equivalent line total, never
+    // requestedPacks x stored pack price.
+    let reply;
+    if (availableUnits <= 0) {
+      reply = buildAutomationReply('outOfStock', { name: displayName(product.name) });
+    } else if (!packSizeValid) {
+      // Pack size invalid: unit price only (a pack price without a valid
+      // pack size would be meaningless); no pack claim is ever made.
+      const unitOnly = pricePhrase(unitPrice);
+      reply = buildAutomationReply('availableUnitsOnly', {
+        name: displayName(product.name), units: availableUnits, priceText: unitOnly,
+      });
+    } else if (!hasPrice) {
+      reply = requestedUnits !== null
+        ? buildAutomationReply('priceOnRequestQty', { name: displayName(product.name), reqPacks: requestedPacks, reqUnits: requestedUnits, packs: availablePacks, units: availableUnits })
+        : buildAutomationReply('priceOnRequest', { name: displayName(product.name), packs: availablePacks, units: availableUnits });
+    } else if (requestedUnits !== null && availableUnits < requestedUnits) {
+      // (Final gate, Item 2) PARTIAL: price the AVAILABLE quantity the
+      // way the POS would charge it — per-batch FEFO breakdown (+ the
+      // unbatched segment) for exactly the available units. The reply
+      // states how many were asked for vs how many exist, quotes the
+      // breakdown for the available units ONLY (per-batch phrase + total),
+      // and never implies the whole available quantity costs the first
+      // batch's price. If the available quantity cannot be priced
+      // reliably (an unpriced segment, or coverage moved between the
+      // stock read and this read), fail closed to "price on request"
+      // (option (b): staff confirmation) instead of quoting a price the
+      // till would not charge.
+      let availBreakdown = null;
+      try {
+        availBreakdown = await doPriceForQuantity(pool, product, availableUnits);
+      } catch (e) {
+        return await finish('error', { error_code: 'price_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+      }
+      if (availBreakdown?.fully_covered && availBreakdown.total !== null) {
+        const priced = availBreakdown.breakdown.filter((s) => Number.isFinite(Number(s.unit_price)));
+        const distinct = new Set(priced.map((s) => Number(s.unit_price)));
+        let priceText;
+        if (distinct.size > 1) {
+          priceText = splitPricePhrase(availBreakdown.breakdown);
+          base.price_source = 'fefo_split';
+        } else {
+          priceText = pricePhrase(priced[0]?.unit_price ?? unitPrice);
+        }
+        const reqText = parsed.unit === 'pack'
+          ? `${fmtNum(requestedPacks)} pack(s) (${fmtNum(requestedUnits)} units)`
+          : `${fmtNum(requestedUnits)} units`;
+        reply = buildAutomationReply('partial', {
+          name: displayName(product.name), reqText,
+          packs: availablePacks, units: availableUnits,
+          priceText, total: availBreakdown.total,
+        });
+      } else {
+        reply = buildAutomationReply('priceOnRequestQty', { name: displayName(product.name), reqPacks: requestedPacks, reqUnits: requestedUnits, packs: availablePacks, units: availableUnits });
+      }
+    } else if (requestedUnits !== null) {
+      // (Final gate, Item 1) POS-EQUIVALENT TOTAL: the total ALWAYS comes
+      // from the FEFO breakdown (live batches + unbatched stock, each
+      // segment at its unit price, per-segment r2 — mirroring the POS
+      // per-line math). The stored pack price plays no part: a pack
+      // request is priced as packs x pack_size units through the
+      // breakdown, so Panadol 5 packs on a DB whose unit price is 3.81
+      // totals Rs 3,810.00, not 5 x Rs 762.92. The breakdown is used for
+      // EVERY quantity request now, not only multi-price splits — a
+      // single-batch / single-price / unbatched request has one segment
+      // and its total is units x that unit price. A throw from the
+      // per-batch pricing dependency fails closed like any pricing-service
+      // failure. When the breakdown does not fully cover the request or
+      // its total is null (a segment has no valid unit price), the
+      // POS-equivalent total cannot be established reliably — fail closed
+      // to "price on request" rather than quoting a single-price total
+      // that would silently price unpriced units at the first batch's
+      // price. price_source stays the getRetailPrice source, except a
+      // multi-price split, which is marked 'fefo_split' (the full split
+      // reply text lives in the outbound whatsapp_messages row linked by
+      // outgoing_message_id).
+      let breakdown = null;
+      try {
+        breakdown = await doPriceForQuantity(pool, product, requestedUnits);
+      } catch (e) {
+        return await finish('error', { error_code: 'price_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+      }
+      if (!breakdown?.fully_covered || breakdown.total === null) {
+        reply = buildAutomationReply('priceOnRequestQty', { name: displayName(product.name), reqPacks: requestedPacks, reqUnits: requestedUnits, packs: availablePacks, units: availableUnits });
+      } else {
+        const priced = breakdown.breakdown.filter((s) => Number.isFinite(Number(s.unit_price)));
+        const distinct = new Set(priced.map((s) => Number(s.unit_price)));
+        let priceText;
+        if (distinct.size > 1) {
+          priceText = splitPricePhrase(breakdown.breakdown);
+          base.price_source = 'fefo_split';
+        } else {
+          priceText = pricePhrase(priced[0]?.unit_price ?? unitPrice);
+        }
+        const total = breakdown.total;
+        const totalFor = parsed.unit === 'pack'
+          ? `${fmtNum(requestedPacks)} pack(s)`
+          : `${fmtNum(requestedUnits)} units`;
+        const reqText = parsed.unit === 'pack'
+          ? `${fmtNum(requestedPacks)} pack(s) (${fmtNum(requestedUnits)} units)`
+          : `${fmtNum(requestedUnits)} units`;
+        reply = buildAutomationReply('availableQty', {
+          name: displayName(product.name), reqText,
+          packs: availablePacks, units: availableUnits,
+          priceText, total, totalFor,
+        });
+      }
+    } else {
+      reply = buildAutomationReply('available', {
+        name: displayName(product.name), packs: availablePacks, units: availableUnits,
+        priceText: pricePhrase(unitPrice),
+      });
+    }
+
+    return await sendReply(pool, job, base, reply, 'answered', {
+      ...sendOpts,
+      extra: { error_code: base.error_code, error_message: base.error_message },
+    });
+  } catch (e) {
+    // Unexpected engine error: never send, park the job as failed.
+    console.error('[whatsapp-automation] processAutomationJob failed:', e?.message || e);
+    return await finish('error', { error_code: 'engine_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+  }
+}
+
+// Shared send path: pre-send safety, log-first, then send, then settle by
+// the verified send contract (see the header comment).
+// - ok:true -> log answered/clarified + complete.
+// - ok:false + status 'not_connected' -> DEFINITIVE: log error + fail with
+//   one retry (attempts < 2) then terminally failed.
+// - ok:false otherwise, or a throw -> AMBIGUOUS: log 'uncertain' + mark
+//   job 'uncertain'. No retry, no second send, ever.
+async function sendReply(pool, job, base, reply, successDecision, { send, logIdRef, processingMs, finish, extra = {}, preSend = null, inboundTs = 0 }) {
+  // (g) Pre-send safety.
+  if (preSend) {
+    let gate;
+    try {
+      gate = await preSend();
+    } catch (e) {
+      return await finish('error', { ...extra, error_code: 'presend_check_failed', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    }
+    if (gate?.block) {
+      if (gate.reason === 'already_sent' && gate.alreadySent) {
+        // The reply went out on a previous attempt; the crash happened
+        // after the log update but before completeJob (R3 window W2).
+        // Settle quietly: reuse the ORIGINAL log row (logIdRef, so
+        // finish() UPDATEs it instead of inserting a second row), keep
+        // its decision, complete the job. No send, no pause, no rate
+        // attempt, no new log row.
+        if (logIdRef) logIdRef(gate.alreadySent.id);
+        return await finish(gate.alreadySent.decision, { ...extra, outgoing_message_id: gate.alreadySent.outgoing_message_id ?? null }, 'complete');
+      }
+      if (gate.handover) {
+        return await finish('handed_over', { ...extra, error_code: 'staff_takeover' }, 'cancel');
+      }
+      return await finish('skipped', { ...extra, error_code: gate.reason || 'presend_blocked' }, gate.reason === 'conversation_paused' ? 'cancel' : 'complete');
+    }
+  }
+
+  // Dispatch lock (item 5d): held ONLY across the send() call, so two
+  // workers can never dispatch to the same conversation concurrently.
+  // A job that cannot acquire the lock NEVER sends: it gets exactly one
+  // bounded retry (failJob retryable, error_code 'dispatch_busy'), so
+  // the inquiry gets one delayed chance, never a concurrent duplicate
+  // and never a silent drop. The log `decision` column is a plain
+  // VARCHAR(32) with no CHECK constraint, so 'error' + error_code
+  // 'dispatch_busy' is the encoding (no new decision value invented).
+  // What the gate does NOT guarantee: once send() has been invoked the
+  // message may already be out — a staff reply arriving DURING an
+  // in-flight send cannot recall it (see the post-send check below).
+  let lock = null;
+  try {
+    lock = await limits.acquireDispatchLock(pool, job.phone);
+  } catch (e) {
+    return await finish('error', { ...extra, error_code: 'dispatch_lock_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+  }
+  if (!lock?.acquired) {
+    return await finish('error', { ...extra, error_code: 'dispatch_busy', error_message: 'Another automated reply is being dispatched for this conversation.' }, 'fail-retryable');
+  }
+
+  // (h) Record the send attempt FIRST (decision 'pending'), then send.
+  const pendingFields = { ...base, ...extra, decision: 'pending', processing_ms: processingMs() };
+  let logId = null;
+  try {
+    logId = await insertLogRow(pool, pendingFields);
+  } catch (e) {
+    console.error('[whatsapp-automation] audit log write failed:', e.message);
+  }
+  if (logIdRef) logIdRef(logId);
+
+  let result = null;
+  let sendError = null;
+  try {
+    result = await send({ phone: job.phone, message: reply });
+  } catch (e) {
+    sendError = e;
+  } finally {
+    // Release in a finally block after send settles, even when send
+    // threw — and only OUR token (releaseDispatchLock deletes WHERE
+    // phone = ? AND token = ?, so a stale lock re-acquired by another
+    // worker mid-send is never released by us).
+    try { await limits.releaseDispatchLock(pool, job.phone, lock.token); } catch { /* best-effort; a stale lock expires in 120 s */ }
+  }
+  if (sendError) {
+    // Thrown send error: ambiguous — the message may have gone out.
+    const fields = { ...extra, error_code: 'send_ambiguous', error_message: String(sendError?.message || sendError).slice(0, 500) };
+    if (logId) {
+      try { await updateLogRow(pool, logId, { ...base, ...fields, decision: 'uncertain', processing_ms: processingMs() }); } catch { /* log already failed once */ }
+    } else {
+      try { await insertLogRow(pool, { ...base, ...fields, decision: 'uncertain', processing_ms: processingMs() }); } catch { /* ignore */ }
+    }
+    try { await queue.markUncertain(pool, job.id, { error: fields.error_message }); } catch { /* ignore */ }
+    return { ok: false, decision: 'uncertain', error: fields.error_message };
+  }
+
+  const recordedId = result?.recorded_message_id || null;
+  if (result?.ok === true) {
+    // Crash window (R3): if the process dies after this log update but
+    // before completeJob below, stale-lease recovery reprocesses the
+    // job — and the claimed outbound row is excluded from
+    // hasStaffRepliedSince by design, so that net cannot stop the
+    // re-send. The pre-send gate's already-sent check
+    // (findAlreadySentLogRow) closes it: it sees this 'answered' /
+    // 'clarified' row for the job and completes without sending.
+    if (logId) {
+      try { await updateLogRow(pool, logId, { ...base, ...extra, decision: successDecision, outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+    } else {
+      try { await insertLogRow(pool, { ...base, ...extra, decision: successDecision, outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+    }
+    // Post-send staff check (item 5 boundary): a staff reply that
+    // landed DURING the send cannot recall the message — it may already
+    // be out, and this send still counts exactly once — but the
+    // conversation must end paused so NO further automated reply follows
+    // it. Best-effort: a failure here never un-sends or fails the job.
+    try {
+      if (inboundTs && await hasStaffRepliedSince(pool, job.phone, inboundTs)) {
+        await pauseConversation(pool, job.phone);
+      }
+    } catch { /* ignore */ }
+    try { await queue.completeJob(pool, job.id); } catch { /* ignore */ }
+    return { ok: true, decision: successDecision, outgoing_message_id: recordedId, reply };
+  }
+
+  // ok:false — definitive only when status is 'not_connected' (no channel
+  // existed, dispatch was impossible). Anything else is ambiguous.
+  if (result?.status === 'not_connected') {
+    const fields = { ...extra, error_code: 'send_not_connected', error_message: String(result?.message || 'not_connected').slice(0, 500) };
+    if (logId) {
+      try { await updateLogRow(pool, logId, { ...base, ...fields, decision: 'error', outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+    } else {
+      try { await insertLogRow(pool, { ...base, ...fields, decision: 'error', outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+    }
+    try { await queue.failJob(pool, job.id, { error: fields.error_message, retryable: true }); } catch { /* ignore */ }
+    return { ok: false, decision: 'error', error: fields.error_message, retryable: true };
+  }
+
+  const fields = { ...extra, error_code: 'send_ambiguous', error_message: String(result?.message || `send failed (${result?.status || 'unknown'})`).slice(0, 500) };
+  if (logId) {
+    try { await updateLogRow(pool, logId, { ...base, ...fields, decision: 'uncertain', outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+  } else {
+    try { await insertLogRow(pool, { ...base, ...fields, decision: 'uncertain', outgoing_message_id: recordedId, processing_ms: processingMs() }); } catch { /* ignore */ }
+  }
+  try { await queue.markUncertain(pool, job.id, { error: fields.error_message }); } catch { /* ignore */ }
+  return { ok: false, decision: 'uncertain', error: fields.error_message };
+}
+
+module.exports = {
+  TEMPLATES,
+  buildAutomationReply,
+  pricePhrase,
+  parseInquiry,
+  deriveIntent,
+  matchProduct: dedicatedMatchProduct,
+  getRetailPrice: dedicatedGetRetailPrice,
+  getSellableStock: dedicatedGetSellableStock,
+  isAutomationEnabled,
+  isConversationPaused,
+  pauseConversation,
+  hasStaffRepliedSince,
+  processAutomationJob,
+  insertLogRow,
+  updateLogRow,
+};
