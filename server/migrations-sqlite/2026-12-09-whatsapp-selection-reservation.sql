@@ -1,0 +1,32 @@
+-- WhatsApp pending selections — reservation lifecycle, Phase B2.2-variant
+-- Final Corrective Pass (2026-12-09, ChatGPT Research Plan (3) prompt §5).
+--
+-- Correction 1: the claim-then-gate order lost valid selections on a
+-- pre-send gate rejection (the claim DELETEd the row before the gate
+-- ran). The row now moves pending -> reserved (short-lived processing
+-- state, one owner = the queue job id) -> consumed at the dispatch-
+-- acceptance boundary, or released back to pending on a temporary
+-- pre-send rejection. A reservation never destroys the only
+-- recoverable copy: reserve is a conditional UPDATE, consume is a
+-- conditional DELETE, release is a conditional UPDATE back to pending.
+-- Correction 2: reprocessing the SAME list must reuse the stored row
+-- (original listed_at / expires_at) — the store's
+-- findReusableSelection gates createSelection; these columns are the
+-- reservation state that design needs.
+--
+-- - reserved_by: the queue job id (as text) that holds the
+--   reservation. One owner only; the same owner may reclaim its own
+--   reservation, another owner may take it over only once the lease
+--   below has expired.
+-- - reserved_at: EPOCH SECONDS (INTEGER) the reservation was taken.
+--   A reservation older than SELECTION_RESERVATION_LEASE_SECONDS
+--   (60 s, whatsappPendingSelection.js) is stale: its holder crashed
+--   or is wedged, and the next read releases it back to pending
+--   (never past expiry — an expired reservation is marked 'expired',
+--   never revived).
+--
+-- Idempotent: re-running ignores duplicate-column errors ("duplicate
+-- column name") in migrate.js. Runs after
+-- 2026-12-09-whatsapp-pending-selections.sql (alphabetical order).
+ALTER TABLE whatsapp_pending_selections ADD COLUMN reserved_by VARCHAR(64) NULL;
+ALTER TABLE whatsapp_pending_selections ADD COLUMN reserved_at INTEGER NULL;

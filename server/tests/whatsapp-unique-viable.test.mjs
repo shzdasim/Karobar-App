@@ -149,10 +149,14 @@ test('(a) engine: the same inquiry clarifies — no price or availability quoted
   assert.equal(res.decision, 'clarified');
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
-  assert.match(text, /TESTMED 200MG TABLET/);
-  assert.match(text, /TESTMED 400MG TABLET/);
-  assert.match(text, /TESTMED 500MG TABLET/);
-  assert.match(text, /exact product, strength, or pack/, 'clarification asks for the exact product, strength, or pack');
+  // B2.2-variant: the clarification is now a numbered selection list.
+  // The R6 safety point stands: no price or availability is quoted for
+  // the in-stock survivor — it is only one numbered option.
+  assert.match(text, /Aap ko kaunsi TESTMED TABLET product chahiye\?/);
+  assert.match(text, /1\. TESTMED 200MG TABLET \(Pack of 100\)/);
+  assert.match(text, /2\. TESTMED 400MG TABLET \(Pack of 100\)/);
+  assert.match(text, /3\. TESTMED 500MG TABLET \(Pack of 100\)/);
+  assert.match(text, /Barah-e-karam option ka number bhejein\./);
   assert.doesNotMatch(text, /Rs 8/, 'no price quoted for the in-stock survivor');
   assert.doesNotMatch(text, /Rs 9/, 'no price quoted for any variant');
   assert.doesNotMatch(text, /in stock/, 'no availability quoted for the survivor');
@@ -180,8 +184,12 @@ test('(b) engine: the wrong-strength inquiry clarifies with no price quoted', as
   assert.equal(res.decision, 'clarified');
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
-  assert.match(text, /TESTMED 400MG TABLET/);
-  assert.match(text, /exact product, strength, or pack/);
+  // B2.2-variant: numbered selection list; still no price for the
+  // in-stock 400mg variant (a different strength is a different medicine).
+  assert.match(text, /Aap ko kaunsi TESTMED 300MG TABLET product chahiye\?/);
+  assert.match(text, /1\. TESTMED 200MG TABLET \(Pack of 100\)/);
+  assert.match(text, /2\. TESTMED 400MG TABLET \(Pack of 100\)/);
+  assert.match(text, /3\. TESTMED 500MG TABLET \(Pack of 100\)/);
   assert.doesNotMatch(text, /Rs 8/, 'no price quoted for the in-stock 400mg variant');
   assert.doesNotMatch(text, /in stock/);
 });
@@ -239,6 +247,6 @@ test('(e) engine: the single named product is answered (out of stock, no price q
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
   assert.match(text, /TESTMED 500MG TABLET/);
-  assert.match(text, /currently out of stock/);
+  assert.match(text, /filhal mojood nahi hai/);
   assert.doesNotMatch(text, /Rs 9/, 'out-of-stock reply quotes no price');
 });

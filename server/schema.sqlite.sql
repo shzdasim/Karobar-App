@@ -2185,3 +2185,30 @@ CREATE TABLE IF NOT EXISTS whatsapp_conversation_context (
 );
 CREATE INDEX IF NOT EXISTS whatsapp_conversation_context_expires_idx ON whatsapp_conversation_context ("expires_at");
 CREATE INDEX IF NOT EXISTS whatsapp_conversation_context_product_idx ON whatsapp_conversation_context ("product_id");
+
+-- WhatsApp pending product-variant selections, Phase B2.2-variant (2026-12-09):
+-- one durable row per (shop_id, phone) holding the numbered list the bot
+-- just sent (see migrations-sqlite/2026-12-09-whatsapp-pending-selections.sql).
+-- Status is 'pending' | 'expired' only — there is no retained 'selected'
+-- state: the claim atomically DELETEs the row.
+CREATE TABLE IF NOT EXISTS whatsapp_pending_selections (
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  product_ids TEXT NOT NULL,
+  display_lines TEXT NOT NULL,
+  inquiry TEXT NOT NULL,
+  matched_query VARCHAR(255) NULL,
+  requested_quantity INTEGER NULL,
+  requested_unit VARCHAR(16) NULL,
+  requested_unit_word VARCHAR(32) NULL,
+  total_candidates INTEGER NOT NULL DEFAULT 0,
+  list_message_id INTEGER NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  listed_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY ("shop_id", "phone")
+);
+CREATE INDEX IF NOT EXISTS whatsapp_pending_selections_expires_idx ON whatsapp_pending_selections ("expires_at");
+CREATE INDEX IF NOT EXISTS whatsapp_pending_selections_status_idx ON whatsapp_pending_selections ("status");

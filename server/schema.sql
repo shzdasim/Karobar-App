@@ -1921,3 +1921,30 @@ CREATE TABLE IF NOT EXISTS whatsapp_conversation_context (
   KEY whatsapp_conversation_context_expires_idx (expires_at),
   KEY whatsapp_conversation_context_product_idx (product_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- WhatsApp pending product-variant selections, Phase B2.2-variant (2026-12-09):
+-- one durable row per (shop_id, phone) holding the numbered list the bot
+-- just sent (see migrations/2026-12-09-whatsapp-pending-selections.sql).
+-- Status is 'pending' | 'expired' only — there is no retained 'selected'
+-- state: the claim atomically DELETEs the row.
+CREATE TABLE IF NOT EXISTS whatsapp_pending_selections (
+  shop_id INT NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  product_ids TEXT NOT NULL,
+  display_lines TEXT NOT NULL,
+  inquiry TEXT NOT NULL,
+  matched_query VARCHAR(255) NULL,
+  requested_quantity INT NULL,
+  requested_unit VARCHAR(16) NULL,
+  requested_unit_word VARCHAR(32) NULL,
+  total_candidates INT NOT NULL DEFAULT 0,
+  list_message_id INT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  listed_at INT NOT NULL,
+  expires_at INT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (shop_id, phone),
+  KEY whatsapp_pending_selections_expires_idx (expires_at),
+  KEY whatsapp_pending_selections_status_idx (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

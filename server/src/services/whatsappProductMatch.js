@@ -125,12 +125,22 @@ const FORM_CLASS = {
   soln: 'solution', solution: 'solution',
 };
 
-// English-only leading/trailing filler. Stripped ONLY at the edges of the
-// message, never from the middle (a filler word inside a product name would
-// be left alone). NO Roman Urdu words are in this list: words like "ka",
-// "kya", "hai" are NOT stripped — they are handled instead by the
-// progressive trailing-token drop in matchProduct, which needs no knowledge
-// of any language.
+// Leading/trailing filler, English + Roman Urdu. Stripped ONLY at the
+// edges of the message, never from the middle (a filler word inside a
+// product name would be left alone). Roman Urdu words are here for the
+// same reason the English ones are: "Mujhe Brufen 400mg chahiye" and
+// "Aap ke paas Calpol hai?" cannot reach the first-token fetch with a
+// pronoun in front, and "Panadol hai?" / "Kya Panadol hai?" cannot match
+// with a question word at the edge. None of these can ever be a product
+// token (no catalogue name contains a standalone 'mujhe', 'aap', 'ke',
+// 'paas', 'kya', 'ye', 'hai' or 'hain'), so edge-stripping them cannot
+// hide a product. Words like "ka", "kya", "hai" that sit in the MIDDLE
+// are still NOT stripped — they are handled instead by the progressive
+// trailing-token drop in matchProduct, which needs no knowledge of any
+// language. B2.2-RU side effect (tested): 'mujhe' in FILLER also fixes
+// the B2.1 known limitation — "mujhe 2 tablets chahiye" now yields
+// quantity 2, because the strength-vs-quantity guard judges "precedes"
+// after ignoring leading FILLER words.
 const FILLER = new Set([
   'do', 'does', 'did', 'you', 'have', 'has', 'had', 'got',
   'is', 'are', 'was', 'were', 'there', 'any', 'please', 'kindly',
@@ -138,18 +148,41 @@ const FILLER = new Set([
   'sell', 'stock', 'keep', 'give', 'me', 'the', 'a', 'an',
   'of', 'for', 'in', 'on', 'price', 'rate', 'cost', 'costs',
   'how', 'much', 'what', 's', 'available', 'avail',
+  // B2.2-variant: 'actually' only (ChatGPT Research Plan (3) decision).
+  // "Actually Novidat syrup" is a change-of-mind inquiry, not a new
+  // product word — stripping it at the edge lets the matcher supersede
+  // a pending selection and list the Novidat variants. Do NOT add
+  // 'sorry', 'ok', 'okay' or other discourse words without separate
+  // testing and justification.
+  'actually',
+  // B2.2-RU: Roman Urdu edge words (see the FILLER comment above).
+  // Pronouns / particles that can only sit at the edge of an inquiry:
+  // 'mujhe' (to me), 'aap' (you), 'ke' (of), 'paas' (with / have),
+  // 'kya' (what / question marker), 'ye' (this), 'hai'/'hain' (is/are).
+  'mujhe', 'aap', 'ke', 'paas', 'kya', 'ye', 'hai', 'hain',
 ]);
 
 // Unit words for the quantity phrase: a number IMMEDIATELY preceding one of
 // these words is the requested quantity. "mg"/"ml" are not in this list, so
-// "500mg" can never be read as a quantity.
+// "500mg" can never be read as a quantity. 'packet'/'packets' are pack
+// words (B2.1): "2 packet chahiye" is a request for 2 packs.
+//
+// B2.1 exception (see parseInquiry): a bare "<number> tablet(s)/
+// capsule(s)" phrase is NOT always a quantity. Tablet/capsule words are
+// dosage forms that also sit in product names, so "BRUFEN 400 TABLET"
+// is a strength-less product mention (400 = the strength), not a request
+// for 400 tablets. Pack/box/strip/unit/pc/piece phrases are always
+// quantities — those words never carry a strength.
 const UNIT_WORDS = [
-  'packs', 'pack', 'boxes', 'box',
+  'packets', 'packet', 'packs', 'pack', 'boxes', 'box',
   'strips', 'strip',
   'units', 'unit', 'pcs', 'pc', 'pieces', 'piece',
   'tablets', 'tablet', 'capsules', 'capsule',
 ];
 const UNIT_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNIT_WORDS.join('|')})\\b`);
+// Dosage-form unit words (see the B2.1 note above): only these are subject
+// to the strength-vs-quantity guard in parseInquiry.
+const FORM_UNIT_WORDS = new Set(['tablet', 'tablets', 'capsule', 'capsules']);
 
 // Barcode-shaped tokens: the shop's own codes (PD00003116, PRD-03116) and
 // EAN-style all-digit codes (8-14 digits). Minimum lengths keep ordinary
@@ -159,13 +192,27 @@ const BARCODE_RE = /^(?:prd-\d{3,}|\d{8,14}|[a-z]{1,4}\d{5,})$/;
 // Extraction rules (deterministic regex only):
 //  - barcode: the FIRST barcode-shaped token, if any (removed from the
 //    product text — it is an identifier, not part of the name).
-//  - quantity/unit: the FIRST "<number> <unit word>" phrase ("2 packs",
-//    "5 strips", "10 tablets"). The number is the requested quantity and
-//    the phrase is removed from the product text. A strip has no known size
-//    in the catalogue (no strip_size column), so it is reported as unit
-//    'unit' with the raw word preserved in `unitWord` — the engine must NOT
-//    treat "5 strips" as 5 single units or 5 packs; see the NOTE in
+//  - quantity/unit: the FIRST "<number> <unit word>" phrase that is a real
+//    purchase quantity ("2 packs", "5 strips", "10 tablets"). The number
+//    is the requested quantity and the phrase is removed from the product
+//    text. A strip has no known size in the catalogue (no strip_size
+//    column), so it is reported as unit 'unit' with the raw word
+//    preserved in `unitWord` — the engine must NOT treat "5 strips" as 5
+//    single units or 5 packs; see the NOTE in
 //    whatsapp-automation/NOTES-matching-pricing.md.
+//    B2.1 strength-vs-quantity guard: a bare "<number> tablet(s)/
+//    capsule(s)" phrase is a quantity ONLY when no product-name token
+//    precedes the number, or when a strength token is already present
+//    in the message. "BRUFEN 400 TABLET" → no quantity (400 is the
+//    strength, productText keeps "brufen 400 tablet"); "2 tablets
+//    chahiye" → quantity 2; "BRUFEN 400MG 2 TABLETS" → quantity 2
+//    (400mg is already the strength, so 2 cannot be one). If no phrase
+//    qualifies, quantity stays null and the tokens are left untouched —
+//    the matcher then clarifies instead of answering about a guessed
+//    quantity.
+//  - strengthTokens / formTokens: every token in the message matching
+//    STRENGTH_RE / FORM_WORDS (kept in the product text — "panadol tablet
+//    500mg" only matches as a prefix with them in place).
 //  - strengthTokens / formTokens: every token in the message matching
 //    STRENGTH_RE / FORM_WORDS (kept in the product text — "panadol tablet
 //    500mg" only matches as a prefix with them in place).
@@ -188,22 +235,37 @@ function parseInquiry(text) {
   const strengthTokens = [...new Set(tokens.filter((t) => STRENGTH_RE.test(t)))];
   const formTokens = [...new Set(tokens.filter((t) => FORM_WORDS.has(t)))];
 
+  // Scan every "<number> <unit word>" phrase in order and take the first
+  // one that is a real purchase quantity (B2.1 guard — see the
+  // extraction-rules comment above).
   let quantity = null;
   let unit = null;
   let unitWord = null;
   const joined = tokens.join(' ');
-  const qm = joined.match(UNIT_RE);
+  const qtyRe = new RegExp(UNIT_RE.source, 'g');
+  let qm = null;
+  let m;
+  while ((m = qtyRe.exec(joined)) !== null) {
+    const word = m[2];
+    if (FORM_UNIT_WORDS.has(word)) {
+      const before = joined.slice(0, m.index).trim().split(' ').filter(Boolean);
+      const hasProductTokenBefore = before.some((t) => !FILLER.has(t));
+      if (hasProductTokenBefore && strengthTokens.length === 0) continue;
+    }
+    qm = m;
+    break;
+  }
   if (qm) {
     quantity = Number(qm[1]);
     unitWord = qm[2];
-    if (unitWord === 'pack' || unitWord === 'packs' || unitWord === 'box' || unitWord === 'boxes') {
+    if (unitWord === 'pack' || unitWord === 'packs' || unitWord === 'packet' || unitWord === 'packets' || unitWord === 'box' || unitWord === 'boxes') {
       unit = 'pack';
     } else {
       // unit(s), pc(s), piece(s), tablet(s), capsule(s) — and strip(s), which
       // is a lossy approximation: see the extraction-rules comment above.
       unit = 'unit';
     }
-    tokens = normalizeInquiry(joined.replace(qm[0], ' ')).split(' ').filter(Boolean);
+    tokens = normalizeInquiry(joined.slice(0, qm.index) + ' ' + joined.slice(qm.index + qm[0].length)).split(' ').filter(Boolean);
   }
 
   // Edge filler only (see FILLER comment). If the whole message was filler,

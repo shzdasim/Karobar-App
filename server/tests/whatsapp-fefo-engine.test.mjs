@@ -217,8 +217,8 @@ test('engine multi-batch quantity reply EQUALS the POS total (Rs 1,600, not Rs 1
   assert.match(text, /Rs 1,600\.00/);
   assert.doesNotMatch(text, /Rs 1,500\.00/);
   // The split is stated, not hidden: both batch prices appear.
-  assert.match(text, /Rs 10\.00 per unit for the first 100 units/);
-  assert.match(text, /Rs 12\.00 per unit for the next 50 units/);
+  assert.match(text, /Rs 10\.00 per unit pehle 100 units ke liye/);
+  assert.match(text, /Rs 12\.00 per unit agle 50 units ke liye/);
   const logs = await logRowsFor(job.id);
   assert.equal(logs.length, 1);
   assert.equal(logs[0].price_source, 'fefo_split');
@@ -244,7 +244,7 @@ test('engine single-price behaviour unchanged when no split exists (Panadol 5 pa
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
   assert.match(text, /Rs 3,814\.60/);
-  assert.doesNotMatch(text, /for the first/);
+  assert.doesNotMatch(text, /pehle \d+ units ke liye/);
   const logs = await logRowsFor(job.id);
   assert.equal(logs[0].price_source, 'product');
   assert.equal(Number(logs[0].selected_product_id), Number(pid));
@@ -264,7 +264,7 @@ test('engine same-price batches use the single-price path (no split)', async () 
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
   assert.match(text, /Rs 1,500\.00/); // 150 units x Rs 10.00 (breakdown total, == 15 x stored pack here only because 10 x 10 = 100)
-  assert.doesNotMatch(text, /for the first/);
+  assert.doesNotMatch(text, /pehle \d+ units ke liye/);
   const logs = await logRowsFor(job.id);
   assert.equal(logs[0].price_source, 'fefo_batch');
 });
@@ -281,7 +281,7 @@ test('engine unbatched product uses the single-price path (no split)', async () 
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
   assert.match(text, /Rs 1,600\.00/); // 200 units x Rs 8.00 (unbatched breakdown total, == 2 x stored pack here only because 8 x 100 = 800)
-  assert.doesNotMatch(text, /for the first/);
+  assert.doesNotMatch(text, /pehle \d+ units ke liye/);
   const logs = await logRowsFor(job.id);
   assert.equal(logs[0].price_source, 'product');
 });
@@ -304,7 +304,7 @@ test('engine split with an unpriced segment refuses to quote a single price (pri
   assert.equal(res.decision, 'answered');
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
-  assert.match(text, /Price is available on request/);
+  assert.match(text, /Qeemat maloom karne ke liye tasdeeq karein/);
   assert.doesNotMatch(text, /Rs 1,500\.00/);
   assert.doesNotMatch(text, /total/);
 });

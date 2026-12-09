@@ -166,21 +166,27 @@ async function clearContext(pool, phone) {
 // Follow-up recogniser (pure — no I/O, no catalogue access)
 // ---------------------------------------------------------------------------
 
-// Number words, bounded and closed. English 1-12, Roman Urdu 1-10.
+// Number words, bounded and closed. English 1-12, Roman Urdu 1-12.
 // Anything outside this dictionary is NOT a safely recognisable
 // quantity — the recogniser returns ambiguous instead of guessing.
 // 'do' is Urdu 2 (it is also an English filler word; as a quantity it
 // still means 2, and the closed-vocabulary guard below admits it
-// either way).
+// either way). B2.1: 'aik'/'ik' are Urdu 1 (variant spellings of 'ek');
+// 'gayarah'/'barah' are Urdu 11/12.
 const NUMBER_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
   eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
-  ek: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5,
+  ek: 1, aik: 1, ik: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5,
   chhe: 6, che: 6, saat: 7, aath: 8, nau: 9, dus: 10, das: 10,
+  gayarah: 11, barah: 12,
+  // B2.2-RU: 'chay'/'cheh' are the 6 spellings the brief lists, 'gyarah'
+  // the 11 variant. Same closed dictionary — nothing outside 1-12 is
+  // ever a safely recognisable quantity.
+  chay: 6, cheh: 6, gyarah: 11,
 };
 const NUMBER_WORD_SET = new Set(Object.keys(NUMBER_WORDS));
 
-const PACK_WORDS = new Set(['pack', 'packs', 'box', 'boxes']);
+const PACK_WORDS = new Set(['pack', 'packs', 'packet', 'packets', 'box', 'boxes']);
 const UNIT_WORDS = new Set([
   'unit', 'units', 'pc', 'pcs', 'piece', 'pieces',
   'tablet', 'tablets', 'capsule', 'capsules',
@@ -193,11 +199,19 @@ const PRICE_WORDS = new Set([
   'price', 'rate', 'cost', 'costs', 'kitne', 'ka', 'ki', 'ke',
   'kya', 'hai', 'hain', 'ho', 'ga', 'gi', 'ge',
   'batao', 'bataein', 'batayen', 'zara', 'please', 'much', 'total', 'per',
+  // B2.1: Roman Urdu price words — qeemat/keemat/kimat (price), daam (price).
+  'qeemat', 'keemat', 'kimat', 'daam',
+  // B2.2-RU: 'bata' (tell, imperative) — "Iska rate bata dein" is a
+  // price question; the batao/bataein/batayen family was already here
+  // but the bare imperative was missing.
+  'bata',
 ]);
 const AVAIL_WORDS = new Set([
   'available', 'avail', 'availability', 'stock',
   'mil', 'milega', 'milegi', 'milenge',
   'jayega', 'jayegi', 'jayenge',
+  // B2.1: 'dastiyab' is Roman Urdu for "available".
+  'dastiyab',
 ]);
 // Question / connector filler. Every token of a follow-up must be in
 // one of these sets (or a digit) — that is the whole guard: a product
@@ -207,6 +221,16 @@ const FILLER_WORDS = new Set([
   'what', 'about', 'is', 'it', 'there', 'any', 'aur', 'or', 'and',
   'bhi', 'to', 'mein', 'main', 'mujhe', 'chahiye', 'the', 'you',
   'have', 'for', 'of', 'in', 'on', 'me', 'my', 'a', 'an',
+  // B2.2-RU: Roman Urdu connectors / auxiliaries that carry no product
+  // meaning — without them "Kya ye available hai?", "Iska rate bata
+  // dein", "Teen packet de dein", "Mil sakti hai?" and "Abhi mil sakti
+  // hai?" fail the closed-vocabulary guard and fall through to the
+  // matcher, which searches them as product names. 'de'/'dein' are the
+  // "give" imperative ("de dein" = please give); 'sakti'/'sakta'/
+  // 'sakte' the "can" modal; 'hoga'/'hogi'/'honge' future auxiliaries;
+  // 'ye'/'yeh'/"iska"/'iski' demonstratives ("this" / "its").
+  'ye', 'yeh', 'iska', 'iski', 'de', 'dein', 'den',
+  'sakti', 'sakta', 'sakte', 'hoga', 'hogi', 'honge', 'abhi',
 ]);
 
 const DIGIT_RE = /^\d+(?:\.\d+)?$/;
@@ -284,7 +308,17 @@ function parseFollowUp(text) {
   // 'kitne' too — availability is still the question being asked.)
   if (hasAvail) return { kind: 'availability', packs: null, normalized };
   if (hasUnit) return { kind: 'unit_price', packs: null, normalized };
-  if (hasPack) return { kind: 'pack_price', packs: qty ?? 1, normalized };
+  if (hasPack) {
+    // B2.2-RU: "Kitne packs hain?" asks how many packs exist — a stock
+    // question, not a request for 1 pack. A pack mention with 'kitne'
+    // (or 'kitna', when the caller did not normalise first) and NO
+    // explicit quantity is availability; the pack_price default of 1
+    // would falsely claim the customer asked for one pack.
+    if (qty === null && (tokens.includes('kitne') || tokens.includes('kitna'))) {
+      return { kind: 'availability', packs: null, normalized };
+    }
+    return { kind: 'pack_price', packs: qty ?? 1, normalized };
+  }
   if (hasPrice) {
     // Bare price question ("price?", "kitne ka hai?"): the previous
     // reply already quoted the unit price, so the open question is the

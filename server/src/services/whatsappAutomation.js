@@ -41,20 +41,14 @@
 //     per-phone lock held only across the send() call, so two workers
 //     can never dispatch to the same conversation concurrently.
 //
-// Pricing rule (Malik, 2026-12-09): RETAIL only — FEFO batch price first,
-// else the product's stored pack/unit sale price. NEVER the wholesale
-// chain (resolveBookerPrice) and NEVER unit x pack_size for the pack price:
-// the stored pack_sale_price is authoritative. A price is NEVER derived:
-// a missing unit price is quoted as pack-only, never pack/pack_size.
 // Stock rule: available_units = MAX(0, products.quantity - expired batch
 // qty), i.e. bookerOrders.availableStockForProducts — never raw
 // products.quantity, which still counts expired batches.
 //
-// PRICING RULE, CORRECTED (final gate, Items 1 + 2 — the paragraph above
-// is SUPERSEDED, kept only as history): the stored pack_sale_price is NOT
-// authoritative for a retail quote, because the retail POS never charges
-// it. Traced from the real POS path and proven with controlled sales (see
-// whatsappRetailPricing.js header and
+// Pricing rule (final gate, Items 1 + 2): RETAIL only — the stored
+// pack_sale_price is NOT authoritative for a retail quote, because the
+// retail POS never charges it. Traced from the real POS path and proven
+// with controlled sales (see whatsappRetailPricing.js header and
 // ~/workspace/karobar-whatsapp-crm/whatsapp-automation/final-gate/POS-TRACE.md):
 // the retail form submits ONE price per row — the UNIT price — and has no
 // pack_price input; invoiceCalc charges lineGross = r2(qty-in-units x
@@ -94,6 +88,41 @@
 // which is why the staff-takeover check below excludes rows the automation
 // log already claims as its own sends.
 //
+// B2.2-RU Roman Urdu First Language (2026-12-09) — every automated
+// customer-facing reply is Roman Urdu (TEMPLATES below, selection list
+// text, split-price phrase, request text). English understanding is
+// preserved: the matcher and the follow-up recogniser still accept
+// English phrasing, and English product names / strengths / barcodes /
+// catalogue identifiers are never translated. The language layer is
+// whatsappRomanUrdu.js (closed spelling map + number-word conversion,
+// greeting and medical-question detection) — deterministic, no AI, no
+// fuzzy matching. What was deliberately NOT added: a greeting is
+// answered only when the message is greeting-only; there is NO
+// rate-limit reply, NO automation-off reply and NO per-customer
+// language switch (the rate limit is a safety cap — replying to it
+// would defeat it — and automation OFF means silence by design).
+// A medical question (dosage / purpose / side effects, closed
+// patterns) gets the Roman Urdu handover reply, never advice.
+// "Thank you" / "shukriya" still get the not-found reply — no thanks
+// template exists, and inventing one is out of scope.
+
+// B2.2-variant Final Corrective Pass (2026-12-09) — selection
+// reservation lifecycle (whatsappPendingSelection.js). A bare-number
+// job RESERVES the pending selection (one owner = its queue job id)
+// instead of claiming (deleting) it before the pre-send gate: a
+// temporary gate rejection (rate_limited, automation_disabled)
+// releases the reservation back to pending, so a valid selection is
+// never lost. The selection is CONSUMED at the dispatch-acceptance
+// boundary — gate passed, dispatch lock held, immediately before
+// send() in sendReply — so once dispatched it is GONE and a later
+// bare number can never re-pick it (override A, refined not
+// abandoned). Reprocessing the SAME list reuses the stored row with
+// its original listed_at / expires_at (Correction 2); only a
+// genuinely different inquiry gets a fresh window. Superseding is
+// post-match now: any match decision except 'unmatched' supersedes —
+// an unmatched message ("thank you", "hello") never destroys the
+// pending list.
+//
 // Requiring this module starts NOTHING (no timers, no sends at load).
 'use strict';
 
@@ -107,6 +136,15 @@ const { getRetailPrice: dedicatedGetRetailPrice, getRetailPriceForQuantity: dedi
 const { getSellableStock: dedicatedGetSellableStock } = require('./whatsappStock');
 const { validatePackSize, packsToUnits, unitsToPacks } = require('./whatsappUnits');
 const contextService = require('./whatsappConversationContext');
+// Phase B2.2-variant — numbered product-variant selection store.
+const pendingSelection = require('./whatsappPendingSelection');
+// Phase B2.2-RU — Roman Urdu first language: closed spelling
+// normalisation, number-word conversion, greeting and medical-question
+// detection (whatsappRomanUrdu.js). The engine normalises the raw
+// inbound text ONCE with it (see processAutomationJob) and uses the
+// normalised text for every parse decision; all customer-facing
+// templates below are Roman Urdu.
+const romanUrdu = require('./whatsappRomanUrdu');
 const units = { validatePackSize, packsToUnits, unitsToPacks };
 
 // ---------------------------------------------------------------------------
@@ -153,13 +191,14 @@ function displayName(name) {
 // Price phrase for a SPLIT quote (Pass 2, item 2): the requested quantity
 // spans live batches with different retail unit prices, so no single "per
 // unit" price is true. Lists each priced segment in FEFO order, e.g.
-// "Rs 10.00 per unit for the first 100 units, Rs 12.00 per unit for the
-// next 50 units". Unit prices use fmtUnit (up to 4dp) so the phrase stays
-// arithmetically true for 4dp stored prices (see fmtUnit).
+// "Rs 10.00 per unit pehle 100 units ke liye, Rs 12.00 per unit agle
+// 50 units ke liye". Unit prices use fmtUnit (up to 4dp) so the phrase stays
+// arithmetically true for 4dp stored prices (see fmtUnit). "per unit" is
+// kept as-is: it is the phrase Pakistani pharmacy customers use.
 function splitPricePhrase(segments) {
   return segments.map((s, i) => {
-    const when = i === 0 ? 'for the first' : 'for the next';
-    return `${fmtUnit(s.unit_price)} per unit ${when} ${fmtNum(s.units)} units`;
+    const when = i === 0 ? 'pehle' : 'agle';
+    return `${fmtUnit(s.unit_price)} per unit ${when} ${fmtNum(s.units)} units ke liye`;
   }).join(', ');
 }
 
@@ -176,64 +215,120 @@ function pricePhrase(unitPrice) {
 
 const TEMPLATES = {
   // Product found, in stock, no quantity asked.
+  // B2.2-RU: every template is Roman Urdu. Product names, numbers and
+  // prices are unchanged — only the surrounding language moved. The
+  // stock quantities in these replies are the pre-existing behaviour
+  // (B2.3 stock privacy is a later, unapproved phase — this pass
+  // changes language only, never what is disclosed).
   available: ({ name, packs, units, priceText }) =>
-    `Yes, ${name} is available. We have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
-    `Price: ${priceText}.`,
+    `Ji, ${name} dastiyab hai. Hamare paas ${fmtNum(packs)} pack (${fmtNum(units)} units) mojood hain. ` +
+    `Qeemat: ${priceText}.`,
   // Quantity asked and fully available. reqText describes the ask
-  // ("5 pack(s) (1,000 units)" or "500 units"); totalFor matches it.
+  // ("5 pack (1,000 units)" or "500 units"); totalFor matches it.
   availableQty: ({ name, reqText, packs, units, priceText, total, totalFor }) =>
-    `Yes, ${name} is available. You asked for ${reqText} — ` +
-    `we have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
-    `Price: ${priceText}, total ${fmtMoney(total)} for ${totalFor}.`,
+    `Ji, ${name} dastiyab hai. Aap ne ${reqText} manga hai — ` +
+    `hamare paas ${fmtNum(packs)} pack (${fmtNum(units)} units) mojood hain. ` +
+    `Qeemat: ${priceText}, kul ${fmtMoney(total)} ${totalFor} ke liye.`,
   // Some stock, but less than asked for. reqText describes the ask
-  // ("5 pack(s) (1,000 units)" or "200 units"); priceText is the
+  // ("5 pack (1,000 units)" or "200 units"); priceText is the
   // per-batch phrase for the AVAILABLE quantity only (final gate, Item 2)
   // and total is the POS-equivalent total for that available quantity —
   // never a price for the requested quantity, which is not in stock.
   partial: ({ name, reqText, packs, units, priceText, total }) =>
-    `We have only ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) of ${name} in stock, ` +
-    `which is less than the ${reqText} you asked for. ` +
-    `Price for the available ${fmtNum(units)} units: ${priceText}, total ${fmtMoney(total)}. ` +
-    `Please confirm if you would like the available quantity.`,
+    `${name} ke sirf ${fmtNum(packs)} pack (${fmtNum(units)} units) mojood hain, ` +
+    `jo aap ke mange hue ${reqText} se kam hain. ` +
+    `Mojood ${fmtNum(units)} units ki qeemat: ${priceText}, kul ${fmtMoney(total)}. ` +
+    `Barah-e-karam tasdeeq karein ke kya aap ko mojood quantity chahiye?`,
   outOfStock: ({ name }) =>
-    `Sorry, ${name} is currently out of stock. Would you like our staff to assist you?`,
+    `Maazrat, ${name} filhal mojood nahi hai. Kya aap chahte hain ke hamari team aap ki madad kare?`,
   // Availability is verified, but no retail price exists (or pricing failed):
   // report stock, never invent a price, never fall back to wholesale.
   priceOnRequest: ({ name, packs, units }) =>
-    `Yes, ${name} is available. We have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
-    `Price is available on request — please confirm and we will share the current price.`,
+    `Ji, ${name} dastiyab hai. Hamare paas ${fmtNum(packs)} pack (${fmtNum(units)} units) mojood hain. ` +
+    `Qeemat maloom karne ke liye tasdeeq karein — hum aap ko maujooda qeemat bata denge.`,
   priceOnRequestQty: ({ name, reqPacks, reqUnits, packs, units }) =>
-    `Yes, ${name} is available. You asked for ${fmtNum(reqPacks)} pack(s) (${fmtNum(reqUnits)} units) — ` +
-    `we have ${fmtNum(packs)} pack(s) (${fmtNum(units)} units) in stock. ` +
-    `Price is available on request — please confirm and we will share the current price.`,
+    `Ji, ${name} dastiyab hai. Aap ne ${fmtNum(reqPacks)} pack (${fmtNum(reqUnits)} units) mange hain — ` +
+    `hamare paas ${fmtNum(packs)} pack (${fmtNum(units)} units) mojood hain. ` +
+    `Qeemat maloom karne ke liye tasdeeq karein — hum aap ko maujooda qeemat bata denge.`,
   // In-stock but the pack size is invalid, so no pack claim can be made:
   // report verified units only, never a pack count.
   availableUnitsOnly: ({ name, units, priceText }) =>
-    `Yes, ${name} is available. We have ${fmtNum(units)} units in stock. ` +
-    (priceText ? `Price: ${priceText}.` : 'Price is available on request — please confirm and we will share the current price.'),
+    `Ji, ${name} dastiyab hai. Hamare paas ${fmtNum(units)} units mojood hain. ` +
+    (priceText ? `Qeemat: ${priceText}.` : 'Qeemat maloom karne ke liye tasdeeq karein — hum aap ko maujooda qeemat bata denge.'),
   // More than one candidate (or look-alikes that match nothing): list them,
-  // select nothing, ask.
+  // select nothing, ask. (Store-failure fallback only — the numbered list
+  // is the normal path.)
   ambiguous: ({ query, names }) =>
-    `We found more than one product matching "${query}": ${names.map((n) => displayName(n)).join(', ')}. Could you please confirm which one you need — the exact product, strength, or pack?`,
+    `Is naam se aik se zyada products mil rahe hain: ${names.map((n) => displayName(n)).join(', ')}. Barah-e-karam apni required strength ya form batayein.`,
   // Nothing matched at all. Text only: the automation never asks for a
   // photo (Phase A processes text inquiries only).
   unmatched: ({ query }) =>
-    `Sorry, we could not find "${query}" in our stock. Please check the spelling, and our team will help you.`,
+    `Maazrat, humein "${query}" hamare stock mein nahi mila. Barah-e-karam spelling check karein — hamari team aap ki madad karegi.`,
   // Stock could not be verified (stock service threw): never quote stock.
   unableToCheck: () =>
-    `Sorry, we are unable to check stock right now. Our team will reply to you shortly.`,
+    `Maazrat, hum filhal stock check nahi kar sakte. Hamari team jald aap ko jawab degi.`,
   // Phase B1 — follow-up recognised ("One pack price?") but this contact
   // has no live context (never identified a product, or the context
   // expired, or the stored product no longer exists): ask the customer
   // to name the product instead of guessing from the follow-up words.
   followupNoContext: () =>
-    `Could you please confirm which product you mean — the exact product name and strength?`,
+    `Barah-e-karam batayein ke aap ko kaunsi product chahiye — product ka naam aur strength?`,
   // Phase B1 — follow-up phrasing, but the quantity cannot be established
   // safely (two different quantities, a bare number with no unit):
   // clarify, never guess.
   followupClarifyQuantity: () =>
-    `Could you please confirm how many packs you need — for example, 1 pack or 2 packs?`,
+    `Barah-e-karam batayein ke aap ko kitne packs chahiye — masalan, 1 pack ya 2 packs?`,
+  // Phase B2.2-variant — numbered selection list. `lines` are the exact
+  // numbered display lines (verbatim DB names + " (Pack of N)" when
+  // pack_size > 1); `total` is the full candidate count, so an overflow
+  // line is shown when only the first 10 are listed. No product IDs,
+  // prices, or stock quantities ever appear in a list.
+  selectionList: ({ query, lines, total }) => selectionListText(query, lines, total),
+  // Phase B2.2-variant — invalid option number: re-show the SAME list
+  // (same lines, same fixed expiry — the row is never touched, so the
+  // TTL cannot move).
+  selectionInvalid: ({ query, lines, total }) =>
+    `Ye option number list mein mojood nahi hai. Barah-e-karam list mein se sahi number bhejein.\n\n` + selectionListText(query, lines, total),
+  // Phase B2.2-variant — the pending selection expired before the
+  // customer answered: never resolve a stale number.
+  selectionExpired: () =>
+    `Aap ki selection ka waqt khatam ho gaya hai. Barah-e-karam product ka naam dobara bhejein.`,
+  // Phase B2.2-RU — greeting-only message ("Assalam o alaikum").
+  greeting: () =>
+    `Wa alaikum assalam! Aap ko kaunsi product chahiye? Barah-e-karam product ka naam aur strength bhejein.`,
+  // Phase B2.2-RU — medical question (dosage / purpose / side effects,
+  // closed patterns in whatsappRomanUrdu.js): safe handover to staff,
+  // never advice, never a product answer.
+  medicalHandover: () =>
+    `Maazrat, dawa ke istemal ya dose ke baare mein hamari team aap ki madad karegi. Barah-e-karam apna sawal hamari team ko bhejein — woh jald jawab denge.`,
 };
+
+// Phase B2.2-variant — one numbered display line for a candidate:
+// "1. NOVIDAT TABLET 250MG (Pack of 10)". The DB name is shown
+// verbatim (whitespace collapsed by displayName — catalogue typos such
+// as SUSPENTION are never corrected); the pack suffix appears only
+// when pack_size is a finite number greater than 1.
+function formatSelectionLine(candidate, index) {
+  const packSize = candidate?.pack_size !== null && candidate?.pack_size !== undefined
+    ? Number(candidate.pack_size) : null;
+  const pack = Number.isFinite(packSize) && packSize > 1 ? ` (Pack of ${packSize})` : '';
+  return `${index}. ${displayName(candidate?.name)}${pack}`;
+}
+
+// Phase B2.2-variant — the full list message: header with the matched
+// query (upper-cased, e.g. "Aap ko kaunsi NOVIDAT product chahiye?"),
+// the numbered lines, an overflow line when the full candidate count
+// exceeds the shown lines, and the reply instruction. B2.2-RU: the
+// header, overflow line and instruction are Roman Urdu; the numbered
+// lines (verbatim DB names) are unchanged.
+function selectionListText(query, lines, total) {
+  const shown = (lines || []).length;
+  const overflow = Number(total) > shown
+    ? `\n\n${total} mein se ${shown} products dikhaye gaye hain. Barah-e-karam apni required strength ya form batayein.`
+    : '';
+  return `Aap ko kaunsi ${String(query || '').toUpperCase()} product chahiye?\n\n` +
+    (lines || []).join('\n') + overflow + `\n\nBarah-e-karam option ka number bhejein.`;
+}
 
 function buildAutomationReply(kind, data) {
   const fn = TEMPLATES[kind];
@@ -272,6 +367,14 @@ async function pauseConversation(pool, phone) {
     'UPDATE whatsapp_contacts SET automation_paused = 1, automation_paused_at = NOW(), updated_at = NOW() WHERE phone = ?',
     [phone],
   );
+  // Phase B2.2-variant: a paused conversation must never act on a
+  // pending selection afterwards — clear it here so both engine pause
+  // paths (pre-send handover + post-send staff check) are covered.
+  // Best-effort: the pause itself already landed, and a missing
+  // selection table on an old DB must never break the pause.
+  try {
+    await pendingSelection.clearSelection(pool, phone);
+  } catch { /* ignore */ }
 }
 
 // Staff takeover: any outbound row for this phone, timestamped AT OR
@@ -324,6 +427,32 @@ async function findAlreadySentLogRow(pool, jobId) {
     [jobId],
   );
   return rows?.[0] || null;
+}
+
+// Corrective pass (Correction 2): did THIS job already send a
+// selection list? A log row with intent 'selection_list' for this
+// job id proves it — the row is written by sendSelectionList's
+// sendReply before the send, so it exists even if the process
+// crashed between the send and completeJob (the crash window the
+// lease recovery reprocesses). A reprocessed job must NOT supersede
+// its own list: deleting the row would destroy the only copy before
+// sendSelectionList can reuse it with its original expiry. A new
+// inquiry is always a different job id, so it never matches here and
+// still supersedes. On a log-read failure returns false (supersede
+// as today — a fresh list the customer can answer, never a stuck
+// row); the multi-failure corner (log write failed AND the job is
+// reprocessed) can still refresh the window, and is documented in
+// the corrective-pass report.
+async function jobAlreadySentSelectionList(pool, jobId) {
+  try {
+    const [rows] = await pool.query(
+      "SELECT id FROM whatsapp_automation_log WHERE queue_job_id = ? AND intent = 'selection_list' LIMIT 1",
+      [jobId],
+    );
+    return (rows?.length || 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -421,7 +550,23 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
   // Finalize helper: write the one log row (insert, or update the
   // pre-send 'pending' row when it exists) and settle the job.
   let logId = null;
+  // Corrective pass — reservation owner for THIS job (set by the (d0a)
+  // selection branch when it reserves the pending selection). finish()
+  // is the settlement point for every path that ends WITHOUT dispatch
+  // (gate blocks, dispatch_busy, price / engine errors), so it
+  // releases the reservation here: the release is conditional (own
+  // reservation only, still live), so it is a harmless no-op when the
+  // selection was already consumed at dispatch or cleared by pause /
+  // takeover / supersede. Paths that DID dispatch consumed already;
+  // paths that settle inside sendReply without calling finish()
+  // (uncertain / not_connected) consumed at dispatch too. A job that
+  // settles must never leave a reservation held by a dead job — the
+  // 60 s lease is only the backstop.
+  let selectionReservationOwner = null;
   async function finish(decision, extra, settle) {
+    if (selectionReservationOwner) {
+      try { await pendingSelection.releaseSelection(pool, job.phone, selectionReservationOwner); } catch { /* best-effort; the lease is the backstop */ }
+    }
     const fields = { ...base, ...extra, decision, processing_ms: processingMs() };
     try {
       if (logId) await updateLogRow(pool, logId, fields);
@@ -557,32 +702,118 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     const doStock = stockFn || dedicatedGetSellableStock;
     const doParse = parseInquiry;
 
-    // (d0) Phase B1 — follow-up FIRST. A recognised follow-up ("One pack
-    // price?", "2 packs price?", "1 pack kitne ka hai?") is answered
-    // about the contact's context product (resolveFollowUp below) and
-    // NEVER reaches the matcher — that is what used to search "one" as
-    // a new product. Only when the message is NOT follow-up phrasing
-    // does the normal parse + match run. A follow-up with no live
-    // context, or an ambiguous quantity, is answered with a
-    // clarification inside resolveFollowUp (the job is settled there).
-    const followUp = contextService.parseFollowUp(String(inbound.body || ''));
+    // Phase B2.2-RU — Roman Urdu first language: normalise the raw
+    // inbound text ONCE (closed spelling map + number-word conversion,
+    // whatsappRomanUrdu.js) and use the normalised text for EVERY parse
+    // decision below — selection number, follow-up, product inquiry,
+    // greeting, medical. The raw text stays in the whatsapp_messages
+    // row; the audit log's normalized_inquiry records the normalised
+    // form the engine acted on. Digits are never touched by the
+    // normalisation, so the bare-number selection branch is unaffected.
+    const ruText = romanUrdu.normalizeMessage(String(inbound.body || ''));
+
+    // (d0a) Phase B2.2-variant — numbered selection FIRST, before the
+    // B1 follow-up branch. A bare digit with a live pending selection
+    // is an option pick, never a quantity follow-up: parseFollowUp('2')
+    // would swallow it as ambiguous_quantity, and the matcher would
+    // search "2" as a product name. resolveSelectionNumber settles the
+    // job itself for the expired / invalid-number replies, returns
+    // { parsed, match } for a valid selection (the shared flow below
+    // then answers about the stored product), or { continue: true }
+    // when there is no live selection — the normal pipeline then runs
+    // unchanged.
     let parsed;
     let match;
-    if (followUp) {
-      const resolved = await resolveFollowUp(pool, job, base, followUp, sendOpts, finish);
-      if (resolved.finished) return resolved.finished;
-      parsed = resolved.parsed;
-      match = resolved.match;
-    } else {
-      parsed = doParse(String(inbound.body || ''));
-      base.intent = deriveIntent(parsed);
-      base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
+    const selectionNumber = pendingSelection.parseBareOptionNumber(ruText);
+    if (selectionNumber !== null) {
+      const sel = await resolveSelectionNumber(pool, job, base, selectionNumber, sendOpts, finish);
+      if (sel.finished) return sel.finished;
+      if (sel.parsed && sel.match) {
+        parsed = sel.parsed;
+        match = sel.match;
+        // Corrective pass: the selection is RESERVED by this job (not
+        // consumed yet). The owner is recorded here so finish() can
+        // release it on any path that ends without dispatch, and
+        // sendReply can consume it at dispatch acceptance.
+        if (sel.reservationOwner) {
+          selectionReservationOwner = sel.reservationOwner;
+          sendOpts.selectionReservation = { owner: sel.reservationOwner };
+        }
+      }
+    }
 
-      try {
-        match = await doMatch(pool, parsed);
-      } catch (e) {
-        // Matching-service failure: fail closed — no reply, no retry.
-        return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+    if (!match) {
+      // (d0) Phase B1 — follow-up FIRST. A recognised follow-up ("One pack
+      // price?", "2 packs price?", "1 pack kitne ka hai?") is answered
+      // about the contact's context product (resolveFollowUp below) and
+      // NEVER reaches the matcher — that is what used to search "one" as
+      // a new product. Only when the message is NOT follow-up phrasing
+      // does the normal parse + match run. A follow-up with no live
+      // context, or an ambiguous quantity, is answered with a
+      // clarification inside resolveFollowUp (the job is settled there).
+      const followUp = contextService.parseFollowUp(ruText);
+      if (followUp) {
+        const resolved = await resolveFollowUp(pool, job, base, followUp, sendOpts, finish);
+        if (resolved.finished) return resolved.finished;
+        parsed = resolved.parsed;
+        match = resolved.match;
+      } else if (romanUrdu.isGreeting(ruText)) {
+        // Phase B2.2-RU — greeting-only message ("Assalam o alaikum"):
+        // answer the greeting and ask what the customer needs. Checked
+        // here, after the follow-up branch (a greeting is never a
+        // follow-up) and before matching, so a greeting can never be
+        // searched as a product name — and, because this returns before
+        // the match, it never supersedes a pending selection.
+        base.intent = 'greeting';
+        base.normalized_inquiry = ruText;
+        const reply = buildAutomationReply('greeting', {});
+        return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+      } else if (romanUrdu.detectMedicalQuestion(ruText)) {
+        // Phase B2.2-RU — medical question (dosage / purpose / side
+        // effects, closed patterns): safe Roman Urdu handover to staff,
+        // never advice, never a product answer. Same placement as the
+        // greeting: before matching, so it never supersedes a pending
+        // selection and never answers a dosage question with a price.
+        base.intent = 'medical_handover';
+        base.normalized_inquiry = ruText;
+        const reply = buildAutomationReply('medicalHandover', {});
+        return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+      } else {
+        parsed = doParse(ruText);
+        base.intent = deriveIntent(parsed);
+        base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
+
+        try {
+          match = await doMatch(pool, parsed);
+        } catch (e) {
+          // Matching-service failure: fail closed — no reply, no retry.
+          return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+        }
+
+        // Corrective pass (supersede narrowing, prompt §3): a genuine
+        // new inquiry supersedes a pending selection ONLY when it
+        // actually identifies (or nearly identifies) a product — any
+        // match decision except 'unmatched' (exact_barcode /
+        // exact_name / unique_prefix / ambiguous / unsafe_match). An
+        // 'unmatched' message is NOT a product inquiry and must never
+        // destroy the pending list: "thank you" / "hello" / "hi" /
+        // "shukriya" / "ok" all parse to a non-empty productText
+        // (those words are not FILLER), so the old pre-match hook —
+        // any non-empty productText — deleted the selection for a
+        // pleasantry and then answered with the no-context
+        // clarification. Follow-ups never reach here, so they never
+        // supersede. Same-job reprocessing skips the supersede: this
+        // job already sent this list (a selection_list log row exists
+        // for it), so deleting the row here would destroy the only
+        // copy before sendSelectionList can reuse it (Correction 2 —
+        // the fresh-window-on-reprocessing bug).
+        if (match && match.decision && match.decision !== 'unmatched') {
+          try {
+            if (!(await jobAlreadySentSelectionList(pool, job.id))) {
+              await pendingSelection.supersedeSelection(pool, job.phone);
+            }
+          } catch { /* best-effort */ }
+        }
       }
     }
     // The query echoed in clarification replies is the MATCHED query
@@ -602,13 +833,14 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     // Ambiguous / unsafe / unmatched: clarification reply, no product
     // selected. 'unsafe_match' means look-alikes exist but none matches
     // the requested strength/form — list them so the customer can pick.
+    // Phase B2.2-variant: ambiguous / unsafe now sends a NUMBERED list
+    // the customer answers with a digit (sendSelectionList persists the
+    // selection first, then sends); unmatched keeps today's reply.
     if (!selected) {
-      const reply = match?.decision === 'ambiguous' || match?.decision === 'unsafe_match'
-        ? buildAutomationReply('ambiguous', {
-          query: queryText,
-          names: (match?.candidates || []).slice(0, 5).map((c) => c.name),
-        })
-        : buildAutomationReply('unmatched', { query: queryText });
+      if (match?.decision === 'ambiguous' || match?.decision === 'unsafe_match') {
+        return await sendSelectionList(pool, job, base, match, queryText, parsed, sendOpts);
+      }
+      const reply = buildAutomationReply('unmatched', { query: queryText });
       return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
     }
 
@@ -784,7 +1016,7 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
           priceText = pricePhrase(priced[0]?.unit_price ?? unitPrice);
         }
         const reqText = parsed.unit === 'pack'
-          ? `${fmtNum(requestedPacks)} pack(s) (${fmtNum(requestedUnits)} units)`
+          ? `${fmtNum(requestedPacks)} pack (${fmtNum(requestedUnits)} units)`
           : `${fmtNum(requestedUnits)} units`;
         reply = buildAutomationReply('partial', {
           name: displayName(product.name), reqText,
@@ -835,10 +1067,10 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
         }
         const total = breakdown.total;
         const totalFor = parsed.unit === 'pack'
-          ? `${fmtNum(requestedPacks)} pack(s)`
+          ? `${fmtNum(requestedPacks)} pack`
           : `${fmtNum(requestedUnits)} units`;
         const reqText = parsed.unit === 'pack'
-          ? `${fmtNum(requestedPacks)} pack(s) (${fmtNum(requestedUnits)} units)`
+          ? `${fmtNum(requestedPacks)} pack (${fmtNum(requestedUnits)} units)`
           : `${fmtNum(requestedUnits)} units`;
         reply = buildAutomationReply('availableQty', {
           name: displayName(product.name), reqText,
@@ -862,6 +1094,220 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     console.error('[whatsapp-automation] processAutomationJob failed:', e?.message || e);
     return await finish('error', { error_code: 'engine_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
   }
+}
+
+// Phase B2.2-variant — resolve a bare option number against the
+// contact's pending selection. Returns { finished } when the job was
+// settled inside here (expired reply, invalid-number re-show, or the
+// selected product no longer exists), { parsed, match,
+// reservationOwner } for the caller to continue the normal answer
+// flow with the stored product (same stock / FEFO pricing / templates
+// as a fresh identification — no duplicated pricing logic, no drift),
+// or { continue: true } when there is no live selection — the normal
+// pipeline then runs unchanged for the bare number (today's
+// ambiguous-quantity clarification). Corrective pass: a valid number
+// RESERVES the selection (it is not consumed here) — the caller
+// records the owner so the reservation is released on any path that
+// ends without dispatch and consumed at dispatch acceptance.
+// The synthetic `parsed` carries the ORIGINAL inquiry's quantity in
+// the same shape parseInquiry produces, so the shared flow prices N
+// packs exactly as it would a fresh "N packs of <product>" inquiry.
+async function resolveSelectionNumber(pool, job, base, optionNumber, sendOpts, finish) {
+  let sel = null;
+  try {
+    sel = await pendingSelection.getSelection(pool, job.phone);
+  } catch {
+    // Store unreadable: fall through to the normal pipeline — the
+    // bare number is then today's ambiguous-quantity clarification.
+    // Never fail the job for a store it can live without.
+    return { continue: true };
+  }
+  if (!sel) return { continue: true };
+  if (sel.status === 'expired') {
+    base.intent = 'selection_expired';
+    base.matching_method = 'selection';
+    base.match_decision = 'selection';
+    const reply = buildAutomationReply('selectionExpired', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  if (sel.status !== 'pending') return { continue: true };
+  const count = sel.product_ids.length;
+  if (!Number.isInteger(optionNumber) || optionNumber < 1 || optionNumber > count) {
+    // Invalid number: re-show the SAME stored list. The row is never
+    // touched here, so the FIXED expiry cannot move (override B).
+    base.intent = 'selection_invalid';
+    base.matching_method = 'selection';
+    base.match_decision = 'selection';
+    const reply = buildAutomationReply('selectionInvalid', {
+      query: sel.matched_query || sel.inquiry,
+      lines: sel.display_lines,
+      total: sel.total_candidates || count,
+    });
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  // Valid number: atomically RESERVE the selection (corrective pass,
+  // refines override A). Only the reserve whose conditional UPDATE
+  // affects 1 row proceeds; the loser falls through to the normal
+  // pipeline (safe direction — a clarification, never a wrong
+  // selection). The row is NOT deleted here: the pre-send gate runs
+  // next, and a rate-limit / pause rejection must be able to release
+  // the reservation back to pending instead of losing a valid
+  // selection. The reservation is consumed at the dispatch-acceptance
+  // boundary (sendReply, after the gate and the dispatch lock), so
+  // once the answer is dispatched there is NO retained state that
+  // can hijack the customer's next reply. The reservation owner is
+  // this queue job's id.
+  const reservationOwner = String(job.id);
+  let reserved = null;
+  try {
+    reserved = await pendingSelection.reserveSelection(pool, job.phone, reservationOwner);
+  } catch {
+    reserved = null;
+  }
+  if (!reserved) return { continue: true };
+  const productId = sel.product_ids[optionNumber - 1];
+  let productRow = null;
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, name, product_code, barcode, formulation, pack_size, unit_sale_price, pack_sale_price, quantity ' +
+      'FROM products WHERE id = ? LIMIT 1',
+      [Number(productId)],
+    );
+    productRow = rows?.[0] || null;
+  } catch (e) {
+    return { finished: await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail') };
+  }
+  if (!productRow) {
+    // The selected product was deleted between list and selection:
+    // CONSUME the reservation (never release it — the selection can
+    // never resolve, so there must be no stuck row for a later bare
+    // number to re-pick), then ask the customer to name the product
+    // again — never answer about a product that is gone. If the
+    // consume itself fails, the 60 s reservation lease is the
+    // backstop: the row is released on the next read and the same
+    // useful reply is sent again, never a wrong answer.
+    try { await pendingSelection.consumeSelection(pool, job.phone, reservationOwner); } catch { /* best-effort; the row is spent either way */ }
+    base.intent = 'selection_invalid';
+    base.matching_method = 'selection';
+    base.match_decision = 'selection';
+    const reply = buildAutomationReply('followupNoContext', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  const product = {
+    id: Number(productRow.id),
+    name: productRow.name,
+    formulation: productRow.formulation ?? null,
+    pack_size: productRow.pack_size !== null && productRow.pack_size !== undefined ? Number(productRow.pack_size) : null,
+    unit_sale_price: productRow.unit_sale_price !== null && productRow.unit_sale_price !== undefined ? Number(productRow.unit_sale_price) : null,
+    pack_sale_price: productRow.pack_sale_price !== null && productRow.pack_sale_price !== undefined ? Number(productRow.pack_sale_price) : null,
+    quantity: productRow.quantity !== null && productRow.quantity !== undefined ? Number(productRow.quantity) : null,
+  };
+  base.intent = 'selection_resolved';
+  base.normalized_inquiry = sel.inquiry;
+  base.matching_method = 'selection';
+  base.match_decision = 'selection';
+  base.candidate_product_ids = [...sel.product_ids];
+  base.selected_product_id = product.id;
+  const parsed = {
+    normalized: sel.inquiry,
+    barcode: null,
+    quantity: sel.requested_quantity ?? null,
+    unit: sel.requested_unit ?? null,
+    unitWord: sel.requested_unit_word ?? null,
+    strengthTokens: [],
+    formTokens: [],
+    productText: sel.matched_query || '',
+  };
+  const match = {
+    decision: 'selection', method: 'selection',
+    candidates: [product], selectedId: product.id,
+    matchedQuery: sel.matched_query || product.name,
+  };
+  return { parsed, match, reservationOwner };
+}
+
+// Phase B2.2-variant — send the numbered selection list for an
+// ambiguous / unsafe match. The selection row is persisted BEFORE
+// the list is sent (prompt §10): a list the system cannot map back
+// to exact stored IDs is never sent — on a store failure the reply
+// falls back to today's plain clarification. Corrective pass
+// (Correction 2): reprocessing the SAME list reuses the stored row
+// (findReusableSelection) instead of upserting a fresh window, so a
+// crash / lease recovery never extends the 15-minute expiry; an
+// expired stored row is never revived (plain clarification instead).
+// After the send, the outcome decides the row's fate: confirmed
+// success keeps it pending (with the list message correlation
+// recorded best-effort); uncertain delivery keeps the bounded pending
+// state (never blindly retried); a definitive failure or a pre-send
+// gate block cancels it, because no list reached the customer (or the
+// conversation was handed over).
+async function sendSelectionList(pool, job, base, match, queryText, parsed, sendOpts) {
+  const candidates = match?.candidates || [];
+  const shown = candidates.slice(0, pendingSelection.SELECTION_MAX_OPTIONS);
+  const lines = shown.map((c, i) => formatSelectionLine(c, i + 1));
+  const total = candidates.length;
+  const listText = buildAutomationReply('selectionList', { query: queryText, lines, total });
+  const selectionData = {
+    productIds: shown.map((c) => Number(c.id)),
+    displayLines: lines,
+    inquiry: parsed?.normalized || queryText,
+    matchedQuery: match?.matchedQuery || null,
+    requestedQuantity: parsed?.quantity ?? null,
+    requestedUnit: parsed?.unit ?? null,
+    requestedUnitWord: parsed?.unitWord ?? null,
+    totalCandidates: total,
+  };
+  // Corrective pass (Correction 2): reprocessing the SAME list
+  // REUSES the stored row — original listed_at / expires_at, exact
+  // product IDs and lines — instead of upserting a fresh 15-minute
+  // window. Only a genuinely different list creates a fresh window.
+  // An expired stored row (or one reserved by another job's live
+  // selection) is never revived: fall back to the plain clarification.
+  let stored = false;
+  try {
+    const reuse = await pendingSelection.findReusableSelection(pool, job.phone, selectionData);
+    if (reuse?.action === 'reuse') {
+      stored = true;
+    } else if (reuse?.action === 'none') {
+      const reply = buildAutomationReply('ambiguous', {
+        query: queryText,
+        names: candidates.slice(0, 5).map((c) => c.name),
+      });
+      return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+    } else {
+      await pendingSelection.createSelection(pool, job.phone, selectionData);
+      stored = true;
+    }
+  } catch (e) {
+    console.error('[whatsapp-automation] selection store failed:', e?.message || e);
+  }
+  if (!stored) {
+    const reply = buildAutomationReply('ambiguous', {
+      query: queryText,
+      names: candidates.slice(0, 5).map((c) => c.name),
+    });
+    return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+  }
+  base.intent = 'selection_list';
+  // The list send must never consume a selection reservation: strip
+  // it from the opts this send uses. A reservation is only ever held
+  // on the selection-answer path, which never lists — this is defence
+  // in depth, not a live path.
+  const { selectionReservation, ...listSendOpts } = sendOpts;
+  const result = await sendReply(pool, job, base, listText, 'clarified', listSendOpts);
+  if (result?.ok === true) {
+    try { await pendingSelection.setListMessageId(pool, job.phone, result.outgoing_message_id); } catch { /* best-effort */ }
+  } else if (result?.decision === 'uncertain') {
+    // Ambiguous delivery: the message may have gone out — keep the
+    // bounded pending state (fixed 15-min expiry) so a customer who
+    // actually received the list can still select. Never re-send.
+  } else {
+    // Definitive failure or gate block: no list was delivered (or the
+    // conversation was handed over) — cancel the pending question so
+    // no stale selection survives. A retried job re-derives the list.
+    try { await pendingSelection.clearSelection(pool, job.phone); } catch { /* best-effort */ }
+  }
+  return result;
 }
 
 // Phase B1 — resolve a recognised follow-up against the contact's
@@ -945,7 +1391,12 @@ async function resolveFollowUp(pool, job, base, followUp, sendOpts, finish) {
 //   one retry (attempts < 2) then terminally failed.
 // - ok:false otherwise, or a throw -> AMBIGUOUS: log 'uncertain' + mark
 //   job 'uncertain'. No retry, no second send, ever.
-async function sendReply(pool, job, base, reply, successDecision, { send, logIdRef, processingMs, finish, extra = {}, preSend = null, inboundTs = 0 }) {
+// - selectionReservation set -> the reserved selection is CONSUMED at
+//   the dispatch-acceptance boundary (gate passed, lock held, just
+//   before send()); a consume that affects 0 rows aborts the send
+//   (the selection is gone). Gate / lock rejections release the
+//   reservation via finish(), never here.
+async function sendReply(pool, job, base, reply, successDecision, { send, logIdRef, processingMs, finish, extra = {}, preSend = null, inboundTs = 0, selectionReservation = null }) {
   // (g) Pre-send safety.
   if (preSend) {
     let gate;
@@ -1002,6 +1453,36 @@ async function sendReply(pool, job, base, reply, successDecision, { send, logIdR
     console.error('[whatsapp-automation] audit log write failed:', e.message);
   }
   if (logIdRef) logIdRef(logId);
+
+  // Corrective pass — DISPATCH-ACCEPTANCE BOUNDARY: when this send
+  // answers a reserved selection, the selection is CONSUMED here —
+  // after the pre-send gate passed and the dispatch lock is held,
+  // immediately before send(). Consuming before send (not after a
+  // successful send) is what makes the override-A guarantee hold in
+  // every crash window: if the process dies after send but before
+  // completeJob, the reprocessing sees the already-sent log row and
+  // never re-sends, and there is no row left for a later bare number
+  // to re-pick. If the consume affects 0 rows the selection vanished
+  // between reserve and dispatch (pause / takeover / supersede
+  // cleared it, or it expired): never send an answer about a
+  // selection that is no longer live. A consume that THROWS (DB
+  // failure) fails the job closed instead — the reservation is
+  // released by finish(), so the customer can re-send the number.
+  if (selectionReservation) {
+    let consumed = false;
+    let consumeErr = null;
+    try {
+      consumed = await pendingSelection.consumeSelection(pool, job.phone, selectionReservation.owner);
+    } catch (e) {
+      consumeErr = e;
+    }
+    if (consumeErr) {
+      return await finish('error', { ...extra, error_code: 'selection_consume_error', error_message: String(consumeErr?.message || consumeErr).slice(0, 500) }, 'fail');
+    }
+    if (!consumed) {
+      return await finish('skipped', { ...extra, error_code: 'selection_consumed' }, 'complete');
+    }
+  }
 
   let result = null;
   let sendError = null;
@@ -1099,4 +1580,11 @@ module.exports = {
   // use the same service instance the engine uses).
   conversationContext: contextService,
   parseFollowUp: contextService.parseFollowUp,
+  // Phase B2.2-variant numbered selection (same re-export discipline).
+  pendingSelection,
+  parseBareOptionNumber: pendingSelection.parseBareOptionNumber,
+  formatSelectionLine,
+  selectionListText,
+  // Phase B2.2-RU Roman Urdu language layer (same re-export discipline).
+  romanUrdu,
 };

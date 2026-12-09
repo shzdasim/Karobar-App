@@ -19,6 +19,9 @@ const { paginate, pageParams, validationError, serialize } = require('../helpers
 const whatsappAgent = require('../services/whatsappAgent');
 const automationQueue = require('../services/whatsappAutomationQueue');
 const conversationContext = require('../services/whatsappConversationContext');
+// Phase B2.2-variant — pending selection store (cleared on the same
+// takeover / pause / merge paths as the B1 context).
+const pendingSelection = require('../services/whatsappPendingSelection');
 
 const router = express.Router();
 
@@ -75,6 +78,12 @@ async function mergeLidContact(conn, phone, remoteJid) {
   // old DB must never break the merge.
   try {
     await conversationContext.clearContext(conn, lidDigits);
+  } catch { /* ignore */ }
+  // Phase B2.2-variant: a deleted contact must not leave a live
+  // selection question behind either (the LID digits will never
+  // message again under that key).
+  try {
+    await pendingSelection.clearSelection(conn, lidDigits);
   } catch { /* ignore */ }
 }
 // ---------------------------------------------------------------------------
@@ -613,6 +622,9 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
             [phone],
           ).catch(() => {});
           await automationQueue.cancelPendingForPhone(pool, phone).catch(() => {});
+          // Phase B2.2-variant: a manual staff reply also cancels any
+          // pending selection question for this contact.
+          await pendingSelection.clearSelection(pool, phone).catch(() => {});
         }
       } catch { /* best-effort only */ }
     }
@@ -748,6 +760,9 @@ router.post('/conversations/:phone/automation-pause', requirePerm('whatsapp.mana
     }
     if (paused) {
       try { await automationQueue.cancelPendingForPhone(pool, phone); } catch { /* best-effort */ }
+      // Phase B2.2-variant: pausing also cancels any pending selection
+      // question. Resume never restores it — the row is gone.
+      try { await pendingSelection.clearSelection(pool, phone); } catch { /* best-effort */ }
     }
     return res.json({ ok: true, phone, automation_paused: paused });
   } catch (e) {

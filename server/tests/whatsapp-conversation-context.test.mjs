@@ -284,6 +284,49 @@ test('recogniser: Roman Urdu numbers + "a pack"', () => {
   assert.equal(parse('panch packs price?').packs, 5);
 });
 
+test('recogniser: B2.1 new Roman Urdu vocabulary', () => {
+  const parse = engine.parseFollowUp;
+  // Every newly added word, exercised through the brief's follow-ups.
+  assert.deepEqual(parse('aik pack ki qeemat?'), { kind: 'pack_price', packs: 1, normalized: 'aik pack ki qeemat' });
+  assert.deepEqual(parse('ik packet ka daam?'), { kind: 'pack_price', packs: 1, normalized: 'ik packet ka daam' });
+  assert.deepEqual(parse('2 packet chahiye'), { kind: 'pack_price', packs: 2, normalized: '2 packet chahiye' });
+  assert.deepEqual(parse('gayarah pack'), { kind: 'pack_price', packs: 11, normalized: 'gayarah pack' });
+  assert.deepEqual(parse('barah pack'), { kind: 'pack_price', packs: 12, normalized: 'barah pack' });
+  assert.deepEqual(parse('kitne mil jayenge?'), { kind: 'availability', packs: null, normalized: 'kitne mil jayenge' });
+  assert.deepEqual(parse('price batao'), { kind: 'pack_price', packs: 1, normalized: 'price batao' });
+  // Each new word in isolation/combination: qeemat/keemat/kimat, daam,
+  // aik/ik, packet, gayarah/barah, dastiyab.
+  assert.deepEqual(parse('qeemat kya hai?'), { kind: 'pack_price', packs: 1, normalized: 'qeemat kya hai' });
+  assert.deepEqual(parse('keemat kya hai?'), { kind: 'pack_price', packs: 1, normalized: 'keemat kya hai' });
+  assert.deepEqual(parse('kimat kya hai?'), { kind: 'pack_price', packs: 1, normalized: 'kimat kya hai' });
+  assert.deepEqual(parse('ek packet ka daam?'), { kind: 'pack_price', packs: 1, normalized: 'ek packet ka daam' });
+  assert.deepEqual(parse('do packet chahiye'), { kind: 'pack_price', packs: 2, normalized: 'do packet chahiye' });
+  assert.deepEqual(parse('teen packet ki qeemat?'), { kind: 'pack_price', packs: 3, normalized: 'teen packet ki qeemat' });
+  assert.deepEqual(parse('dastiyab hai?'), { kind: 'availability', packs: null, normalized: 'dastiyab hai' });
+  assert.deepEqual(parse('aik packet ki qeemat?'), { kind: 'pack_price', packs: 1, normalized: 'aik packet ki qeemat' });
+  assert.deepEqual(parse('gayarah packet'), { kind: 'pack_price', packs: 11, normalized: 'gayarah packet' });
+  assert.deepEqual(parse('barah packets price?'), { kind: 'pack_price', packs: 12, normalized: 'barah packets price' });
+  // Existing behaviours still work alongside the new words.
+  assert.deepEqual(parse('one pack price?'), { kind: 'pack_price', packs: 1, normalized: 'one pack price' });
+  assert.deepEqual(parse('two packs?'), { kind: 'pack_price', packs: 2, normalized: 'two packs' });
+  assert.deepEqual(parse('unit price?'), { kind: 'unit_price', packs: null, normalized: 'unit price' });
+  assert.deepEqual(parse('is it available?'), { kind: 'availability', packs: null, normalized: 'is it available' });
+});
+
+test('recogniser: B2.1 order-intent and unsupported expressions are NOT follow-ups', () => {
+  const parse = engine.parseFollowUp;
+  // Order-intent words belong to B2.4, not to the follow-up recogniser:
+  // these must fall through to the normal pipeline, never be answered
+  // as price/availability follow-ups about the context product.
+  assert.equal(parse('order confirm kar dein'), null);
+  assert.equal(parse('book kar dein'), null);
+  assert.equal(parse('mujhe ye order chahiye'), null);
+  assert.equal(parse('delivery chahiye'), null);
+  assert.equal(parse('aap ke paas hai?'), null);
+  assert.equal(parse('prescription bhej doon?'), null);
+  assert.equal(parse('khud lene aa jaunga'), null);
+});
+
 test('recogniser: product mentions and unrelated messages are NOT follow-ups', () => {
   const parse = engine.parseFollowUp;
   assert.equal(parse('Panadol 500mg'), null);
@@ -343,7 +386,7 @@ test('(1) product then "One pack price?" — answered from context, POS-equivale
   assert.equal(second.stub.calls.length, 1);
   assert.match(second.stub.calls[0].message, /PANADOL TABLET 500MG/);
   assert.match(second.stub.calls[0].message, new RegExp(fmtMoney(expected).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.doesNotMatch(second.stub.calls[0].message, /could not find/i);
+  assert.doesNotMatch(second.stub.calls[0].message, /nahi mila/i);
   const log = second.logs[0];
   assert.equal(log.decision, 'answered');
   assert.equal(log.intent, 'follow_up_pack_price');
@@ -393,6 +436,41 @@ test('(3) Roman Urdu follow-ups', async () => {
   assert.match(three.stub.calls[0].message, /Rs 2,286\.00/);
 });
 
+test('(B2.1) Roman Urdu follow-ups use context + POS totals', async () => {
+  const phone = freshPhone();
+  await ask(phone, 'Panadol 500mg');
+  // 'aik pack ki qeemat?' — one pack of the context product, POS total
+  // Rs 762.00 (200 x 3.81), never the stored pack price 762.92.
+  const one = await ask(phone, 'aik pack ki qeemat?');
+  assert.equal(one.logs[0].intent, 'follow_up_pack_price');
+  assert.equal(one.logs[0].matching_method, 'context');
+  assert.equal(Number(one.logs[0].requested_packs), 1);
+  assert.equal(Number(one.logs[0].requested_quantity), 200);
+  assert.match(one.stub.calls[0].message, /Rs 762\.00/);
+  // 'ik packet ka daam?' — same pack, different spelling.
+  const onePacket = await ask(phone, 'ik packet ka daam?');
+  assert.equal(onePacket.logs[0].intent, 'follow_up_pack_price');
+  assert.equal(Number(onePacket.logs[0].requested_packs), 1);
+  assert.match(onePacket.stub.calls[0].message, /Rs 762\.00/);
+  // 'gayarah pack' — eleven packs, service-computed FEFO total.
+  const expected11 = await fefoTotal(panadolProduct(), 2200);
+  const eleven = await ask(phone, 'gayarah pack');
+  assert.equal(eleven.logs[0].intent, 'follow_up_pack_price');
+  assert.equal(Number(eleven.logs[0].requested_packs), 11);
+  assert.equal(Number(eleven.logs[0].requested_quantity), 2200);
+  assert.match(eleven.stub.calls[0].message, new RegExp(fmtMoney(expected11).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  // 'barah pack' — twelve packs.
+  const expected12 = await fefoTotal(panadolProduct(), 2400);
+  const twelve = await ask(phone, 'barah pack');
+  assert.equal(Number(twelve.logs[0].requested_packs), 12);
+  assert.equal(Number(twelve.logs[0].requested_quantity), 2400);
+  assert.match(twelve.stub.calls[0].message, new RegExp(fmtMoney(expected12).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  // 'kitne mil jayenge?' — availability follow-up, still from context.
+  const avail = await ask(phone, 'kitne mil jayenge?');
+  assert.equal(avail.logs[0].intent, 'follow_up_availability');
+  assert.match(avail.stub.calls[0].message, /33 pack/);
+});
+
 test('(4) unit-price follow-up', async () => {
   const phone = freshPhone();
   await ask(phone, 'Panadol 500mg');
@@ -407,20 +485,22 @@ test('(5) availability follow-up', async () => {
   await ask(phone, 'Panadol 500mg');
   const r1 = await ask(phone, 'Is it available?');
   assert.equal(r1.logs[0].intent, 'follow_up_availability');
-  assert.match(r1.stub.calls[0].message, /33 pack\(s\)/);
+  assert.match(r1.stub.calls[0].message, /33 pack/);
   assert.match(r1.stub.calls[0].message, /6,773 units/);
   const r2 = await ask(phone, 'Kitne packs available hain?');
   assert.equal(r2.logs[0].intent, 'follow_up_availability');
-  assert.match(r2.stub.calls[0].message, /33 pack\(s\)/);
+  assert.match(r2.stub.calls[0].message, /33 pack/);
 });
 
 // NOTE on the identification phrasing below: the product is asked as
-// 'Brufen 400', not 'BRUFEN 400 TABLET'. The Phase A parser reads
-// "400 tablet" as a QUANTITY of 400 tablets, leaving productText
-// 'brufen', which prefix-matches both Brufen products and is correctly
-// ambiguous (verified firsthand). That is pre-existing Phase A parser
-// behaviour, out of B1 scope — B1 must not change the matcher.
-// 'Brufen 400' identifies the product unambiguously.
+// 'Brufen 400', not 'BRUFEN 400 TABLET'. B2.1 fixed the Phase A parser
+// so "400 tablet" is no longer read as a quantity of 400 tablets —
+// 'BRUFEN 400 TABLET' now parses to productText 'brufen 400 tablet'
+// with quantity null. But the bare '400' still cannot narrow by
+// strength ('400' is not the token '400mg'), so both Brufen variants
+// survive form narrowing and the inquiry is still correctly ambiguous.
+// 'Brufen 400' identifies the product unambiguously ('brufen 400' is a
+// string prefix of 'brufen 400mg tab').
 test('(6) two contacts keep separate contexts', async () => {
   const a = freshPhone();
   const b = freshPhone();
@@ -460,7 +540,7 @@ test('(8) ambiguous inquiry establishes NO context', async () => {
   const follow = await ask(phone, 'One pack price?');
   assert.equal(follow.logs[0].decision, 'clarified');
   assert.equal(follow.logs[0].intent, 'follow_up_pack_price');
-  assert.match(follow.stub.calls[0].message, /which product/i);
+  assert.match(follow.stub.calls[0].message, /kaunsi product/i);
   assert.doesNotMatch(follow.stub.calls[0].message, /Rs \d/);
 });
 
@@ -472,7 +552,7 @@ test('(9) expired context asks for clarification (and the row is cleared)', asyn
   await pool.query('UPDATE whatsapp_conversation_context SET expires_at = ? WHERE phone = ?', [past, phone]);
   const r = await ask(phone, 'One pack price?');
   assert.equal(r.logs[0].decision, 'clarified');
-  assert.match(r.stub.calls[0].message, /which product/i);
+  assert.match(r.stub.calls[0].message, /kaunsi product/i);
   assert.doesNotMatch(r.stub.calls[0].message, /Rs \d/);
   assert.equal(await contextRow(phone), null, 'expired row must be deleted lazily on read');
 });
@@ -529,8 +609,8 @@ test('(12) partial stock + multi-batch FEFO pricing on follow-ups', async () => 
   const r = await ask(phone, '2 packs price?');
   assert.equal(r.logs[0].intent, 'follow_up_pack_price');
   assert.match(r.stub.calls[0].message, /Rs 2,200\.00/);
-  assert.match(r.stub.calls[0].message, /Rs 10\.00 per unit for the first 100 units/);
-  assert.match(r.stub.calls[0].message, /Rs 12\.00 per unit for the next 100 units/);
+  assert.match(r.stub.calls[0].message, /Rs 10\.00 per unit pehle 100 units ke liye/);
+  assert.match(r.stub.calls[0].message, /Rs 12\.00 per unit agle 100 units ke liye/);
   // Partial stock: 50 packs of Panadol (10,000 units) but only 6,773
   // units are available = 33 packs. The reply must state asked-vs-
   // available and quote only the available total.
@@ -539,7 +619,7 @@ test('(12) partial stock + multi-batch FEFO pricing on follow-ups', async () => 
   const availBd = await getRetailPriceForQuantity(pool, panadolProduct(), 6773);
   assert.equal(availBd.fully_covered, true);
   const partial = await ask(phone2, '50 packs price?');
-  assert.match(partial.stub.calls[0].message, /only 33 pack\(s\)/i);
+  assert.match(partial.stub.calls[0].message, /sirf 33 pack/i);
   assert.match(partial.stub.calls[0].message, /10,000 units/);
   assert.match(partial.stub.calls[0].message, /6,773 units/);
   assert.match(
@@ -555,7 +635,7 @@ test('(13) unpriceable pack quantity fails closed to "price on request"', async 
   assert.equal(first.logs[0].decision, 'answered');
   const r = await ask(phone, 'One pack price?');
   assert.equal(r.logs[0].decision, 'answered');
-  assert.match(r.stub.calls[0].message, /on request/i);
+  assert.match(r.stub.calls[0].message, /qeemat maloom karne/i);
   assert.doesNotMatch(r.stub.calls[0].message, /Rs \d/);
 });
 
@@ -584,7 +664,7 @@ test('(15) unrelated messages are NOT treated as follow-ups', async () => {
   const r = await ask(phone, 'What time do you open?');
   assert.equal(r.logs[0].decision, 'clarified');
   assert.notEqual(r.logs[0].intent, 'follow_up_pack_price');
-  assert.match(r.stub.calls[0].message, /could not find/i);
+  assert.match(r.stub.calls[0].message, /nahi mila/i);
   // The unrelated message must not clobber the context.
   const row = await contextRow(phone);
   assert.ok(row);
@@ -617,11 +697,11 @@ test('ambiguous quantity asks for clarification, never guesses', async () => {
   const r = await ask(phone, '2');
   assert.equal(r.logs[0].decision, 'clarified');
   assert.equal(r.logs[0].intent, 'follow_up_ambiguous');
-  assert.match(r.stub.calls[0].message, /how many packs/i);
+  assert.match(r.stub.calls[0].message, /kitne packs chahiye/i);
   assert.doesNotMatch(r.stub.calls[0].message, /Rs \d/);
   const r2 = await ask(phone, 'one pack two packs?');
   assert.equal(r2.logs[0].intent, 'follow_up_ambiguous');
-  assert.match(r2.stub.calls[0].message, /how many packs/i);
+  assert.match(r2.stub.calls[0].message, /kitne packs chahiye/i);
 });
 
 test('deleted product invalidates the context', async () => {
@@ -631,7 +711,7 @@ test('deleted product invalidates the context', async () => {
   await pool.query('DELETE FROM products WHERE id = ?', [deleteMeId]);
   const r = await ask(phone, 'One pack price?');
   assert.equal(r.logs[0].decision, 'clarified');
-  assert.match(r.stub.calls[0].message, /which product/i);
+  assert.match(r.stub.calls[0].message, /kaunsi product/i);
   assert.doesNotMatch(r.stub.calls[0].message, /Rs \d/);
   assert.equal(await contextRow(phone), null, 'stale context for a deleted product must be cleared');
 });

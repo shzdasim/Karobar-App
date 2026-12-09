@@ -386,12 +386,13 @@ test('ambiguous reply echoes the matched query, not the whole message', async ()
   assert.equal(res.decision, 'clarified');
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
-  assert.match(text, /matching "brufen 400"/);
+  assert.match(text, /Aap ko kaunsi BRUFEN 400 product chahiye\?/);
   assert.doesNotMatch(text, /ka rate kya hai/, 'trailing Roman Urdu filler must not be echoed');
-  assert.match(text, /BRUFEN 400 TABLET/);
-  assert.match(text, /BRUFEN 400MG SYRUP/);
+  assert.match(text, /1\. BRUFEN 400 TABLET \(Pack of 100\)/);
+  assert.match(text, /2\. BRUFEN 400MG SYRUP/);
   const logs = await logRowsFor(job.id);
   assert.equal(logs[0].match_decision, 'ambiguous');
+  assert.equal(logs[0].intent, 'selection_list');
 });
 
 test('ambiguous reply with a bare brand echoes just the brand', async () => {
@@ -400,10 +401,13 @@ test('ambiguous reply with a bare brand echoes just the brand', async () => {
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.decision, 'clarified');
   const text = send.calls[0].message;
-  assert.match(text, /matching "brufen"/);
+  assert.match(text, /Aap ko kaunsi BRUFEN product chahiye\?/);
   assert.doesNotMatch(text, /ka rate kya hai/);
   // The double-spaced DB name is listed single-spaced, never raw.
-  assert.match(text, /BRUFEN 200MG TAB/);
+  assert.match(text, /1\. BRUFEN 200MG TAB \(Pack of 100\)/);
+  assert.match(text, /2\. BRUFEN 200 TABLET \(Pack of 100\)/);
+  assert.match(text, /3\. BRUFEN 400 TABLET \(Pack of 100\)/);
+  assert.match(text, /4\. BRUFEN 400MG SYRUP/);
   assert.doesNotMatch(text, /BRUFEN  200MG TAB/);
   assert.doesNotMatch(text, /  /, 'no double space anywhere in the reply');
 });
@@ -414,9 +418,9 @@ test('unmatched reply never asks for a photo', async () => {
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.decision, 'clarified');
   const text = send.calls[0].message;
-  assert.match(text, /could not find "zzzquill max forte"/i);
+  assert.match(text, /humein "zzzquill max forte" hamare stock mein nahi mila/i);
   assert.doesNotMatch(text, /photo/i);
-  assert.match(text, /Please check the spelling, and our team will help you\./);
+  assert.match(text, /spelling check karein — hamari team aap ki madad karegi\./);
 });
 
 test('displayName: double-spaced DB name is single-spaced in the reply', async () => {
@@ -451,14 +455,15 @@ test('Roman Urdu: "Panadol 500mg ka rate kya hai?" -> correct product + price (E
 });
 
 test('Roman Urdu: "Brufen 400 ka rate?" -> clarification listing real variants, never a wrong pick', async () => {
+  // B2.2-variant: the clarification is now a numbered selection list.
   for (const body of ['Brufen 400 ka rate?', 'What is the rate of Brufen 400?']) {
     const send = stubSend();
     const { job } = await claimedJob({ body });
     const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
     assert.equal(res.decision, 'clarified', body);
-    assert.match(send.calls[0].message, /more than one product/i, body);
-    assert.match(send.calls[0].message, /BRUFEN 400 TABLET/, body);
-    assert.match(send.calls[0].message, /BRUFEN 400MG SYRUP/, body);
+    assert.match(send.calls[0].message, /Aap ko kaunsi BRUFEN 400 product chahiye\?/, body);
+    assert.match(send.calls[0].message, /1\. BRUFEN 400 TABLET \(Pack of 100\)/, body);
+    assert.match(send.calls[0].message, /2\. BRUFEN 400MG SYRUP/, body);
     assert.doesNotMatch(send.calls[0].message, /Rs \d/, body);
     const logs = await logRowsFor(job.id);
     assert.equal(logs[0].selected_product_id, null, body);
@@ -472,7 +477,7 @@ test('Roman Urdu: "Panadol 500mg ke 5 pack chahiye." (singular pack) -> 5 packs,
     const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
     assert.equal(res.decision, 'answered', body);
     const text = send.calls[0].message;
-    assert.match(text, /5 pack\(s\) \(1,000 units\)/, body);
+    assert.match(text, /5 pack \(1,000 units\)/, body);
     assert.match(text, /Rs 3,814\.60/, body);
     const logs = await logRowsFor(job.id);
     assert.equal(Number(logs[0].requested_quantity), 1000, body);
@@ -525,7 +530,7 @@ test('dependency failure vs value missing: pricing returns null prices -> "price
   });
   assert.equal(res.decision, 'answered');
   assert.equal(send.calls.length, 1);
-  assert.match(send.calls[0].message, /on request/i);
+  assert.match(send.calls[0].message, /qeemat maloom karne/i);
   assert.doesNotMatch(send.calls[0].message, /Rs 762\.92/);
 });
 

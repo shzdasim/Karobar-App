@@ -243,8 +243,8 @@ test('Item 1 engine: pack-only price (no unit price) -> price on request, no der
   assert.equal(res.ok, true);
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
-  assert.match(text, /Price is available on request/i);
-  assert.doesNotMatch(text, /total Rs/, 'no total may be quoted without a verified unit price');
+  assert.match(text, /qeemat maloom karne/i);
+  assert.doesNotMatch(text, /kul Rs/, 'no total may be quoted without a verified unit price');
   assert.doesNotMatch(text, /Rs 762\.92/, 'the pack price alone never becomes a quote');
 });
 
@@ -298,12 +298,12 @@ test('Item 2: partial, different batch prices — per-batch breakdown for the av
   assert.equal(send.calls.length, 1);
   const text = send.calls[0].message;
   // Asked vs available, stated plainly.
-  assert.match(text, /only 15 pack\(s\) \(150 units\)/i);
-  assert.match(text, /20 pack\(s\) \(200 units\)/);
+  assert.match(text, /sirf 15 pack \(150 units\)/i);
+  assert.match(text, /20 pack \(200 units\)/);
   // The available 150 are priced per batch — both prices stated.
-  assert.match(text, /Rs 10\.00 per unit for the first 100 units/);
-  assert.match(text, /Rs 12\.00 per unit for the next 50 units/);
-  assert.match(text, /total Rs 1,600\.00/);
+  assert.match(text, /Rs 10\.00 per unit pehle 100 units ke liye/);
+  assert.match(text, /Rs 12\.00 per unit agle 50 units ke liye/);
+  assert.match(text, /kul Rs 1,600.00/);
   // And NOTHING in the reply may imply all 150 cost Rs 10 (Rs 1,500).
   assert.doesNotMatch(text, /Rs 1,500\.00/);
   const logs = await logRowsFor(job.id);
@@ -324,10 +324,10 @@ test('Item 2: partial, same batch prices — single price phrase + total for the
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /only 15 pack\(s\) \(150 units\)/i);
+  assert.match(text, /sirf 15 pack \(150 units\)/i);
   assert.match(text, /Rs 10\.00 per unit/);
-  assert.match(text, /total Rs 1,500\.00/);
-  assert.doesNotMatch(text, /for the first/, 'one price across batches needs no split phrase');
+  assert.match(text, /kul Rs 1,500.00/);
+  assert.doesNotMatch(text, /pehle \d+ units ke liye/, 'one price across batches needs no split phrase');
 });
 
 test('Item 2: partial, missing price on the second batch — price on request, no misleading total', async () => {
@@ -342,8 +342,8 @@ test('Item 2: partial, missing price on the second batch — price on request, n
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /Price is available on request/i);
-  assert.doesNotMatch(text, /total Rs/, 'no total may be quoted when part of the available stock is unpriced');
+  assert.match(text, /qeemat maloom karne/i);
+  assert.doesNotMatch(text, /kul Rs/, 'no total may be quoted when part of the available stock is unpriced');
   assert.doesNotMatch(text, /Rs 1,000\.00/, 'the priced 100 units must not stand in for all 150');
   assert.doesNotMatch(text, /Rs 1,500\.00/);
 });
@@ -360,11 +360,11 @@ test('Item 2: partial quantities in units (not whole packs) — 175 asked, 150 a
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /only 15 pack\(s\) \(150 units\)/i);
+  assert.match(text, /sirf 15 pack \(150 units\)/i);
   assert.match(text, /175 units/);
-  assert.match(text, /Rs 10\.00 per unit for the first 100 units/);
-  assert.match(text, /Rs 12\.00 per unit for the next 50 units/);
-  assert.match(text, /total Rs 1,600\.00/);
+  assert.match(text, /Rs 10\.00 per unit pehle 100 units ke liye/);
+  assert.match(text, /Rs 12\.00 per unit agle 50 units ke liye/);
+  assert.match(text, /kul Rs 1,600.00/);
   assert.doesNotMatch(text, /Rs 1,500\.00/);
 });
 
@@ -378,9 +378,9 @@ test('Item 2: partial, unbatched stock only — 150 available at the product uni
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /only 15 pack\(s\) \(150 units\)/i);
+  assert.match(text, /sirf 15 pack \(150 units\)/i);
   assert.match(text, /Rs 8\.00 per unit/);
-  assert.match(text, /total Rs 1,200\.00/);
+  assert.match(text, /kul Rs 1,200.00/);
   assert.doesNotMatch(text, /Rs 999\.00/);
 });
 
@@ -395,9 +395,9 @@ test('Item 2: partial, single batch — 150 available at Rs 10.00, total Rs 1,50
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /only 15 pack\(s\) \(150 units\)/i);
+  assert.match(text, /sirf 15 pack \(150 units\)/i);
   assert.match(text, /Rs 10\.00 per unit/);
-  assert.match(text, /total Rs 1,500\.00/);
+  assert.match(text, /kul Rs 1,500.00/);
 });
 
 test('Item 2 boundary: requested exactly equals available — full-quantity reply, not partial', async () => {
@@ -412,10 +412,10 @@ test('Item 2 boundary: requested exactly equals available — full-quantity repl
   const res = await engine.processAutomationJob(pool, job, { sendFn: send.fn });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.doesNotMatch(text, /only 15 pack/i, 'exact availability is not a partial reply');
-  assert.match(text, /Rs 10\.00 per unit for the first 100 units/);
-  assert.match(text, /Rs 12\.00 per unit for the next 50 units/);
-  assert.match(text, /total Rs 1,600\.00/);
+  assert.doesNotMatch(text, /sirf 15 pack/i, 'exact availability is not a partial reply');
+  assert.match(text, /Rs 10\.00 per unit pehle 100 units ke liye/);
+  assert.match(text, /Rs 12\.00 per unit agle 50 units ke liye/);
+  assert.match(text, /kul Rs 1,600.00/);
 });
 
 test('Item 2: breakdown that does not fully cover the available quantity fails closed to price on request', async () => {
@@ -440,6 +440,6 @@ test('Item 2: breakdown that does not fully cover the available quantity fails c
   });
   assert.equal(res.ok, true);
   const text = send.calls[0].message;
-  assert.match(text, /Price is available on request/i);
-  assert.doesNotMatch(text, /total Rs 1,000\.00/);
+  assert.match(text, /qeemat maloom karne/i);
+  assert.doesNotMatch(text, /kul Rs 1,000.00/);
 });
