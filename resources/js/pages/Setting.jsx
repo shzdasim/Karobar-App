@@ -631,6 +631,10 @@ export default function Setting() {
       fd.append("smtp_from_address", form.smtp_from_address || "");
       fd.append("smtp_from_name", form.smtp_from_name || "");
       fd.append("whatsapp_enabled", form.whatsapp_enabled ? "1" : "0");
+      // Phase A: global automation kill switch. Without this line the
+      // toggle in WhatsAppSetting only changed local form state and the
+      // save silently dropped it, so the setting reset to OFF on refresh.
+      fd.append("whatsapp_automation_enabled", form.whatsapp_automation_enabled ? "1" : "0");
       fd.append("whatsapp_provider", form.whatsapp_provider || "local_agent");
       fd.append("whatsapp_access_token", form.whatsapp_access_token || "");
       fd.append("whatsapp_phone_number_id", form.whatsapp_phone_number_id || "");
