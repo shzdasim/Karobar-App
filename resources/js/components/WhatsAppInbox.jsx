@@ -686,13 +686,18 @@ export default function WhatsAppInbox({
           ~40px sliver inside a 380px panel. Page mode keeps the two-pane
           layout exactly as it was. */}
       <div className={`flex-1 min-h-0 flex ${compact ? "flex-col" : "flex-col md:flex-row"}`}>
-      {/* Conversations */}
+      {/* Conversations — in compact mode (the 380px dropdown) this pane
+          MUST fill the panel height (flex-1 min-h-0) so the chat list
+          scrolls inside it. It used to be shrink-0 with no height cap
+          on desktop (md:max-h-none), so the list grew to fit every chat
+          (~2,300px for 30 chats), never overflowed, and the mouse wheel
+          scrolled the page behind the popup instead. */}
       <div
-        className={`${compact ? "w-full" : "w-full md:w-76"} shrink-0 ${compact ? "" : "border-b md:border-b-0 md:border-r"} border-[#E9EDEF] dark:border-[#222E35] flex flex-col bg-white dark:bg-[#111B21] ${
+        className={`${compact ? "w-full flex-1 min-h-0" : "w-full md:w-76 shrink-0"} ${compact ? "" : "border-b md:border-b-0 md:border-r"} border-[#E9EDEF] dark:border-[#222E35] flex flex-col bg-white dark:bg-[#111B21] ${
           compact ? (mobileThread ? "hidden" : "flex") : "flex"
         }`}
       >
-        <div className="px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] border-b border-[#E9EDEF] dark:border-[#222E35] flex items-center justify-between gap-2">
+        <div className="px-4 py-2.5 bg-[#F0F2F5] dark:bg-[#202C33] border-b border-[#E9EDEF] dark:border-[#222E35] flex items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-[#54656F] dark:text-[#AEBAC1]">
             Chats
           </span>
@@ -701,8 +706,8 @@ export default function WhatsAppInbox({
           </span>
         </div>
         <div
-          className={`overflow-y-auto flex-1 ${
-            compact ? "max-h-[420px] md:max-h-none" : "max-h-72 md:max-h-[560px]"
+          className={`overflow-y-auto flex-1 min-h-0 overscroll-contain ${
+            compact ? "max-h-none" : "max-h-72 md:max-h-[560px]"
           }`}
         >
           {loading ? (
@@ -820,9 +825,13 @@ export default function WhatsAppInbox({
         </div>
       </div>
 
-      {/* Thread */}
+      {/* Thread — min-h-0 is load-bearing: without it the pane's automatic
+          minimum height is its content height, so a long thread grew the
+          pane to ~2,000px (measured live) and the message list never
+          scrolled; the wheel scrolled the page behind the popup instead —
+          the same bug the chat list had. */}
       <div
-        className={`flex-1 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
+        className={`flex-1 min-h-0 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
           compact ? (mobileThread ? "flex" : "hidden") : "flex"
         }`}
       >
@@ -899,7 +908,7 @@ export default function WhatsAppInbox({
             )}
 
             <div
-              className={`flex-1 overflow-y-auto p-4 space-y-2 ${
+              className={`flex-1 overflow-y-auto min-h-0 overscroll-contain p-4 space-y-2 ${
                 compact ? "max-h-none" : "max-h-[420px] md:max-h-[460px]"
               }`}
               style={{

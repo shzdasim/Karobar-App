@@ -1903,3 +1903,21 @@ CREATE TABLE IF NOT EXISTS whatsapp_automation_dispatch_lock (
   acquired_at DATETIME NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- WhatsApp conversation follow-up context, Phase B1 (2026-12-09):
+-- one durable row per (shop_id, phone) holding the last unambiguously
+-- identified product (see
+-- migrations/2026-12-09-whatsapp-conversation-context.sql).
+CREATE TABLE IF NOT EXISTS whatsapp_conversation_context (
+  shop_id INT NOT NULL DEFAULT 1,
+  phone VARCHAR(32) NOT NULL,
+  product_id INT NOT NULL,
+  product_name VARCHAR(255) NOT NULL,
+  last_inquiry_at INT NOT NULL,
+  expires_at INT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (shop_id, phone),
+  KEY whatsapp_conversation_context_expires_idx (expires_at),
+  KEY whatsapp_conversation_context_product_idx (product_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

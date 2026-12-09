@@ -18,6 +18,7 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
 const automationQueue = require('../services/whatsappAutomationQueue');
+const conversationContext = require('../services/whatsappConversationContext');
 
 const router = express.Router();
 
@@ -67,6 +68,14 @@ async function mergeLidContact(conn, phone, remoteJid) {
   if (!lidDigits || lidDigits === phone) return;
   await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
   await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
+  // Phase B1: a deleted contact must not leave a live follow-up context
+  // behind (the LID digits will never message again under that key, and
+  // a re-created contact must start with no product remembered).
+  // Best-effort like the calls above — a missing context table on an
+  // old DB must never break the merge.
+  try {
+    await conversationContext.clearContext(conn, lidDigits);
+  } catch { /* ignore */ }
 }
 // ---------------------------------------------------------------------------
 // Sidecar events — sidecar-key auth ONLY (no web authMiddleware here).

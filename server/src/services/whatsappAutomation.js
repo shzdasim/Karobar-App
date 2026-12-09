@@ -106,6 +106,7 @@ const { parseInquiry, matchProduct: dedicatedMatchProduct } = require('./whatsap
 const { getRetailPrice: dedicatedGetRetailPrice, getRetailPriceForQuantity: dedicatedGetRetailPriceForQuantity } = require('./whatsappRetailPricing');
 const { getSellableStock: dedicatedGetSellableStock } = require('./whatsappStock');
 const { validatePackSize, packsToUnits, unitsToPacks } = require('./whatsappUnits');
+const contextService = require('./whatsappConversationContext');
 const units = { validatePackSize, packsToUnits, unitsToPacks };
 
 // ---------------------------------------------------------------------------
@@ -221,6 +222,17 @@ const TEMPLATES = {
   // Stock could not be verified (stock service threw): never quote stock.
   unableToCheck: () =>
     `Sorry, we are unable to check stock right now. Our team will reply to you shortly.`,
+  // Phase B1 — follow-up recognised ("One pack price?") but this contact
+  // has no live context (never identified a product, or the context
+  // expired, or the stored product no longer exists): ask the customer
+  // to name the product instead of guessing from the follow-up words.
+  followupNoContext: () =>
+    `Could you please confirm which product you mean — the exact product name and strength?`,
+  // Phase B1 — follow-up phrasing, but the quantity cannot be established
+  // safely (two different quantities, a bare number with no unit):
+  // clarify, never guess.
+  followupClarifyQuantity: () =>
+    `Could you please confirm how many packs you need — for example, 1 pack or 2 packs?`,
 };
 
 function buildAutomationReply(kind, data) {
@@ -491,39 +503,10 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
       return await finish('skipped', { error_code: 'not_eligible_message' }, 'complete');
     }
 
-    // (d) Intent + matching via the dedicated services (injected
-    // matchFn/priceFn/stockFn are the test seam for the same services).
-    const doMatch = matchFn || dedicatedMatchProduct;
-    const doPrice = priceFn || dedicatedGetRetailPrice;
-    const doPriceForQuantity = priceForQuantityFn || dedicatedGetRetailPriceForQuantity;
-    const doStock = stockFn || dedicatedGetSellableStock;
-    const doParse = parseInquiry;
-
-    const parsed = doParse(String(inbound.body || ''));
-    base.intent = deriveIntent(parsed);
-    base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
-
-    let match;
-    try {
-      match = await doMatch(pool, parsed);
-    } catch (e) {
-      // Matching-service failure: fail closed — no reply, no retry.
-      return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
-    }
-    // The query echoed in clarification replies is the MATCHED query
-    // (e.g. 'brufen 400'), never the whole incoming message — the raw
-    // productText can still hold trailing filler words in Roman Urdu
-    // phrasing. Fall back to productText only when the matcher returned
-    // no matched query (unmatched).
-    const queryText = match?.matchedQuery || parsed?.productText || parsed?.normalized || base.normalized_inquiry;
-    base.matching_method = match?.method || null;
-    base.match_decision = match?.decision || null;
-    base.candidate_product_ids = (match?.candidates || []).map((c) => Number(c.id)).filter((n) => n > 0);
-    const selected = match?.selectedId
-      ? (match?.candidates || []).find((c) => Number(c.id) === Number(match.selectedId)) || null
-      : null;
-    base.selected_product_id = selected ? Number(selected.id) : null;
-
+    // PRE-SEND GATE — built here, before matching, so the Phase B1
+    // follow-up branch below can send its clarification replies through
+    // the same gate (it used to live below the match; moved up, not
+    // changed — the gate reads fresh DB state on every call).
     // (g) PRE-SEND SAFETY, re-checked immediately before EVERY send
     // (clarifications and unable-to-check replies included): global flag
     // off, conversation paused, or staff replied since the inbound arrived
@@ -566,6 +549,56 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     }
     const sendOpts = { send, logIdRef: (id) => { logId = id; }, processingMs, finish, preSend: makePreSendGate(), inboundTs };
 
+    // (d) Intent + matching via the dedicated services (injected
+    // matchFn/priceFn/stockFn are the test seam for the same services).
+    const doMatch = matchFn || dedicatedMatchProduct;
+    const doPrice = priceFn || dedicatedGetRetailPrice;
+    const doPriceForQuantity = priceForQuantityFn || dedicatedGetRetailPriceForQuantity;
+    const doStock = stockFn || dedicatedGetSellableStock;
+    const doParse = parseInquiry;
+
+    // (d0) Phase B1 — follow-up FIRST. A recognised follow-up ("One pack
+    // price?", "2 packs price?", "1 pack kitne ka hai?") is answered
+    // about the contact's context product (resolveFollowUp below) and
+    // NEVER reaches the matcher — that is what used to search "one" as
+    // a new product. Only when the message is NOT follow-up phrasing
+    // does the normal parse + match run. A follow-up with no live
+    // context, or an ambiguous quantity, is answered with a
+    // clarification inside resolveFollowUp (the job is settled there).
+    const followUp = contextService.parseFollowUp(String(inbound.body || ''));
+    let parsed;
+    let match;
+    if (followUp) {
+      const resolved = await resolveFollowUp(pool, job, base, followUp, sendOpts, finish);
+      if (resolved.finished) return resolved.finished;
+      parsed = resolved.parsed;
+      match = resolved.match;
+    } else {
+      parsed = doParse(String(inbound.body || ''));
+      base.intent = deriveIntent(parsed);
+      base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
+
+      try {
+        match = await doMatch(pool, parsed);
+      } catch (e) {
+        // Matching-service failure: fail closed — no reply, no retry.
+        return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+      }
+    }
+    // The query echoed in clarification replies is the MATCHED query
+    // (e.g. 'brufen 400'), never the whole incoming message — the raw
+    // productText can still hold trailing filler words in Roman Urdu
+    // phrasing. Fall back to productText only when the matcher returned
+    // no matched query (unmatched).
+    const queryText = match?.matchedQuery || parsed?.productText || parsed?.normalized || base.normalized_inquiry;
+    base.matching_method = match?.method || null;
+    base.match_decision = match?.decision || null;
+    base.candidate_product_ids = (match?.candidates || []).map((c) => Number(c.id)).filter((n) => n > 0);
+    const selected = match?.selectedId
+      ? (match?.candidates || []).find((c) => Number(c.id) === Number(match.selectedId)) || null
+      : null;
+    base.selected_product_id = selected ? Number(selected.id) : null;
+
     // Ambiguous / unsafe / unmatched: clarification reply, no product
     // selected. 'unsafe_match' means look-alikes exist but none matches
     // the requested strength/form — list them so the customer can pick.
@@ -580,6 +613,39 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     }
 
     const product = selected;
+    // Phase B1: establish (or replace) the follow-up context after an
+    // unambiguous match. Ambiguous / unsafe / unmatched never reach here
+    // (no selected product), so context is only ever set for a clearly
+    // identified product — the R6 rule is preserved. A follow-up use
+    // refreshes the window via touchContext in resolveFollowUp instead,
+    // so setContext here is for NEW identifications only (method !==
+    // 'context'). Best-effort: a store failure must never lose the
+    // customer's reply.
+    if (match?.method !== 'context') {
+      // Phase B1: establish (or replace) the follow-up context after an
+      // unambiguous match. Ambiguous / unsafe / unmatched never reach
+      // here (no selected product), so context is only ever set for a
+      // clearly identified product — the R6 rule is preserved. A
+      // follow-up use refreshes the window via touchContext in
+      // resolveFollowUp instead, so setContext here is for NEW
+      // identifications only (method !== 'context').
+      //
+      // NOT awaited on purpose: the store is best-effort (a store
+      // failure must never lose the customer's reply), and awaiting
+      // it adds a tick to the answered path that flips the dispatch
+      // race in whatsapp-automation-pass2 5d — the concurrent
+      // ambiguous job then reaches the dispatch lock first and the
+      // winner sends a clarification instead of the answer. (The
+      // lock itself still allows exactly one send; only the race
+      // winner changes.) The write itself is not delayed: the SQLite
+      // shim executes the upsert synchronously at the call, and on
+      // MySQL it lands while the reply path below still has many
+      // awaits to run, long before the job settles. Failures are
+      // logged via .catch, never thrown.
+      contextService.setContext(pool, job.phone, product).catch((e) => {
+        console.error('[whatsapp-automation] context store failed:', e?.message || e);
+      });
+    }
     // Pack size is validated strictly (whatsappUnits): an invalid pack_size
     // throws and is never silently defaulted to 1. When it is invalid we
     // still answer from verified UNITS only — no pack claim is ever made.
@@ -798,6 +864,80 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
   }
 }
 
+// Phase B1 — resolve a recognised follow-up against the contact's
+// context. Returns { finished } when the job was settled inside here
+// (a clarification reply — no context, expired context, ambiguous
+// quantity, or a stored product that no longer exists), or
+// { parsed, match } for the caller to continue the normal answer flow
+// with the context product (same stock / FEFO pricing / templates as a
+// fresh identification — no duplicated pricing logic, no drift).
+// The synthetic `parsed` carries the follow-up quantity in the same
+// shape parseInquiry produces, so the shared flow prices N packs
+// exactly as it would a fresh "N packs of <product>" inquiry.
+async function resolveFollowUp(pool, job, base, followUp, sendOpts, finish) {
+  base.normalized_inquiry = followUp.normalized;
+  if (followUp.kind === 'ambiguous_quantity') {
+    base.intent = 'follow_up_ambiguous';
+    const reply = buildAutomationReply('followupClarifyQuantity', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  base.intent = followUp.kind === 'pack_price' ? 'follow_up_pack_price'
+    : followUp.kind === 'unit_price' ? 'follow_up_unit_price' : 'follow_up_availability';
+  let ctx = null;
+  try {
+    ctx = await contextService.getContext(pool, job.phone);
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) {
+    const reply = buildAutomationReply('followupNoContext', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  let productRow = null;
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, name, product_code, barcode, formulation, pack_size, unit_sale_price, pack_sale_price, quantity ' +
+      'FROM products WHERE id = ? LIMIT 1',
+      [Number(ctx.product_id)],
+    );
+    productRow = rows?.[0] || null;
+  } catch (e) {
+    return { finished: await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail') };
+  }
+  if (!productRow) {
+    // Stored product no longer valid: drop the stale context and ask
+    // the customer to name the product again — never answer about a
+    // product that is gone, never fall through to re-matching the
+    // follow-up words as a product name.
+    try {
+      await contextService.clearContext(pool, job.phone);
+    } catch { /* best-effort */ }
+    const reply = buildAutomationReply('followupNoContext', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  const product = {
+    id: Number(productRow.id),
+    name: productRow.name,
+    formulation: productRow.formulation ?? null,
+    pack_size: productRow.pack_size !== null && productRow.pack_size !== undefined ? Number(productRow.pack_size) : null,
+    unit_sale_price: productRow.unit_sale_price !== null && productRow.unit_sale_price !== undefined ? Number(productRow.unit_sale_price) : null,
+    pack_sale_price: productRow.pack_sale_price !== null && productRow.pack_sale_price !== undefined ? Number(productRow.pack_sale_price) : null,
+    quantity: productRow.quantity !== null && productRow.quantity !== undefined ? Number(productRow.quantity) : null,
+  };
+  try {
+    await contextService.touchContext(pool, job.phone);
+  } catch { /* best-effort window refresh */ }
+  const parsed = followUp.kind === 'pack_price'
+    ? { normalized: followUp.normalized, barcode: null, quantity: followUp.packs, unit: 'pack', unitWord: 'packs', strengthTokens: [], formTokens: [], productText: '' }
+    : { normalized: followUp.normalized, barcode: null, quantity: null, unit: null, unitWord: null, strengthTokens: [], formTokens: [], productText: '' };
+  const match = {
+    decision: 'context', method: 'context',
+    candidates: [product], selectedId: product.id,
+    matchedQuery: product.name,
+  };
+  return { parsed, match };
+}
+
 // Shared send path: pre-send safety, log-first, then send, then settle by
 // the verified send contract (see the header comment).
 // - ok:true -> log answered/clarified + complete.
@@ -955,4 +1095,8 @@ module.exports = {
   processAutomationJob,
   insertLogRow,
   updateLogRow,
+  // Phase B1 follow-up context (re-exported so tests and the route layer
+  // use the same service instance the engine uses).
+  conversationContext: contextService,
+  parseFollowUp: contextService.parseFollowUp,
 };

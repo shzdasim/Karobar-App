@@ -336,8 +336,12 @@ test('compact inbox stacks list/thread at all widths; page mode keeps two-pane',
   assert.doesNotMatch(inbox, /compact && !mobileThread \? "hidden md:flex"/);
   assert.match(inbox, /compact \? \(mobileThread \? "hidden" : "flex"\)/);
   assert.match(inbox, /compact \? \(mobileThread \? "flex" : "hidden"\)/);
-  // The list is full-width in compact mode (no md:w-76 squeeze).
-  assert.match(inbox, /compact \? "w-full" : "w-full md:w-76"/);
+  // The list is full-width in compact mode (no md:w-76 squeeze). The
+  // compact branch also carries flex-1 min-h-0 (popup scroll fix,
+  // 2026-12-09: the pane must fill the panel height so its list scrolls
+  // internally instead of growing the page) — the full-width intent is
+  // unchanged, only the literal class string moved.
+  assert.match(inbox, /compact \? "w-full flex-1 min-h-0" : "w-full md:w-76 shrink-0"/);
   // The Back button is not hidden at md+ widths in compact mode (it only
   // renders in compact mode, so md:hidden would strand the user in the
   // thread with no way back).
