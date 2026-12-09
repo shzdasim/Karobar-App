@@ -27,10 +27,12 @@ let pool;
 let normalizeInquiry;
 let parseInquiry;
 let matchProduct;
+let canonicalStrengthToken;
+let strengthTokensInText;
 
 before(async () => {
   ({ pool } = (await import('../src/db.js')).default);
-  ({ normalizeInquiry, parseInquiry, matchProduct } = (await import('../src/services/whatsappProductMatch.js')).default);
+  ({ normalizeInquiry, parseInquiry, matchProduct, canonicalStrengthToken, strengthTokensInText } = (await import('../src/services/whatsappProductMatch.js')).default);
 });
 
 after(async () => {
@@ -406,4 +408,90 @@ test('match: empty message is unmatched', async () => {
 
 test('match: a conn without .query() throws instead of failing silently', async () => {
   await assert.rejects(() => matchProduct(null, parseInquiry('Panadol')), /conn.*\.query/);
+});
+
+// --- B2.2-strength: compound strength shorthand ----------------------------
+// Real catalogue rows (karobar-real.sqlite): GETFORMIN TABLET 1MG/500MG
+// (307, pack 30, unit 15.00), GETFORMIN TABLET 2MG/500MG (308, pack 30,
+// unit 23.00). The customer's shorthand "2/500mg" drops the first unit;
+// the catalogue writes it in full.
+test('parse (B2.2-strength): compound strength tokens are strengths, never quantities', () => {
+  const p = parseInquiry('Getformin 2/500mg');
+  assert.deepEqual(p.strengthTokens, ['2/500mg']);
+  assert.equal(p.quantity, null);
+  assert.equal(p.unit, null);
+  assert.equal(p.productText, 'getformin 2/500mg');
+  const p2 = parseInquiry('Getformin 2mg/500mg');
+  assert.deepEqual(p2.strengthTokens, ['2mg/500mg']);
+  assert.equal(p2.quantity, null);
+  const p3 = parseInquiry('Getformin 1/500mg');
+  assert.deepEqual(p3.strengthTokens, ['1/500mg']);
+  assert.equal(p3.quantity, null);
+  // A compound strength plus a real quantity phrase: the strength is
+  // never the quantity, the pack phrase is.
+  const p4 = parseInquiry('Getformin 2/500mg 2 packs');
+  assert.deepEqual(p4.strengthTokens, ['2/500mg']);
+  assert.equal(p4.quantity, 2);
+  assert.equal(p4.unit, 'pack');
+  // A strength already present makes a later "<number> tablets" a
+  // quantity (the B2.1 guard, same as "BRUFEN 400MG 2 TABLETS").
+  const p5 = parseInquiry('Getformin 2/500mg 2 tablets');
+  assert.deepEqual(p5.strengthTokens, ['2/500mg']);
+  assert.equal(p5.quantity, 2);
+  assert.equal(p5.unit, 'unit');
+});
+
+test('canonicalStrengthToken (B2.2-strength): shorthand expands to the catalogue form', () => {
+  assert.equal(canonicalStrengthToken('2/500mg'), '2mg/500mg');
+  assert.equal(canonicalStrengthToken('2mg/500'), '2mg/500mg');
+  assert.equal(canonicalStrengthToken('1/500mg'), '1mg/500mg');
+  assert.equal(canonicalStrengthToken('150/500'), '150/500');
+  assert.equal(canonicalStrengthToken('500mg'), '500mg');
+  assert.equal(canonicalStrengthToken('500mg/5ml'), '500mg/5ml');
+  assert.deepEqual(strengthTokensInText('GETFORMIN TABLET 2MG/500MG'), ['2mg/500mg']);
+  assert.deepEqual(strengthTokensInText('PANADOL TABLET 500MG'), ['500mg']);
+  assert.deepEqual(strengthTokensInText('BRUFEN 400MG TAB'), ['400mg']);
+});
+
+test('match (B2.2-strength): "Getformin 2/500mg" narrows to the 2MG/500MG variant', async () => {
+  const r = await match('Getformin 2/500mg');
+  assert.equal(r.decision, 'unique_prefix');
+  assert.equal(r.selectedId, 308);
+});
+
+test('match (B2.2-strength): "Getformin tablet 2/500mg" narrows to the 2MG/500MG variant', async () => {
+  const r = await match('Getformin tablet 2/500mg');
+  assert.equal(r.decision, 'unique_prefix');
+  assert.equal(r.selectedId, 308);
+});
+
+test('match (B2.2-strength): fully-written "Getformin 2mg/500mg" narrows to the same variant', async () => {
+  const r = await match('Getformin 2mg/500mg');
+  assert.equal(r.decision, 'unique_prefix');
+  assert.equal(r.selectedId, 308);
+});
+
+test('match (B2.2-strength): "Getformin 1/500mg" narrows to the 1MG/500MG variant', async () => {
+  const r = await match('Getformin 1/500mg');
+  assert.equal(r.decision, 'unique_prefix');
+  assert.equal(r.selectedId, 307);
+});
+
+test('match (B2.2-strength): "Getformin 500mg" stays ambiguous — both variants contain 500MG', async () => {
+  // A strength shared by several variants never narrows to one: the
+  // engine must list both, never pick. (unsafe_match, not ambiguous,
+  // because no candidate token equals "500mg" — the strength lives
+  // inside the compound "1mg/500mg" / "2mg/500mg" — but the engine
+  // lists the same two candidates either way.)
+  const r = await match('Getformin 500mg');
+  assert.equal(r.decision, 'unsafe_match');
+  assert.equal(r.selectedId, null);
+  assert.deepEqual(r.candidates.map((c) => c.id), [307, 308]);
+});
+
+test('match (B2.2-strength): a compound strength plus a quantity still identifies the product', async () => {
+  const r = await match('Getformin 2/500mg 2 packs');
+  assert.equal(r.decision, 'unique_prefix');
+  assert.equal(r.selectedId, 308);
+  assert.equal(parseInquiry('Getformin 2/500mg 2 packs').quantity, 2);
 });

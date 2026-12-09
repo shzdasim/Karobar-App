@@ -22,6 +22,9 @@ const conversationContext = require('../services/whatsappConversationContext');
 // Phase B2.2-variant — pending selection store (cleared on the same
 // takeover / pause / merge paths as the B1 context).
 const pendingSelection = require('../services/whatsappPendingSelection');
+// Phase B2.2-RU Phase 4 — privacy-safe unknown-token measurement
+// (aggregate counts only, disabled by default; review workflow).
+const measurement = require('../services/whatsappRomanUrduMeasurement');
 
 const router = express.Router();
 
@@ -721,6 +724,61 @@ router.get('/automation/state', requirePerm('whatsapp.view'), async (req, res, n
       enabled = false;
     }
     return res.json({ ok: true, enabled });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Phase B2.2-RU Phase 4 — unknown-token measurement review (spec §34).
+// GET lists the tokens that reached the minimum frequency threshold
+// (aggregate counts only — no message text, phones, customer IDs or
+// message IDs ever exist in this store). POST records a human
+// approve / reject decision (+ optional suggested canonical meaning).
+// Review NEVER modifies the production lexicon: an approved token
+// still goes through the normal lexicon review process. No frontend
+// page — the admin API is the review surface.
+router.get('/roman-urdu/measurement/review', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    let enabled = false;
+    try {
+      enabled = await measurement.isMeasurementEnabled(pool);
+    } catch {
+      enabled = false;
+    }
+    let report;
+    try {
+      report = await measurement.listReviewableTokens(pool);
+    } catch (e) {
+      if (/no such table|no such column/i.test(String(e?.message || ''))) {
+        return res.status(503).json({ ok: false, message: 'WhatsApp measurement schema is not installed yet.' });
+      }
+      throw e;
+    }
+    return res.json({ ok: true, enabled, ...report });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post('/roman-urdu/measurement/review', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const { token, decision, suggestedCanonical, note } = req.body || {};
+    if (!token || (decision !== 'approved' && decision !== 'rejected')) {
+      return res.status(422).json({ ok: false, message: "token and decision ('approved' or 'rejected') are required." });
+    }
+    let review;
+    try {
+      review = await measurement.reviewToken(pool, { token, decision, suggestedCanonical, note });
+    } catch (e) {
+      if (/no such table|no such column/i.test(String(e?.message || ''))) {
+        return res.status(503).json({ ok: false, message: 'WhatsApp measurement schema is not installed yet.' });
+      }
+      if (e instanceof TypeError) {
+        return res.status(422).json({ ok: false, message: e.message });
+      }
+      throw e;
+    }
+    return res.json({ ok: true, review });
   } catch (e) {
     next(e);
   }

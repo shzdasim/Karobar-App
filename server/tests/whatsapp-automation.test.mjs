@@ -1239,12 +1239,15 @@ test('(B2.2-corrective) "thank you" and "hello" do NOT supersede the pending lis
   // Both words parse to a non-empty productText ("thank", "hello") —
   // the old pre-match hook deleted the selection for them. The
   // post-match hook must not: they match nothing. B2.2-RU: "hello" is
-  // now a greeting-only message, so it gets the greeting reply instead
-  // of the not-found reply — the point that survives is the same: the
+  // a greeting-only message, so it gets the greeting reply instead
+  // of the not-found reply. Phase 2 (§17): "thank you" is now a
+  // thanks message, so it gets the thanks reply instead of the
+  // not-found reply — the point that survives is the same: the
   // pending selection is untouched either way.
   const thanks = await ask(phone, 'thank you');
   assert.equal(thanks.res.decision, 'clarified');
-  assert.match(thanks.send.calls[0].message, /humein "thank" hamare stock mein nahi mila/);
+  assert.equal(thanks.send.calls[0].message, 'Ji, khushi hui madad karke! Agar mazeed kisi cheez ki zaroorat ho to bata dein.');
+  assert.equal(thanks.logs[0].intent, 'thanks');
   const kept1 = await selectionRow(phone);
   assert.ok(kept1, '"thank you" must not destroy the pending selection');
   assert.deepEqual(selectionIds(kept1), selectionIds(before));

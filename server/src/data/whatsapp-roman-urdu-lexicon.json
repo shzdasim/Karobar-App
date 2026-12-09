@@ -1,0 +1,5167 @@
+{
+  "version": 1,
+  "generatedBy": "Phase 1 human review (Muse subagent, 2026-12-09). Every variant approved once, by hand, in this task.",
+  "scope": "Pharmacy-conversation domain only (requests, quantities 1-99, prices, availability, thanks, negation, greetings, medical handover vocabulary, delivery/payment recognition). Numbers 13-99 added in Phase 3 (2026-12-09), reviewed against the Urdu-script chart; see whatsapp-roman-urdu-review.json.",
+  "reviewStatus": "approved",
+  "categories": [
+    "REQUEST_PRONOUN",
+    "REQUEST_ACTION",
+    "QUESTION",
+    "AVAILABILITY",
+    "PRICE",
+    "POLITENESS",
+    "NEGATION",
+    "CONFIRMATION",
+    "GREETING",
+    "SMALL_TALK",
+    "MEDICAL",
+    "DELIVERY_PAYMENT",
+    "NUMBER",
+    "UNIT",
+    "UNIT_FORM",
+    "CONNECTOR",
+    "ENGLISH_FUNCTION"
+  ],
+  "entries": [
+    {
+      "id": "mujhe",
+      "canonical": "mujhe",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mjhe",
+          "source": "R1",
+          "note": "vowel-drop of mujhe; the live failure that started B2.2-RU"
+        },
+        {
+          "spelling": "mujhy",
+          "source": "manual",
+          "note": "attested y-spelling"
+        },
+        {
+          "spelling": "muje",
+          "source": "R4",
+          "note": "h-drop"
+        },
+        {
+          "spelling": "mjhy",
+          "source": "manual",
+          "note": "attested chat shorthand: vowel-drop + y-spelling (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "main",
+      "canonical": "main",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mein",
+          "source": "R2",
+          "note": "ai->ei spelling; also the postposition \"in\" — same word family"
+        },
+        {
+          "spelling": "mn",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "aap",
+      "canonical": "aap",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ap",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "hum",
+      "canonical": "hum",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hm",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "mera",
+      "canonical": "mera",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mra",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "meri",
+      "canonical": "meri",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mri",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "mere",
+      "canonical": "mere",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mre",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "aapka",
+      "canonical": "aapka",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "apka",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "aapki",
+      "canonical": "aapki",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "apki",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "iska",
+      "canonical": "iska",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "eska",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "iski",
+      "canonical": "iski",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "eski",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "iske",
+      "canonical": "iske",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "eske",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "ye",
+      "canonical": "ye",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "yeh",
+          "source": "manual",
+          "note": "phrasebook spelling with h"
+        }
+      ]
+    },
+    {
+      "id": "wo",
+      "canonical": "wo",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "woh",
+          "source": "manual",
+          "note": "phrasebook spelling with h"
+        }
+      ]
+    },
+    {
+      "id": "tum",
+      "canonical": "tum",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tm",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "tera",
+      "canonical": "tera",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tra",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "teri",
+      "canonical": "teri",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tri",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "mujh",
+      "canonical": "mujh",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "muj",
+          "source": "R4"
+        }
+      ]
+    },
+    {
+      "id": "koi",
+      "canonical": "koi",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "koe",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "hamara",
+      "canonical": "hamara",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hmara",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "hamari",
+      "canonical": "hamari",
+      "category": "REQUEST_PRONOUN",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hmari",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "chahiye",
+      "canonical": "chahiye",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chahye",
+          "source": "R1",
+          "note": "already in SPELLING_MAP"
+        },
+        {
+          "spelling": "chahie",
+          "source": "R1",
+          "note": "already in SPELLING_MAP; y-glide drop"
+        },
+        {
+          "spelling": "chaiye",
+          "source": "R4",
+          "note": "already in SPELLING_MAP; intervocalic h-drop"
+        },
+        {
+          "spelling": "chahiy",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "dein",
+      "canonical": "dein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "den",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "de",
+      "canonical": "de",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "bata",
+      "canonical": "bata",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bta",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "batao",
+      "canonical": "batao",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "btao",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "bataein",
+      "canonical": "bataein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bataen",
+          "source": "R1"
+        },
+        {
+          "spelling": "batayen",
+          "source": "R2",
+          "note": "ei->ye digraph"
+        },
+        {
+          "spelling": "batayein",
+          "source": "manual",
+          "note": "two-rule spelling (e->ye + i retained), attested"
+        }
+      ],
+      "notes": "batayen is a variant of THIS entry only — there is no separate batayen entry, so one spelling maps to one canonical."
+    },
+    {
+      "id": "bhej",
+      "canonical": "bhej",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "bhejein",
+      "canonical": "bhejein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bhejen",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "dikhaye",
+      "canonical": "dikhaye",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dikhae",
+          "source": "R1",
+          "note": "y-glide drop"
+        }
+      ]
+    },
+    {
+      "id": "dikhayein",
+      "canonical": "dikhayein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dikhayen",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "lena",
+      "canonical": "lena",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "lene",
+      "canonical": "lene",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "lo",
+      "canonical": "lo",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "le",
+      "canonical": "le",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "chahte",
+      "canonical": "chahte",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chahtay",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "de-dein",
+      "canonical": "de dein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "de den",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "bata-dein",
+      "canonical": "bata dein",
+      "category": "REQUEST_ACTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bata den",
+          "source": "R1"
+        },
+        {
+          "spelling": "bta dein",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "kya",
+      "canonical": "kya",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kia",
+          "source": "R2",
+          "note": "attested chat spelling; y->i"
+        },
+        {
+          "spelling": "kiya",
+          "source": "manual",
+          "note": "phrasebook spelling"
+        }
+      ]
+    },
+    {
+      "id": "kitne",
+      "canonical": "kitne",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kitna",
+          "source": "manual",
+          "note": "masculine form; already in SPELLING_MAP as kitna->kitne"
+        },
+        {
+          "spelling": "kitnay",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "kitni",
+      "canonical": "kitni",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kitny",
+          "source": "R2",
+          "note": "i->y"
+        }
+      ]
+    },
+    {
+      "id": "kaise",
+      "canonical": "kaise",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kesy",
+          "source": "manual",
+          "note": "attested chat spelling"
+        },
+        {
+          "spelling": "kaisy",
+          "source": "manual",
+          "note": "attested chat spelling"
+        },
+        {
+          "spelling": "kese",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "kahan",
+      "canonical": "kahan",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kahaan",
+          "source": "R6",
+          "note": "a->aa"
+        }
+      ]
+    },
+    {
+      "id": "kab",
+      "canonical": "kab",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "kyun",
+      "canonical": "kyun",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kyon",
+          "source": "R2"
+        },
+        {
+          "spelling": "kun",
+          "source": "manual",
+          "note": "attested short spelling; y-drop + u retained (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "kaunsa",
+      "canonical": "kaunsa",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "konsa",
+          "source": "R2",
+          "note": "au->o"
+        }
+      ]
+    },
+    {
+      "id": "kaunsi",
+      "canonical": "kaunsi",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "konsi",
+          "source": "R2",
+          "note": "au->o"
+        }
+      ]
+    },
+    {
+      "id": "kaunse",
+      "canonical": "kaunse",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "konse",
+          "source": "R2",
+          "note": "au->o"
+        }
+      ]
+    },
+    {
+      "id": "kis",
+      "canonical": "kis",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "kisliye",
+      "canonical": "kisliye",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kis liye",
+          "source": "manual",
+          "note": "two-word phrasebook form"
+        }
+      ],
+      "notes": "Phrase-form variant of a single token."
+    },
+    {
+      "id": "kaisa",
+      "canonical": "kaisa",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kesa",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "kaisi",
+      "canonical": "kaisi",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kesi",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "kidhar",
+      "canonical": "kidhar",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kidr",
+          "source": "manual",
+          "note": "attested short spelling; h-drop + vowel-drop (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "kabhi",
+      "canonical": "kabhi",
+      "category": "QUESTION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kbhi",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "hai",
+      "canonical": "hai",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hay",
+          "source": "R2",
+          "note": "already in SPELLING_MAP; i->y"
+        },
+        {
+          "spelling": "he",
+          "source": "R2",
+          "note": "already in SPELLING_MAP; ai->e. Note: also the English pronoun \"he\" — discourse-view only, matcher receives the original"
+        }
+      ]
+    },
+    {
+      "id": "hain",
+      "canonical": "hain",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hen",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "mil",
+      "canonical": "mil",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "milega",
+      "canonical": "milega",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "milayga",
+          "source": "R2",
+          "note": "e->ay"
+        },
+        {
+          "spelling": "milenga",
+          "source": "manual",
+          "note": "attested nasalised spelling (n-insertion before g)"
+        }
+      ]
+    },
+    {
+      "id": "milegi",
+      "canonical": "milegi",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "milaygi",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "milenge",
+      "canonical": "milenge",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "milengay",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "jayega",
+      "canonical": "jayega",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "jaega",
+          "source": "R1",
+          "note": "y-glide drop"
+        },
+        {
+          "spelling": "jayga",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "jayegi",
+      "canonical": "jayegi",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "jaegi",
+          "source": "R1",
+          "note": "y-glide drop"
+        },
+        {
+          "spelling": "jaygi",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "jayenge",
+      "canonical": "jayenge",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "jaenge",
+          "source": "R1",
+          "note": "y-glide drop"
+        }
+      ]
+    },
+    {
+      "id": "dastiyab",
+      "canonical": "dastiyab",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dastyab",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "mojood",
+      "canonical": "mojood",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "maujood",
+          "source": "manual",
+          "note": "phrasebook spelling; o->au epenthesis"
+        },
+        {
+          "spelling": "mojud",
+          "source": "R2",
+          "note": "oo->u"
+        },
+        {
+          "spelling": "maujud",
+          "source": "manual",
+          "note": "two-rule spelling (vowel swap + vowel drop), attested"
+        }
+      ]
+    },
+    {
+      "id": "milta",
+      "canonical": "milta",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "milti",
+      "canonical": "milti",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "para",
+      "canonical": "para",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": false,
+      "variants": [],
+      "notes": "CONTEXT-ONLY: real customer word (Risek para hai?). NOT in the flat runtime map — availability meaning only inside a supported sentence pattern (para/padi/pari + hai/hain, or a product token + para/padi/pari + hai/hain). Also a catalogue token (PARA TULLE DRESSING); the matcher always receives the original."
+    },
+    {
+      "id": "padi",
+      "canonical": "padi",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": false,
+      "variants": [],
+      "notes": "CONTEXT-ONLY: feminine form of para. Same rule as para."
+    },
+    {
+      "id": "pari",
+      "canonical": "pari",
+      "category": "AVAILABILITY",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": false,
+      "variants": [],
+      "notes": "CONTEXT-ONLY: real customer word (Getformin ... pari hai?). Same rule as para."
+    },
+    {
+      "id": "qeemat",
+      "canonical": "qeemat",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "keemat",
+          "source": "R3",
+          "note": "already recognised by parseFollowUp; q->k"
+        },
+        {
+          "spelling": "kimat",
+          "source": "manual",
+          "note": "already recognised by parseFollowUp; two-rule spelling (q->k + ee->i), attested"
+        },
+        {
+          "spelling": "qimat",
+          "source": "R2",
+          "note": "ee->i"
+        }
+      ]
+    },
+    {
+      "id": "daam",
+      "canonical": "daam",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dam",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "rate",
+      "canonical": "rate",
+      "category": "PRICE",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "price",
+      "canonical": "price",
+      "category": "PRICE",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "cost",
+      "canonical": "cost",
+      "category": "PRICE",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "total",
+      "canonical": "total",
+      "category": "PRICE",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "sasta",
+      "canonical": "sasta",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "sasti",
+      "canonical": "sasti",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "mehnga",
+      "canonical": "mehnga",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mehanga",
+          "source": "manual",
+          "note": "phrasebook spelling; epenthetic a"
+        },
+        {
+          "spelling": "mhnga",
+          "source": "R1"
+        },
+        {
+          "spelling": "mehenga",
+          "source": "manual",
+          "note": "phrasebook spelling; epenthetic e"
+        }
+      ]
+    },
+    {
+      "id": "mehngi",
+      "canonical": "mehngi",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mehengi",
+          "source": "manual",
+          "note": "phrasebook spelling; epenthetic e"
+        },
+        {
+          "spelling": "mhngi",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "kam",
+      "canonical": "kam",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kum",
+          "source": "R2",
+          "note": "a->u"
+        }
+      ]
+    },
+    {
+      "id": "zyada",
+      "canonical": "zyada",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ziada",
+          "source": "R2",
+          "note": "y->i"
+        },
+        {
+          "spelling": "ziyada",
+          "source": "manual",
+          "note": "attested spelling; y->yi (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "rupay",
+      "canonical": "rupay",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "rupe",
+          "source": "R2",
+          "note": "ay->e"
+        }
+      ]
+    },
+    {
+      "id": "rupees",
+      "canonical": "rupees",
+      "category": "PRICE",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "paisa",
+      "canonical": "paisa",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pesa",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "paisay",
+      "canonical": "paisay",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pesay",
+          "source": "R2",
+          "note": "ai->e"
+        }
+      ]
+    },
+    {
+      "id": "kitne-ka",
+      "canonical": "kitne ka",
+      "category": "PRICE",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kitna ka",
+          "source": "manual",
+          "note": "masculine form"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "please",
+      "canonical": "please",
+      "category": "POLITENESS",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "plz",
+          "source": "manual",
+          "note": "attested chat abbreviation"
+        },
+        {
+          "spelling": "pls",
+          "source": "manual",
+          "note": "attested chat abbreviation"
+        }
+      ]
+    },
+    {
+      "id": "meherbani",
+      "canonical": "meherbani",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mehrbani",
+          "source": "R1"
+        },
+        {
+          "spelling": "meharbani",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "maaf",
+      "canonical": "maaf",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "maf",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "zara",
+      "canonical": "zara",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "zra",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "shukriya",
+      "canonical": "shukriya",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sukriya",
+          "source": "R4",
+          "note": "sh->s"
+        },
+        {
+          "spelling": "shukria",
+          "source": "R1",
+          "note": "y-glide drop"
+        }
+      ]
+    },
+    {
+      "id": "bohat",
+      "canonical": "bohat",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bht",
+          "source": "R1",
+          "note": "attested chat shorthand; delete-all-vowels"
+        },
+        {
+          "spelling": "buhat",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "kijiye",
+      "canonical": "kijiye",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kijye",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "karein",
+      "canonical": "karein",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "karen",
+          "source": "R1"
+        },
+        {
+          "spelling": "krein",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "sorry",
+      "canonical": "sorry",
+      "category": "POLITENESS",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "khush",
+      "canonical": "khush",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "barah-e-karam",
+      "canonical": "barah-e-karam",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Phrase entry: one hyphenated token."
+    },
+    {
+      "id": "meherbani-karke",
+      "canonical": "meherbani karke",
+      "category": "POLITENESS",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "meherbani kar ke",
+          "source": "manual",
+          "note": "spaced phrasebook form"
+        },
+        {
+          "spelling": "mehrbani karke",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "nahi",
+      "canonical": "nahi",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "nahin",
+          "source": "manual",
+          "note": "phrasebook spelling with final n"
+        },
+        {
+          "spelling": "nai",
+          "source": "R4",
+          "note": "intervocalic h-drop"
+        },
+        {
+          "spelling": "nhi",
+          "source": "R1",
+          "note": "attested chat shorthand"
+        }
+      ]
+    },
+    {
+      "id": "na",
+      "canonical": "na",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "galat",
+      "canonical": "galat",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ghalat",
+          "source": "manual",
+          "note": "phrasebook spelling with gh (h-insertion)"
+        },
+        {
+          "spelling": "glat",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "doosra",
+      "canonical": "doosra",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dusra",
+          "source": "R2",
+          "note": "oo->u"
+        },
+        {
+          "spelling": "dosra",
+          "source": "R6",
+          "note": "oo->o collapse"
+        }
+      ]
+    },
+    {
+      "id": "doosri",
+      "canonical": "doosri",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dusri",
+          "source": "R2",
+          "note": "oo->u"
+        },
+        {
+          "spelling": "dosri",
+          "source": "R6",
+          "note": "oo->o collapse"
+        }
+      ]
+    },
+    {
+      "id": "wala",
+      "canonical": "wala",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "wla",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "wali",
+      "canonical": "wali",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "wli",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "dobara",
+      "canonical": "dobara",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dubara",
+          "source": "R2",
+          "note": "o->u"
+        },
+        {
+          "spelling": "dobra",
+          "source": "R1",
+          "note": "a-drop"
+        }
+      ]
+    },
+    {
+      "id": "badal",
+      "canonical": "badal",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "badalna",
+      "canonical": "badalna",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "ghalti",
+      "canonical": "ghalti",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "galti",
+          "source": "R4",
+          "note": "gh->g"
+        }
+      ]
+    },
+    {
+      "id": "nahi-chahiye",
+      "canonical": "nahi chahiye",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "nahi chahye",
+          "source": "R1"
+        },
+        {
+          "spelling": "nai chahiye",
+          "source": "R4"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "doosri-wali",
+      "canonical": "doosri wali",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dusri wali",
+          "source": "R6"
+        },
+        {
+          "spelling": "dosri wali",
+          "source": "R2"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "ye-nahi",
+      "canonical": "ye nahi",
+      "category": "NEGATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "yeh nahi",
+          "source": "manual",
+          "note": "phrasebook spelling"
+        },
+        {
+          "spelling": "ye nai",
+          "source": "R4"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "haan",
+      "canonical": "haan",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ha",
+          "source": "manual",
+          "note": "attested short form; final-n drop + long-vowel shortening (two rules)"
+        },
+        {
+          "spelling": "han",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "ji",
+      "canonical": "ji",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "jee",
+          "source": "R6",
+          "note": "i->ee"
+        }
+      ]
+    },
+    {
+      "id": "theek",
+      "canonical": "theek",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "thik",
+          "source": "R2",
+          "note": "ee->i"
+        },
+        {
+          "spelling": "thk",
+          "source": "R1",
+          "note": "attested chat shorthand; delete-all-vowels"
+        }
+      ]
+    },
+    {
+      "id": "acha",
+      "canonical": "acha",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "achha",
+          "source": "R6",
+          "note": "double h"
+        }
+      ]
+    },
+    {
+      "id": "bilkul",
+      "canonical": "bilkul",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "sahi",
+      "canonical": "sahi",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sai",
+          "source": "R4",
+          "note": "intervocalic h-drop"
+        }
+      ]
+    },
+    {
+      "id": "ok",
+      "canonical": "ok",
+      "category": "CONFIRMATION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "okay",
+          "source": "manual",
+          "note": "full form"
+        },
+        {
+          "spelling": "okey",
+          "source": "manual",
+          "note": "attested English spelling variant"
+        }
+      ]
+    },
+    {
+      "id": "zaroor",
+      "canonical": "zaroor",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "zarur",
+          "source": "R2",
+          "note": "oo->u"
+        }
+      ]
+    },
+    {
+      "id": "theek-hai",
+      "canonical": "theek hai",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "thik hai",
+          "source": "R2"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "ji-haan",
+      "canonical": "ji haan",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "jee haan",
+          "source": "R6"
+        },
+        {
+          "spelling": "ji han",
+          "source": "R6"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "bilkul-theek",
+      "canonical": "bilkul theek",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "sahi-hai",
+      "canonical": "sahi hai",
+      "category": "CONFIRMATION",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "assalam",
+      "canonical": "assalam",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "asalam",
+          "source": "R6",
+          "note": "ss->s collapse"
+        }
+      ]
+    },
+    {
+      "id": "alaikum",
+      "canonical": "alaikum",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "alakum",
+          "source": "R1"
+        },
+        {
+          "spelling": "walaikum",
+          "source": "manual",
+          "note": "common prefixed spelling (w-insertion)"
+        }
+      ]
+    },
+    {
+      "id": "salam",
+      "canonical": "salam",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "slaam",
+          "source": "manual",
+          "note": "attested chat spelling; first-a drop + second-a doubling (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "aoa",
+      "canonical": "aoa",
+      "category": "GREETING",
+      "language": "abbreviation",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "hello",
+      "canonical": "hello",
+      "category": "GREETING",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "helo",
+          "source": "R6",
+          "note": "ll->l collapse"
+        }
+      ]
+    },
+    {
+      "id": "hi",
+      "canonical": "hi",
+      "category": "GREETING",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "hey",
+      "canonical": "hey",
+      "category": "GREETING",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "adaab",
+      "canonical": "adaab",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "adab",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "khuda",
+      "canonical": "khuda",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "hafiz",
+      "canonical": "hafiz",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hafz",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "allah",
+      "canonical": "allah",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "alah",
+          "source": "R6",
+          "note": "ll->l collapse"
+        }
+      ]
+    },
+    {
+      "id": "phir",
+      "canonical": "phir",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "phr",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "was",
+      "canonical": "was",
+      "category": "GREETING",
+      "language": "abbreviation",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "CONTEXT-DEPENDENT: WAS = \"wa alaikum assalam\" abbreviation; identical spelling to the English verb \"was\". Greeting meaning only in a greeting context — the lexicon lookup returns the canonical entry, intent handling (Phase 2) must check context."
+    },
+    {
+      "id": "ws",
+      "canonical": "ws",
+      "category": "GREETING",
+      "language": "abbreviation",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "CONTEXT-DEPENDENT: WS = \"wa alaikum assalam\" abbreviation. Same note as was."
+    },
+    {
+      "id": "assalam-o-alaikum",
+      "canonical": "assalam-o-alaikum",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "assalam o alaikum",
+          "source": "manual",
+          "note": "spaced form"
+        },
+        {
+          "spelling": "asalam-o-alaikum",
+          "source": "R6"
+        }
+      ],
+      "notes": "Phrase entry: one hyphenated token (or three spaced tokens)."
+    },
+    {
+      "id": "wa-alaikum-assalam",
+      "canonical": "wa alaikum assalam",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "wa alaikum salam",
+          "source": "manual",
+          "note": "short form"
+        },
+        {
+          "spelling": "walaikum assalam",
+          "source": "manual",
+          "note": "joined form"
+        }
+      ],
+      "notes": "Phrase entry: three tokens."
+    },
+    {
+      "id": "khuda-hafiz",
+      "canonical": "khuda hafiz",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "khuda hafz",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "allah-hafiz",
+      "canonical": "allah hafiz",
+      "category": "GREETING",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "allah hafz",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "haal",
+      "canonical": "haal",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hal",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "samajh",
+      "canonical": "samajh",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "samaj",
+          "source": "R4",
+          "note": "final-h drop"
+        },
+        {
+          "spelling": "smjh",
+          "source": "R1",
+          "note": "attested chat shorthand; delete-all-vowels"
+        }
+      ]
+    },
+    {
+      "id": "aaya",
+      "canonical": "aaya",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "aya",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "alhamdulillah",
+      "canonical": "alhamdulillah",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "alhumdulillah",
+          "source": "R2",
+          "note": "a->u"
+        },
+        {
+          "spelling": "alhamdulilah",
+          "source": "R6",
+          "note": "ll->l collapse"
+        }
+      ]
+    },
+    {
+      "id": "khairiyat",
+      "canonical": "khairiyat",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "khariyat",
+          "source": "R1"
+        },
+        {
+          "spelling": "khairiat",
+          "source": "R1",
+          "note": "y-glide drop"
+        }
+      ]
+    },
+    {
+      "id": "sunao",
+      "canonical": "sunao",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "raha",
+      "canonical": "raha",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "rha",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "chal",
+      "canonical": "chal",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "kya-haal-hai",
+      "canonical": "kya haal hai",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kia haal hai",
+          "source": "R2"
+        },
+        {
+          "spelling": "kya hal hai",
+          "source": "R6"
+        }
+      ],
+      "notes": "Phrase entry: three tokens."
+    },
+    {
+      "id": "aap-kaise-hain",
+      "canonical": "aap kaise hain",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ap kaise hain",
+          "source": "R1"
+        },
+        {
+          "spelling": "aap kesy hain",
+          "source": "manual",
+          "note": "attested chat spelling"
+        }
+      ],
+      "notes": "Phrase entry: three tokens."
+    },
+    {
+      "id": "main-theek-hoon",
+      "canonical": "main theek hoon",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "mein theek hoon",
+          "source": "R2"
+        },
+        {
+          "spelling": "main thik hoon",
+          "source": "R2"
+        }
+      ],
+      "notes": "Phrase entry: three tokens."
+    },
+    {
+      "id": "kya-chal-raha-hai",
+      "canonical": "kya chal raha hai",
+      "category": "SMALL_TALK",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kia chal raha hai",
+          "source": "R2"
+        },
+        {
+          "spelling": "kya chal rha hai",
+          "source": "R1"
+        }
+      ],
+      "notes": "Phrase entry: four tokens."
+    },
+    {
+      "id": "dose",
+      "canonical": "dose",
+      "category": "MEDICAL",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "doz",
+          "source": "manual",
+          "note": "attested abbreviation; final-e drop + s->z voicing (two rules)"
+        }
+      ],
+      "notes": "Lexicon-only recognition word. It is NOT a medical-trigger on its own — detectMedicalQuestion keeps its closed patterns."
+    },
+    {
+      "id": "khurak",
+      "canonical": "khurak",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "khuraak",
+          "source": "R6",
+          "note": "a->aa"
+        }
+      ]
+    },
+    {
+      "id": "istemal",
+      "canonical": "istemal",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "istamal",
+          "source": "R2"
+        },
+        {
+          "spelling": "istimal",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "nuqsan",
+      "canonical": "nuqsan",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "nuqsaan",
+          "source": "R6",
+          "note": "a->aa"
+        },
+        {
+          "spelling": "nuksan",
+          "source": "R3",
+          "note": "q->k"
+        }
+      ]
+    },
+    {
+      "id": "side",
+      "canonical": "side",
+      "category": "MEDICAL",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "effect",
+      "canonical": "effect",
+      "category": "MEDICAL",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "effects",
+      "canonical": "effects",
+      "category": "MEDICAL",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "asar",
+      "canonical": "asar",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "asr",
+          "source": "R1",
+          "note": "a-drop"
+        }
+      ]
+    },
+    {
+      "id": "faida",
+      "canonical": "faida",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "fayda",
+          "source": "R2",
+          "note": "ai->ay"
+        }
+      ]
+    },
+    {
+      "id": "bimari",
+      "canonical": "bimari",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "beemari",
+          "source": "R6",
+          "note": "i->ee"
+        }
+      ]
+    },
+    {
+      "id": "dard",
+      "canonical": "dard",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Symptom word: lexicon-only. It must never trigger a medical handover by itself and never be treated as a product token. Also a catalogue token (DARD ARAM TABLET) — matcher receives the original."
+    },
+    {
+      "id": "khansi",
+      "canonical": "khansi",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "khasi",
+          "source": "R5",
+          "note": "n-drop before consonant"
+        }
+      ]
+    },
+    {
+      "id": "zukam",
+      "canonical": "zukam",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "zukaam",
+          "source": "R6",
+          "note": "a->aa"
+        }
+      ]
+    },
+    {
+      "id": "bukhar",
+      "canonical": "bukhar",
+      "category": "MEDICAL",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bukhaar",
+          "source": "R6",
+          "note": "a->aa"
+        }
+      ],
+      "notes": "Symptom word: lexicon-only, same note as dard."
+    },
+    {
+      "id": "delivery",
+      "canonical": "delivery",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Intent-recognition term only. The product offers no delivery feature; Phase 2 hands over to staff."
+    },
+    {
+      "id": "ghar",
+      "canonical": "ghar",
+      "category": "DELIVERY_PAYMENT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ghr",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "pohanchana",
+      "canonical": "pohanchana",
+      "category": "DELIVERY_PAYMENT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ponchana",
+          "source": "manual",
+          "note": "attested spelling; h-drop + vowel-drop (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "bhejna",
+      "canonical": "bhejna",
+      "category": "DELIVERY_PAYMENT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "payment",
+      "canonical": "payment",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Intent-recognition term only. No payment feature is claimed."
+    },
+    {
+      "id": "cash",
+      "canonical": "cash",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "online",
+      "canonical": "online",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "udhaar",
+      "canonical": "udhaar",
+      "category": "DELIVERY_PAYMENT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "udhar",
+          "source": "R6",
+          "note": "aa->a collapse"
+        }
+      ]
+    },
+    {
+      "id": "cod",
+      "canonical": "cod",
+      "category": "DELIVERY_PAYMENT",
+      "language": "abbreviation",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Cash on delivery abbreviation. Also a catalogue token (SEVEN SEAS COD LIVER OIL) — matcher receives the original."
+    },
+    {
+      "id": "charge",
+      "canonical": "charge",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "charges",
+          "source": "manual",
+          "note": "plural form"
+        }
+      ]
+    },
+    {
+      "id": "ghar-delivery",
+      "canonical": "ghar delivery",
+      "category": "DELIVERY_PAYMENT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Phrase entry: two tokens."
+    },
+    {
+      "id": "cash-on-delivery",
+      "canonical": "cash on delivery",
+      "category": "DELIVERY_PAYMENT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Phrase entry: three tokens."
+    },
+    {
+      "id": "num-1",
+      "canonical": "aik",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ek",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "ik",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "one",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ],
+      "notes": "Number 1. Quantity only immediately before a unit word (existing guard)."
+    },
+    {
+      "id": "num-2",
+      "canonical": "do",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "two",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ],
+      "notes": "Number 2. CONTEXT-DEPENDENT: \"do\" is also the English auxiliary (\"do you have...\") and a catalogue token (DO IT BODY SPRAY). Quantity only immediately before a unit word; the matcher receives the original."
+    },
+    {
+      "id": "num-3",
+      "canonical": "teen",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "three",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ],
+      "notes": "Number 3. Also a catalogue token (FAIR AND TEEN CREAM) — matcher receives the original."
+    },
+    {
+      "id": "num-4",
+      "canonical": "chaar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "char",
+          "source": "R6",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "four",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-5",
+      "canonical": "paanch",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "panch",
+          "source": "R6",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "five",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-6",
+      "canonical": "chay",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "cheh",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "chhe",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "che",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "six",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-7",
+      "canonical": "saat",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "seven",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ],
+      "notes": "Number 7. Must stay distinct from saath (60, Phase 3): \"sath\" is a REJECTED candidate, never a variant."
+    },
+    {
+      "id": "num-8",
+      "canonical": "aath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ath",
+          "source": "R1",
+          "note": "a-drop"
+        },
+        {
+          "spelling": "eight",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-9",
+      "canonical": "nau",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "nine",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ],
+      "notes": "Number 9. \"no\" is a REJECTED candidate (English \"no\")."
+    },
+    {
+      "id": "num-10",
+      "canonical": "das",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dus",
+          "source": "R2",
+          "note": "already in NUMBER_WORDS; a->u"
+        },
+        {
+          "spelling": "ten",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-11",
+      "canonical": "gayarah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "gyarah",
+          "source": "manual",
+          "note": "already in NUMBER_WORDS"
+        },
+        {
+          "spelling": "eleven",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-12",
+      "canonical": "barah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "twelve",
+          "source": "manual",
+          "note": "English number word; already in NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-13",
+      "canonical": "terah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "teerah",
+          "source": "R6"
+        },
+        {
+          "spelling": "thirteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-14",
+      "canonical": "chaudah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chodah",
+          "source": "R2"
+        },
+        {
+          "spelling": "fourteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-15",
+      "canonical": "pandrah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "fifteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-16",
+      "canonical": "solah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sixteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-17",
+      "canonical": "satrah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satarah",
+          "source": "manual",
+          "note": "attested a-inserted spelling of satrah, reviewed by hand"
+        },
+        {
+          "spelling": "seventeen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-18",
+      "canonical": "atharah",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "athaarah",
+          "source": "R6",
+          "note": "skillsquest pronunciation spelling"
+        },
+        {
+          "spelling": "eighteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-19",
+      "canonical": "unnees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "unees",
+          "source": "R6"
+        },
+        {
+          "spelling": "nineteen",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-20",
+      "canonical": "bees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bis",
+          "source": "R2",
+          "note": "attested short spelling of bees"
+        },
+        {
+          "spelling": "twenty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-21",
+      "canonical": "ikkees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ikees",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-22",
+      "canonical": "baaees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "baees",
+          "source": "R6",
+          "note": "§25 alternate spelling"
+        }
+      ]
+    },
+    {
+      "id": "num-23",
+      "canonical": "teis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "teyees",
+          "source": "manual",
+          "note": "§25 alternate spelling of teis, reviewed 2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "num-24",
+      "canonical": "chaubees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chobees",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-25",
+      "canonical": "pachees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pachis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-26",
+      "canonical": "chhabbees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chhabees",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-27",
+      "canonical": "sattais",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satais",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-28",
+      "canonical": "athais",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-29",
+      "canonical": "untees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "untis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-30",
+      "canonical": "tees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tis",
+          "source": "R2"
+        },
+        {
+          "spelling": "thirty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-31",
+      "canonical": "iktees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "iktis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-32",
+      "canonical": "battees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "battis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-33",
+      "canonical": "taintis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tentis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-34",
+      "canonical": "chauntis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chontis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-35",
+      "canonical": "paintis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pentis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-36",
+      "canonical": "chhattis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chhatis",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-37",
+      "canonical": "saintis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sentis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-38",
+      "canonical": "arthis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "artees",
+          "source": "manual",
+          "note": "§25 alternate spelling of arthis, reviewed 2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "num-39",
+      "canonical": "untalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "antalis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-40",
+      "canonical": "chaalees",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chalees",
+          "source": "R6",
+          "note": "§25 alternate spelling"
+        },
+        {
+          "spelling": "forty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-41",
+      "canonical": "iktalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ektalis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-42",
+      "canonical": "bayalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bealis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-43",
+      "canonical": "taintalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tentalis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-44",
+      "canonical": "chawalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chowalis",
+          "source": "manual",
+          "note": "attested o-spelling of chawalis, reviewed by hand"
+        }
+      ]
+    },
+    {
+      "id": "num-45",
+      "canonical": "paintalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pentalis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-46",
+      "canonical": "chhiyalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-47",
+      "canonical": "saintalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sentalis",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-48",
+      "canonical": "artalis",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-49",
+      "canonical": "unchaas",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "unchas",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-50",
+      "canonical": "pachaas",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pachas",
+          "source": "R6"
+        },
+        {
+          "spelling": "fifty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-51",
+      "canonical": "ikyawan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ekyawan",
+          "source": "R2"
+        },
+        {
+          "spelling": "ikyavan",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-52",
+      "canonical": "bawaan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bawan",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-53",
+      "canonical": "tirpan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "terpan",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-54",
+      "canonical": "chauwan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chowan",
+          "source": "R2"
+        },
+        {
+          "spelling": "chauvan",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-55",
+      "canonical": "pachpan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-56",
+      "canonical": "chhappan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chhapan",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-57",
+      "canonical": "sattawan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satawan",
+          "source": "R6"
+        },
+        {
+          "spelling": "sattavan",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-58",
+      "canonical": "athawan",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "athavan",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-59",
+      "canonical": "unsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-60",
+      "canonical": "saath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sixty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ],
+      "notes": "saat (7) vs saath (60) stay distinct — see §26; \"sath\" is rejected for both."
+    },
+    {
+      "id": "num-61",
+      "canonical": "iksath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "eksath",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-62",
+      "canonical": "baasath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "basath",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-63",
+      "canonical": "tirsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tersath",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-64",
+      "canonical": "chaunsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chonsath",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-65",
+      "canonical": "painsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pensath",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-66",
+      "canonical": "chhiyasath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-67",
+      "canonical": "sarsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-68",
+      "canonical": "arsath",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-69",
+      "canonical": "unhattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "unhatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-70",
+      "canonical": "sattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satar",
+          "source": "R6"
+        },
+        {
+          "spelling": "seventy",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-71",
+      "canonical": "ikhattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ikhatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-72",
+      "canonical": "bahattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bahatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-73",
+      "canonical": "tihattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tihatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-74",
+      "canonical": "chauhattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chauhatar",
+          "source": "R6"
+        },
+        {
+          "spelling": "chohattar",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-75",
+      "canonical": "pachhattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pachhatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-76",
+      "canonical": "chihattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chihatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-77",
+      "canonical": "satattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-78",
+      "canonical": "athattar",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "athatar",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-79",
+      "canonical": "unasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "unaasi",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-80",
+      "canonical": "assi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "asi",
+          "source": "R6"
+        },
+        {
+          "spelling": "eighty",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ]
+    },
+    {
+      "id": "num-81",
+      "canonical": "ikasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ekasi",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-82",
+      "canonical": "bayasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "beasi",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-83",
+      "canonical": "tirasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "terasi",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-84",
+      "canonical": "chaurasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chorasi",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-85",
+      "canonical": "pachasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pechasi",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-86",
+      "canonical": "chhiyasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "num-87",
+      "canonical": "satasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "sataasi",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-88",
+      "canonical": "athasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "athaasi",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-89",
+      "canonical": "navasi",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "navaasi",
+          "source": "R6"
+        }
+      ]
+    },
+    {
+      "id": "num-90",
+      "canonical": "nabbe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "naway",
+          "source": "manual",
+          "note": "research/skillsquest-attested spelling of 90 (Urdu نوے)"
+        },
+        {
+          "spelling": "nawway",
+          "source": "manual",
+          "note": "transliteration spelling of 90 (Urdu نوے)"
+        },
+        {
+          "spelling": "ninety",
+          "source": "manual",
+          "note": "English number word; Phase 3 NUMBER_WORDS"
+        }
+      ],
+      "notes": "Canonical nabbe per §25; naway is the research/skillsquest spelling, approved as a variant."
+    },
+    {
+      "id": "num-91",
+      "canonical": "ikyanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ikyanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        },
+        {
+          "spelling": "ikaanve",
+          "source": "manual",
+          "note": "§25 alternate spelling of ikyanwe, reviewed 2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "num-92",
+      "canonical": "baanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "baanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-93",
+      "canonical": "tiranwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tiranve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-94",
+      "canonical": "chauranwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chauranve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        },
+        {
+          "spelling": "choranwe",
+          "source": "R2"
+        }
+      ]
+    },
+    {
+      "id": "num-95",
+      "canonical": "pachanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "pachanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-96",
+      "canonical": "chhiyanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "chhiyanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-97",
+      "canonical": "satanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "satanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-98",
+      "canonical": "athanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "athanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        }
+      ]
+    },
+    {
+      "id": "num-99",
+      "canonical": "ninyanwe",
+      "category": "NUMBER",
+      "language": "roman-urdu",
+      "quantityUsable": true,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "ninyanve",
+          "source": "R3",
+          "note": "w/v homophone spelling, attested"
+        },
+        {
+          "spelling": "ninaanve",
+          "source": "manual",
+          "note": "§25 alternate spelling of ninyanwe, reviewed 2026-12-09"
+        }
+      ]
+    },
+    {
+      "id": "pack",
+      "canonical": "pack",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "packs",
+      "canonical": "packs",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "packet",
+      "canonical": "packet",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "packets",
+      "canonical": "packets",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "box",
+      "canonical": "box",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "boxes",
+      "canonical": "boxes",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "unit",
+      "canonical": "unit",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "units",
+      "canonical": "units",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "pc",
+      "canonical": "pc",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "pcs",
+      "canonical": "pcs",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "piece",
+      "canonical": "piece",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "pieces",
+      "canonical": "pieces",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "tablet",
+      "canonical": "tablet",
+      "category": "UNIT_FORM",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tab",
+          "source": "manual",
+          "note": "abbreviation; already a matcher FORM word"
+        }
+      ],
+      "notes": "Also a matcher FORM word and a catalogue token. Discourse view maps the spelling only; matcher receives the original."
+    },
+    {
+      "id": "tablets",
+      "canonical": "tablets",
+      "category": "UNIT_FORM",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tabs",
+          "source": "manual",
+          "note": "abbreviation; already a matcher FORM word"
+        }
+      ]
+    },
+    {
+      "id": "capsule",
+      "canonical": "capsule",
+      "category": "UNIT_FORM",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "cap",
+          "source": "manual",
+          "note": "abbreviation; already a matcher FORM word"
+        }
+      ]
+    },
+    {
+      "id": "capsules",
+      "canonical": "capsules",
+      "category": "UNIT_FORM",
+      "language": "english",
+      "quantityUsable": true,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "caps",
+          "source": "manual",
+          "note": "abbreviation; already a matcher FORM word"
+        }
+      ]
+    },
+    {
+      "id": "strip",
+      "canonical": "strip",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "CONTEXT-DEPENDENT: recognised, but NEVER auto-converted to a pack/unit quantity (no strip size in the catalogue). Quantity parsing must refuse strips, as today."
+    },
+    {
+      "id": "strips",
+      "canonical": "strips",
+      "category": "UNIT",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Same as strip."
+    },
+    {
+      "id": "patta",
+      "canonical": "patta",
+      "category": "UNIT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Same as strip (Roman Urdu word for strip)."
+    },
+    {
+      "id": "pattay",
+      "canonical": "pattay",
+      "category": "UNIT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Same as strip."
+    },
+    {
+      "id": "dabba",
+      "canonical": "dabba",
+      "category": "UNIT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "daba",
+          "source": "R6"
+        }
+      ],
+      "notes": "CONTEXT-DEPENDENT: recognised as a colloquial box, but NEVER auto-converted to packs (box may be a different commercial packaging level). Clarify or hand over (Phase 2/3)."
+    },
+    {
+      "id": "dabbi",
+      "canonical": "dabbi",
+      "category": "UNIT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "dabi",
+          "source": "R6"
+        }
+      ],
+      "notes": "Same as dabba (small box)."
+    },
+    {
+      "id": "dabbe",
+      "canonical": "dabbe",
+      "category": "UNIT",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": true,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Same as dabba (plural/oblique)."
+    },
+    {
+      "id": "ka",
+      "canonical": "ka",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kaa",
+          "source": "R6",
+          "note": "a->aa"
+        }
+      ]
+    },
+    {
+      "id": "ki",
+      "canonical": "ki",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kee",
+          "source": "R6",
+          "note": "i->ee"
+        }
+      ]
+    },
+    {
+      "id": "ke",
+      "canonical": "ke",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "kay",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "ko",
+      "canonical": "ko",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "se",
+      "canonical": "se",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "say",
+          "source": "R2",
+          "note": "e->ay"
+        }
+      ]
+    },
+    {
+      "id": "bhi",
+      "canonical": "bhi",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "bh",
+          "source": "R1",
+          "note": "attested chat shorthand"
+        }
+      ]
+    },
+    {
+      "id": "to",
+      "canonical": "to",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "tu",
+          "source": "R2"
+        },
+        {
+          "spelling": "tou",
+          "source": "R2",
+          "note": "o->ou"
+        }
+      ]
+    },
+    {
+      "id": "aur",
+      "canonical": "aur",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "or",
+          "source": "manual",
+          "note": "English \"or\", same meaning and function"
+        }
+      ]
+    },
+    {
+      "id": "abhi",
+      "canonical": "abhi",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "sakta",
+      "canonical": "sakta",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "skta",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "sakti",
+      "canonical": "sakti",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "skti",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "sakte",
+      "canonical": "sakte",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "skte",
+          "source": "R1"
+        }
+      ]
+    },
+    {
+      "id": "hoga",
+      "canonical": "hoga",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "hogi",
+      "canonical": "hogi",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "honge",
+      "canonical": "honge",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "ho",
+      "canonical": "ho",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "hoo",
+          "source": "R6",
+          "note": "o->oo"
+        }
+      ]
+    },
+    {
+      "id": "ga",
+      "canonical": "ga",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "gi",
+      "canonical": "gi",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "ge",
+      "canonical": "ge",
+      "category": "CONNECTOR",
+      "language": "roman-urdu",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "what",
+      "canonical": "what",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "wat",
+          "source": "R4",
+          "note": "wh->w"
+        }
+      ]
+    },
+    {
+      "id": "about",
+      "canonical": "about",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [
+        {
+          "spelling": "abt",
+          "source": "manual",
+          "note": "attested abbreviation; drops o and u (two rules)"
+        }
+      ]
+    },
+    {
+      "id": "is",
+      "canonical": "is",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": [],
+      "notes": "Also used as the Roman Urdu demonstrative \"is\" (this, as in \"is dawa\"). One canonical entry; the dual use is documented here, not split."
+    },
+    {
+      "id": "there",
+      "canonical": "there",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "any",
+      "canonical": "any",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "have",
+      "canonical": "have",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "for",
+      "canonical": "for",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "of",
+      "canonical": "of",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "in",
+      "canonical": "in",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "on",
+      "canonical": "on",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "the",
+      "canonical": "the",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    },
+    {
+      "id": "you",
+      "canonical": "you",
+      "category": "ENGLISH_FUNCTION",
+      "language": "english",
+      "quantityUsable": false,
+      "contextDependent": false,
+      "mapGlobally": true,
+      "variants": []
+    }
+  ]
+}

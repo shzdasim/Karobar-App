@@ -153,6 +153,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'cube_groq_api_key', 'cube_groq_model', 'cube_groq_daily_limit', 'cube_gemini_enabled',
       'cube_gemini_api_key', 'cube_gemini_model', 'cube_gemini_daily_limit', 'whatsapp_enabled',
       'whatsapp_automation_enabled',
+      'whatsapp_ru_measurement_enabled', 'whatsapp_ru_measurement_min_count',
       'whatsapp_provider', 'whatsapp_access_token', 'whatsapp_phone_number_id', 'whatsapp_business_account_id',
       'whatsapp_api_version', 'whatsapp_api_url', 'whatsapp_default_country_code', 'whatsapp_template_name',
       'whatsapp_template_language', 'whatsapp_auto_fallback', 'whatsapp_media_retention_days', 'note_en', 'note_ur', 'whatsapp_message_en',
@@ -227,6 +228,19 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       }
       updates.whatsapp_media_retention_days = val;
     }
+    // WhatsApp B2.2-RU Phase 4: unknown-token measurement review
+    // threshold — a token reaches human review only after this many
+    // messages used it (default 5). Range 1–100.
+    if (updates.whatsapp_ru_measurement_min_count !== undefined && updates.whatsapp_ru_measurement_min_count !== null && updates.whatsapp_ru_measurement_min_count !== '') {
+      const val = Number(updates.whatsapp_ru_measurement_min_count);
+      if (!Number.isInteger(val) || val < 1 || val > 100) {
+        return res.status(422).json({
+          message: 'The whatsapp_ru_measurement_min_count must be an integer between 1 and 100.',
+          errors: { whatsapp_ru_measurement_min_count: ['The whatsapp_ru_measurement_min_count must be an integer between 1 and 100.'] },
+        });
+      }
+      updates.whatsapp_ru_measurement_min_count = val;
+    }
     if (updates.fbr_pos_fee_amount !== undefined && updates.fbr_pos_fee_amount !== null && updates.fbr_pos_fee_amount !== '') {
       const fee = Number(updates.fbr_pos_fee_amount);
       if (!Number.isFinite(fee) || fee < 0) {
@@ -284,7 +298,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
-      'whatsapp_enabled', 'whatsapp_automation_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
+      'whatsapp_enabled', 'whatsapp_automation_enabled', 'whatsapp_ru_measurement_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
       'enable_dosage_stickers', 'enable_prescription_attachments',
       'enable_drug_interaction_warnings', 'enable_cold_chain_log',
       'require_operator_pin', 'operator_pin_auto_submit',

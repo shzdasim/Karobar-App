@@ -308,6 +308,8 @@ CREATE TABLE IF NOT EXISTS settings (
   cube_gemini_daily_limit INT NULL DEFAULT 250,
   whatsapp_enabled TINYINT(1) NOT NULL DEFAULT 0,
   whatsapp_automation_enabled INT NOT NULL DEFAULT 0,
+  whatsapp_ru_measurement_enabled INT NOT NULL DEFAULT 0,
+  whatsapp_ru_measurement_min_count INT NOT NULL DEFAULT 5,
   whatsapp_provider VARCHAR(255) NULL DEFAULT 'local_agent',
   whatsapp_access_token TEXT NULL,
   whatsapp_phone_number_id VARCHAR(255) NULL,
@@ -1902,6 +1904,32 @@ CREATE TABLE IF NOT EXISTS whatsapp_automation_dispatch_lock (
   token VARCHAR(64) NOT NULL,
   acquired_at DATETIME NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- WhatsApp Roman Urdu unknown-token measurement, Phase B2.2-RU Phase 4
+-- (2026-12-09): aggregate-only counts, disabled by default (see
+-- migrations/2026-12-09-whatsapp-roman-urdu-measurement.sql).
+-- One row per (token, week). NEVER message text, phones, customer
+-- IDs, message IDs, token sequences or sentence structure. Human
+-- review decisions live in the reviews table and NEVER modify the
+-- lexicon.
+CREATE TABLE IF NOT EXISTS whatsapp_roman_urdu_unknown_tokens (
+  shop_id INT NOT NULL DEFAULT 1,
+  token VARCHAR(64) NOT NULL,
+  period_start DATE NOT NULL,
+  token_count INT NOT NULL DEFAULT 0,
+  first_seen DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_seen DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (shop_id, token, period_start)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_roman_urdu_token_reviews (
+  token VARCHAR(64) NOT NULL PRIMARY KEY,
+  review_status VARCHAR(16) NOT NULL DEFAULT 'new',
+  suggested_canonical VARCHAR(64) NULL,
+  review_note VARCHAR(255) NULL,
+  reviewed_at DATETIME NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- WhatsApp conversation follow-up context, Phase B1 (2026-12-09):

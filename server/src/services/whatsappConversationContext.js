@@ -166,9 +166,11 @@ async function clearContext(pool, phone) {
 // Follow-up recogniser (pure — no I/O, no catalogue access)
 // ---------------------------------------------------------------------------
 
-// Number words, bounded and closed. English 1-12, Roman Urdu 1-12.
-// Anything outside this dictionary is NOT a safely recognisable
-// quantity — the recogniser returns ambiguous instead of guessing.
+// Number words, bounded and closed. English 1-19 + tens, Roman Urdu
+// 1-99 (13-99 are individual vocabulary, Phase 3 §25 — never a
+// tens+units formula). Anything outside this dictionary is NOT a
+// safely recognisable quantity — the recogniser returns ambiguous
+// instead of guessing.
 // 'do' is Urdu 2 (it is also an English filler word; as a quantity it
 // still means 2, and the closed-vocabulary guard below admits it
 // either way). B2.1: 'aik'/'ik' are Urdu 1 (variant spellings of 'ek');
@@ -177,12 +179,108 @@ const NUMBER_WORDS = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
   eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
   ek: 1, aik: 1, ik: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5,
-  chhe: 6, che: 6, saat: 7, aath: 8, nau: 9, dus: 10, das: 10,
+  chhe: 6, che: 6, saat: 7, aath: 8, ath: 8, nau: 9, dus: 10, das: 10,
   gayarah: 11, barah: 12,
   // B2.2-RU: 'chay'/'cheh' are the 6 spellings the brief lists, 'gyarah'
   // the 11 variant. Same closed dictionary — nothing outside 1-12 is
   // ever a safely recognisable quantity.
   chay: 6, cheh: 6, gyarah: 11,
+  // Phase 3 (B2.2-RU §25): 10s — individual vocabulary, never a tens+units formula.
+  terah: 13, teerah: 13, thirteen: 13,
+  chaudah: 14, chodah: 14, fourteen: 14,
+  pandrah: 15, fifteen: 15,
+  solah: 16, sixteen: 16,
+  satrah: 17, satarah: 17, seventeen: 17,
+  atharah: 18, athaarah: 18, eighteen: 18,
+  unnees: 19, unees: 19, nineteen: 19,
+  // Phase 3 (B2.2-RU §25): 20s — individual vocabulary, never a tens+units formula.
+  bees: 20, bis: 20, twenty: 20,
+  ikkees: 21, ikees: 21,
+  baaees: 22, baees: 22,
+  teis: 23, teyees: 23,
+  chaubees: 24, chobees: 24,
+  pachees: 25, pachis: 25,
+  chhabbees: 26, chhabees: 26,
+  sattais: 27, satais: 27,
+  athais: 28,
+  untees: 29, untis: 29,
+  // Phase 3 (B2.2-RU §25): 30s — individual vocabulary, never a tens+units formula.
+  tees: 30, tis: 30, thirty: 30,
+  iktees: 31, iktis: 31,
+  battees: 32, battis: 32,
+  taintis: 33, tentis: 33,
+  chauntis: 34, chontis: 34,
+  paintis: 35, pentis: 35,
+  chhattis: 36, chhatis: 36,
+  saintis: 37, sentis: 37,
+  arthis: 38, artees: 38,
+  untalis: 39, antalis: 39,
+  // Phase 3 (B2.2-RU §25): 40s — individual vocabulary, never a tens+units formula.
+  chaalees: 40, chalees: 40, forty: 40,
+  iktalis: 41, ektalis: 41,
+  bayalis: 42, bealis: 42,
+  taintalis: 43, tentalis: 43,
+  chawalis: 44, chowalis: 44,
+  paintalis: 45, pentalis: 45,
+  chhiyalis: 46,
+  saintalis: 47, sentalis: 47,
+  artalis: 48,
+  unchaas: 49, unchas: 49,
+  // Phase 3 (B2.2-RU §25): 50s — individual vocabulary, never a tens+units formula.
+  pachaas: 50, pachas: 50, fifty: 50,
+  ikyawan: 51, ekyawan: 51, ikyavan: 51,
+  bawaan: 52, bawan: 52,
+  tirpan: 53, terpan: 53,
+  chauwan: 54, chowan: 54, chauvan: 54,
+  pachpan: 55,
+  chhappan: 56, chhapan: 56,
+  sattawan: 57, satawan: 57, sattavan: 57,
+  athawan: 58, athavan: 58,
+  unsath: 59,
+  // Phase 3 (B2.2-RU §25): 60s — individual vocabulary, never a tens+units formula.
+  saath: 60, sixty: 60,
+  iksath: 61, eksath: 61,
+  baasath: 62, basath: 62,
+  tirsath: 63, tersath: 63,
+  chaunsath: 64, chonsath: 64,
+  painsath: 65, pensath: 65,
+  chhiyasath: 66,
+  sarsath: 67,
+  arsath: 68,
+  unhattar: 69, unhatar: 69,
+  // Phase 3 (B2.2-RU §25): 70s — individual vocabulary, never a tens+units formula.
+  sattar: 70, satar: 70, seventy: 70,
+  ikhattar: 71, ikhatar: 71,
+  bahattar: 72, bahatar: 72,
+  tihattar: 73, tihatar: 73,
+  chauhattar: 74, chauhatar: 74, chohattar: 74,
+  pachhattar: 75, pachhatar: 75,
+  chihattar: 76, chihatar: 76,
+  satattar: 77, satatar: 77,
+  athattar: 78, athatar: 78,
+  unasi: 79, unaasi: 79,
+  // Phase 3 (B2.2-RU §25): 80s — individual vocabulary, never a tens+units formula.
+  assi: 80, asi: 80, eighty: 80,
+  ikasi: 81, ekasi: 81,
+  bayasi: 82, beasi: 82,
+  tirasi: 83, terasi: 83,
+  chaurasi: 84, chorasi: 84,
+  pachasi: 85, pechasi: 85,
+  chhiyasi: 86,
+  satasi: 87, sataasi: 87,
+  athasi: 88, athaasi: 88,
+  navasi: 89, navaasi: 89,
+  // Phase 3 (B2.2-RU §25): 90s — individual vocabulary, never a tens+units formula.
+  nabbe: 90, naway: 90, nawway: 90, ninety: 90,
+  ikyanwe: 91, ikyanve: 91, ikaanve: 91,
+  baanwe: 92, baanve: 92,
+  tiranwe: 93, tiranve: 93,
+  chauranwe: 94, chauranve: 94, choranwe: 94,
+  pachanwe: 95, pachanve: 95,
+  chhiyanwe: 96, chhiyanve: 96,
+  satanwe: 97, satanve: 97,
+  athanwe: 98, athanve: 98,
+  ninyanwe: 99, ninyanve: 99, ninaanve: 99,
 };
 const NUMBER_WORD_SET = new Set(Object.keys(NUMBER_WORDS));
 
@@ -234,6 +332,13 @@ const FILLER_WORDS = new Set([
 ]);
 
 const DIGIT_RE = /^\d+(?:\.\d+)?$/;
+// Price words that actually ask about price. 'hai'/'hain' are in
+// PRICE_WORDS (so "kitne ka hai?" is a price question) but on their own
+// they are only the copula — see the Phase 3 §27 guard in parseFollowUp.
+const REAL_PRICE_WORDS = new Set([
+  'price', 'rate', 'cost', 'costs', 'kitne', 'qeemat', 'keemat', 'kimat',
+  'daam', 'total', 'per', 'batao', 'bataein', 'batayen', 'bata',
+]);
 // A bare digit is a quantity only in this range: 0 packs is meaningless,
 // and a huge number is not a safely recognisable pack count.
 const MAX_FOLLOW_UP_QTY = 10000;
@@ -301,6 +406,18 @@ function parseFollowUp(text) {
   const hasUnit = tokens.some((t) => UNIT_WORDS.has(t));
   const hasPack = tokens.some((t) => PACK_WORDS.has(t));
   const hasPrice = tokens.some((t) => PRICE_WORDS.has(t));
+  // Phase 3 (§27): a bare number + the copula is NOT a quantity.
+  // 'hai'/'hain' are price words (so "kitne ka hai?" reaches the
+  // pack_price branch), but on their own they do not ask about price:
+  // "saath hai" / "do hai" is a number followed only by "is" — it is
+  // not a request for N packs. Before Phase 3 "do hai" fell through
+  // to pack_price 2; with 13-99 in NUMBER_WORDS "saath hai" would
+  // have become pack_price 60. A number with no unit, no pack and no
+  // real price word stays ambiguous_quantity — the engine clarifies,
+  // never guesses — exactly like a bare number alone. Words that do
+  // ask about price (kitne, qeemat, daam, rate, ...) keep the old
+  // pack_price behaviour.
+  const hasRealPriceWord = tokens.some((t) => REAL_PRICE_WORDS.has(t));
 
   // Availability wins when the customer asks about stock: the reply
   // states the stock, which answers "is it available?" and "how many
@@ -322,7 +439,10 @@ function parseFollowUp(text) {
   if (hasPrice) {
     // Bare price question ("price?", "kitne ka hai?"): the previous
     // reply already quoted the unit price, so the open question is the
-    // pack total. One pack by default.
+    // pack total. One pack by default — unless the message carries a
+    // number with no real price word ("do hai", "saath hai"): that is
+    // not a price question at all (see the §27 guard above).
+    if (qty !== null && !hasRealPriceWord) return { kind: 'ambiguous_quantity', normalized };
     return { kind: 'pack_price', packs: qty ?? 1, normalized };
   }
   if (qty !== null) {

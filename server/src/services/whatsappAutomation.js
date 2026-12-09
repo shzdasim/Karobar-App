@@ -103,8 +103,14 @@
 // would defeat it — and automation OFF means silence by design).
 // A medical question (dosage / purpose / side effects, closed
 // patterns) gets the Roman Urdu handover reply, never advice.
-// "Thank you" / "shukriya" still get the not-found reply — no thanks
-// template exists, and inventing one is out of scope.
+// Phase B2.2-RU Phase 2 (§§15–24): conversational intents — thanks,
+// confirmation, negation/correction, farewell, small talk, delivery /
+// payment handover and human-support handover — are recognised
+// deterministically (whatsappRomanUrduIntents.js, discourse view +
+// whole-phrase patterns + conversation context) and answered from
+// the templates below, before product matching, so a pleasantry can
+// never be searched as a medicine name and haan / nahi / acha / ok /
+// shukriya can never consume a pending selection.
 
 // B2.2-variant Final Corrective Pass (2026-12-09) — selection
 // reservation lifecycle (whatsappPendingSelection.js). A bare-number
@@ -131,7 +137,7 @@ const limits = require('./whatsappAutomationLimits');
 // Dedicated services, required directly at module top (no try/catch
 // fallback — see the header comment). These are the ONLY implementations
 // of matching, pricing, stock and unit conversion.
-const { parseInquiry, matchProduct: dedicatedMatchProduct } = require('./whatsappProductMatch');
+const { parseInquiry, matchProduct: dedicatedMatchProduct, canonicalStrengthToken, strengthTokensInText } = require('./whatsappProductMatch');
 const { getRetailPrice: dedicatedGetRetailPrice, getRetailPriceForQuantity: dedicatedGetRetailPriceForQuantity } = require('./whatsappRetailPricing');
 const { getSellableStock: dedicatedGetSellableStock } = require('./whatsappStock');
 const { validatePackSize, packsToUnits, unitsToPacks } = require('./whatsappUnits');
@@ -145,6 +151,10 @@ const pendingSelection = require('./whatsappPendingSelection');
 // normalised text for every parse decision; all customer-facing
 // templates below are Roman Urdu.
 const romanUrdu = require('./whatsappRomanUrdu');
+// Phase B2.2-RU Phase 4 — privacy-safe unknown-token measurement
+// (whatsappRomanUrduMeasurement.js). Aggregate counts only, disabled
+// by default; see that module's header for the privacy rules.
+const measurement = require('./whatsappRomanUrduMeasurement');
 const units = { validatePackSize, packsToUnits, unitsToPacks };
 
 // ---------------------------------------------------------------------------
@@ -298,9 +308,59 @@ const TEMPLATES = {
     `Wa alaikum assalam! Aap ko kaunsi product chahiye? Barah-e-karam product ka naam aur strength bhejein.`,
   // Phase B2.2-RU — medical question (dosage / purpose / side effects,
   // closed patterns in whatsappRomanUrdu.js): safe handover to staff,
-  // never advice, never a product answer.
+  // never advice, never a product answer. Wording is the spec §23
+  // exact reply (Phase 2 changed it from the earlier "hamari team
+  // aap ki madad karegi" phrasing).
   medicalHandover: () =>
-    `Maazrat, dawa ke istemal ya dose ke baare mein hamari team aap ki madad karegi. Barah-e-karam apna sawal hamari team ko bhejein — woh jald jawab denge.`,
+    `Maazrat, dawa ke istemal ya dose ke bare mein hamari team ya pharmacist se tasdeeq karna zaroori hai. Barah-e-karam un se rabta karein.`,
+  // Phase B2.2-RU Phase 2 (§§17–22) — conversational intents. The
+  // thanks, farewell, delivery/payment and medical wordings are the
+  // spec's exact replies; the others are the spec's suggested
+  // replies, standardised to the same Roman Urdu politeness
+  // ("Barah-e-karam", "Maazrat"). No placeholders, product names,
+  // prices or quantities appear in any of them.
+  // Thanks (§17) — exact spec reply. A thanks message never triggers
+  // product matching.
+  thanks: () =>
+    `Ji, khushi hui madad karke! Agar mazeed kisi cheez ki zaroorat ho to bata dein.`,
+  // Confirmation (§18) — polite acknowledgement only. NEVER
+  // permission to create an order, approve a medicine, change a
+  // product or select a variant; a pending selection survives it.
+  confirmation: () =>
+    `Ji, theek hai! Agar mazeed kisi cheez ki zaroorat ho to bata dein.`,
+  // Negation after a numbered list (§19) — the sentence that heads
+  // the re-shown list (the engine appends the SAME stored list
+  // text). Never infers the next variant, never selects option 2.
+  negationReshowList: () =>
+    `Koi baat nahi. Barah-e-karam list mein se apni required product ka number bhejein.`,
+  // Negation after a product identification (§19) — ask for the
+  // correct product name / strength. The engine also clears the B1
+  // context, so a later follow-up cannot answer about the rejected
+  // product.
+  correctionAskProduct: () =>
+    `Maazrat. Barah-e-karam sahi product ka naam aur strength bhejein.`,
+  // Negation with no pending list and no identified product (§19) —
+  // polite acknowledgement, ask what is needed, do not push.
+  negationNoContext: () =>
+    `Koi baat nahi. Barah-e-karam batayein ke aap ko kya chahiye?`,
+  // Farewell (§20) — exact spec reply. Never a product inquiry.
+  farewell: () =>
+    `Allah hafiz! Dobara kisi madad ki zaroorat ho to humein message kar dein.`,
+  // Small talk (§21) — brief, natural, and never a claim to be
+  // human ("sab theek hai", not "main theek hoon"). Pivots to the
+  // product question, as a shop reply should.
+  smallTalk: () =>
+    `Alhamdulillah, sab theek hai! Aap ko kaunsi product chahiye? Barah-e-karam product ka naam aur strength bhejein.`,
+  // Delivery / payment handover (§22) — exact spec reply. No
+  // invented delivery availability, charges, time, payment methods,
+  // online payment or credit terms; no delivery/payment feature.
+  deliveryPaymentHandover: () =>
+    `Maazrat, is maloomat ke liye hamari team aap ki madad karegi. Barah-e-karam staff se rabta karein.`,
+  // Human-support request (§15) — staff handover. Same shape as the
+  // delivery/payment handover, worded for a request to talk to a
+  // person rather than for information.
+  staffHandover: () =>
+    `Maazrat, is sawal ke liye hamari team aap ki madad karegi. Barah-e-karam staff se rabta karein.`,
 };
 
 // Phase B2.2-variant — one numbered display line for a candidate:
@@ -617,6 +677,27 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
     base.incoming_message_id = inbound.id;
     const inboundTs = Number(inbound.message_timestamp) || 0;
 
+    // Phase B2.2-RU Phase 4 — privacy-safe unknown-token measurement
+    // (spec §§30–35). Runs BEFORE the automation-enabled gate below,
+    // so it measures whether automation is on or off, and only for a
+    // live inbound 1:1 text (the same eligibility the enqueue site
+    // applies — step (c) re-checks it for the reply path). Isolated
+    // by construction: recordInboundMeasurement() never throws, reads
+    // only the message text + its own setting + the products table,
+    // writes only aggregate (token, week) counts, and its return value
+    // is ignored — no reply, selection, price or queue outcome can
+    // change because of it. Disabled by default: with the setting off
+    // it performs ZERO writes.
+    if (inbound.direction === 'inbound' && inbound.source === 'live' &&
+        !String(inbound.remote_jid || '').endsWith('@g.us') &&
+        inbound.message_type === 'text') {
+      try {
+        await measurement.recordInboundMeasurement(pool, String(inbound.body || ''));
+      } catch (e) {
+        console.error('[whatsapp-measurement] counting failed (ignored):', e?.message || e);
+      }
+    }
+
     // (b) Eligibility, re-checked at process time, read fresh (no caching).
     let enabled;
     try {
@@ -778,41 +859,106 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
         base.normalized_inquiry = ruText;
         const reply = buildAutomationReply('medicalHandover', {});
         return await sendReply(pool, job, base, reply, 'clarified', sendOpts);
+      } else if (romanUrdu.detectConversationalIntent(ruText)) {
+        // Phase B2.2-RU Phase 2 (§§15–22) — conversational intent
+        // (thanks, confirmation, negation/correction, farewell, small
+        // talk, delivery/payment, human support): answered from the
+        // templates by resolveConversationalIntent, before matching,
+        // so it can never be searched as a product name and never
+        // supersedes a pending selection. A bare digit never reaches
+        // here (the (d0a) selection branch runs first), and a
+        // follow-up never reaches here (the (d0) branch runs first).
+        // resolveConversationalIntent always sends a reply, so this
+        // branch always returns.
+        const detected = romanUrdu.detectConversationalIntent(ruText);
+        const handled = await resolveConversationalIntent(pool, job, base, detected, ruText, sendOpts);
+        return handled.finished;
       } else {
-        parsed = doParse(ruText);
-        base.intent = deriveIntent(parsed);
-        base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
-
-        try {
-          match = await doMatch(pool, parsed);
-        } catch (e) {
-          // Matching-service failure: fail closed — no reply, no retry.
-          return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+        // Phase B2.2-RU Phase 2 — greeting / thanks / acknowledgement
+        // words at the edges of a product inquiry ("Assalam o
+        // alaikum, mujhe Panadol chahiye", "Shukriya, Panadol
+        // chahiye") must never enter product matching as medicine
+        // names. Strip exactly the recognised edge discourse tokens
+        // (stripEdgeDiscourseTokens — exact positions, edges only,
+        // middle tokens untouched) and parse the stripped text. A
+        // greeting in front of a follow-up ("Assalam o alaikum, one
+        // pack price?") is re-checked as a follow-up on the stripped
+        // text, so it still reaches the context product. When nothing
+        // was stripped the text is unchanged and this is a no-op.
+        const stripped = romanUrdu.stripEdgeDiscourseTokens(ruText);
+        const pipelineText = stripped || ruText;
+        if (stripped) {
+          const followUpAfterStrip = contextService.parseFollowUp(pipelineText);
+          if (followUpAfterStrip) {
+            const resolvedAfterStrip = await resolveFollowUp(pool, job, base, followUpAfterStrip, sendOpts, finish);
+            if (resolvedAfterStrip.finished) return resolvedAfterStrip.finished;
+            parsed = resolvedAfterStrip.parsed;
+            match = resolvedAfterStrip.match;
+          }
         }
+        if (!match) {
+          parsed = doParse(pipelineText);
+          base.intent = deriveIntent(parsed);
+          base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
 
-        // Corrective pass (supersede narrowing, prompt §3): a genuine
-        // new inquiry supersedes a pending selection ONLY when it
-        // actually identifies (or nearly identifies) a product — any
-        // match decision except 'unmatched' (exact_barcode /
-        // exact_name / unique_prefix / ambiguous / unsafe_match). An
-        // 'unmatched' message is NOT a product inquiry and must never
-        // destroy the pending list: "thank you" / "hello" / "hi" /
-        // "shukriya" / "ok" all parse to a non-empty productText
-        // (those words are not FILLER), so the old pre-match hook —
-        // any non-empty productText — deleted the selection for a
-        // pleasantry and then answered with the no-context
-        // clarification. Follow-ups never reach here, so they never
-        // supersede. Same-job reprocessing skips the supersede: this
-        // job already sent this list (a selection_list log row exists
-        // for it), so deleting the row here would destroy the only
-        // copy before sendSelectionList can reuse it (Correction 2 —
-        // the fresh-window-on-reprocessing bug).
-        if (match && match.decision && match.decision !== 'unmatched') {
           try {
-            if (!(await jobAlreadySentSelectionList(pool, job.id))) {
-              await pendingSelection.supersedeSelection(pool, job.phone);
-            }
-          } catch { /* best-effort */ }
+            match = await doMatch(pool, parsed);
+          } catch (e) {
+            // Matching-service failure: fail closed — no reply, no retry.
+            return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+          }
+
+          // Corrective pass (supersede narrowing, prompt §3): a genuine
+          // new inquiry supersedes a pending selection ONLY when it
+          // actually identifies (or nearly identifies) a product — any
+          // match decision except 'unmatched' (exact_barcode /
+          // exact_name / unique_prefix / ambiguous / unsafe_match). An
+          // 'unmatched' message is NOT a product inquiry and must never
+          // destroy the pending list: "thank you" / "hello" / "hi" /
+          // "shukriya" / "ok" all parse to a non-empty productText
+          // (those words are not FILLER), so the old pre-match hook —
+          // any non-empty productText — deleted the selection for a
+          // pleasantry and then answered with the no-context
+          // clarification. Follow-ups never reach here, so they never
+          // supersede. Same-job reprocessing skips the supersede: this
+          // job already sent this list (a selection_list log row exists
+          // for it), so deleting the row here would destroy the only
+          // copy before sendSelectionList can reuse it (Correction 2 —
+          // the fresh-window-on-reprocessing bug).
+          if (match && match.decision && match.decision !== 'unmatched') {
+            try {
+              if (!(await jobAlreadySentSelectionList(pool, job.id))) {
+                await pendingSelection.supersedeSelection(pool, job.phone);
+              }
+            } catch { /* best-effort */ }
+          }
+        }
+      }
+    }
+    // Phase B2.2-strength — strength-only reply to a pending list
+    // ("2/500mg"): the matcher returned 'unmatched' for that text,
+    // but the strength may uniquely identify one pending candidate.
+    // resolveStrengthSelection settles the job itself for the
+    // expired-selection reply, returns { parsed, match } for a
+    // unique strength match (the shared flow below then answers
+    // about the stored product), or { continue: true } when the
+    // strength matches none / more than one pending candidate — the
+    // list survives and the unmatched reply is sent as before.
+    // Only an unmatched message reaches here, so a message that
+    // named a product can never be hijacked by this branch.
+    if (match?.decision === 'unmatched' && parsed) {
+      const strengthSel = await resolveStrengthSelection(pool, job, base, parsed, sendOpts, finish);
+      if (strengthSel.finished) return strengthSel.finished;
+      if (strengthSel.parsed && strengthSel.match) {
+        parsed = strengthSel.parsed;
+        match = strengthSel.match;
+        // Corrective pass: the selection is RESERVED by this job (not
+        // consumed yet). The owner is recorded here so finish() can
+        // release it on any path that ends without dispatch, and
+        // sendReply can consume it at dispatch acceptance.
+        if (strengthSel.reservationOwner) {
+          selectionReservationOwner = strengthSel.reservationOwner;
+          sendOpts.selectionReservation = { owner: strengthSel.reservationOwner };
         }
       }
     }
@@ -1096,6 +1242,97 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
   }
 }
 
+// Phase B2.2-RU Phase 2 — resolve a recognised conversational intent
+// (whatsappRomanUrduIntents.detectConversationalIntent). ALWAYS
+// returns { finished } — every intent sends its Roman Urdu reply
+// through the same pre-send gate as every other reply, and no intent
+// ever touches product matching, pricing or stock. Negation is the
+// only context-dependent one (spec §19):
+//   (1) a live pending selection is RE-SHOWN — the stored row is
+//       never touched here, so the fixed expiry cannot move, and
+//       nothing is ever inferred or selected from the negation
+//       ("Nahi, doosri wali" does NOT mean option 2); an expired
+//       selection gets the existing expiry reply; a 'reserved' row
+//       (another job's live selection) is left exactly alone and the
+//       generic replies below apply, which never touch the row;
+//   (2) "Nahi chahiye, shukriya" with no list closes politely via
+//       the thanks reply and never pushes the product;
+//   (3) a rejected identified product (B1 context live — "Ye nahi
+//       chahiye") asks for the correct name/strength and clears the
+//       context, so a later follow-up cannot answer about the
+//       rejected product;
+//   (4) no list, no product, no thanks: a polite acknowledgement
+//       that asks what is needed.
+// Confirmation, thanks, farewell and small talk leave a pending
+// selection and the B1 context exactly as they were — an
+// acknowledgement is never a selection and never replaces context.
+async function resolveConversationalIntent(pool, job, base, detected, ruText, sendOpts) {
+  base.normalized_inquiry = ruText;
+  const sendIt = (intent, kind, data) => {
+    base.intent = intent;
+    return sendReply(pool, job, base, buildAutomationReply(kind, data || {}), 'clarified', sendOpts);
+  };
+  switch (detected?.intent) {
+    case 'thanks':
+      return { finished: await sendIt('thanks', 'thanks') };
+    case 'farewell':
+      return { finished: await sendIt('farewell', 'farewell') };
+    case 'small_talk':
+      return { finished: await sendIt('small_talk', 'smallTalk') };
+    case 'confirmation':
+      return { finished: await sendIt('confirmation', 'confirmation') };
+    case 'delivery':
+      return { finished: await sendIt('delivery', 'deliveryPaymentHandover') };
+    case 'payment':
+      return { finished: await sendIt('payment', 'deliveryPaymentHandover') };
+    case 'human_support':
+      return { finished: await sendIt('human_support', 'staffHandover') };
+    case 'negation': {
+      let sel = null;
+      try {
+        sel = await pendingSelection.getSelection(pool, job.phone);
+      } catch {
+        sel = null;
+      }
+      if (sel && sel.status === 'expired') {
+        return { finished: await sendIt('selection_expired', 'selectionExpired') };
+      }
+      if (sel && sel.status === 'pending') {
+        base.intent = 'negation';
+        const listText = selectionListText(
+          sel.matched_query || sel.inquiry,
+          sel.display_lines,
+          sel.total_candidates || sel.product_ids.length,
+        );
+        const reply = buildAutomationReply('negationReshowList', {}) + '\n\n' + listText;
+        return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+      }
+      if (detected.thanks) {
+        return { finished: await sendIt('thanks', 'thanks') };
+      }
+      let ctx = null;
+      try {
+        ctx = await contextService.getContext(pool, job.phone);
+      } catch {
+        ctx = null;
+      }
+      if (ctx) {
+        try {
+          await contextService.clearContext(pool, job.phone);
+        } catch { /* best-effort; the reply is the correction ask either way */ }
+        return { finished: await sendIt('negation', 'correctionAskProduct') };
+      }
+      return { finished: await sendIt('negation', 'negationNoContext') };
+    }
+    default:
+      // Defence in depth: an intent label the switch does not know is
+      // never guessed at — the unmatched clarification is the safe
+      // reply, and the pending selection survives (this branch runs
+      // before matching, so the supersede hook never sees it).
+      return { finished: await sendIt('unknown', 'unmatched', { query: ruText }) };
+  }
+}
+
 // Phase B2.2-variant — resolve a bare option number against the
 // contact's pending selection. Returns { finished } when the job was
 // settled inside here (expired reply, invalid-number re-show, or the
@@ -1224,6 +1461,134 @@ async function resolveSelectionNumber(pool, job, base, optionNumber, sendOpts, f
     matchedQuery: sel.matched_query || product.name,
   };
   return { parsed, match, reservationOwner };
+}
+
+// Phase B2.2-strength — a strength-only reply ("2/500mg") to a pending
+// list. The matcher found no product by that text (unmatched — no
+// catalogue name starts with a strength token), but the strength may
+// uniquely identify one pending candidate. Resolve it exactly like a
+// digit selection: reserve atomically (corrective pass), consume at
+// the dispatch-acceptance boundary (sendReply), same pricing /
+// context / log. Returns { parsed, match, reservationOwner } for a
+// unique strength match, { finished } for the expired-selection
+// reply, or { continue: true } when there is no live selection, no
+// strength token, or the strength matches none / more than one
+// pending candidate — the list survives and the caller sends the
+// unmatched reply as before. Never guesses.
+//
+// Why this only ever runs on an UNMATCHED message: a message that
+// named a product was already resolved by the matcher (Fix 1
+// strength narrowing) or superseded the list before this point, so a
+// strength reply to a list about a DIFFERENT product can never
+// hijack it — "Brufen 400mg" while a Novidat list is pending matches
+// Brufen, never reaches here, and supersedes. A strength token is
+// matched on its CANONICAL form (matcher's canonicalStrengthToken),
+// so "2/500mg" matches the catalogue's "2mg/500mg", while "500mg"
+// matches both Getformin variants and therefore matches neither.
+async function resolveStrengthSelection(pool, job, base, parsed, sendOpts, finish) {
+  const strengthTokens = Array.isArray(parsed?.strengthTokens) ? [...new Set(parsed.strengthTokens)] : [];
+  if (!strengthTokens.length) return { continue: true };
+  let sel = null;
+  try {
+    sel = await pendingSelection.getSelection(pool, job.phone);
+  } catch {
+    // Store unreadable: fall through to the normal pipeline — the
+    // strength reply is then today's unmatched clarification.
+    // Never fail the job for a store it can live without.
+    return { continue: true };
+  }
+  if (!sel) return { continue: true };
+  if (sel.status === 'expired') {
+    base.intent = 'selection_expired';
+    base.matching_method = 'selection';
+    base.match_decision = 'selection';
+    const reply = buildAutomationReply('selectionExpired', {});
+    return { finished: await sendReply(pool, job, base, reply, 'clarified', sendOpts) };
+  }
+  if (sel.status !== 'pending') return { continue: true };
+  // Re-fetch the pending candidates by stored ID (same columns as
+  // resolveSelectionNumber) and match the inquiry's strength tokens
+  // against the strengths written in their catalogue names. A
+  // candidate matches only when EVERY inquiry strength token has a
+  // canonical equal among the candidate's name strengths.
+  let rows = [];
+  try {
+    const placeholders = sel.product_ids.map(() => '?').join(',');
+    if (!placeholders) return { continue: true };
+    [rows] = await pool.query(
+      'SELECT id, name, product_code, barcode, formulation, pack_size, unit_sale_price, pack_sale_price, quantity ' +
+      `FROM products WHERE id IN (${placeholders})`,
+      sel.product_ids.map((n) => Number(n)),
+    );
+  } catch (e) {
+    return { finished: await finish('error', { error_code: 'db_unavailable', error_message: String(e?.message || e).slice(0, 500) }, 'fail') };
+  }
+  const matches = (rows || []).filter((r) => {
+    const nameStrengths = strengthTokensInText(r.name);
+    return strengthTokens.every((t) =>
+      nameStrengths.some((n) => canonicalStrengthToken(n) === canonicalStrengthToken(t)));
+  });
+  // Zero or several matches: fall through unchanged — the list
+  // survives, the customer gets the unmatched reply, and a later
+  // digit still resolves. A product deleted between list and reply
+  // simply is not among the fetched rows, so it can never match.
+  if (matches.length !== 1) return { continue: true };
+  const productRow = matches[0];
+  // Valid strength: atomically RESERVE the selection (corrective
+  // pass, same as the digit path). Only the reserve whose
+  // conditional UPDATE affects 1 row proceeds; the loser falls
+  // through to the normal pipeline. The row is NOT deleted here:
+  // the pre-send gate runs next, and a rate-limit / pause rejection
+  // must be able to release the reservation back to pending. The
+  // reservation is consumed at the dispatch-acceptance boundary
+  // (sendReply), so once the answer is dispatched there is NO
+  // retained state that can hijack the customer's next reply.
+  const reservationOwner = String(job.id);
+  let reserved = null;
+  try {
+    reserved = await pendingSelection.reserveSelection(pool, job.phone, reservationOwner);
+  } catch {
+    reserved = null;
+  }
+  if (!reserved) return { continue: true };
+  const product = {
+    id: Number(productRow.id),
+    name: productRow.name,
+    formulation: productRow.formulation ?? null,
+    pack_size: productRow.pack_size !== null && productRow.pack_size !== undefined ? Number(productRow.pack_size) : null,
+    unit_sale_price: productRow.unit_sale_price !== null && productRow.unit_sale_price !== undefined ? Number(productRow.unit_sale_price) : null,
+    pack_sale_price: productRow.pack_sale_price !== null && productRow.pack_sale_price !== undefined ? Number(productRow.pack_sale_price) : null,
+    quantity: productRow.quantity !== null && productRow.quantity !== undefined ? Number(productRow.quantity) : null,
+  };
+  base.intent = 'selection_resolved';
+  base.normalized_inquiry = sel.inquiry;
+  base.matching_method = 'selection';
+  base.match_decision = 'selection';
+  base.candidate_product_ids = [...sel.product_ids];
+  base.selected_product_id = product.id;
+  // The synthetic parsed carries the FRESH message's quantity when
+  // it has one ("2/500mg 2 packs" asks for 2 packs of the 2/500mg
+  // variant), else the stored requested quantity from the original
+  // inquiry — the same rule the digit path applies to its stored
+  // quantity. The strength itself is never a quantity: "2/500mg"
+  // parses to quantity null, so nothing here can turn the "2" in
+  // the strength into 2 units.
+  const strengthParsed = {
+    normalized: parsed.normalized,
+    barcode: null,
+    quantity: parsed.quantity ?? sel.requested_quantity ?? null,
+    unit: parsed.unit ?? sel.requested_unit ?? null,
+    unitWord: parsed.unitWord ?? sel.requested_unit_word ?? null,
+    strengthTokens,
+    formTokens: Array.isArray(parsed.formTokens) ? [...parsed.formTokens] : [],
+    productText: sel.matched_query || '',
+  };
+  const match = {
+    decision: 'selection', method: 'selection',
+    candidates: [product], selectedId: product.id,
+    matchedQuery: sel.matched_query || product.name,
+  };
+  return { parsed: strengthParsed, match, reservationOwner };
 }
 
 // Phase B2.2-variant — send the numbered selection list for an
@@ -1587,4 +1952,6 @@ module.exports = {
   selectionListText,
   // Phase B2.2-RU Roman Urdu language layer (same re-export discipline).
   romanUrdu,
+  detectConversationalIntent: romanUrdu.detectConversationalIntent,
+  stripEdgeDiscourseTokens: romanUrdu.stripEdgeDiscourseTokens,
 };

@@ -93,10 +93,61 @@ function normalizeInquiry(text) {
 }
 
 // A strength token: a number with a unit (500mg, 0.5%, 20ml, 150/500,
-// 500mg/5ml). A BARE number (500, 400) is deliberately NOT a strength token:
-// without a unit it could be a strength, a volume, or a price, and treating
-// it as a strength would silently mis-narrow.
-const STRENGTH_RE = /^(?:\d+(?:\.\d+)?(?:mg|gm|g|ml|l|mcg|iu|%)|\d+\/\d+|\d+(?:\.\d+)?mg\/\d+(?:\.\d+)?ml)$/;
+// 500mg/5ml) or a COMPOUND strength (2/500mg, 2mg/500mg — Phase
+// B2.2-strength). Customers write compound strengths shorthand,
+// dropping the first unit when it repeats the second ("2/500mg" for
+// the catalogue's "2MG/500MG"), so each part of a slash token may
+// carry its own unit or none. A BARE number (500, 400) is deliberately
+// NOT a strength token: without a unit it could be a strength, a
+// volume, or a price, and treating it as a strength would silently
+// mis-narrow.
+const STRENGTH_RE = /^(?:\d+(?:\.\d+)?(?:mg|gm|g|ml|l|mcg|iu|%)|\d+(?:\.\d+)?(?:mg|gm|g|ml|l|mcg|iu|%)?\/\d+(?:\.\d+)?(?:mg|gm|g|ml|l|mcg|iu|%)?)$/;
+
+// Canonical strength form (Phase B2.2-strength): the shorthand
+// "2/500mg" and the catalogue's "2MG/500MG" are the same strength.
+// A bare number part takes the unit of its nearest neighbour part
+// (right first, then left); a part that already has a unit keeps it.
+// Single-part tokens are already canonical ("500mg"). The comparison
+// is still EXACT equality on the canonical form: a wrong guess can
+// only miss (ambiguous / unsafe → list), never pick a different
+// variant, because the canonical form must equal a token that
+// literally appears in the catalogue name.
+const STRENGTH_PART_RE = /^(\d+(?:\.\d+)?)(mg|gm|g|ml|l|mcg|iu|%)?$/;
+
+function canonicalStrengthToken(token) {
+  if (!token || token.indexOf('/') === -1) return token;
+  const parts = token.split('/');
+  const parsed = parts.map((p) => {
+    const m = STRENGTH_PART_RE.exec(p);
+    return m ? { num: m[1], unit: m[2] || null } : null;
+  });
+  if (parsed.some((p) => !p)) return token;
+  // Right-to-left: a bare part takes the next unit to its right
+  // ("2/500mg" -> "2mg/500mg").
+  let unit = null;
+  for (let i = parsed.length - 1; i >= 0; i -= 1) {
+    if (parsed[i].unit) unit = parsed[i].unit;
+    else if (unit) parsed[i].unit = unit;
+  }
+  // Left-to-right: a bare part with no unit to its right takes the
+  // nearest unit to its left ("2mg/500" -> "2mg/500mg").
+  unit = null;
+  for (let i = 0; i < parsed.length; i += 1) {
+    if (parsed[i].unit) unit = parsed[i].unit;
+    else if (unit) parsed[i].unit = unit;
+  }
+  return parsed.map((p) => p.num + (p.unit || '')).join('/');
+}
+
+// The strength tokens in a text (a normalised catalogue name or an
+// inquiry): every token matching STRENGTH_RE. Used by the engine to
+// match a strength-only reply against the pending selection's
+// candidates (Phase B2.2-strength).
+function strengthTokensInText(text) {
+  const normalized = normalizeInquiry(text);
+  if (!normalized) return [];
+  return normalized.split(' ').filter((t) => STRENGTH_RE.test(t));
+}
 
 // Dosage-form words. Only these words are treated as "form" for narrowing;
 // anything else in the message stays a plain name token.
@@ -326,10 +377,19 @@ async function firstTokenQuery(conn, firstToken) {
 
 // One narrowing token matches a candidate when some token of the candidate's
 // normalised name is in the same form class (tab ~ tablet), or is exactly
-// equal (strength tokens: "500mg" must not match "5000mg").
+// equal (strength tokens: "500mg" must not match "5000mg"). Strength
+// tokens compare on the CANONICAL form (Phase B2.2-strength): the
+// customer's shorthand "2/500mg" must match the catalogue's
+// "2mg/500mg". A strength token only ever matches a token that is
+// itself a strength in the name — "500mg" does not match "1mg/500mg",
+// so a strength shared by several variants never narrows to one.
 function tokenMatchesName(token, nameTokens) {
   const cls = FORM_CLASS[token];
   if (cls) return nameTokens.some((n) => FORM_CLASS[n] === cls || n === token);
+  if (STRENGTH_RE.test(token)) {
+    const want = canonicalStrengthToken(token);
+    return nameTokens.some((n) => STRENGTH_RE.test(n) && canonicalStrengthToken(n) === want);
+  }
   return nameTokens.includes(token);
 }
 
@@ -520,5 +580,7 @@ module.exports = {
   normalizeInquiry,
   parseInquiry,
   matchProduct,
+  canonicalStrengthToken,
+  strengthTokensInText,
   FIRST_TOKEN_LIMIT,
 };

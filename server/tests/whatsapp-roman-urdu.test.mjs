@@ -425,15 +425,16 @@ test('(B2.2-RU) medical: dosage/purpose questions get the Roman Urdu handover, n
   assert.equal(r.send.calls.length, 1);
   assert.equal(
     r.send.calls[0].message,
-    'Maazrat, dawa ke istemal ya dose ke baare mein hamari team aap ki madad karegi. Barah-e-karam apna sawal hamari team ko bhejein — woh jald jawab denge.',
+    // Phase 2 (§23): the spec's exact medical-handover reply.
+    'Maazrat, dawa ke istemal ya dose ke bare mein hamari team ya pharmacist se tasdeeq karna zaroori hai. Barah-e-karam un se rabta karein.',
   );
   assert.equal(r.logs[0].intent, 'medical_handover');
   assert.equal(r.logs[0].selected_product_id, null);
   assert.equal(await contextRow(phone), null, 'a medical question never establishes context');
   const r2 = await ask(phone, 'Brufen kab lena chahiye?');
-  assert.match(r2.send.calls[0].message, /hamari team aap ki madad karegi/);
+  assert.match(r2.send.calls[0].message, /tasdeeq karna zaroori hai/);
   const r3 = await ask(phone, 'Is ki dose kya hai?');
-  assert.match(r3.send.calls[0].message, /hamari team aap ki madad karegi/);
+  assert.match(r3.send.calls[0].message, /tasdeeq karna zaroori hai/);
 });
 
 test('(B2.2-RU) medical: "Dawa kab milegi?" is availability, not a medical question', async () => {
@@ -581,12 +582,22 @@ test('(B2.2-RU) safety: "Brufen 400mg tablet chahiye" identifies the 400mg table
 
 test('(B2.2-RU) safety: "Nahi, doosri wali" never silently selects another variant', async () => {
   const phone = freshPhone();
-  await ask(phone, 'Novidat chahiye');
+  const first = await ask(phone, 'Novidat chahiye');
   const rowBefore = await selectionRow(phone);
   assert.ok(rowBefore);
   const r = await ask(phone, 'Nahi, doosri wali');
   assert.equal(r.res.decision, 'clarified');
-  assert.match(r.send.calls[0].message, /Maazrat, humein "nahi doosri wali" hamare stock mein nahi mila/);
+  // Phase 2 (§19): after a numbered list, "Nahi, doosri wali"
+  // re-shows the SAME list and asks for a number — it never infers
+  // the next variant and never selects option 2. The safety point
+  // survives: no variant is selected, the list is untouched, and a
+  // digit still resolves afterwards.
+  assert.equal(
+    r.send.calls[0].message,
+    `Koi baat nahi. Barah-e-karam list mein se apni required product ka number bhejein.\n\n${first.send.calls[0].message}`,
+  );
+  assert.equal(r.logs[0].intent, 'negation');
+  assert.doesNotMatch(r.send.calls[0].message, /dastiyab hai/);
   const rowAfter = await selectionRow(phone);
   assert.ok(rowAfter, 'the correction attempt must not destroy the pending list');
   assert.deepEqual(selectionIds(rowAfter), selectionIds(rowBefore));
@@ -598,12 +609,20 @@ test('(B2.2-RU) safety: "Nahi, doosri wali" never silently selects another varia
 
 test('(B2.2-RU) safety: "Sorry, doosri wali chahiye" never guesses a different medicine', async () => {
   const phone = freshPhone();
-  await ask(phone, 'Novidat chahiye');
+  const first = await ask(phone, 'Novidat chahiye');
   const rowBefore = await selectionRow(phone);
   assert.ok(rowBefore);
   const r = await ask(phone, 'Sorry, doosri wali chahiye');
   assert.equal(r.res.decision, 'clarified');
-  assert.match(r.send.calls[0].message, /Maazrat, humein "sorry doosri wali chahiye" hamare stock mein nahi mila/);
+  // Phase 2 (§19): same re-show as "Nahi, doosri wali" — the
+  // correction is answered with the same list, never a guessed
+  // medicine.
+  assert.equal(
+    r.send.calls[0].message,
+    `Koi baat nahi. Barah-e-karam list mein se apni required product ka number bhejein.\n\n${first.send.calls[0].message}`,
+  );
+  assert.equal(r.logs[0].intent, 'negation');
+  assert.doesNotMatch(r.send.calls[0].message, /dastiyab hai/);
   assert.ok(await selectionRow(phone), 'the pending list survives the correction attempt');
 });
 
