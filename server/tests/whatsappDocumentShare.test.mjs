@@ -288,3 +288,103 @@ test('manual-format number (03xx) normalises, creates the contact so the thread 
   const convs = await api('/api/whatsapp/conversations', { token: bearer });
   assert.ok((convs.json.data || []).some((c) => c.phone === '923217654321'), 'manual-number conversation listed');
 });
+
+// ---- Share PDF template (2026-12-11): the PDF must render with the
+// template selected in Settings, as a proper document — never a raw
+// database field dump (Malik: "this is the garbe you send").
+function pdfText(buf) {
+  const tmp = path.join(scratchDir, `pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.pdf`);
+  fs.writeFileSync(tmp, buf);
+  try {
+    return execFileSync('pdftotext', [tmp, '-'], { encoding: 'utf8' });
+  } catch {
+    return null; // pdftotext unavailable — byte-level asserts still run
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+  }
+}
+
+async function sharePdf(params) {
+  const qs = new URLSearchParams(params).toString();
+  const resp = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/share/pdf?${qs}`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  });
+  return { status: resp.status, buf: Buffer.from(await resp.arrayBuffer()) };
+}
+
+test('share PDF honours Settings template selection; changing it changes the PDF', async () => {
+  dbq(`UPDATE settings SET share_paper_size='a4', a4_template='bold', thermal_template='minimal', store_name='Template Test Pharmacy', address='1 Template Road', phone_number='0300-0000000' WHERE id=1;`);
+  const meta = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
+  assert.equal(meta.status, 200);
+  assert.equal(meta.json.paper_size, 'a4');
+  assert.equal(meta.json.pdf_template, 'bold', 'metadata must report the Settings-selected design');
+
+  const bold = await sharePdf({ type: 'sale_invoice', id: 9001 });
+  assert.equal(bold.status, 200);
+  assert.equal(bold.buf.subarray(0, 5).toString(), '%PDF-');
+  const text = pdfText(bold.buf);
+  if (text !== null) {
+    assert.match(text, /Template Test Pharmacy/);
+    assert.match(text, /SALE INVOICE/);
+    assert.match(text, /SI-SHARE-9001/);
+    assert.match(text, /Share Test Customer/);
+    assert.match(text, /Total/);
+    // No raw database dump may reach a customer.
+    for (const raw of ['user id', 'customer id', 'account id', 'posted number', 'gross amount', 'discount percentage', 'c name', 'Summary']) {
+      assert.ok(!text.toLowerCase().includes(raw), `PDF must not contain raw field "${raw}"`);
+    }
+  }
+
+  dbq(`UPDATE settings SET a4_template='minimal' WHERE id=1;`);
+  const meta2 = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
+  assert.equal(meta2.json.pdf_template, 'minimal');
+  const minimal = await sharePdf({ type: 'sale_invoice', id: 9001 });
+  assert.equal(minimal.status, 200);
+  assert.ok(!minimal.buf.equals(bold.buf), 'changing the selected template must change the PDF');
+
+  // Thermal paper selection picks the thermal template.
+  dbq(`UPDATE settings SET share_paper_size='thermal' WHERE id=1;`);
+  const meta3 = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
+  assert.equal(meta3.json.paper_size, 'thermal');
+  assert.equal(meta3.json.pdf_template, 'minimal', 'thermal paper must use thermal_template');
+  dbq(`UPDATE settings SET share_paper_size='a4', a4_template='standard' WHERE id=1;`);
+});
+
+test('purchase_order, sale_return, purchase_return and ledgers render real documents', async () => {
+  execFileSync('sqlite3', [SQLITE_PATH], {
+    input: [
+      `INSERT INTO suppliers (id, name, phone) VALUES (9001, 'Share Test Supplier', '03007654321');`,
+      `INSERT INTO purchase_orders (id, number, date, supplier_id, status) VALUES (9001, 'PO-SHARE-9001', '2026-12-11', 9001, 'ordered');`,
+      `INSERT INTO purchase_order_items (purchase_order_id, product_id, ordered_quantity, pack_size, unit_purchase_price) VALUES (9001, 1, 5, 10, 100);`,
+      `INSERT INTO sale_returns (id, sale_invoice_id, user_id, customer_id, posted_number, date, gross_total, total, credited_amount) VALUES (9001, 9001, 1, 9001, 'SR-SHARE-9001', '2026-12-11', 500, 500, 500);`,
+      `INSERT INTO sale_return_items (sale_return_id, product_id, unit_sale_quantity, unit_return_quantity, unit_sale_price, sub_total) VALUES (9001, 1, 2, 1, 500, 500);`,
+      `INSERT INTO purchase_returns (id, supplier_id, posted_number, date, gross_total, total, credited_amount) VALUES (9001, 9001, 'PR-SHARE-9001', '2026-12-11', 300, 300, 300);`,
+      `INSERT INTO purchase_return_items (purchase_return_id, product_id, pack_size, pack_purchased_quantity, return_pack_quantity, return_unit_quantity, pack_purchase_price, unit_purchase_price, sub_total) VALUES (9001, 1, 10, 1, 0, 3, 1000, 100, 300);`,
+      `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_date, posted_number, invoice_total, total_received, balance_remaining, description, entry_type) VALUES (9001, 9001, '2026-12-11', 'SI-SHARE-9001', 1000, 0, 1000, 'Sale Invoice SI-SHARE-9001', 'invoice');`,
+    ].join('\n'),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  for (const [type, params, expect] of [
+    ['purchase_order', { type: 'purchase_order', id: 9001 }, /PURCHASE ORDER/],
+    ['sale_return', { type: 'sale_return', id: 9001 }, /SALE RETURN/],
+    ['purchase_return', { type: 'purchase_return', id: 9001 }, /PURCHASE RETURN/],
+    ['customer_ledger', { type: 'customer_ledger', customer_id: 9001 }, /CUSTOMER LEDGER/],
+    ['supplier_ledger', { type: 'supplier_ledger', supplier_id: 9001 }, /SUPPLIER LEDGER/],
+  ]) {
+    const r = await sharePdf(params);
+    assert.equal(r.status, 200, `${type} share PDF status`);
+    assert.equal(r.buf.subarray(0, 5).toString(), '%PDF-', `${type} must be a PDF`);
+    assert.ok(r.buf.length > 1000, `${type} PDF non-trivial`);
+    const text = pdfText(r.buf);
+    if (text !== null) {
+      assert.match(text, expect, `${type} title`);
+      assert.ok(!text.toLowerCase().includes('user id'), `${type} no raw dump`);
+    }
+  }
+  const ledger = await sharePdf({ type: 'customer_ledger', customer_id: 9001 });
+  const ledgerText = pdfText(ledger.buf);
+  if (ledgerText !== null) {
+    assert.match(ledgerText, /SI-SHARE-9001/, 'ledger must carry entries, not just title+party');
+    assert.match(ledgerText, /Closing balance/);
+  }
+});

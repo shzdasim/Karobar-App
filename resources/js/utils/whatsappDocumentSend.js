@@ -53,8 +53,10 @@ export function buildShareWhatsAppPayload(doc, phone, caption) {
       ? { id: doc.documentId }
       : {}),
     ...queryParams,
-    size: "a4",
-    template: "standard",
+    // No size/template: the server renders with the paper size and
+    // design the user selected in Settings (share_paper_size +
+    // thermal_template/a4_template). Hardcoding them here would
+    // silently override that selection on every drag-and-drop send.
     phone: String(phone ?? "").trim(),
     message,
   };

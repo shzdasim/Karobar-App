@@ -212,7 +212,7 @@ test('notify start/end flip isDocumentDragActive', () => {
 
 // --- (a) Send payload: the exact POST /api/share/whatsapp shape ----------
 
-test('send payload is exact: type, id, a4, standard, phone, message', () => {
+test('send payload is exact: type, id, phone, message (no size/template — Settings decides)', () => {
   assert.deepEqual(
     buildShareWhatsAppPayload(
       { documentType: 'sale_invoice', documentId: 42, title: 'INV-1042' },
@@ -220,8 +220,8 @@ test('send payload is exact: type, id, a4, standard, phone, message', () => {
       'INV-1042'
     ),
     {
-      type: 'sale_invoice', id: 42, size: 'a4',
-      template: 'standard', phone: '923001234567', message: 'INV-1042',
+      type: 'sale_invoice', id: 42,
+      phone: '923001234567', message: 'INV-1042',
     }
   );
 });
@@ -236,7 +236,7 @@ test('send payload omits id when the document has none (ledger case)', () => {
   assert.equal(payload.type, 'customer_ledger');
 });
 
-test('ledger drop sends customer_id + from/to after type, before size (modal position)', () => {
+test('ledger drop sends customer_id + from/to after type (modal position)', () => {
   const payload = buildShareWhatsAppPayload(
     {
       documentType: 'customer_ledger', documentId: null, title: 'Ledger — Ali',
@@ -247,10 +247,10 @@ test('ledger drop sends customer_id + from/to after type, before size (modal pos
   );
   assert.deepEqual(payload, {
     type: 'customer_ledger', customer_id: 7, from: '2026-11-01', to: '2026-11-30',
-    size: 'a4', template: 'standard', phone: '923001234567', message: 'Ledger — Ali',
+    phone: '923001234567', message: 'Ledger — Ali',
   });
   assert.deepEqual(Object.keys(payload), [
-    'type', 'customer_id', 'from', 'to', 'size', 'template', 'phone', 'message',
+    'type', 'customer_id', 'from', 'to', 'phone', 'message',
   ]);
   // Supplier ledger mirrors it with supplier_id.
   const supplierPayload = buildShareWhatsAppPayload(
@@ -288,8 +288,10 @@ test('send payload spreads only allowlisted queryParams and drops unknown keys',
   assert.equal(payload.supplier_id, 3);
   assert.equal(payload.from, '2026-11-01');
   assert.equal(payload.to, '2026-11-30');
-  assert.equal(payload.size, 'a4');
-  assert.equal(payload.template, 'standard');
+  // No size/template in the payload: the server must render with the
+  // template selected in Settings, not a hardcoded standard/A4.
+  assert.equal(payload.size, undefined);
+  assert.equal(payload.template, undefined);
   assert.equal('id' in payload, false);
   assert.equal('show_logo' in payload, false);
   assert.equal('email' in payload, false);

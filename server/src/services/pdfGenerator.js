@@ -1,82 +1,336 @@
 // Binary PDF document generator using pdfkit.
+//
+// Share/drag-drop PDFs render the normalized print document built by
+// routes/misc.js (ctx.printDoc) with the design the user selected in
+// Settings (standard/minimal/detailed/compact/bold/barcode — the same
+// designs as Print & Receipt Layouts / Document Sharing). This mirrors
+// the HTML template renderer in routes/printPreviews.js as faithfully as
+// pdfkit allows: accent colour + header banner (bold/detailed), light
+// ink-saving layout (minimal), dense spacing (compact), product-code
+// column + dosage (detailed), barcode column + reference strip
+// (barcode), thermal vs A4 paper, shop logo/address/phone/license.
+//
+// NEVER dump raw database rows here: a customer receives this file.
+// Only the human-labelled fields in ctx.printDoc may be printed.
 const PDFDocument = require('pdfkit');
+const fs = require('fs');
+const path = require('path');
 const { todayStr } = require('../helpers');
+
+// Accent colours mirror SHARE_ACCENTS in routes/printPreviews.js.
+const DESIGN_ACCENTS = {
+  standard: '#0f172a',
+  minimal: '#475569',
+  detailed: '#1e40af',
+  compact: '#334155',
+  bold: '#047857',
+  barcode: '#27272a',
+};
+
+function money(sym, n) {
+  const v = Number(n || 0);
+  return `${sym} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function logoFile(setting, showLogo) {
+  if (!showLogo || !setting?.logo_path || !process.env.KAROBAR_STORAGE_DIR) return null;
+  const rel = String(setting.logo_path).replace(/^\/+/, '');
+  if (rel.includes('..')) return null;
+  const file = path.join(process.env.KAROBAR_STORAGE_DIR, rel);
+  try { return fs.existsSync(file) ? file : null; } catch { return null; }
+}
 
 function buildSharePdfBuffer(meta, ctx) {
   return new Promise((resolve, reject) => {
     try {
-      const sizeMap = {
-        a4: 'A4',
-        letter: 'LETTER',
-        legal: 'LEGAL',
-        a5: 'A5',
-        thermal: [226, 650],
-        '80mm': [226, 650],
-        '58mm': [164, 650],
-      };
+      const setting = ctx?.setting || {};
+      const printDoc = ctx?.printDoc || null;
+      const design = DESIGN_ACCENTS[meta?.pdf_template] ? meta.pdf_template : 'standard';
+      const accent = DESIGN_ACCENTS[design];
+      const isMinimal = design === 'minimal';
+      const isDetailed = design === 'detailed';
+      const isCompact = design === 'compact';
+      const isBold = design === 'bold';
+      const isBarcode = design === 'barcode';
+      const sym = ctx?.currency_symbol || setting.currency_symbol || 'Rs.';
+
       const rawSize = String(meta?.paper_size || 'a4').toLowerCase();
-      const pageSize = sizeMap[rawSize] || 'A4';
-      const isThermal = Array.isArray(pageSize);
+      const isThermal = rawSize === 'thermal' || rawSize === '80mm' || rawSize === '58mm';
+      const pageSize = isThermal ? [226, 841] : 'A4';
+      const margin = isThermal ? 14 : 40;
 
       const doc = new PDFDocument({
         size: pageSize,
-        margin: isThermal ? 12 : 40,
+        margin,
         info: {
           Title: String(meta?.document_title || 'Document'),
           Author: String(ctx?.store_name || 'Karobar App'),
         },
       });
-
       const chunks = [];
       doc.on('data', (c) => chunks.push(c));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
 
-      // Header
-      doc.fontSize(isThermal ? 12 : 18).font('Helvetica-Bold').text(String(ctx?.store_name || 'Karobar App'));
-      doc.moveDown(0.2);
-      doc.fontSize(isThermal ? 9 : 13).font('Helvetica-Bold').text(String(meta?.document_title || 'Document'));
-      doc.fontSize(isThermal ? 7 : 9).font('Helvetica').fillColor('#555555')
-        .text(`${meta?.filename || ''} | Date: ${todayStr()}`);
-      doc.fillColor('#000000');
-      doc.moveDown(0.4);
+      const pageW = doc.page.width - margin * 2;
+      const base = isThermal ? (isCompact ? 7.5 : 8.5) : (isCompact ? 9 : 10);
+      const small = base - 1.5;
+      const titleSize = isThermal ? 13 : (isBold ? 20 : 17);
+      const ensureSpace = (h) => {
+        if (doc.y + h > doc.page.height - margin - 14) doc.addPage();
+      };
+      const rule = (color = accent, width = isMinimal ? 0.6 : 1.4) => {
+        doc.moveDown(0.25);
+        doc.strokeColor(color).lineWidth(width)
+          .moveTo(margin, doc.y).lineTo(margin + pageW, doc.y).stroke();
+        doc.moveDown(0.35);
+      };
 
-      if (ctx?.recipient_name) {
-        doc.fontSize(isThermal ? 8 : 10).font('Helvetica-Bold').text(`Party: ${ctx.recipient_name}`);
-        if (ctx.recipient_phone || ctx.recipient_email) {
-          doc.fontSize(isThermal ? 7 : 9).font('Helvetica')
-            .text([ctx.recipient_phone, ctx.recipient_email].filter(Boolean).join(' | '));
+      // ---------- Header ----------
+      const storeName = ctx?.store_name || setting.store_name || 'Karobar App';
+      const docTitle = printDoc?.title || meta?.document_title || 'Document';
+      const docNo = printDoc?.docNo || '';
+      const headerLines = [];
+      if (!isMinimal && setting.address) headerLines.push(String(setting.address));
+      if (setting.phone_number) headerLines.push(`Ph: ${setting.phone_number}`);
+      if (!isMinimal && !isCompact && setting.license_number) headerLines.push(`Lic: ${setting.license_number}`);
+      const logo = logoFile(setting, meta?.show_logo !== false);
+
+      const drawHeaderText = (fg, sub) => {
+        if (logo) {
+          try {
+            const img = doc.openImage(logo);
+            const maxH = isThermal ? 36 : 54;
+            const w = Math.min(pageW, (img.width / img.height) * maxH);
+            doc.image(img, margin + (pageW - w) / 2, doc.y, { width: w, height: maxH });
+            doc.y += maxH + 4;
+          } catch { /* logo is decorative; never fail the document */ }
         }
+        doc.fillColor(fg).font('Helvetica-Bold').fontSize(titleSize)
+          .text(storeName, margin, doc.y, { width: pageW, align: 'center' });
+        doc.font('Helvetica').fontSize(small + 0.5).fillColor(sub);
+        for (const line of headerLines) doc.text(line, { width: pageW, align: 'center' });
+        doc.moveDown(0.35);
+        // Title pill
+        const pillText = docNo ? `${docTitle}  •  #${docNo}` : docTitle;
+        doc.font('Helvetica-Bold').fontSize(base);
+        const pillW = Math.min(pageW, doc.widthOfString(pillText) + 20);
+        const pillX = margin + (pageW - pillW) / 2;
+        const pillY = doc.y;
+        doc.roundedRect(pillX, pillY, pillW, base + 9, 3).fill(isBold || isDetailed ? accent : '#111111');
+        doc.fillColor('#ffffff').text(pillText, pillX, pillY + 4.5, { width: pillW, align: 'center' });
+        doc.y = pillY + base + 13;
+        doc.x = margin;
+      };
+
+      if (isBold || isDetailed) {
+        const startY = doc.y;
+        // Measure by drawing on accent band: draw band first with a
+        // generous height, then text over it, then continue below.
+        const bandH = (logo ? (isThermal ? 40 : 58) : 0) + titleSize + headerLines.length * (small + 3) + base + 34;
+        doc.rect(0, 0, doc.page.width, margin + bandH).fill(accent);
+        doc.y = margin - 6;
+        drawHeaderText('#ffffff', '#e2e8f0');
+        doc.y = Math.max(doc.y, margin + bandH + 8);
+      } else {
+        drawHeaderText('#111111', '#555555');
+        rule();
+      }
+      doc.fillColor('#111111').x = margin;
+
+      if (isBarcode && docNo) {
+        // Reference strip: pseudo bars derived from the document number
+        // (visual stand-in, same approach as the HTML preview — the
+        // backend has no barcode library, so not scannable).
+        const bw = Math.min(pageW, isThermal ? 170 : 220);
+        const bx = margin + (pageW - bw) / 2;
+        const by = doc.y;
+        let x = bx;
+        let h = 0;
+        doc.fillColor('#000000');
+        for (let i = 0; i < docNo.length * 4 && x < bx + bw - 2; i++) {
+          h = (docNo.charCodeAt(i % docNo.length) * (i + 7) + i * 13) % 97;
+          const w = 1 + (h % 3);
+          if (h % 2 === 0) doc.rect(x, by, w, 26).fill('#000000');
+          x += w + 1;
+        }
+        doc.y = by + 28;
+        doc.font('Helvetica').fontSize(small).fillColor('#111111')
+          .text(docNo, margin, doc.y, { width: pageW, align: 'center', characterSpacing: 2 });
         doc.moveDown(0.4);
       }
 
-      // Line Items
-      const items = Array.isArray(ctx?.items) ? ctx.items : [];
-      if (items.length) {
-        doc.fontSize(isThermal ? 8 : 10).font('Helvetica-Bold').text('Items');
-        doc.moveDown(0.2);
-        doc.fontSize(isThermal ? 7 : 9).font('Helvetica');
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          const name = it.p_name || it.product_name || `Product #${it.product_id}`;
-          const qty = it.quantity ?? it.unit_quantity ?? '';
-          const amt = it.sub_total ?? it.total ?? it.amount ?? '';
-          doc.text(`${i + 1}. ${name}  —  Qty: ${qty}  |  Amount: ${amt}`);
-        }
-        doc.moveDown(0.5);
+      if (!printDoc) {
+        // No normalized document (should not happen for supported
+        // types): print a clean title page, never a field dump.
+        doc.font('Helvetica').fontSize(base)
+          .text(`${meta?.document_title || 'Document'} — ${todayStr()}`, { width: pageW });
+        doc.end();
+        return;
       }
 
-      // Document Summary / Fields
-      const docObj = ctx?.doc || {};
-      const entries = Object.entries(docObj).filter(([k, v]) => !['created_at', 'updated_at'].includes(k) && v !== null && v !== undefined && v !== '');
-      if (entries.length) {
-        doc.fontSize(isThermal ? 8 : 10).font('Helvetica-Bold').text('Summary');
+      // ---------- Party + meta ----------
+      if (printDoc.partyName) {
+        doc.font('Helvetica-Bold').fontSize(base + 0.5).fillColor('#111111')
+          .text(`${printDoc.partyName}${printDoc.partyLabel ? `  (${printDoc.partyLabel})` : ''}`, margin, doc.y, { width: pageW });
+        doc.font('Helvetica').fontSize(small).fillColor('#555555');
+        if (printDoc.partyPhone) doc.text(`Ph: ${printDoc.partyPhone}`, { width: pageW });
+        if (!isMinimal && printDoc.partyAddress) doc.text(String(printDoc.partyAddress), { width: pageW });
+        doc.fillColor('#111111');
+      }
+      if (printDoc.statusText) {
         doc.moveDown(0.2);
-        doc.fontSize(isThermal ? 7 : 9).font('Helvetica');
-        for (const [k, v] of entries) {
-          const val = typeof v === 'object' ? JSON.stringify(v) : String(v);
-          doc.text(`${k.replace(/_/g, ' ')}: ${val}`);
+        doc.font('Helvetica-Bold').fontSize(small).fillColor('#166534')
+          .text(String(printDoc.statusText), margin, doc.y, { width: pageW });
+        doc.fillColor('#111111');
+      }
+      const metaRows = (printDoc.meta || []).filter(([, v]) => v !== '' && v !== null && v !== undefined);
+      if (metaRows.length) {
+        doc.moveDown(0.3);
+        const cols = isThermal ? 1 : 2;
+        const colW = pageW / cols;
+        doc.fontSize(small + 0.5);
+        for (let i = 0; i < metaRows.length; i += cols) {
+          const rowCells = metaRows.slice(i, i + cols);
+          const heights = rowCells.map(([k, v]) => {
+            doc.font('Helvetica');
+            const labelW = doc.widthOfString(`${k}: `);
+            doc.font('Helvetica-Bold');
+            return doc.heightOfString(String(v), { width: Math.max(colW - labelW - 6, 40) });
+          });
+          const rowH = Math.max(...heights, small + 2) + 2;
+          ensureSpace(rowH);
+          const rowY = doc.y;
+          rowCells.forEach(([k, v], c) => {
+            const x = margin + c * colW;
+            doc.font('Helvetica').fillColor('#555555')
+              .text(`${k}:`, x, rowY, { width: colW - 6, lineBreak: false });
+            const labelW = doc.widthOfString(`${k}: `);
+            doc.font('Helvetica-Bold').fillColor('#111111')
+              .text(String(v), x + labelW, rowY, { width: Math.max(colW - labelW - 6, 40) });
+          });
+          doc.y = rowY + rowH;
+          doc.x = margin;
         }
+        doc.moveDown(0.2);
+      }
+
+      if (printDoc.message) {
+        doc.moveDown(0.3);
+        doc.font('Helvetica').fontSize(base).fillColor('#111111')
+          .text(String(printDoc.message), margin, doc.y, { width: pageW });
+      }
+
+      // ---------- Tables ----------
+      const drawTable = ({ headers, rows, aligns, widths, footer }) => {
+        const totalW = widths.reduce((a, b) => a + b, 0);
+        const cols = widths.map((w) => (w / totalW) * pageW);
+        const cellPad = isCompact ? 2.5 : 4;
+        const drawRow = (cells, { bold = false, header = false } = {}) => {
+          doc.font(bold || header ? 'Helvetica-Bold' : 'Helvetica').fontSize(base - 0.5);
+          const heights = cells.map((c, i) => doc.heightOfString(String(c ?? ''), { width: cols[i] - cellPad * 2 }));
+          const h = Math.max(...heights, base) + cellPad * 2;
+          ensureSpace(h + 2);
+          const y = doc.y;
+          if (header) doc.rect(margin, y, pageW, h).fill(accent);
+          let x = margin;
+          cells.forEach((c, i) => {
+            doc.fillColor(header ? '#ffffff' : '#111111')
+              .text(String(c ?? ''), x + cellPad, y + cellPad, {
+                width: cols[i] - cellPad * 2,
+                align: aligns?.[i] || 'left',
+              });
+            x += cols[i];
+          });
+          doc.y = y + h;
+          doc.x = margin;
+          doc.strokeColor('#dddddd').lineWidth(0.5)
+            .moveTo(margin, doc.y).lineTo(margin + pageW, doc.y).stroke();
+        };
+        if (headers?.length) drawRow(headers, { header: true });
+        for (const r of rows) drawRow(r);
+        if (footer?.length) drawRow(footer, { bold: true });
+        doc.moveDown(0.4);
+      };
+
+      const items = printDoc.items || [];
+      if (items.length) {
+        doc.moveDown(0.2);
+        const headers = ['#', 'Item'];
+        const widths = [0.5, isThermal ? 4.2 : 4.6];
+        const aligns = ['left', 'left'];
+        if (isDetailed && !isThermal) { headers.push('Code'); widths.push(1.2); aligns.push('left'); }
+        headers.push('Qty', 'Price', 'Amount');
+        widths.push(0.8, 1.3, 1.4);
+        aligns.push('right', 'right', 'right');
+        if (isBarcode && !isThermal) { headers.push('Barcode'); widths.push(1.6); aligns.push('right'); }
+        const rows = items.map((it, i) => {
+          const detail = [];
+          if (it.batch) detail.push(`Batch: ${it.batch}`);
+          if (it.expiry) detail.push(`Exp: ${it.expiry}`);
+          if (isDetailed && it.dosage) detail.push(String(it.dosage));
+          if (it.detail) detail.push(String(it.detail));
+          const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
+          const row = [String(i + 1), name];
+          if (isDetailed && !isThermal) row.push(it.code || '');
+          row.push(String(it.qty ?? ''), money(sym, it.price), money(sym, it.sub));
+          if (isBarcode && !isThermal) row.push(it.barcode || it.code || '');
+          return row;
+        });
+        drawTable({ headers, rows, aligns, widths });
+      }
+
+      for (const section of printDoc.sections || []) {
+        ensureSpace(30);
+        if (section.title) {
+          doc.font('Helvetica-Bold').fontSize(base + 0.5).fillColor('#111111')
+            .text(String(section.title), margin, doc.y, { width: pageW });
+          doc.moveDown(0.2);
+        }
+        drawTable(section);
+      }
+
+      // ---------- Totals ----------
+      const totals = (printDoc.totals || []).filter(([, v]) => v !== '' && v !== null && v !== undefined);
+      if (totals.length) {
+        const boxW = isThermal ? pageW : Math.min(260, pageW);
+        const boxX = margin + pageW - boxW;
+        for (const [k, v, bold] of totals) {
+          ensureSpace(base + 8);
+          const y = doc.y;
+          doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(base).fillColor('#111111')
+            .text(String(k), boxX, y, { width: boxW * 0.55 });
+          doc.text(String(v), boxX + boxW * 0.55, y, { width: boxW * 0.45, align: 'right' });
+          doc.y = y + base + (isCompact ? 3 : 5);
+          doc.x = margin;
+          if (bold) {
+            doc.strokeColor(accent).lineWidth(0.8)
+              .moveTo(boxX, doc.y - 2).lineTo(boxX + boxW, doc.y - 2).stroke();
+          }
+        }
+        doc.moveDown(0.3);
+      }
+
+      // ---------- Footer ----------
+      doc.x = margin;
+      if (printDoc.remarks && !isMinimal && !isCompact) {
+        doc.font('Helvetica').fontSize(small + 0.5).fillColor('#555555')
+          .text(`Remarks: ${printDoc.remarks}`, margin, doc.y, { width: pageW });
+      }
+      if (printDoc.closing) {
+        doc.moveDown(0.2);
+        doc.font('Helvetica').fontSize(small + 0.5).fillColor('#444444')
+          .text(String(printDoc.closing), margin, doc.y, { width: pageW, align: 'center' });
+      }
+      if (setting.note) {
+        doc.moveDown(0.2);
+        doc.font('Helvetica').fontSize(small + 0.5).fillColor('#555555')
+          .text(String(setting.note), margin, doc.y, { width: pageW, align: 'center' });
+      }
+      if (printDoc.staffName) {
+        doc.moveDown(0.2);
+        doc.font('Helvetica').fontSize(small + 0.5).fillColor('#555555')
+          .text(`${printDoc.staffLabel || 'Cashier'}: ${printDoc.staffName}`, margin, doc.y, { width: pageW });
       }
 
       doc.end();
@@ -132,4 +386,4 @@ function buildReportPdfBuffer({ title, meta = [], tables = [], note = null }) {
   });
 }
 
-module.exports = { buildSharePdfBuffer, buildReportPdfBuffer };
+module.exports = { buildSharePdfBuffer, buildReportPdfBuffer, DESIGN_ACCENTS };

@@ -169,15 +169,26 @@ function validateShareParams(body, { requireEmail, requireMessage, requirePhone 
   return errors;
 }
 
+// Normalized print document for share PDFs. Shape mirrors the HTML
+// template renderer's doc (routes/printPreviews.js) so the PDF and the
+// printed page carry the same human-labelled fields — never raw rows.
+function fmtMoney(sym, n) {
+  return `${sym} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+const dateOnly = (v) => (v ? String(v).slice(0, 10) : '');
+const num = (v) => Number(v || 0);
+
 async function resolveShareContext(type, params) {
   const [settings] = await pool.query('SELECT * FROM settings ORDER BY id LIMIT 1');
   const store = settings[0] || {};
+  const sym = store.currency_symbol || 'Rs.';
   const ctx = {
+    type,
     title: type.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
     filename: `${type}-${params.id || 'document'}.pdf`,
     party_type: null, party_id: null,
     recipient_name: '', recipient_phone: '', recipient_email: '',
-    doc: null, items: [],
+    doc: null, items: [], printDoc: null, setting: store,
   };
   const id = params.id ? Number(params.id) : null;
   const loadParty = async (partyType, partyId) => {
@@ -189,90 +200,508 @@ async function resolveShareContext(type, params) {
       ctx.recipient_name = rows[0].name || '';
       ctx.recipient_phone = rows[0].phone || '';
       ctx.recipient_email = rows[0].email || '';
+      ctx.party = rows[0];
     }
+    return rows[0] || {};
   };
+  const productItems = async (table, fk, docId, map) => {
+    const [items] = await pool.query(
+      `SELECT ii.*, p.name AS p_name, p.product_code AS p_code, p.barcode AS p_barcode, p.default_dosage AS p_dosage
+       FROM ${table} ii LEFT JOIN products p ON p.id = ii.product_id
+       WHERE ii.${fk} = ? ORDER BY ii.id`, [docId]);
+    ctx.items = items;
+    return items.map(map);
+  };
+
   if (type === 'sale_invoice' || type === 'delivery_challan') {
     if (id) {
       const [rows] = await pool.query(
-        `SELECT si.*, c.name AS c_name, c.phone AS c_phone, c.email AS c_email
+        `SELECT si.*, c.name AS c_name, c.phone AS c_phone, c.email AS c_email, c.address AS c_address
          FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id WHERE si.id = ? LIMIT 1`, [id]);
       if (rows.length) {
-        ctx.doc = rows[0];
-        ctx.title = type === 'delivery_challan' ? 'Delivery Challan' : `Sale Invoice ${rows[0].posted_number || ''}`.trim();
-        ctx.filename = `${type}-${rows[0].posted_number || id}.pdf`;
-        ctx.party_type = 'customer'; ctx.party_id = rows[0].customer_id;
-        ctx.recipient_name = rows[0].c_name || rows[0].walk_in_customer_name || 'Walk-in Customer';
-        ctx.recipient_phone = rows[0].c_phone || '';
-        ctx.recipient_email = rows[0].c_email || '';
-        const [items] = await pool.query(
-          `SELECT ii.*, p.name AS p_name FROM sale_invoice_items ii LEFT JOIN products p ON p.id = ii.product_id
-           WHERE ii.sale_invoice_id = ? ORDER BY ii.id`, [id]);
-        ctx.items = items;
+        const inv = rows[0];
+        ctx.doc = inv;
+        ctx.title = type === 'delivery_challan' ? 'Delivery Challan' : `Sale Invoice ${inv.posted_number || ''}`.trim();
+        ctx.filename = `${type}-${inv.posted_number || id}.pdf`;
+        ctx.party_type = 'customer'; ctx.party_id = inv.customer_id;
+        ctx.recipient_name = inv.c_name || inv.walk_in_customer_name || inv.patient_name || 'Walk-in Customer';
+        ctx.recipient_phone = inv.c_phone || '';
+        ctx.recipient_email = inv.c_email || '';
+        const items = await productItems('sale_invoice_items', 'sale_invoice_id', id, (it) => ({
+          name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+          qty: it.quantity, bonus: it.bonus || 0, price: it.price, sub: it.sub_total,
+          batch: it.batch_number || '', expiry: dateOnly(it.expiry),
+          dosage: it.dosage_instruction || it.p_dosage || '',
+        }));
+        let netDue = 0;
+        try {
+          const { customerNetBalance } = require('../services/stock');
+          netDue = await customerNetBalance(pool, Number(inv.customer_id));
+        } catch { netDue = 0; }
+        const total = num(inv.total);
+        const received = num(inv.total_receive);
+        ctx.printDoc = {
+          title: type === 'delivery_challan' ? 'DELIVERY CHALLAN' : 'SALE INVOICE',
+          docNo: inv.posted_number || String(id),
+          partyLabel: 'Customer', partyName: ctx.recipient_name,
+          partyPhone: ctx.recipient_phone, partyAddress: inv.c_address || inv.patient_address || '',
+          statusText: inv.status === 'reversed' ? 'REVERSED' : '',
+          meta: [
+            ['Date', dateOnly(inv.date)],
+            ['Type', `${inv.invoice_type || 'cash'} / ${inv.sale_type || 'retail'}`],
+            ['Payment', inv.payment_method || ''],
+            ['Due date', dateOnly(inv.due_date)],
+            ['Doctor', inv.doctor_name || ''],
+            ['Patient', inv.patient_name && inv.patient_name !== ctx.recipient_name ? inv.patient_name : ''],
+          ],
+          items,
+          totals: [
+            ['Gross', fmtMoney(sym, inv.gross_amount)],
+            ...(num(inv.item_discount) ? [['Item discount', `-${fmtMoney(sym, inv.item_discount)}`]] : []),
+            ...(num(inv.discount_amount) ? [[`Bill discount${num(inv.discount_percentage) ? ` (${num(inv.discount_percentage)}%)` : ''}`, `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
+            ...(num(inv.tax_amount) ? [['Tax', fmtMoney(sym, inv.tax_amount)]] : []),
+            ['Total', fmtMoney(sym, total), true],
+            ['Received', fmtMoney(sym, received)],
+            ['Remaining (this bill)', fmtMoney(sym, Math.max(total - received, 0))],
+            ...(netDue ? [['Customer total due', fmtMoney(sym, netDue)]] : []),
+          ],
+          remarks: inv.remarks || '',
+        };
       }
     }
   } else if (type === 'purchase_invoice') {
     if (id) {
       const [rows] = await pool.query(
-        `SELECT pi.*, s.name AS s_name, s.phone AS s_phone, s.email AS s_email
+        `SELECT pi.*, s.name AS s_name, s.phone AS s_phone, s.email AS s_email, s.address AS s_address
          FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id WHERE pi.id = ? LIMIT 1`, [id]);
       if (rows.length) {
-        ctx.doc = rows[0];
-        ctx.title = `Purchase Invoice ${rows[0].posted_number || ''}`.trim();
-        ctx.filename = `purchase-invoice-${rows[0].posted_number || id}.pdf`;
-        ctx.party_type = 'supplier'; ctx.party_id = rows[0].supplier_id;
-        ctx.recipient_name = rows[0].s_name || '';
-        ctx.recipient_phone = rows[0].s_phone || '';
-        ctx.recipient_email = rows[0].s_email || '';
-        const [items] = await pool.query(
-          `SELECT ii.*, p.name AS p_name FROM purchase_invoice_items ii LEFT JOIN products p ON p.id = ii.product_id
-           WHERE ii.purchase_invoice_id = ? ORDER BY ii.id`, [id]);
-        ctx.items = items;
+        const inv = rows[0];
+        ctx.doc = inv;
+        ctx.title = `Purchase Invoice ${inv.posted_number || ''}`.trim();
+        ctx.filename = `purchase-invoice-${inv.posted_number || id}.pdf`;
+        ctx.party_type = 'supplier'; ctx.party_id = inv.supplier_id;
+        ctx.recipient_name = inv.s_name || '';
+        ctx.recipient_phone = inv.s_phone || '';
+        ctx.recipient_email = inv.s_email || '';
+        const items = await productItems('purchase_invoice_items', 'purchase_invoice_id', id, (it) => ({
+          name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+          qty: it.unit_quantity ?? it.quantity ?? 0, bonus: it.unit_bonus || 0,
+          price: it.unit_purchase_price ?? 0, sub: it.sub_total ?? 0,
+          batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
+        }));
+        const total = num(inv.total_amount);
+        const paid = num(inv.total_paid);
+        ctx.printDoc = {
+          title: 'PURCHASE INVOICE', docNo: inv.posted_number || String(id),
+          partyLabel: 'Supplier', partyName: ctx.recipient_name,
+          partyPhone: ctx.recipient_phone, partyAddress: inv.s_address || '',
+          statusText: inv.status === 'reversed' ? 'REVERSED' : '',
+          meta: [
+            ['Date', dateOnly(inv.posted_date)],
+            ['Bill Type', `${inv.invoice_type || 'debit'} / ${inv.payment_method || 'cash'}`],
+            ['Supplier Bill', inv.invoice_number || ''],
+            ['Due date', dateOnly(inv.due_date)],
+          ],
+          items,
+          totals: [
+            ['Gross', fmtMoney(sym, total + num(inv.discount_amount))],
+            ...(num(inv.discount_amount) ? [['Bill discount', `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
+            ...(num(inv.tax_amount) ? [['Tax', fmtMoney(sym, inv.tax_amount)]] : []),
+            ['Total', fmtMoney(sym, total), true],
+            ['Amount Paid', fmtMoney(sym, paid)],
+            ['Balance Payable', fmtMoney(sym, Math.max(total - paid, 0))],
+          ],
+          remarks: inv.remarks || '',
+          closing: 'Goods received & verified against supplier bill.',
+        };
+      }
+    }
+  } else if (type === 'purchase_order') {
+    if (id) {
+      const [rows] = await pool.query(
+        `SELECT po.*, s.name AS s_name, s.phone AS s_phone, s.email AS s_email, s.address AS s_address
+         FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id WHERE po.id = ? LIMIT 1`, [id]);
+      if (rows.length) {
+        const po = rows[0];
+        ctx.doc = po;
+        ctx.title = `Purchase Order ${po.number || ''}`.trim();
+        ctx.filename = `purchase-order-${po.number || id}.pdf`;
+        ctx.party_type = 'supplier'; ctx.party_id = po.supplier_id;
+        ctx.recipient_name = po.s_name || '';
+        ctx.recipient_phone = po.s_phone || '';
+        ctx.recipient_email = po.s_email || '';
+        const items = await productItems('purchase_order_items', 'purchase_order_id', id, (it) => {
+          const qty = num(it.ordered_quantity);
+          const price = num(it.unit_purchase_price);
+          const disc = qty * price * (num(it.item_discount_percentage) / 100);
+          return {
+            name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+            qty, bonus: it.unit_bonus || 0, price, sub: Math.round((qty * price - disc) * 100) / 100,
+            batch: '', expiry: '', dosage: '',
+          };
+        });
+        const gross = items.reduce((a, it) => a + num(it.qty) * num(it.price), 0);
+        const total = items.reduce((a, it) => a + num(it.sub), 0);
+        ctx.printDoc = {
+          title: 'PURCHASE ORDER', docNo: po.number || String(id),
+          partyLabel: 'Supplier', partyName: ctx.recipient_name,
+          partyPhone: ctx.recipient_phone, partyAddress: po.s_address || '',
+          statusText: po.status ? String(po.status).toUpperCase() : '',
+          meta: [
+            ['Date', dateOnly(po.date)],
+            ['Reference', po.reference || ''],
+            ['Expected', dateOnly(po.expected_received_date)],
+          ],
+          items,
+          totals: [
+            ['Gross', fmtMoney(sym, gross)],
+            ...(gross - total > 0.004 ? [['Item discount', `-${fmtMoney(sym, gross - total)}`]] : []),
+            ['Total', fmtMoney(sym, total), true],
+          ],
+          remarks: po.notes || '',
+          closing: 'Authorized Purchase Order — subject to quantity & expiry verification upon delivery.',
+        };
+      }
+    }
+  } else if (type === 'sale_return' || type === 'purchase_return') {
+    if (id) {
+      const isSale = type === 'sale_return';
+      const [rows] = await pool.query(
+        isSale
+          ? `SELECT r.*, c.name AS p_name2, c.phone AS p_phone, c.email AS p_email, c.address AS p_address, si.posted_number AS orig_number
+             FROM sale_returns r LEFT JOIN customers c ON c.id = r.customer_id
+             LEFT JOIN sale_invoices si ON si.id = r.sale_invoice_id WHERE r.id = ? LIMIT 1`
+          : `SELECT r.*, s.name AS p_name2, s.phone AS p_phone, s.email AS p_email, s.address AS p_address, pi.posted_number AS orig_number
+             FROM purchase_returns r LEFT JOIN suppliers s ON s.id = r.supplier_id
+             LEFT JOIN purchase_invoices pi ON pi.id = r.purchase_invoice_id WHERE r.id = ? LIMIT 1`, [id]);
+      if (rows.length) {
+        const r = rows[0];
+        ctx.doc = r;
+        ctx.title = `${isSale ? 'Sale Return' : 'Purchase Return'} ${r.posted_number || ''}`.trim();
+        ctx.filename = `${type}-${r.posted_number || id}.pdf`;
+        ctx.party_type = isSale ? 'customer' : 'supplier';
+        ctx.party_id = isSale ? r.customer_id : r.supplier_id;
+        ctx.recipient_name = r.p_name2 || '';
+        ctx.recipient_phone = r.p_phone || '';
+        ctx.recipient_email = r.p_email || '';
+        const items = isSale
+          ? await productItems('sale_return_items', 'sale_return_id', id, (it) => ({
+            name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+            qty: it.unit_return_quantity, bonus: 0, price: it.unit_sale_price, sub: it.sub_total,
+            batch: it.batch_number || '', expiry: dateOnly(it.expiry), dosage: '',
+          }))
+          : await productItems('purchase_return_items', 'purchase_return_id', id, (it) => ({
+            name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+            qty: it.return_unit_quantity, bonus: 0, price: it.unit_purchase_price, sub: it.sub_total,
+            batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
+          }));
+        const total = num(r.total);
+        const credited = num(r.credited_amount);
+        ctx.printDoc = {
+          title: isSale ? 'SALE RETURN / CREDIT NOTE' : 'PURCHASE RETURN / DEBIT NOTE',
+          docNo: r.posted_number || String(id),
+          partyLabel: isSale ? 'Customer' : 'Supplier', partyName: ctx.recipient_name,
+          partyPhone: ctx.recipient_phone, partyAddress: r.p_address || '',
+          meta: [
+            ['Date', dateOnly(r.date)],
+            ['Original Invoice', r.orig_number || ''],
+            ['Settlement', r.settlement_mode || r.payment_method || ''],
+          ],
+          items,
+          totals: [
+            ['Gross', fmtMoney(sym, r.gross_total)],
+            ...(num(r.discount_amount) ? [['Discount', `-${fmtMoney(sym, r.discount_amount)}`]] : []),
+            ...(num(r.tax_amount) ? [['Tax', fmtMoney(sym, r.tax_amount)]] : []),
+            ['Total', fmtMoney(sym, total), true],
+            ...(credited ? [[isSale ? 'Refunded / Credited' : 'Credited / Settled', fmtMoney(sym, credited)]] : []),
+          ],
+          remarks: r.remarks || '',
+          closing: isSale ? 'Return processed. Please retain this credit note.' : 'Debit note issued to supplier.',
+        };
       }
     }
   } else if (type === 'payment') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [id]);
       if (rows.length) {
-        ctx.doc = rows[0];
-        ctx.title = `Payment ${rows[0].payment_number || ''}`.trim();
-        await loadParty(rows[0].party_type, rows[0].party_id);
+        const p = rows[0];
+        ctx.doc = p;
+        ctx.title = `Payment ${p.payment_number || ''}`.trim();
+        ctx.filename = `payment-${p.payment_number || id}.pdf`;
+        const party = await loadParty(p.party_type, p.party_id);
+        let accountName = '';
+        if (p.account_id) {
+          const [acc] = await pool.query('SELECT name FROM accounts WHERE id = ? LIMIT 1', [p.account_id]).catch(() => [[]]);
+          accountName = acc[0]?.name || '';
+        }
+        const isCustomer = p.party_type === 'customer';
+        ctx.printDoc = {
+          title: isCustomer ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER',
+          docNo: p.payment_number || String(id),
+          partyLabel: isCustomer ? 'Received From' : 'Paid To',
+          partyName: ctx.recipient_name, partyPhone: ctx.recipient_phone,
+          partyAddress: party.address || '',
+          statusText: p.status === 'reversed' ? 'REVERSED' : '',
+          meta: [
+            ['Date', dateOnly(p.payment_date)],
+            ['Method', p.payment_method || ''],
+            ['Account', accountName],
+            ['Reference', p.reference || ''],
+            ['Cheque', p.cheque_number ? `${p.cheque_number}${p.bank_name ? ` (${p.bank_name})` : ''}` : ''],
+          ],
+          items: [],
+          totals: [
+            ['Amount', fmtMoney(sym, p.amount), true],
+            ...(num(p.allocated_amount) ? [['Allocated', fmtMoney(sym, p.allocated_amount)]] : []),
+            ...(num(p.unapplied_amount) ? [['Unapplied', fmtMoney(sym, p.unapplied_amount)]] : []),
+          ],
+          remarks: p.notes || '',
+          closing: isCustomer ? 'Thank you for your payment.' : '',
+        };
       }
     }
   } else if (type === 'quotation') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM invoice_drafts WHERE id = ? LIMIT 1', [id]);
-      if (rows.length) ctx.doc = rows[0];
+      if (rows.length) {
+        const d = rows[0];
+        ctx.doc = d;
+        let payload = {};
+        try { payload = typeof d.payload === 'string' ? JSON.parse(d.payload) : (d.payload || {}); } catch { payload = {}; }
+        ctx.title = d.title || 'Quotation';
+        ctx.filename = `quotation-${id}.pdf`;
+        ctx.recipient_name = d.party_name || payload.patient_name || '';
+        const rawItems = Array.isArray(payload.items) ? payload.items : [];
+        const items = [];
+        for (const it of rawItems) {
+          let name = it.product_name || it.name || '';
+          let code = it.product_code || '';
+          if (!name && it.product_id) {
+            const [pr] = await pool.query('SELECT name, product_code, barcode FROM products WHERE id = ? LIMIT 1', [it.product_id]);
+            name = pr[0]?.name || 'Item';
+            code = pr[0]?.product_code || '';
+          }
+          const qty = num(it.quantity ?? it.unit_quantity ?? it.ordered_quantity);
+          const price = num(it.price ?? it.unit_purchase_price ?? it.unit_sale_price);
+          items.push({
+            name: name || 'Item', code, barcode: code, qty, bonus: it.bonus || 0,
+            price, sub: num(it.sub_total ?? qty * price), batch: it.batch_number || it.batch || '',
+            expiry: dateOnly(it.expiry), dosage: it.dosage_instruction || '',
+          });
+        }
+        ctx.items = items;
+        const total = num(d.total_amount ?? payload.total ?? payload.total_amount);
+        ctx.printDoc = {
+          title: 'QUOTATION', docNo: String(id),
+          partyLabel: 'Customer', partyName: ctx.recipient_name,
+          meta: [['Date', dateOnly(d.created_at)], ['Status', d.status || '']],
+          items,
+          totals: [
+            ...(num(payload.gross_amount) ? [['Gross', fmtMoney(sym, payload.gross_amount)]] : []),
+            ...(num(payload.discount_amount) ? [['Discount', `-${fmtMoney(sym, payload.discount_amount)}`]] : []),
+            ...(num(payload.tax_amount) ? [['Tax', fmtMoney(sym, payload.tax_amount)]] : []),
+            ['Total', fmtMoney(sym, total), true],
+          ],
+          remarks: payload.remarks || '',
+          closing: 'This is a quotation, not a tax invoice.',
+        };
+      }
     }
-  } else if (type === 'customer_ledger') {
-    if (params.customer_id) await loadParty('customer', params.customer_id);
-    ctx.title = 'Customer Ledger';
-  } else if (type === 'supplier_ledger') {
-    if (params.supplier_id) await loadParty('supplier', params.supplier_id);
-    ctx.title = 'Supplier Ledger';
+  } else if (type === 'customer_ledger' || type === 'supplier_ledger') {
+    const isCustomer = type === 'customer_ledger';
+    const partyId = isCustomer ? params.customer_id : params.supplier_id;
+    const party = partyId ? await loadParty(isCustomer ? 'customer' : 'supplier', partyId) : {};
+    ctx.title = isCustomer ? 'Customer Ledger' : 'Supplier Ledger';
+    ctx.filename = `${type}-${partyId || 'party'}.pdf`;
+    const from = dateOnly(params.from);
+    const to = dateOnly(params.to);
+    let entries = [];
+    if (partyId) {
+      const table = isCustomer ? 'customer_ledgers' : 'supplier_ledgers';
+      const fk = isCustomer ? 'customer_id' : 'supplier_id';
+      const [rows] = await pool.query(
+        `SELECT * FROM ${table} WHERE ${fk} = ?
+         ${from ? 'AND entry_date >= ?' : ''} ${to ? 'AND entry_date <= ?' : ''}
+         ORDER BY entry_date ASC, id ASC LIMIT 500`,
+        [partyId, ...(from ? [from] : []), ...(to ? [to] : [])]);
+      entries = rows;
+    }
+    let running = 0;
+    const tableRows = entries.map((e) => {
+      const debit = isCustomer ? num(e.invoice_total) : num(e.debited_amount) + (e.entry_type === 'invoice' ? num(e.invoice_total) : 0);
+      const credit = isCustomer ? num(e.total_received) + num(e.credited_amount) : num(e.total_paid);
+      running += debit - credit;
+      return [
+        dateOnly(e.entry_date),
+        e.description || e.posted_number || e.invoice_number || e.entry_type || '',
+        debit ? fmtMoney(sym, debit) : '',
+        credit ? fmtMoney(sym, credit) : '',
+        fmtMoney(sym, running),
+      ];
+    });
+    ctx.printDoc = {
+      title: isCustomer ? 'CUSTOMER LEDGER' : 'SUPPLIER LEDGER',
+      docNo: '',
+      partyLabel: isCustomer ? 'Customer' : 'Supplier',
+      partyName: ctx.recipient_name, partyPhone: ctx.recipient_phone,
+      partyAddress: party.address || '',
+      meta: [
+        ['From', from || 'Beginning'],
+        ['To', to || dateOnly(new Date().toISOString())],
+        ['Entries', String(entries.length)],
+      ],
+      items: [],
+      sections: [{
+        title: 'Statement',
+        headers: ['Date', 'Description', 'Debit', 'Credit', 'Balance'],
+        aligns: ['left', 'left', 'right', 'right', 'right'],
+        widths: [1.2, 3.4, 1.3, 1.3, 1.4],
+        rows: tableRows.length ? tableRows : [['', 'No entries in this period.', '', '', '']],
+      }],
+      totals: [['Closing balance', fmtMoney(sym, running), true]],
+    };
   } else if (type === 'stock_disposal') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM stock_disposals WHERE id = ? LIMIT 1', [id]);
-      if (rows.length) { ctx.doc = rows[0]; ctx.title = `Stock Disposal ${rows[0].disposal_number}`; }
+      if (rows.length) {
+        const d = rows[0];
+        ctx.doc = d;
+        ctx.title = `Stock Disposal ${d.disposal_number || ''}`.trim();
+        ctx.filename = `stock-disposal-${d.disposal_number || id}.pdf`;
+        const items = await productItems('stock_disposal_items', 'stock_disposal_id', id, (it) => ({
+          name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+          qty: it.dispose_qty, bonus: 0, price: it.unit_sale_price, sub: it.retail_value,
+          batch: it.batch_number || '', expiry: dateOnly(it.expiry_date), dosage: '',
+          detail: it.item_note || '',
+        }));
+        ctx.printDoc = {
+          title: 'STOCK DISPOSAL CERTIFICATE', docNo: d.disposal_number || String(id),
+          partyLabel: '', partyName: '',
+          statusText: d.status ? String(d.status).toUpperCase() : '',
+          meta: [
+            ['Date', dateOnly(d.disposal_date)],
+            ['Cause', d.cause || ''],
+            ['Method', d.disposal_method || ''],
+            ['Reference', d.reference_no || ''],
+            ['Witness', [d.witness_name, d.witness_designation].filter(Boolean).join(', ')],
+          ],
+          items,
+          totals: [
+            ['Total quantity', String(num(d.total_qty))],
+            ['Cost value', fmtMoney(sym, d.total_cost_value)],
+            ['Retail value', fmtMoney(sym, d.total_retail_value), true],
+          ],
+          remarks: d.notes || '',
+        };
+      }
     }
   } else if (type === 'cash_drawer_session') {
     if (id) {
-      const [rows] = await pool.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [id]);
-      if (rows.length) { ctx.doc = rows[0]; ctx.title = `Cash Drawer Session #${id}`; }
+      const [rows] = await pool.query(
+        `SELECT s.*, u.name AS user_name FROM cash_drawer_sessions s
+         LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]);
+      if (rows.length) {
+        const s = rows[0];
+        ctx.doc = s;
+        ctx.title = `Cash Drawer Session #${id}`;
+        ctx.filename = `cash-drawer-session-${id}.pdf`;
+        const [moves] = await pool.query(
+          `SELECT type, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
+           FROM cash_drawer_transactions WHERE session_id = ? GROUP BY type ORDER BY type`, [id]).catch(() => [[]]);
+        ctx.printDoc = {
+          title: 'CASH DRAWER SESSION', docNo: String(id),
+          partyLabel: 'Cashier', partyName: s.user_name || '',
+          statusText: s.status ? String(s.status).toUpperCase() : '',
+          meta: [
+            ['Opened', s.opened_at ? String(s.opened_at).slice(0, 16).replace('T', ' ') : ''],
+            ['Closed', s.closed_at ? String(s.closed_at).slice(0, 16).replace('T', ' ') : ''],
+          ],
+          items: [],
+          sections: moves.length ? [{
+            title: 'Movements',
+            headers: ['Type', 'Count', 'Amount'],
+            aligns: ['left', 'right', 'right'],
+            widths: [3, 1.2, 1.8],
+            rows: moves.map((m) => [String(m.type || ''), String(m.n), fmtMoney(sym, m.total)]),
+          }] : [],
+          totals: [
+            ['Opening balance', fmtMoney(sym, s.opening_balance)],
+            ['Expected closing', fmtMoney(sym, s.closing_balance_expected)],
+            ['Actual closing', fmtMoney(sym, s.closing_balance_actual)],
+            ['Difference', fmtMoney(sym, s.difference), true],
+          ],
+          remarks: s.notes || '',
+        };
+      }
     }
   } else if (type === 'stocktake_session') {
     if (id) {
-      const [rows] = await pool.query('SELECT * FROM stocktake_sessions WHERE id = ? LIMIT 1', [id]);
-      if (rows.length) { ctx.doc = rows[0]; ctx.title = `Stocktake ${rows[0].reference_no}`; }
+      const [rows] = await pool.query(
+        `SELECT s.*, u.name AS user_name FROM stocktake_sessions s
+         LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]);
+      if (rows.length) {
+        const s = rows[0];
+        ctx.doc = s;
+        ctx.title = `Stocktake ${s.reference_no || ''}`.trim();
+        ctx.filename = `stocktake-${s.reference_no || id}.pdf`;
+        const [items] = await pool.query(
+          `SELECT si.*, p.name AS p_name FROM stocktake_items si
+           LEFT JOIN products p ON p.id = si.product_id
+           WHERE si.stocktake_session_id = ? ORDER BY si.id LIMIT 1000`, [id]);
+        ctx.items = items;
+        const varianceTotal = items.reduce((a, it) => a + num(it.variance_value), 0);
+        ctx.printDoc = {
+          title: 'STOCKTAKE', docNo: s.reference_no || String(id),
+          partyLabel: 'Counted By', partyName: s.user_name || '',
+          statusText: s.status ? String(s.status).toUpperCase() : '',
+          meta: [
+            ['Type', s.session_type || ''],
+            ['Scope', s.scope_type || ''],
+            ['Started', s.started_at ? String(s.started_at).slice(0, 16).replace('T', ' ') : ''],
+            ['Completed', s.completed_at ? String(s.completed_at).slice(0, 16).replace('T', ' ') : ''],
+            ['Items counted', String(items.length)],
+          ],
+          items: [],
+          sections: [{
+            title: 'Counted Items',
+            headers: ['Item', 'Batch', 'System', 'Counted', 'Variance'],
+            aligns: ['left', 'left', 'right', 'right', 'right'],
+            widths: [3.6, 1.4, 1, 1, 1.1],
+            rows: items.map((it) => [
+              it.p_name || 'Item', it.batch_number || '',
+              String(num(it.system_qty)), String(num(it.counted_qty)), String(num(it.variance_qty)),
+            ]),
+          }],
+          totals: [['Variance value', fmtMoney(sym, varianceTotal), true]],
+          remarks: s.notes || '',
+        };
+      }
     }
   } else if (type === 'regular_refill_reminder') {
     const cid = params.customer_id || id;
-    if (cid) await loadParty('customer', cid);
+    const party = cid ? await loadParty('customer', cid) : {};
     ctx.title = 'Refill Reminder';
+    ctx.filename = `refill-reminder-${cid || 'customer'}.pdf`;
+    ctx.printDoc = {
+      title: 'REFILL REMINDER', docNo: '',
+      partyLabel: 'Customer', partyName: ctx.recipient_name,
+      partyPhone: ctx.recipient_phone, partyAddress: party.address || '',
+      meta: [
+        ['Date', dateOnly(new Date().toISOString())],
+        ['Next refill', dateOnly(party.next_refill_date)],
+      ],
+      items: [],
+      message: params.message
+        ? String(params.message)
+        : `Dear ${ctx.recipient_name || 'Customer'}, this is a friendly reminder that your regular medicine refill is due. Please visit ${store.store_name || 'our pharmacy'} or reply to this message and we will prepare it for you.`,
+      closing: 'Thank you for choosing us for your healthcare needs.',
+    };
   }
   ctx.store_name = store.store_name || 'Karobar App Store';
-  ctx.currency_symbol = store.currency_symbol || 'Rs.';
+  ctx.currency_symbol = sym;
   return ctx;
 }
+
 
 async function assertShareDocExists(type, params) {
   // Mirrors DocumentShareController::authorizeDocumentAccess existence checks.
@@ -282,6 +711,8 @@ async function assertShareDocExists(type, params) {
     quotation: 'invoice_drafts', payment: 'payments',
     purchase_invoice: 'purchase_invoices', stock_disposal: 'stock_disposals',
     cash_drawer_session: 'cash_drawer_sessions', stocktake_session: 'stocktake_sessions',
+    purchase_order: 'purchase_orders', sale_return: 'sale_returns',
+    purchase_return: 'purchase_returns',
   };
   if (tableFor[type] && id) {
     const [rows] = await pool.query(`SELECT id FROM ${tableFor[type]} WHERE id = ? LIMIT 1`, [id]);
@@ -319,8 +750,18 @@ async function getShareWhatsappSettings() {
 }
 
 function shareMetadata(type, params, ctx, wa = {}) {
-  const paperSize = SUPPORTED_PAPER_SIZES.includes(params.size) ? params.size : 'a4';
-  const design = SUPPORTED_PDF_DESIGNS.includes(params.template) ? params.template : 'standard';
+  // The user's Settings selection drives the document: paper size from
+  // share_paper_size, design from thermal_template/a4_template for that
+  // paper, logo from share_show_logo. Explicit request params (the
+  // Share modal's picker) still override for that one send.
+  const setting = ctx.setting || {};
+  const paperSize = SUPPORTED_PAPER_SIZES.includes(params.size)
+    ? params.size
+    : (SUPPORTED_PAPER_SIZES.includes(setting.share_paper_size) ? setting.share_paper_size : 'a4');
+  const settingDesign = paperSize === 'thermal' ? setting.thermal_template : setting.a4_template;
+  const design = SUPPORTED_PDF_DESIGNS.includes(params.template)
+    ? params.template
+    : (SUPPORTED_PDF_DESIGNS.includes(settingDesign) ? settingDesign : 'standard');
   const phone = String(ctx.recipient_phone || '').replace(/\D/g, '');
   const normalizedPhone = phone.startsWith('92') ? phone : (phone.startsWith('0') ? `92${phone.slice(1)}` : phone);
   const whatsappText = `${ctx.title} from ${ctx.store_name}${ctx.recipient_name ? ` for ${ctx.recipient_name}` : ''}.`;
@@ -342,9 +783,9 @@ function shareMetadata(type, params, ctx, wa = {}) {
     paper_size_label: paperSize === 'thermal' ? 'Thermal (58mm × 80mm)' : 'A4 Size',
     pdf_template: design,
     pdf_template_label: (templates.find((t) => t.id === design) || {}).name || design,
-    show_logo: params.show_logo !== undefined ? Boolean(params.show_logo) : true,
-    has_logo: false,
-    logo_url: null,
+    show_logo: params.show_logo !== undefined ? Boolean(params.show_logo) : setting.share_show_logo !== 0 && setting.share_show_logo !== false,
+    has_logo: Boolean(setting.logo_path),
+    logo_url: setting.logo_path ? `/storage/${String(setting.logo_path).replace(/^\/+/, '')}` : null,
     available_pdf_templates: templates,
     party_type: ctx.party_type,
     party_id: ctx.party_id,
@@ -376,7 +817,7 @@ router.get('/share/metadata', async (req, res, next) => {
       type: req.query.type, id: req.query.id, customer_id: req.query.customer_id,
       supplier_id: req.query.supplier_id, from: req.query.from, to: req.query.to,
       size: req.query.size, template: req.query.template,
-      show_logo: req.query.show_logo === 'true' || req.query.show_logo === '1',
+      show_logo: req.query.show_logo === undefined ? undefined : (req.query.show_logo === 'true' || req.query.show_logo === '1'),
     };
     const errors = validateShareParams(params);
     if (Object.keys(errors).length) return validationError(res, errors);
@@ -394,7 +835,7 @@ router.get('/share/pdf', async (req, res, next) => {
       type: req.query.type, id: req.query.id, customer_id: req.query.customer_id,
       supplier_id: req.query.supplier_id, from: req.query.from, to: req.query.to,
       size: req.query.size, template: req.query.template,
-      show_logo: req.query.show_logo === 'true' || req.query.show_logo === '1',
+      show_logo: req.query.show_logo === undefined ? undefined : (req.query.show_logo === 'true' || req.query.show_logo === '1'),
     };
     const errors = validateShareParams(params);
     if (Object.keys(errors).length) return validationError(res, errors);
@@ -403,25 +844,33 @@ router.get('/share/pdf', async (req, res, next) => {
     const wa = await getShareWhatsappSettings();
     const meta = shareMetadata(params.type, params, ctx, wa);
     if (String(req.query.format || '').toLowerCase() === 'html') {
-      const doc = ctx.doc || {};
-      const rows = Object.entries(doc)
-        .filter(([k]) => !['created_at', 'updated_at'].includes(k))
-        .map(([k, v]) => `<tr><th>${esc(k.replace(/_/g, ' '))}</th><td>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</td></tr>`).join('');
-      const itemRows = (ctx.items || []).map((it) => {
-        const name = it.p_name || it.product_name || `Product #${it.product_id}`;
-        const qty = it.quantity ?? it.unit_quantity ?? '';
-        const amount = it.sub_total ?? it.total ?? it.amount ?? '';
-        return `<tr><td>${esc(name)}</td><td>${esc(qty)}</td><td>${esc(amount)}</td></tr>`;
-      }).join('');
+      // Same normalized print document as the PDF — never a raw row dump.
+      const pd = ctx.printDoc || {};
+      const itemRows = (pd.items || []).map((it, i) =>
+        `<tr><td>${i + 1}</td><td>${esc(it.name)}</td><td style="text-align:right">${esc(it.qty ?? '')}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.price))}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.sub))}</td></tr>`).join('');
+      const metaRows = (pd.meta || []).filter(([, v]) => v !== '' && v != null)
+        .map(([k, v]) => `<div><span style="color:#555">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('');
+      const sectionHtml = (pd.sections || []).map((sec) => `
+        ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ''}
+        <table>${sec.headers ? `<thead><tr>${sec.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>` : ''}
+        <tbody>${(sec.rows || []).map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('');
+      const totalsRows = (pd.totals || []).map(([k, v, bold]) =>
+        `<tr><td style="border:none">${bold ? `<b>${esc(k)}</b>` : esc(k)}</td><td style="border:none;text-align:right">${bold ? `<b>${esc(v)}</b>` : esc(v)}</td></tr>`).join('');
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(meta.document_title)}</title>
 <style>body{font-family:Arial,sans-serif;margin:40px;color:#111}h1{font-size:22px;border-bottom:2px solid #111;padding-bottom:8px}
 table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:14px}
 th{background:#f2f2f2}.meta{color:#555;font-size:13px}</style></head><body>
-<h1>${esc(meta.document_title)}</h1>
-<p class="meta">${esc(meta.filename)} &middot; ${esc(ctx.store_name)} &middot; ${esc(todayStr())} &middot; Paper: ${esc(meta.paper_size_label)} &middot; Template: ${esc(meta.pdf_template_label)}</p>
-${ctx.recipient_name ? `<p><strong>Party:</strong> ${esc(ctx.recipient_name)}${ctx.recipient_phone ? ` &middot; ${esc(ctx.recipient_phone)}` : ''}${ctx.recipient_email ? ` &middot; ${esc(ctx.recipient_email)}` : ''}</p>` : ''}
-${itemRows ? `<table><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>${itemRows}</tbody></table>` : ''}
-${rows ? `<table>${rows}</table>` : '<p>No further details recorded for this document.</p>'}
+<h1>${esc(ctx.store_name)}</h1>
+<p><b>${esc(pd.title || meta.document_title)}${pd.docNo ? ` &bull; #${esc(pd.docNo)}` : ''}</b></p>
+<p class="meta">Paper: ${esc(meta.paper_size_label)} &middot; Template: ${esc(meta.pdf_template_label)}</p>
+${pd.partyName ? `<p><strong>${esc(pd.partyName)}</strong>${pd.partyLabel ? ` (${esc(pd.partyLabel)})` : ''}${pd.partyPhone ? ` &middot; ${esc(pd.partyPhone)}` : ''}</p>` : ''}
+${metaRows}
+${pd.message ? `<p>${esc(pd.message)}</p>` : ''}
+${itemRows ? `<table><thead><tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead><tbody>${itemRows}</tbody></table>` : ''}
+${sectionHtml}
+${totalsRows ? `<table style="width:320px;margin-left:auto">${totalsRows}</table>` : ''}
+${pd.remarks ? `<p style="color:#555">Remarks: ${esc(pd.remarks)}</p>` : ''}
+${pd.closing ? `<p style="text-align:center;color:#444">${esc(pd.closing)}</p>` : ''}
 </body></html>`;
       res.setHeader('Content-Type', 'text/html; charset=UTF-8');
       res.setHeader('Content-Disposition', `inline; filename="${meta.filename.replace(/\.pdf$/, '.html')}"`);
