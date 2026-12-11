@@ -28,8 +28,12 @@
 //     chats…" banner while a link-time sync runs and a brief "Synced …"
 //     line when it finishes; null when no sync has run.
 // No AI, no assignment, no labels, no CRM features — Phase 2, not approved.
-// Text only for now: media messages show their type (the media endpoint
-// needs auth, so no direct link).
+// Media messages render in the thread (WhatsAppMedia.jsx): images, GIFs
+// (looping muted video), videos, voice notes, stickers and document
+// downloads. The bytes come from the authed /api/whatsapp/media/:id route
+// via an axios blob fetch — a plain media tag cannot carry the Bearer
+// token. History-sync rows never carry media (body + type only, by
+// design), so they still render their type label.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -41,6 +45,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
+import WhatsAppMedia from "./WhatsAppMedia.jsx";
 import {
   MAX_FRESH_MESSAGES,
   displayNameForMessage,
@@ -56,6 +61,7 @@ function snippetFor(conv) {
   const t = String(conv.last_message_type || "");
   if (t === "image") return "[Image]";
   if (t === "video") return "[Video]";
+  if (t === "gif") return "[GIF]";
   if (t === "audio") return "[Voice message]";
   if (t === "document") return "[Document]";
   if (t === "sticker") return "[Sticker]";
@@ -118,7 +124,14 @@ export default function WhatsAppInbox({
   const watermarkRef = useRef(null);
   const prevInboundTotalRef = useRef(null);
   const [newIds, setNewIds] = useState([]);
-  const messagesEndRef = useRef(null);
+  // Thread scroll: the scrollable thread container, whether the user is
+  // near the bottom, whether the just-opened thread still needs its
+  // instant jump, and the previous thread length (to tell a new arrival
+  // from a poll refetch of the same messages).
+  const threadScrollRef = useRef(null);
+  const nearBottomRef = useRef(true);
+  const justOpenedRef = useRef(false);
+  const prevThreadLengthRef = useRef(0);
   const onSelectPhoneRef = useRef(onSelectPhone);
   onSelectPhoneRef.current = onSelectPhone;
 
@@ -376,6 +389,10 @@ export default function WhatsAppInbox({
   // Open the selected thread.
   useEffect(() => {
     if (selectedPhone) {
+      // A newly opened thread jumps straight to the latest message (see
+      // the scroll effect below) — set the flag BEFORE the async fetch,
+      // so it is armed when the messages land.
+      justOpenedRef.current = true;
       fetchThread(selectedPhone);
       // Opening a thread zeroes its per-chat unread on the server
       // (POST /conversations/:phone/read) and clears the local "New"
@@ -465,11 +482,59 @@ export default function WhatsAppInbox({
   }, [permsLoading, canView, conversations.length]);
 
   // Keep the thread scrolled to the latest message.
-  useEffect(() => {
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth", block: "end" });
+  //
+  // Opening a chat jumps INSTANTLY to the latest message — the old code
+  // scrolled smoothly only when thread.length changed, which failed in
+  // two ways (proven live 2026-12-11): switching between two chats with
+  // the same message count never scrolled at all (the new thread opened
+  // wherever the old one's scroll position happened to be), and even when
+  // it fired, the smooth animation landed a few pixels short of the
+  // bottom. New arrivals while the chat is already open still scroll
+  // smoothly — but only when the user is already near the bottom, so
+  // reading older messages is never yanked away by the 10s poll.
+  const scrollThreadToBottom = useCallback((behavior) => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    if (behavior === "smooth") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [thread.length]);
+  }, []);
+  const handleThreadScroll = useCallback(() => {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+  // A media element finishing loading grows the thread (images get their
+  // real height): re-stick to the bottom if the user was already there.
+  const handleMediaLoad = useCallback(() => {
+    if (nearBottomRef.current) scrollThreadToBottom("auto");
+  }, [scrollThreadToBottom]);
+  useEffect(() => {
+    if (threadLoading) return; // wait until the fetched rows are rendered
+    if (thread.length === 0) {
+      prevThreadLengthRef.current = 0;
+      return;
+    }
+    if (justOpenedRef.current) {
+      // Instant jump (no slow smooth scroll from the top). Re-assert
+      // after layout settles: fonts and late media change the height.
+      justOpenedRef.current = false;
+      scrollThreadToBottom("auto");
+      const raf = requestAnimationFrame(() => scrollThreadToBottom("auto"));
+      const timer = setTimeout(() => scrollThreadToBottom("auto"), 350);
+      prevThreadLengthRef.current = thread.length;
+      return () => {
+        cancelAnimationFrame(raf);
+        clearTimeout(timer);
+      };
+    }
+    if (thread.length > prevThreadLengthRef.current && nearBottomRef.current) {
+      scrollThreadToBottom("smooth");
+    }
+    prevThreadLengthRef.current = thread.length;
+  }, [thread.length, threadLoading, selectedPhone, scrollThreadToBottom]);
 
   const handleSend = async () => {
     const text = reply.trim();
@@ -819,6 +884,8 @@ export default function WhatsAppInbox({
             </div>
 
             <div
+              ref={threadScrollRef}
+              onScroll={handleThreadScroll}
               className={`flex-1 overflow-y-auto min-h-0 overscroll-contain p-4 space-y-2 ${
                 compact ? "max-h-none" : "max-h-[420px] md:max-h-[460px]"
               }`}
@@ -852,20 +919,31 @@ export default function WhatsAppInbox({
                             : "bg-[#D9FDD3] dark:bg-[#005C4B] text-[#111B21] dark:text-[#E9EDEF] rounded-tr-none"
                         }`}
                       >
-                        {m.message_type && m.message_type !== "text" && (
-                          <div
-                            className={`text-[11px] font-bold uppercase tracking-wide mb-1 ${
-                              inbound
-                                ? "text-[#008069] dark:text-[#25D366]"
-                                : "text-[#008069] dark:text-[#A6F4C5]"
-                            }`}
-                          >
-                            {m.message_type}
-                          </div>
+                        {m.media_path ? (
+                          <WhatsAppMedia message={m} onMediaLoad={handleMediaLoad} />
+                        ) : (
+                          <>
+                            {m.message_type && m.message_type !== "text" && (
+                              <div
+                                className={`text-[11px] font-bold uppercase tracking-wide mb-1 ${
+                                  inbound
+                                    ? "text-[#008069] dark:text-[#25D366]"
+                                    : "text-[#008069] dark:text-[#A6F4C5]"
+                                }`}
+                              >
+                                {m.message_type}
+                              </div>
+                            )}
+                            <div className="whitespace-pre-wrap break-words leading-relaxed">
+                              {m.body || snippetFor({ last_body: null, last_message_type: m.message_type })}
+                            </div>
+                          </>
                         )}
-                        <div className="whitespace-pre-wrap break-words leading-relaxed">
-                          {m.body || snippetFor({ last_body: null, last_message_type: m.message_type })}
-                        </div>
+                        {m.media_path && m.body ? (
+                          <div className="whitespace-pre-wrap break-words leading-relaxed mt-1">
+                            {m.body}
+                          </div>
+                        ) : null}
                         <div
                           className={`text-[11px] mt-1 flex items-center gap-1.5 ${
                             inbound ? "justify-start" : "justify-end"
@@ -888,7 +966,6 @@ export default function WhatsAppInbox({
                   );
                 })
               )}
-              <div ref={messagesEndRef} />
             </div>
 
             <div className="px-3 py-2.5 border-t border-[#E9EDEF] dark:border-[#222E35] bg-[#F0F2F5] dark:bg-[#202C33] shrink-0">

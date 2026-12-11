@@ -2080,6 +2080,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   media_path VARCHAR(512) NULL,
   media_mime VARCHAR(128) NULL,
   media_size INTEGER NULL,
+  media_name VARCHAR(255) NULL,
   message_timestamp INTEGER NOT NULL DEFAULT 0,
   status VARCHAR(32) NOT NULL DEFAULT 'received',
   error VARCHAR(500) NULL,

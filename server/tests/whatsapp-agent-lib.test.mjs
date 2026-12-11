@@ -13,6 +13,8 @@ import {
   isLidJid,
   extractMessageText,
   extractMessageType,
+  hasMedia,
+  unwrapMessageContent,
   validateMediaMime,
   collectStreamWithLimit,
   mediaFileName,
@@ -120,14 +122,70 @@ test('extractMessageType classifies text vs media vs other', () => {
   assert.equal(extractMessageType({ message: {} }), 'other');
 });
 
+// --- Media reception: GIFs, view-once, ephemeral (2026-12-11) -------------
+test('extractMessageType classifies a GIF video as gif, not video', () => {
+  assert.equal(
+    extractMessageType({ message: { videoMessage: { gifPlayback: true, mimetype: 'video/mp4' } } }),
+    'gif',
+  );
+  assert.equal(
+    extractMessageType({ message: { videoMessage: { gifPlayback: false, mimetype: 'video/mp4' } } }),
+    'video',
+  );
+  assert.equal(
+    extractMessageType({ message: { videoMessage: { mimetype: 'video/mp4' } } }),
+    'video',
+  );
+});
+
+test('view-once and ephemeral wrappers unwrap for type, media and caption', () => {
+  const viewOnceImage = { message: { viewOnceMessageV2: { message: { imageMessage: { caption: 'secret pic', mimetype: 'image/jpeg' } } } } };
+  assert.equal(extractMessageType(viewOnceImage), 'image');
+  assert.equal(hasMedia(viewOnceImage), true);
+  assert.equal(extractMessageText(viewOnceImage), 'secret pic');
+  const viewOnceVideo = { message: { viewOnceMessage: { message: { videoMessage: { caption: 'once', mimetype: 'video/mp4' } } } } };
+  assert.equal(extractMessageType(viewOnceVideo), 'video');
+  assert.equal(hasMedia(viewOnceVideo), true);
+  assert.equal(extractMessageText(viewOnceVideo), 'once');
+  const ephemeralImage = { message: { ephemeralMessage: { message: { imageMessage: { caption: 'ephemeral pic', mimetype: 'image/jpeg' } } } } };
+  assert.equal(extractMessageType(ephemeralImage), 'image');
+  assert.equal(hasMedia(ephemeralImage), true);
+  assert.equal(extractMessageText(ephemeralImage), 'ephemeral pic');
+  // Nested: view-once inside a disappearing message.
+  const nested = { message: { ephemeralMessage: { message: { viewOnceMessageV2: { message: { imageMessage: { caption: 'nested', mimetype: 'image/jpeg' } } } } } } };
+  assert.equal(hasMedia(nested), true);
+  assert.equal(extractMessageText(nested), 'nested');
+  assert.equal(unwrapMessageContent({ message: { conversation: 'x' } }).conversation, 'x');
+  assert.equal(hasMedia({ message: { conversation: 'x' } }), false);
+  assert.equal(hasMedia({ message: { reactionMessage: {} } }), false);
+});
+
 // --- Media limits ---
-test('validateMediaMime allows only the Phase 1 allow-list', () => {
-  for (const mime of ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'audio/ogg', 'audio/mpeg', 'audio/mp4', 'application/pdf']) {
-    assert.equal(validateMediaMime(mime).ok, true, mime);
+// Expanded 2026-12-11: every media type WhatsApp allows — images incl.
+// GIF, video (mp4/3gpp), audio/voice notes (ogg/mp3/m4a/aac/amr) and the
+// documents shops receive (pdf + Office + text + zip). Executables and
+// HTML are still rejected.
+test('validateMediaMime allows the full WhatsApp media allow-list', () => {
+  const allowed = {
+    'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
+    'video/mp4': 'mp4', 'video/3gpp': '3gp',
+    'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr',
+    'application/pdf': 'pdf', 'application/msword': 'doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+    'application/vnd.ms-excel': 'xls',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+    'application/vnd.ms-powerpoint': 'ppt',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'text/plain': 'txt', 'text/csv': 'csv', 'application/zip': 'zip',
+  };
+  for (const [mime, ext] of Object.entries(allowed)) {
+    const check = validateMediaMime(mime);
+    assert.equal(check.ok, true, mime);
+    assert.equal(check.ext, ext, mime);
   }
-  assert.equal(validateMediaMime('image/gif').ok, false);
   assert.equal(validateMediaMime('application/x-msdownload').ok, false);
   assert.equal(validateMediaMime('text/html').ok, false);
+  assert.equal(validateMediaMime('application/octet-stream').ok, false);
   assert.equal(validateMediaMime('').ok, false);
   assert.equal(validateMediaMime('image/jpeg; charset=binary').ext, 'jpg');
   assert.equal(validateMediaMime('IMAGE/PNG').ext, 'png');

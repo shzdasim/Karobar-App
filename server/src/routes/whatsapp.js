@@ -24,12 +24,31 @@ const router = express.Router();
 // (ALLOWED_MEDIA_MIME). The CJS server cannot import the ESM lib on Node 20;
 // keep the two lists in sync.
 const ALLOWED_MEDIA_MIME = new Set([
-  'image/jpeg', 'image/png', 'image/webp', 'video/mp4',
-  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'application/pdf',
+  'image/jpeg', 'image/png', 'image/webp', 'image/gif',
+  'video/mp4', 'video/3gpp',
+  'audio/ogg', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/amr',
+  'application/pdf', 'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/plain', 'text/csv', 'application/zip',
+]);
+// Document mimes are served as downloads (Content-Disposition: attachment);
+// everything else renders inline in the thread.
+const DOCUMENT_MIME = new Set([
+  'application/pdf', 'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/plain', 'text/csv', 'application/zip',
 ]);
 const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
 const MESSAGE_TYPES = new Set([
-  'text', 'image', 'video', 'audio', 'document', 'sticker', 'contact',
+  'text', 'image', 'video', 'gif', 'audio', 'document', 'sticker', 'contact',
   'location', 'liveLocation', 'reaction', 'pollCreation', 'pollUpdate', 'other',
 ]);
 // History-sync caps (2026-12-09) — the sidecar enforces these before
@@ -130,6 +149,16 @@ function validateEvent(body) {
       const size = Number(body.media_size);
       if (!Number.isInteger(size) || size < 0 || size > MAX_MEDIA_BYTES) errors.media_size = ['media_size is out of range.'];
     }
+    if (body.media_name !== undefined && body.media_name !== null) {
+      // The sender's original document filename: a bare name only — never
+      // a path, never control characters (those would break the download
+      // header and the thread card). The sidecar sanitizes first; this is
+      // defence in depth against a misbehaving sender.
+      const name = str(body.media_name);
+      if (!name || name.length > 255 || /[/\\]/.test(name) || /[\u0000-\u001f\u007f]/.test(name)) {
+        errors.media_name = ['media_name must be a bare filename (max 255 chars).'];
+      }
+    }
   }
   if (eventType === 'receipt') {
     // 'failed' is a real receipt state: the sidecar forwards it when the
@@ -154,6 +183,7 @@ function validateEvent(body) {
       mediaPath: typeof body.media_path === 'string' ? body.media_path : null,
       mediaMime: typeof body.media_mime === 'string' ? body.media_mime : null,
       mediaSize: body.media_size === undefined || body.media_size === null ? null : Number(body.media_size),
+      mediaName: typeof body.media_name === 'string' ? body.media_name.slice(0, 255) : null,
       profilePhotoPath: typeof body.profile_photo_path === 'string' ? body.profile_photo_path : null,
       status: str(body.status) || 'received',
       error: typeof body.error === 'string' ? body.error.slice(0, 500) : null,
@@ -220,11 +250,11 @@ router.post('/agent/events', async (req, res, next) => {
     }
     try {
       const [result] = await pool.query(
-        "INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live')",
+        "INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live')",
         [
           data.providerMessageId, data.remoteJid, data.phone, data.direction,
           data.messageType, data.body, data.mediaPath, data.mediaMime,
-          data.mediaSize, data.messageTimestamp, 'received',
+          data.mediaSize, data.mediaName, data.messageTimestamp, 'received',
         ],
       );
       // Per-chat unread (2026-12-09): a live inbound row raises the
@@ -329,6 +359,7 @@ function validateHistorySync(body) {
     if (m.media_path !== undefined && m.media_path !== null) { errors[`messages[${i}].media_path`] = ['History messages never carry media (body + type only).']; return; }
     if (m.media_mime !== undefined && m.media_mime !== null) { errors[`messages[${i}].media_mime`] = ['History messages never carry media.']; return; }
     if (m.media_size !== undefined && m.media_size !== null) { errors[`messages[${i}].media_size`] = ['History messages never carry media.']; return; }
+    if (m.media_name !== undefined && m.media_name !== null) { errors[`messages[${i}].media_name`] = ['History messages never carry media.']; return; }
     const body = typeof m.body === 'string' ? m.body.slice(0, 65535) : null;
     const hasText = typeof body === 'string' && body.length > 0;
     const hasTypeLabel = messageType !== 'text' && messageType !== 'other';
@@ -588,7 +619,7 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql.replace(/m\./g, '')}`, params);
     const total = Number(countRows?.[0]?.n || 0);
     const [rows] = await pool.query(
-      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, error, source, created_at, updated_at FROM whatsapp_messages ' +
+      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, created_at, updated_at FROM whatsapp_messages ' +
       `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset],
     );
@@ -624,7 +655,7 @@ router.get('/media/:id', requirePerm('whatsapp.view'), async (req, res, next) =>
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id < 1) return res.status(404).json({ message: 'Not found' });
     const [rows] = await pool.query(
-      'SELECT media_path, media_mime, media_size FROM whatsapp_messages WHERE id = ? LIMIT 1',
+      'SELECT media_path, media_mime, media_size, media_name FROM whatsapp_messages WHERE id = ? LIMIT 1',
       [id],
     );
     const row = rows?.[0];
@@ -643,8 +674,24 @@ router.get('/media/:id', requirePerm('whatsapp.view'), async (req, res, next) =>
       return res.status(410).json({ message: 'Media file no longer on disk (retention expired or not synced)' });
     }
     res.set('Content-Type', row.media_mime);
-    res.set('Content-Length', String(row.media_size || fs.statSync(resolved).size));
-    res.set('Content-Disposition', 'inline');
+    // Content-Length MUST come from the file on disk, never from the stored
+    // media_size: a stored size larger than the file makes the client wait
+    // for bytes that never arrive (the download hangs forever, even though
+    // the server sent 200). The stored size is display-only.
+    // (Found 2026-12-11: seeded rows with a wrong media_size hung the
+    // inbox blob fetch for image/video/GIF/document.)
+    res.set('Content-Length', String(fs.statSync(resolved).size));
+    if (DOCUMENT_MIME.has(String(row.media_mime || ''))) {
+      // Documents download with the sender's filename (ASCII-safe fallback:
+      // the stored name is a bare filename, but a non-ASCII name still
+      // needs RFC 5987 encoding or browsers mangle it).
+      const rawName = String(row.media_name || '').trim() || `document.${(String(row.media_mime).split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin'}`;
+      const asciiName = rawName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      const encodedName = encodeURIComponent(rawName).replace(/'/g, '%27');
+      res.set('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`);
+    } else {
+      res.set('Content-Disposition', 'inline');
+    }
     fs.createReadStream(resolved).pipe(res);
   } catch (e) {
     next(e);

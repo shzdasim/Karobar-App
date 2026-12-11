@@ -76,6 +76,7 @@ import {
   profilePhotoPath,
   isValidProfilePhotoPath,
   downloadProfilePhoto,
+  unwrapMessageContent,
   MAX_MEDIA_BYTES,
   buildLidPnMap,
   resolveHistoryChatPhone,
@@ -296,6 +297,7 @@ function buildHistoryEvent(wamessage) {
   event.media_path = null;
   event.media_mime = null;
   event.media_size = null;
+  event.media_name = null;
   event.media_error = null;
   return event;
 }
@@ -569,16 +571,10 @@ function scheduleReconnect() {
   reconnectTimer.unref?.();
 }
 
-// Unwrap ephemeral / view-once containers to the inner message content.
-function unwrapContent(wamessage) {
-  const content = wamessage?.message || {};
-  return (
-    content.ephemeralMessage?.message ||
-    content.viewOnceMessage?.message ||
-    content.viewOnceMessageV2?.message ||
-    content
-  );
-}
+// Unwrap ephemeral / view-once containers to the inner message content
+// (shared helper in the lib — one definition, so the type/media/caption
+// reads and the download below can never disagree about the shape).
+const unwrapContent = unwrapMessageContent;
 
 function contentMime(content) {
   for (const key of ["imageMessage", "videoMessage", "audioMessage", "documentMessage", "stickerMessage"]) {
@@ -592,8 +588,21 @@ async function downloadInboundMedia(wamessage, providerMessageId) {
   const content = unwrapContent(wamessage);
   const mime = contentMime(content);
   const check = validateMediaMime(mime);
+  // The sender's original filename for documents (price lists, invoices):
+  // basename only, no path separators or control chars, capped — the
+  // server re-validates it, and the thread shows it on the download card.
+  const rawName = content.documentMessage?.fileName;
+  const mediaName =
+    typeof rawName === "string" && rawName.trim()
+      ? rawName
+          .split(/[\\/]/)
+          .pop()
+          .replace(/[\u0000-\u001f\u007f]/g, "")
+          .trim()
+          .slice(0, 255) || null
+      : null;
   if (!check.ok) {
-    return { media_path: null, media_mime: mime, media_size: null, media_error: check.reason };
+    return { media_path: null, media_mime: mime, media_size: null, media_name: null, media_error: check.reason };
   }
   try {
     const effective = content === wamessage.message ? wamessage : { ...wamessage, message: content };
@@ -613,11 +622,12 @@ async function downloadInboundMedia(wamessage, providerMessageId) {
       media_path: `media/${day}/${fileName}`,
       media_mime: check.mime,
       media_size: buffer.length,
+      media_name: mediaName,
       media_error: null,
     };
   } catch (err) {
     const code = err?.code === "MEDIA_TOO_LARGE" ? "media_too_large" : `media_download_failed:${err?.message || err}`.slice(0, 120);
-    return { media_path: null, media_mime: mime, media_size: null, media_error: code };
+    return { media_path: null, media_mime: mime, media_size: null, media_name: null, media_error: code };
   }
 }
 
@@ -644,6 +654,7 @@ function buildInboundEvent(wamessage) {
     media_path: null,
     media_mime: null,
     media_size: null,
+    media_name: null,
     media_error: null,
     status: "received",
   };

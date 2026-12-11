@@ -87,8 +87,26 @@ export function hashId(value) {
 // ---------------------------------------------------------------------------
 const TEXT_KEYS = ["conversation", "extendedTextMessage"];
 
+// Unwrap ephemeral / view-once containers to the inner message content.
+// Baileys nests view-once inside ephemeral when both apply, so unwrap in a
+// loop. The inner content carries the caption, the media keys and the
+// gifPlayback flag — without this, view-once and disappearing messages
+// look like empty protocol frames (hasMedia false, no caption).
+export function unwrapMessageContent(wamessage) {
+  let content = wamessage?.message || {};
+  for (let i = 0; i < 4; i += 1) {
+    const inner =
+      content.ephemeralMessage?.message ||
+      content.viewOnceMessage?.message ||
+      content.viewOnceMessageV2?.message;
+    if (!inner) break;
+    content = inner;
+  }
+  return content;
+}
+
 export function extractMessageText(wamessage) {
-  const content = wamessage?.message || {};
+  const content = unwrapMessageContent(wamessage);
   if (typeof content.conversation === "string" && content.conversation) return content.conversation;
   if (typeof content.extendedTextMessage?.text === "string" && content.extendedTextMessage.text) {
     return content.extendedTextMessage.text;
@@ -118,22 +136,23 @@ const TYPE_KEYS = [
 ];
 
 export function extractMessageType(wamessage) {
-  const content = wamessage?.message || {};
+  const content = unwrapMessageContent(wamessage);
   for (const key of TYPE_KEYS) {
     if (content[key]) {
       if (key === "conversation" || key === "extendedTextMessage") return "text";
       if (key === "stickerMessage") return "sticker";
+      // WhatsApp GIFs are videoMessage with gifPlayback — they render as
+      // looping silent clips, not as videos with controls, so they get
+      // their own type (server MESSAGE_TYPES + thread renderer agree).
+      if (key === "videoMessage" && content[key]?.gifPlayback) return "gif";
       return key.replace(/Message$/, "");
     }
   }
-  // Ephemeral / view-once wrappers hide the inner message one level down.
-  const wrapped = content.ephemeralMessage?.message || content.viewOnceMessage?.message || content.viewOnceMessageV2?.message;
-  if (wrapped) return extractMessageType({ message: wrapped });
   return "other";
 }
 
 export function hasMedia(wamessage) {
-  const content = wamessage?.message || {};
+  const content = unwrapMessageContent(wamessage);
   return Boolean(
     content.imageMessage || content.videoMessage || content.audioMessage || content.documentMessage || content.stickerMessage,
   );
@@ -145,15 +164,33 @@ export function hasMedia(wamessage) {
 export const MAX_MEDIA_BYTES = 16 * 1024 * 1024; // 16 MB — abort the stream over this
 
 // MIME allow-list -> file extension. Anything else is rejected with a reason.
+// Covers everything WhatsApp itself allows as inbound media: images
+// (incl. GIF), video (mp4/3gpp), audio/voice notes (ogg opus, mp3, m4a,
+// aac, amr) and documents (pdf + the Office/text/zip files shops actually
+// receive as price lists and invoices). The server keeps a mirror of this
+// list in server/src/routes/whatsapp.js — keep the two in sync.
 export const ALLOWED_MEDIA_MIME = Object.freeze({
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
+  "image/gif": "gif",
   "video/mp4": "mp4",
+  "video/3gpp": "3gp",
   "audio/ogg": "ogg",
   "audio/mpeg": "mp3",
   "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/amr": "amr",
   "application/pdf": "pdf",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "text/plain": "txt",
+  "text/csv": "csv",
+  "application/zip": "zip",
 });
 
 export function validateMediaMime(mime) {
