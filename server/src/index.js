@@ -235,17 +235,6 @@ require('./services/fieldForceWs').attachFieldForceWs(server);
 const whatsappAgent = require('./services/whatsappAgent');
 whatsappAgent.startSupervisor();
 
-// WhatsApp Product Inquiry Automation (Phase 2.1 Phase A): the worker loop
-// claims at most one queued job per 2 s tick and processes it through the
-// deterministic engine. It only schedules a timer — startup is not slowed
-// and nothing is sent at boot (every job re-checks the global flag, the
-// per-conversation pause and staff takeover immediately before sending).
-// The default sender is whatsappAgent.sendWhatsAppMessage, resolved lazily
-// inside the engine; tests inject a stub instead.
-const { pool } = require('./db');
-const automationQueue = require('./services/whatsappAutomationQueue');
-automationQueue.startAutomationWorker(pool);
-
 // Graceful shutdown (there were no SIGTERM/SIGINT handlers before): stop the
 // WhatsApp supervisor + sidecar, then close the HTTP server.
 let shuttingDownServer = false;
@@ -253,7 +242,6 @@ function gracefulShutdown(signal) {
   if (shuttingDownServer) return;
   shuttingDownServer = true;
   console.log(`[server] ${signal} received — shutting down`);
-  automationQueue.stopAutomationWorker();
   whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();

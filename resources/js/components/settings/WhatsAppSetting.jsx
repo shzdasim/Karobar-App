@@ -1061,42 +1061,6 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
             </label>
           </div>
 
-          {/* Automatic product replies (Phase 2.1 Phase A) — the global
-              kill switch for the deterministic product-inquiry engine.
-              The value lives in the settings form
-              (whatsapp_automation_enabled, loaded from GET /api/settings
-              and saved with POST /api/settings like the other whatsapp_*
-              keys) and defaults to OFF: until the backend flag is on,
-              customers receive manual replies only and nothing is sent
-              automatically. The key round-trips live (verified 2026-12-09
-              against the real server on a scratch DB: default 0, POST
-              true reads back 1 — see NOTES-ui.md). */}
-          <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
-                Automatic product replies
-              </div>
-              <p className="text-xs text-gray-500 dark:text-slate-400">
-                {Boolean(form.whatsapp_automation_enabled)
-                  ? "ON — product questions on WhatsApp get an automatic reply from the shop catalogue (stock and retail price only, never a guess)."
-                  : "OFF — customers receive manual replies only. No automatic WhatsApp reply is sent."}
-              </p>
-            </div>
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none shrink-0">
-              <input
-                type="checkbox"
-                checked={Boolean(form.whatsapp_automation_enabled)}
-                disabled={!isEditable}
-                onChange={(e) => handleFieldChange("whatsapp_automation_enabled", e.target.checked)}
-                className="w-4 h-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
-              />
-              <span className="text-xs font-semibold text-gray-700 dark:text-slate-200">
-                {Boolean(form.whatsapp_automation_enabled)
-                  ? "Automatic replies ON"
-                  : "Automatic replies OFF"}
-              </span>
-            </label>
-          </div>
         </div>
       </GlassCard>
 

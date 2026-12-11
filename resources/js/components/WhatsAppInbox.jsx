@@ -104,9 +104,6 @@ export default function WhatsAppInbox({
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
   const [forbidden, setForbidden] = useState(false);
-  // Phase 2.1 Phase A — per-conversation automation pause: true while the
-  // pause/resume POST is in flight, so the header button cannot double-fire.
-  const [automationPausing, setAutomationPausing] = useState(false);
   // Compact (popup) narrow widths: the list and the thread stack — show
   // the list until a conversation is picked, then the thread with a Back
   // button. Desktop widths always show both side by side.
@@ -474,54 +471,6 @@ export default function WhatsAppInbox({
     }
   }, [thread.length]);
 
-  // Phase 2.1 Phase A — per-conversation automation pause. POSTs the
-  // contract endpoint and updates local state from the response, so the
-  // banner flips without waiting for the next 10s poll. Same permission
-  // gate as replying (whatsapp.manage). The server's automation_paused
-  // wins over the optimistic value; a failed call leaves the UI exactly
-  // as it was. Conversations arrive with automation_paused (0/1) from
-  // GET /api/whatsapp/conversations; rows that predate the backend
-  // change carry no flag and read as not paused (Number(undefined) = 0).
-  const isAutomationPaused = useCallback(
-    (conv) => Number(conv?.automation_paused || 0) === 1,
-    []
-  );
-
-  const handleToggleAutomationPause = async () => {
-    if (!selectedPhone || automationPausing) return;
-    const current = conversations.find((c) => c.phone === selectedPhone);
-    const nextPaused = !isAutomationPaused(current);
-    setAutomationPausing(true);
-    try {
-      const { data } = await axios.post(
-        `/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/automation-pause`,
-        { paused: nextPaused }
-      );
-      const paused = Boolean(
-        data?.automation_paused ?? nextPaused
-      );
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.phone === selectedPhone
-            ? { ...c, automation_paused: paused ? 1 : 0 }
-            : c
-        )
-      );
-      toast.success(
-        paused
-          ? "Automation paused — staff replies only for this chat."
-          : "Automation resumed for this chat."
-      );
-    } catch (err) {
-      toast.error(
-        err?.response?.data?.message ||
-          "Could not change the automation pause."
-      );
-    } finally {
-      setAutomationPausing(false);
-    }
-  };
-
   const handleSend = async () => {
     const text = reply.trim();
     if (!text || !selectedPhone || sending) return;
@@ -792,26 +741,19 @@ export default function WhatsAppInbox({
                           New
                         </span>
                       )}
-                      {/* Final safety (R12) — list-level delivery flag: a
-                          conversation whose latest message is a failed or
-                          delivery-uncertain outbound must not look like a
-                          normal sent chat in the list. The thread already
-                          shows "✕ Failed" / "Delivery uncertain" per
-                          bubble; this is the list equivalent, driven by
-                          last_status + last_automation_uncertain from
+                      {/* List-level delivery flag: a conversation whose
+                          latest message is a failed outbound must not
+                          look like a normal sent chat in the list. The
+                          thread shows "✕ Failed" per bubble; this is the
+                          list equivalent, driven by last_status from
                           GET /conversations. Inbound rows never carry
                           status "failed", so the outbound gate is enough. */}
                       {c.last_direction === "outbound" &&
-                        c.last_status === "failed" &&
-                        (Number(c.last_automation_uncertain || 0) === 1 ? (
-                          <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200">
-                            Delivery uncertain
-                          </span>
-                        ) : (
+                        c.last_status === "failed" && (
                           <span className="shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-200">
                             ✕ Failed
                           </span>
-                        ))}
+                        )}
                     </span>
                     <span className="block text-[11px] text-[#8696A0] mt-0.5">
                       +{c.phone} · {c.message_count} message
@@ -874,38 +816,7 @@ export default function WhatsAppInbox({
                 {selectedConv.message_count} message
                 {selectedConv.message_count === 1 ? "" : "s"}
               </span>
-              {canReply && (
-                <button
-                  type="button"
-                  onClick={handleToggleAutomationPause}
-                  disabled={automationPausing}
-                  data-testid="whatsapp-automation-pause-toggle"
-                  title={
-                    isAutomationPaused(selectedConv)
-                      ? "Resume automatic product replies for this chat"
-                      : "Pause automatic product replies for this chat — staff replies only"
-                  }
-                  className="shrink-0 h-8 px-2.5 rounded-lg text-xs font-semibold border border-[#D1D7DB] dark:border-[#2A3942] bg-white dark:bg-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-[#F0F2F5] dark:hover:bg-[#374248] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {automationPausing
-                    ? "Saving…"
-                    : isAutomationPaused(selectedConv)
-                    ? "Resume automation"
-                    : "Pause automation"}
-                </button>
-              )}
             </div>
-
-            {/* Phase 2.1 Phase A — automation is paused for this chat:
-                the engine sends nothing here; staff replies only. */}
-            {isAutomationPaused(selectedConv) && (
-              <div
-                data-testid="whatsapp-automation-paused-banner"
-                className="px-4 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-amber-200 dark:border-amber-800/70 shrink-0"
-              >
-                Automation paused — staff replies only
-              </div>
-            )}
 
             <div
               className={`flex-1 overflow-y-auto min-h-0 overscroll-contain p-4 space-y-2 ${
@@ -961,31 +872,12 @@ export default function WhatsAppInbox({
                           } text-[#667781] dark:text-[#8696A0]`}
                         >
                           <span>{formatMessageTime(m.message_timestamp)}</span>
-                          {/* Phase 2.1 Phase A — automated outbound replies
-                              (automated = 1 from GET /api/whatsapp/messages)
-                              are labelled so staff can tell them apart from
-                              a human reply at a glance. Inbound rows never
-                              carry the label. */}
-                          {!inbound && Number(m.automated || 0) === 1 && (
-                            <span className="font-semibold text-[#008069] dark:text-[#A6F4C5]">
-                              Automated
-                            </span>
-                          )}
                           {status?.label && (
                             <span className={statusToneClass(status.tone)}>
                               {status.label}
                             </span>
                           )}
                         </div>
-                        {/* Phase 2.1 Phase A — the engine was not sure
-                            about this reply (automation_uncertain = 1):
-                            surface it so staff check it instead of
-                            assuming it went out correctly. */}
-                        {Number(m.automation_uncertain || 0) === 1 && (
-                          <div className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                            Delivery uncertain — please check
-                          </div>
-                        )}
                         {!inbound && m.status === "failed" && m.error && (
                           <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-300 break-words">
                             {m.error}
