@@ -35,6 +35,7 @@ import { posSound, useBarcodeScanner } from "@/utils/posScanner";
 import CustomerSearch from "@/components/CustomerSearch";
 import ProductSearchInput from "@/components/ProductSearchInput";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 import {
@@ -2120,6 +2121,13 @@ export default function BarcodePos() {
               )}
             </div>
 
+            {/* Draggable: grab the completed-sale header to drag the invoice to WhatsApp */}
+            <DraggableDocument
+              documentType="sale_invoice"
+              documentId={completedSale.invoice_id}
+              title={`Sale Invoice ${completedSale.posted_number || `#${completedSale.invoice_id}`}`}
+              showHint={false}
+            >
             <div className="space-y-1">
               <h3 className="text-lg font-black">
                 {completedSale.duplicate ? "Sale Already Recorded" : "Sale Successfully Completed!"}
@@ -2134,6 +2142,7 @@ export default function BarcodePos() {
                 </p>
               )}
             </div>
+            </DraggableDocument>
 
             {/* Total & Change Breakdown */}
             <div
@@ -2242,6 +2251,13 @@ export default function BarcodePos() {
                       isDark ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200"
                     }`}
                   >
+                    {/* Draggable: grab the parked cart to drag its quotation to WhatsApp (plain when no draft) */}
+                    <DraggableDocument
+                      documentType="quotation"
+                      documentId={p.draftId ?? null}
+                      title={`Quotation — ${p.customer?.name || "Walk-in Customer"}`}
+                      showHint={false}
+                    >
                     <div>
                       <div className="font-bold text-xs">
                         {p.customer?.name || "Walk-in Customer"}
@@ -2255,6 +2271,7 @@ export default function BarcodePos() {
                         Rs. {Number(p.totals?.grandTotal ?? p.grandTotal ?? 0).toFixed(2)}
                       </div>
                     </div>
+                    </DraggableDocument>
 
                     <div className="flex items-center gap-2">
                       {p.draftId && (

@@ -25,6 +25,7 @@ import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
@@ -561,7 +562,17 @@ export default function PurchaseInvoicesIndex() {
                       )}
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 font-medium text-gray-900 dark:text-gray-100">{inv.posted_number || "-"}</td>
+                  {/* Draggable: grab the invoice number to drag it to WhatsApp */}
+                  <td className="px-3 py-2.5 font-medium text-gray-900 dark:text-gray-100">
+                    <DraggableDocument
+                      documentType="purchase_invoice"
+                      documentId={inv.id}
+                      title={`Purchase Invoice ${inv.posted_number || `#${inv.id}`}`}
+                      showHint={false}
+                    >
+                      {inv.posted_number || "-"}
+                    </DraggableDocument>
+                  </td>
                   <td className="px-3 py-2.5 text-gray-900 dark:text-gray-100">{inv.invoice_number}</td>
                   <td className="px-3 py-2.5">
                     <span className="px-2 py-0.5 rounded-sm bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 text-xs">

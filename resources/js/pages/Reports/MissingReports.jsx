@@ -15,6 +15,7 @@ import {
 import { usePermissions } from "@/api/usePermissions";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => `${today().slice(0, 7)}-01`;
@@ -670,7 +671,20 @@ export default function MissingReports({ type }) {
                           <td>
                             <details>
                               <summary className="cursor-pointer font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
-                                {row.party_name}
+                                {/* Draggable: grab the party name to drag its ledger to WhatsApp (ledgers carry no document id — the party id rides in queryParams, exactly as the Share modal passes it; the modal passes no date range, so neither does the drag) */}
+                                <DraggableDocument
+                                  documentType={selectedPartyType === "customers" ? "customer_ledger" : "supplier_ledger"}
+                                  documentId={null}
+                                  title={`${selectedPartyType === "customers" ? "Customer" : "Supplier"} Ledger — ${row.party_name}`}
+                                  queryParams={
+                                    selectedPartyType === "customers"
+                                      ? { customer_id: row.party_id }
+                                      : { supplier_id: row.party_id }
+                                  }
+                                  showHint={false}
+                                >
+                                  {row.party_name}
+                                </DraggableDocument>
                                 {row.is_limit_exceeded && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700 font-normal">Limit Exceeded</span>
                                 )}

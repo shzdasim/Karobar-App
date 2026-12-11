@@ -28,6 +28,7 @@ import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -797,10 +798,18 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                       </div>
                     </td>
                     <td className="px-3 py-3">
+                      {/* Draggable: grab the invoice number to drag it to WhatsApp */}
+                      <DraggableDocument
+                        documentType="sale_invoice"
+                        documentId={invoice.id}
+                        title={`Sale Invoice ${invoice.posted_number || `#${invoice.id}`}`}
+                        showHint={false}
+                      >
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
                         <DocumentTextIcon className="w-3.5 h-3.5" />
                         {invoice.posted_number || "-"}
                       </span>
+                      </DraggableDocument>
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex items-center gap-2">

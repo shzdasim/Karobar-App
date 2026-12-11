@@ -26,6 +26,7 @@ import {
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 // Reusable components
 import {
@@ -664,6 +665,13 @@ export default function SaleReturnsIndex() {
                 isDark ? "border-slate-700 bg-slate-800/60" : "border-gray-200 bg-gray-50"
               }`}
             >
+              {/* Draggable: grab the return header to drag it to WhatsApp (plain while loading) */}
+              <DraggableDocument
+                documentType="sale_return"
+                documentId={viewingReturn?.id ?? null}
+                title={`Sale Return ${viewingReturn?.posted_number || ""}`}
+                showHint={false}
+              >
               <div className="flex items-center gap-2.5">
                 <DocumentTextIcon className="w-5 h-5" style={{ color: themeColors.secondary }} />
                 <div>
@@ -678,6 +686,7 @@ export default function SaleReturnsIndex() {
                   )}
                 </div>
               </div>
+              </DraggableDocument>
               <div className="flex flex-wrap items-center gap-2">
                 {viewingReturn && (
                   <>

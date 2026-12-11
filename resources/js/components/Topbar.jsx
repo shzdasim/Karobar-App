@@ -579,6 +579,49 @@ export default function Topbar({
     setWhatsappPopupPhone(phone ? String(phone).replace(/\D/g, "") : "");
     setWhatsappPopupOpen(true);
   }, []);
+
+  // Drag-and-drop document sharing (2026-12-11): while a Karobar
+  // document drag is active anywhere in the app, the WhatsApp icon
+  // highlights as a drop target. Hovering it mid-drag (~500ms) opens the
+  // popup, whose inbox handles the drop. The popup closes on mousedown
+  // outside it — a drop ends with mouseup, so no mousedown fires
+  // mid-drop and the popup cannot close under the drop. Normal
+  // click-to-open, Escape / click-outside close, and the popup's own
+  // behaviour are untouched.
+  const [documentDragActive, setDocumentDragActive] = useState(false);
+  const docDragHoverTimerRef = useRef(null);
+  useEffect(() => {
+    const onDragStart = () => setDocumentDragActive(true);
+    const onDragEnd = () => {
+      setDocumentDragActive(false);
+      if (docDragHoverTimerRef.current) {
+        clearTimeout(docDragHoverTimerRef.current);
+        docDragHoverTimerRef.current = null;
+      }
+    };
+    window.addEventListener("karobar:document-drag-start", onDragStart);
+    window.addEventListener("karobar:document-drag-end", onDragEnd);
+    return () => {
+      window.removeEventListener("karobar:document-drag-start", onDragStart);
+      window.removeEventListener("karobar:document-drag-end", onDragEnd);
+      if (docDragHoverTimerRef.current) clearTimeout(docDragHoverTimerRef.current);
+    };
+  }, []);
+  const handleWhatsAppDragEnter = () => {
+    if (!documentDragActive || whatsappPopupOpen) return;
+    if (docDragHoverTimerRef.current) return;
+    docDragHoverTimerRef.current = setTimeout(() => {
+      docDragHoverTimerRef.current = null;
+      setWhatsappPopupPhone("");
+      setWhatsappPopupOpen(true);
+    }, 500);
+  };
+  const handleWhatsAppDragLeave = () => {
+    if (docDragHoverTimerRef.current) {
+      clearTimeout(docDragHoverTimerRef.current);
+      docDragHoverTimerRef.current = null;
+    }
+  };
   // The full page IS the inbox: if the user navigates there (sidebar,
   // "Open full page", bookmark) while the popup is open, close the card
   // so there is only ever one inbox toasting.
@@ -1023,6 +1066,12 @@ export default function Topbar({
               <button
                 ref={whatsappBtnRef}
                 type="button"
+                data-document-drag-active={documentDragActive ? "true" : "false"}
+                onDragEnter={handleWhatsAppDragEnter}
+                onDragLeave={handleWhatsAppDragLeave}
+                onDragOver={(e) => {
+                  if (documentDragActive) e.preventDefault();
+                }}
                 onClick={() => {
                   if (whatsappPopupOpen) {
                     setWhatsappPopupOpen(false);
@@ -1031,11 +1080,11 @@ export default function Topbar({
                     setWhatsappPopupOpen(true);
                   }
                 }}
-                title="WhatsApp — quick inbox (full page in the sidebar)"
+                title={documentDragActive ? "Drop a document here to send it on WhatsApp" : "WhatsApp — quick inbox (full page in the sidebar)"}
                 aria-label="Open WhatsApp"
                 aria-expanded={whatsappPopupOpen}
                 aria-haspopup="dialog"
-                className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-emerald-500/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'} ${pathname === "/whatsapp" || whatsappPopupOpen ? "ring-2 ring-emerald-500/60" : ""}`}
+                className={`relative inline-flex items-center justify-center h-11 w-11 lg:h-9 lg:w-9 ${buttonStyleClass} transition-colors focus:outline-hidden focus:ring-2 focus:ring-emerald-500/50 shrink-0 cursor-pointer ${isOutlined ? 'border-2' : 'shadow-xs'} ${pathname === "/whatsapp" || whatsappPopupOpen ? "ring-2 ring-emerald-500/60" : ""} ${documentDragActive ? "ring-2 ring-emerald-500 animate-pulse bg-emerald-500/20" : ""}`}
                 style={{
                   background: "color-mix(in srgb, #10b981 8%, var(--workspace-surface))",
                   border: "1px solid color-mix(in srgb, #10b981 18%, transparent)",

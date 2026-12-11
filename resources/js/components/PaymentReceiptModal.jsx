@@ -12,6 +12,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 export default function PaymentReceiptModal({
   isOpen,
@@ -99,6 +100,13 @@ export default function PaymentReceiptModal({
                 : "border-gray-200 bg-gray-50"
             }`}
           >
+            {/* Draggable: grab the receipt header to drag it to WhatsApp */}
+            <DraggableDocument
+              documentType="payment"
+              documentId={payment?.id ?? null}
+              title={`Payment ${payment?.payment_number || ""}`}
+              showHint={false}
+            >
             <div className="flex items-center gap-2.5">
               <div
                 className={`p-2 rounded-xl border ${
@@ -117,6 +125,7 @@ export default function PaymentReceiptModal({
                 Payment Receipt Voucher
               </span>
             </div>
+            </DraggableDocument>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"

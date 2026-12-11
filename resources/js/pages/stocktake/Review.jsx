@@ -19,6 +19,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard, GlassSectionHeader } from "@/components";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 const getContrastText = (hex) => {
   hex = (hex || "#3b82f6").replace("#", "");
@@ -199,6 +200,13 @@ export default function StocktakeReview() {
         >
           <ArrowLeftIcon className="w-5 h-5" />
         </Link>
+        {/* Draggable: grab the review header to drag the stocktake to WhatsApp */}
+        <DraggableDocument
+          documentType="stocktake_session"
+          documentId={session?.id ?? null}
+          title={`Stocktake ${session?.reference_no || ""}`}
+          showHint={false}
+        >
         <GlassSectionHeader
           title={`Review — ${session.reference_no}`}
           right={
@@ -207,6 +215,7 @@ export default function StocktakeReview() {
             </span>
           }
         />
+        </DraggableDocument>
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"

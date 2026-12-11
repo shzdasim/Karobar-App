@@ -15,6 +15,7 @@ import {
 } from "@heroicons/react/24/outline";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import ShareDocumentModal from "./ShareDocumentModal.jsx";
+import DraggableDocument from "./DraggableDocument.jsx";
 
 export default function InvoiceDraftsModal({
   isOpen,
@@ -309,6 +310,13 @@ export default function InvoiceDraftsModal({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
+                      {/* Draggable: grab the draft title to drag the quotation to WhatsApp */}
+                      <DraggableDocument
+                        documentType="quotation"
+                        documentId={d.id}
+                        title={`Quotation ${d.title || `#${d.id}`}`}
+                        showHint={false}
+                      >
                       <div className="flex items-center gap-2">
                         <span className={`font-semibold text-sm truncate ${isDark ? "text-white" : "text-gray-900"}`}>
                           {d.title || "Untitled Draft"}
@@ -330,6 +338,7 @@ export default function InvoiceDraftsModal({
                           </span>
                         )}
                       </div>
+                      </DraggableDocument>
 
                       <div className={`mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs ${isDark ? "text-slate-300" : "text-gray-600"}`}>
                         {d.party_name && (

@@ -53,6 +53,17 @@ import {
   formatMessageTime,
   messageStatusLabel,
 } from "@/utils/whatsappFresh.js";
+import {
+  isKarobarDocumentDrag,
+  parseDocumentDragPayload,
+} from "@/utils/karobarDocumentDrag.js";
+import {
+  ALREADY_SENDING_MESSAGE,
+  PERMISSION_DENIED_MESSAGE,
+  UNSUPPORTED_DOCUMENT_MESSAGE,
+} from "@/utils/whatsappDocumentSend.js";
+import WhatsAppDocumentSendConfirm from "./WhatsAppDocumentSendConfirm.jsx";
+import WhatsAppContactPicker from "./WhatsAppContactPicker.jsx";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 
@@ -110,6 +121,22 @@ export default function WhatsAppInbox({
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
   const [forbidden, setForbidden] = useState(false);
+  // Drag-and-drop document sharing (2026-12-11, DROP side): a Karobar
+  // document dragged from an invoice/ledger/payment view can be dropped
+  // on the thread to send it as a PDF on WhatsApp. dragOverDoc drives
+  // the overlay; confirmTarget is the doc + recipient awaiting the
+  // mandatory confirmation modal; pickerOpen + dropDoc cover the
+  // no-chat-open case (pick a recipient first). documentSending is the
+  // double-send guard: drops while a send is in flight are refused.
+  const [dragOverDoc, setDragOverDoc] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [dropDoc, setDropDoc] = useState(null);
+  const [documentSending, setDocumentSending] = useState(false);
+  // dragenter/dragleave fire per child element, so a bare boolean
+  // flickers as the pointer crosses bubbles: count enters/leaves and
+  // only clear the overlay when the count returns to zero.
+  const dragCounterRef = useRef(0);
   // Compact (popup) narrow widths: the list and the thread stack — show
   // the list until a conversation is picked, then the thread with a Back
   // button. Desktop widths always show both side by side.
@@ -536,6 +563,75 @@ export default function WhatsAppInbox({
     prevThreadLengthRef.current = thread.length;
   }, [thread.length, threadLoading, selectedPhone, scrollThreadToBottom]);
 
+  // Drag-and-drop document sharing — drop handlers for the thread pane.
+  // Only Karobar document drags are accepted (isKarobarDocumentDrag
+  // inspects dataTransfer.types — getData is unreadable until the drop,
+  // so the payload is parsed exactly once, in handleThreadDrop). Any
+  // other drag (files, text, links) is ignored: no preventDefault, no
+  // overlay, no toast — a plain no-op. Dropping anywhere else in the
+  // inbox (the conversation list) has no handlers at all, also a no-op.
+  // The drag effect is a copy: the document is sent, never moved.
+  const handleThreadDragEnter = (e) => {
+    if (!isKarobarDocumentDrag(e)) return;
+    e.preventDefault();
+    dragCounterRef.current += 1;
+    setDragOverDoc(true);
+  };
+  const handleThreadDragLeave = (e) => {
+    if (!isKarobarDocumentDrag(e)) return;
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) setDragOverDoc(false);
+  };
+  const handleThreadDragOver = (e) => {
+    if (!isKarobarDocumentDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const handleThreadDrop = (e) => {
+    if (!isKarobarDocumentDrag(e)) return;
+    e.preventDefault();
+    dragCounterRef.current = 0;
+    setDragOverDoc(false);
+    // Guard (d): unknown/unsupported type or malformed payload — reject
+    // at drop time with a toast, never send.
+    const doc = parseDocumentDragPayload(e);
+    if (!doc) {
+      toast.error(UNSUPPORTED_DOCUMENT_MESSAGE);
+      return;
+    }
+    // Guard (a): sending needs whatsapp.manage — the inbox already has
+    // canReply; a drop without it is refused, never sent.
+    if (!canReply) {
+      toast.error(PERMISSION_DENIED_MESSAGE);
+      return;
+    }
+    // Guard (e): a send already in flight — refuse, never double-send.
+    if (documentSending) {
+      toast.error(ALREADY_SENDING_MESSAGE);
+      return;
+    }
+    if (selectedConv) {
+      setConfirmTarget({
+        doc,
+        recipient: { phone: selectedConv.phone, name: displayName(selectedConv) },
+      });
+    } else {
+      // No chat open: pick the recipient first, then confirm.
+      setDropDoc(doc);
+      setPickerOpen(true);
+    }
+  };
+  // A drag that ends anywhere (dropped outside, cancelled with Escape)
+  // must clear a stale overlay even if no dragleave fired.
+  useEffect(() => {
+    const onDragEnd = () => {
+      dragCounterRef.current = 0;
+      setDragOverDoc(false);
+    };
+    window.addEventListener("karobar:document-drag-end", onDragEnd);
+    return () => window.removeEventListener("karobar:document-drag-end", onDragEnd);
+  }, []);
+
   const handleSend = async () => {
     const text = reply.trim();
     if (!text || !selectedPhone || sending) return;
@@ -838,10 +934,35 @@ export default function WhatsAppInbox({
           scrolled; the wheel scrolled the page behind the popup instead —
           the same bug the chat list had. */}
       <div
-        className={`flex-1 min-h-0 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
+        data-testid="whatsapp-drop-zone"
+        onDragEnter={handleThreadDragEnter}
+        onDragLeave={handleThreadDragLeave}
+        onDragOver={handleThreadDragOver}
+        onDrop={handleThreadDrop}
+        className={`relative flex-1 min-h-0 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
           compact ? (mobileThread ? "flex" : "hidden") : "flex"
         }`}
       >
+        {/* Drop overlay: shown only while a Karobar document drag is over
+            the thread. pointer-events-none so the drop itself still lands
+            on the pane (and its children) underneath. */}
+        {dragOverDoc && (
+          <div
+            data-testid="whatsapp-drop-overlay"
+            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#00A884]/15 dark:bg-[#00A884]/25 backdrop-blur-[1px]"
+          >
+            <div className="rounded-2xl border-2 border-dashed border-[#00A884] bg-white dark:bg-[#111B21] px-5 py-4 text-center shadow-xl">
+              <p className="text-sm font-bold text-[#008069] dark:text-[#25D366]">
+                {selectedConv
+                  ? `Drop to send to ${displayName(selectedConv)}`
+                  : "Drop to choose who to send to"}
+              </p>
+              <p className="mt-1 text-xs text-[#667781] dark:text-[#8696A0]">
+                The document will be sent as a PDF after you confirm.
+              </p>
+            </div>
+          </div>
+        )}
         {!selectedConv ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-[#54656F] dark:text-[#8696A0]">
             <div className="w-12 h-12 rounded-full bg-[#25D366]/15 flex items-center justify-center mb-3">
@@ -1006,6 +1127,42 @@ export default function WhatsAppInbox({
         )}
       </div>
       </div>
+      {/* Drag-and-drop document sharing modals — portalled to
+          document.body at z-[120] by the components themselves, so they
+          are never clipped by the thread's overflow containers. The
+          confirmation modal is mandatory: a drop never sends silently. */}
+      {pickerOpen && dropDoc && (
+        <WhatsAppContactPicker
+          onSelect={(contact) => {
+            setPickerOpen(false);
+            setDropDoc(null);
+            // Open the picked contact's thread so the sent document
+            // appears there once the send succeeds.
+            selectConversation(contact.phone);
+            setConfirmTarget({ doc: dropDoc, recipient: contact });
+          }}
+          onClose={() => {
+            setPickerOpen(false);
+            setDropDoc(null);
+          }}
+        />
+      )}
+      {confirmTarget && (
+        <WhatsAppDocumentSendConfirm
+          document={confirmTarget.doc}
+          recipient={confirmTarget.recipient}
+          sending={documentSending}
+          onSendingChange={setDocumentSending}
+          onClose={() => setConfirmTarget(null)}
+          onSent={() => {
+            // Success: refresh the thread + list so the sent document
+            // appears in the thread at once (the modal itself stays open
+            // on its success state until Done is tapped).
+            fetchThread(confirmTarget.recipient.phone);
+            fetchConversations({ silent: true });
+          }}
+        />
+      )}
     </div>
   );
 }

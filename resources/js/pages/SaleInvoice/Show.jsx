@@ -17,6 +17,7 @@ import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
@@ -478,6 +479,12 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
       <div className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
         {/* Branded Banner */}
         <div className="sale-entry-banner px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+          {/* Draggable: grab the invoice header to drag it to WhatsApp */}
+          <DraggableDocument
+            documentType="sale_invoice"
+            documentId={Number(id)}
+            title={`Sale Invoice ${inv?.posted_number || `#${id}`}`}
+          >
           <div className="flex items-center gap-3">
             <div
               className="w-9 h-9 rounded-xl flex items-center justify-center shadow-inner"
@@ -535,6 +542,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               </p>
             </div>
           </div>
+          </DraggableDocument>
 
           <div className="flex flex-wrap items-center gap-1.5 no-print">
             {/* Invoice Type Segmented Control (read-only) */}
@@ -590,6 +598,13 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               <ShareIcon className="w-4 h-4" aria-hidden="true" />
               <span>Share / PDF</span>
             </button>
+            {/* Draggable: grab the challan button to drag the delivery challan to WhatsApp */}
+            <DraggableDocument
+              documentType="delivery_challan"
+              documentId={Number(id)}
+              title="Delivery Challan"
+              showHint={false}
+            >
             <button
               type="button"
               onClick={() => setChallanModalOpen(true)}
@@ -600,6 +615,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               <PrinterIcon className="w-4 h-4" aria-hidden="true" />
               <span>Delivery Challan</span>
             </button>
+            </DraggableDocument>
             {invoiceDue > 0.01 && inv?.status !== "reversed" && (
               <button
                 type="button"

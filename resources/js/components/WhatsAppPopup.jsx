@@ -136,11 +136,22 @@ export default function WhatsAppPopup({
   }, [open]);
 
   // Close on Escape (focus returns to the trigger, per the dropdown
-  // pattern — a dropdown must never trap the user).
+  // pattern — a dropdown must never trap the user). While a
+  // drag-and-drop send modal (contact picker / send confirmation) is
+  // open above the popup, Escape belongs to THAT modal: the popup must
+  // not close underneath it, or the thread the document was just sent
+  // to would vanish on the very keypress that dismisses the modal.
   useEffect(() => {
     if (!open) return;
     const onEsc = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (document.querySelector(
+          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"]'
+        )) {
+          return;
+        }
+        onClose();
+      }
     };
     window.addEventListener("keydown", onEsc);
     return () => window.removeEventListener("keydown", onEsc);
@@ -149,12 +160,24 @@ export default function WhatsAppPopup({
   // Close on click-outside (excluding the Topbar WhatsApp toggle button).
   // No backdrop/scrim and no body scroll lock — a dropdown does not have
   // them; the rest of the app stays usable while the panel is open.
+  // The same carve-out as Escape: a mousedown on a drag-and-drop send
+  // modal (portalled to document.body, above this panel) must not close
+  // the popup — Cancel / backdrop clicks in the confirmation modal would
+  // otherwise close the popup underneath it too. A drop itself ends with
+  // mouseup, never mousedown, so it can never close the popup mid-drop.
   useEffect(() => {
     if (!open) return;
     const onDown = (e) => {
       const target = e.target;
       if (panelRef.current?.contains(target)) return;
       if (anchorRef?.current?.contains(target)) return;
+      if (
+        target?.closest?.(
+          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"]'
+        )
+      ) {
+        return;
+      }
       onClose();
     };
     window.addEventListener("mousedown", onDown);

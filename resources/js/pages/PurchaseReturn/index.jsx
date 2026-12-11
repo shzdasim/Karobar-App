@@ -26,6 +26,7 @@ import {
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 // Reusable components
 import {
@@ -690,6 +691,13 @@ export default function PurchaseReturnsIndex() {
           >
             {/* Modal Header */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-gray-200 dark:border-slate-700 bg-gray-50/80 dark:bg-slate-800/80">
+              {/* Draggable: grab the return header to drag it to WhatsApp (plain while loading) */}
+              <DraggableDocument
+                documentType="purchase_return"
+                documentId={viewingReturn?.id ?? null}
+                title={`Purchase Return ${viewingReturn?.posted_number || ""}`}
+                showHint={false}
+              >
               <div className="flex items-center gap-3">
                 <div
                   className="p-2 rounded-xl text-white"
@@ -706,6 +714,7 @@ export default function PurchaseReturnsIndex() {
                   </p>
                 </div>
               </div>
+              </DraggableDocument>
               <div className="flex flex-wrap items-center gap-2">
                 {viewingReturn && (
                   <>

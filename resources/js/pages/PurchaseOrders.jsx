@@ -33,6 +33,7 @@ import {
 } from "@heroicons/react/24/outline";
 import SupplierSearch from "../components/SupplierSearch";
 import ShareDocumentModal from "../components/ShareDocumentModal";
+import DraggableDocument from "../components/DraggableDocument.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
@@ -1178,6 +1179,13 @@ export default function PurchaseOrders() {
                     >
                       {/* PO Number & Reference */}
                       <td data-label="PO Number" className="px-3 py-2.5">
+                        {/* Draggable: grab the PO number to drag it to WhatsApp */}
+                        <DraggableDocument
+                          documentType="purchase_order"
+                          documentId={po.id}
+                          title={`Purchase Order ${poNum}`}
+                          showHint={false}
+                        >
                         <div className="flex flex-col">
                           <Link
                             to={`/purchase-orders/${po.id}`}
@@ -1192,6 +1200,7 @@ export default function PurchaseOrders() {
                             </span>
                           )}
                         </div>
+                        </DraggableDocument>
                       </td>
 
                       {/* Order Date */}
@@ -1437,7 +1446,15 @@ export default function PurchaseOrders() {
   return <div className="purchase-entry-page space-y-4 purchase-order-documents">
     <div className={`purchase-entry g-card overflow-hidden space-y-4 ${order && !editing ? "purchase-order-show" : entryMode ? "purchase-order-entry" : ""}`}>
       <div className="purchase-entry-header purchase-entry-banner flex flex-wrap justify-between gap-3 items-center px-5 py-4">
+        {/* Draggable: grab the order header to drag it to WhatsApp (plain in list/create mode — no order yet) */}
+        <DraggableDocument
+          documentType="purchase_order"
+          documentId={order?.id ?? null}
+          title={`Purchase Order ${formatPoNumber(order?.number || order?.id) || `#${order?.id}`}`}
+          enabled={Boolean(order?.id)}
+        >
         <div className="flex items-center gap-3"><div className="purchase-entry-icon p-2.5 rounded-xl"><ClipboardDocumentListIcon className="h-6 w-6" /></div><h1 className="purchase-entry-title text-xl font-semibold">{creating ? 'New Purchase Order' : editing ? `Edit ${formatPoNumber(order?.number || order?.id) || 'Purchase Order'}` : formatPoNumber(order?.number || order?.id) || 'Purchase Orders'}</h1></div>
+        </DraggableDocument>
         <div className="flex flex-wrap gap-2 print:hidden">
           {has('purchase-order.generate') && <Link className="g-btn-secondary theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders/forecast" title="New Forecast (Ctrl+N)"><span>New Forecast</span> <kbd className="text-[10px] opacity-70">Ctrl+N</kbd></Link>}
           {order && !editing && order.status === 'ordered' && has('purchase-invoice.create') && <button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={receive}><ArrowDownTrayIcon className="w-4 h-4" /><span>{busy ? 'Preparing…' : 'Receive Delivery'}</span></button>}

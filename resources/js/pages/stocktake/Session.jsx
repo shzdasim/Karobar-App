@@ -25,6 +25,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard } from "@/components";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 const getContrastText = (hex) => {
   hex = (hex || "#3b82f6").replace("#", "");
@@ -396,6 +397,13 @@ export default function StocktakeSession() {
           <ArrowLeftIcon className="w-5 h-5" />
         </Link>
         <div className="flex-1 flex flex-wrap items-center gap-3">
+          {/* Draggable: grab the session title to drag the stocktake to WhatsApp */}
+          <DraggableDocument
+            documentType="stocktake_session"
+            documentId={session?.id ?? null}
+            title={`Stocktake ${session?.reference_no || ""}`}
+            showHint={false}
+          >
           <div>
             <h1 className={`text-lg font-bold font-mono ${isDark ? "text-slate-100" : "text-slate-800"}`}>
               {session.reference_no}
@@ -411,6 +419,7 @@ export default function StocktakeSession() {
               )}
             </p>
           </div>
+          </DraggableDocument>
           <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${STATUS_COLORS[session.status]}`}>
             {STATUS_LABELS[session.status]}
           </span>

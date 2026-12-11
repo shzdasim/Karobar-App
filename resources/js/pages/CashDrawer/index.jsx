@@ -33,6 +33,7 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { GlassCard, GlassSectionHeader, GlassInput } from "@/components";
 import { usePermissions } from "@/api/usePermissions.js";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { Link } from "react-router-dom";
 import CashDrawerParityBanner from "@/components/CashDrawerParityBanner.jsx";
 
@@ -1510,7 +1511,17 @@ function HistoryRow({ session, formatCurrency, isDark, selectStyles, onOpenZRepo
         className={`border-b cursor-pointer transition-colors ${isDark ? "border-slate-700 hover:bg-slate-700/40" : "border-slate-100 hover:bg-slate-50"} ${expanded ? (isDark ? "bg-slate-700/30" : "bg-blue-50/50") : ""}`}
         onClick={toggleExpand}
       >
-        <td className="px-4 py-3 text-xs text-slate-400 font-mono">#{session.id}</td>
+        {/* Draggable: grab the session number to drag it to WhatsApp */}
+        <td className="px-4 py-3 text-xs text-slate-400 font-mono">
+          <DraggableDocument
+            documentType="cash_drawer_session"
+            documentId={session.id}
+            title={`Cash Drawer Session #${session.id}`}
+            showHint={false}
+          >
+            #{session.id}
+          </DraggableDocument>
+        </td>
         <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">{fmtDate(session.opened_at)}</td>
         <td className="px-4 py-3 text-xs text-slate-500">{session.user?.name || session.opened_by?.name || "—"}</td>
         <td className="px-4 py-3 text-right text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -1894,6 +1905,13 @@ export default function CashDrawerPage() {
       {!loadingCurrent && !isOpen && lastClosedSession && (
         <GlassCard className="p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            {/* Draggable: grab the last-closed shift to drag it to WhatsApp */}
+            <DraggableDocument
+              documentType="cash_drawer_session"
+              documentId={lastClosedSession.id}
+              title={`Cash Drawer Session #${lastClosedSession.id}`}
+              showHint={false}
+            >
             <div>
               <div className="flex items-center gap-2">
                 <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
@@ -1907,6 +1925,7 @@ export default function CashDrawerPage() {
                 Review the previous shift's closing figures below, or carry over its actual closing cash ({formatCurrency(lastClosedSession.closing_balance_actual ?? 0)}) into your new shift.
               </p>
             </div>
+            </DraggableDocument>
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -2061,6 +2080,13 @@ export default function CashDrawerPage() {
       {!loadingCurrent && session && (
         <GlassCard className="p-0 overflow-hidden">
           <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-2 ${isDark ? "border-slate-700" : "border-slate-100"}`}>
+            {/* Draggable: grab the session header to drag it to WhatsApp */}
+            <DraggableDocument
+              documentType="cash_drawer_session"
+              documentId={session.id}
+              title={`Cash Drawer Session #${session.id}`}
+              showHint={false}
+            >
             <div>
               <div className="flex items-center gap-2">
                 <h3 className={`font-semibold ${isDark ? "text-white" : "text-slate-800"}`}>
@@ -2080,6 +2106,7 @@ export default function CashDrawerPage() {
                 {enrichedTxns.length} transactions · Opening float {formatCurrency(session.opening_balance)} · Left column shows all Cash In points; Right column shows all Cash Out points
               </p>
             </div>
+            </DraggableDocument>
             <div className="flex items-center gap-2">
               <button
                 type="button"

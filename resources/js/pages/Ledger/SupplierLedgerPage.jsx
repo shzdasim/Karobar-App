@@ -7,6 +7,7 @@ import SupplierSearch from "../../components/SupplierSearch.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import PaymentHistoryModal from "@/components/PaymentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
@@ -727,6 +728,18 @@ return (
 
         {/* Hero Top */}
         <div className="ledger-heading px-5 py-5">
+          {/* Draggable: grab the ledger header to drag the statement to WhatsApp (plain until a supplier is selected; ledgers carry no document id — the party id + date range ride in queryParams, exactly as the Share modal passes them) */}
+          <DraggableDocument
+            documentType="supplier_ledger"
+            documentId={null}
+            title={`Supplier Ledger${selectedSupplier?.name ? ` — ${selectedSupplier.name}` : ""}`}
+            queryParams={{
+              supplier_id: supplierId,
+              from: fromDate || undefined,
+              to: toDate || undefined,
+            }}
+            enabled={Boolean(supplierId)}
+          >
           <div className="flex items-center gap-3">
             <div
               className="products-identity-icon"
@@ -740,6 +753,7 @@ return (
               </p>
             </div>
           </div>
+          </DraggableDocument>
 
           {/* Action Buttons */}
           <div className="ledger-actions">

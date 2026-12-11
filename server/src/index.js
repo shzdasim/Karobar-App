@@ -39,6 +39,15 @@ app.use((req, res, next) => {
   next();
 });
 
+// API responses must never be heuristically cached: Express emits a weak
+// ETag and no Cache-Control, so Chrome reuses stale GETs (proven 2026-12-11
+// in the drag-and-drop tests: the confirm modal's agent-status check and
+// the inbox's conversations poll both read stale cached responses — the
+// modal refused sends with a dead agent's status minutes after the agent
+// recovered). no-store on /api; the profile-photo route sets its own
+// private max-age below and is unaffected (it sets the header itself).
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those
 // routers apply authMiddleware to every /api request that reaches them,

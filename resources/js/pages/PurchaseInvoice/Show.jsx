@@ -28,6 +28,7 @@ import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
 const to2 = (n) => Number(parseFloat(n || 0).toFixed(2));
@@ -422,6 +423,12 @@ export default function PurchaseInvoiceShow() {
       <div className="purchase-show-header purchase-entry-header sticky top-0 z-10 shadow-sm" autoComplete="off">
         {/* ---- Compact Branded Title Banner ---- */}
         <div className="purchase-show-banner purchase-entry-banner px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+          {/* Draggable: grab the invoice header to drag it to WhatsApp */}
+          <DraggableDocument
+            documentType="purchase_invoice"
+            documentId={Number(inv?.id || id) || null}
+            title={`Purchase Invoice ${inv?.posted_number || `#${inv?.id || id}`}`}
+          >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="purchase-show-icon purchase-entry-icon w-8 h-8 rounded-lg flex items-center justify-center shadow-inner shrink-0">
               <DocumentTextIcon aria-hidden="true" className="w-4 h-4" />
@@ -452,6 +459,7 @@ export default function PurchaseInvoiceShow() {
               </p>
             </div>
           </div>
+          </DraggableDocument>
 
           <div className="flex flex-wrap items-center gap-1.5 no-print">
             {/* Read-only Debit / Credit Segmented Indicator */}

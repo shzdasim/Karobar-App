@@ -12,6 +12,7 @@ import {
   LanguageIcon,
 } from "@heroicons/react/24/solid";
 import { GlassInput } from "@/components/Glass.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 export default function RegularRefillReminderModal({
   open,
@@ -226,6 +227,13 @@ export default function RegularRefillReminderModal({
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/70 dark:from-slate-800 dark:via-slate-800 dark:to-emerald-950/30">
+          {/* Draggable: grab the reminder header to drag it to WhatsApp (server takes the customer id as the document id) */}
+          <DraggableDocument
+            documentType="regular_refill_reminder"
+            documentId={customer?.id ?? null}
+            title={`Refill Reminder — ${customer?.name || ""}`}
+            showHint={false}
+          >
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-xs">
               <BellAlertIcon className="w-5 h-5" />
@@ -248,6 +256,7 @@ export default function RegularRefillReminderModal({
               </p>
             </div>
           </div>
+          </DraggableDocument>
 
           <button
             type="button"

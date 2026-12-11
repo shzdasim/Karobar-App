@@ -34,6 +34,7 @@ import { usePermissions } from "@/api/usePermissions.js";
 import PaymentReceiptModal from "@/components/PaymentReceiptModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 import CustomerSearch from "@/components/CustomerSearch.jsx";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 
@@ -620,11 +621,18 @@ export default function PaymentsPage() {
                       key={payment.id}
                       className={`transition-colors ${isDark ? "hover:bg-slate-800/40" : "hover:bg-slate-50/70"} ${isReversed ? "opacity-60" : ""}`}
                     >
-                      {/* Payment # */}
+                      {/* Payment # — draggable: grab the number to drag the payment to WhatsApp */}
                       <td className="py-3 px-4">
+                        <DraggableDocument
+                          documentType="payment"
+                          documentId={payment.id}
+                          title={`Payment ${payment.payment_number || `#${payment.id}`}`}
+                          showHint={false}
+                        >
                         <span className={`font-mono text-xs font-semibold ${isDark ? "text-slate-200" : "text-slate-800"}`}>
                           {payment.payment_number}
                         </span>
+                        </DraggableDocument>
                       </td>
 
                       {/* Date */}

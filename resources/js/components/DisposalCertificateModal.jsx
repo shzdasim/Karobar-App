@@ -14,6 +14,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
+import DraggableDocument from "@/components/DraggableDocument.jsx";
 
 export default function DisposalCertificateModal({
   isOpen,
@@ -100,6 +101,13 @@ export default function DisposalCertificateModal({
                 : "border-gray-200 bg-gray-50"
             }`}
           >
+            {/* Draggable: grab the certificate header to drag it to WhatsApp */}
+            <DraggableDocument
+              documentType="stock_disposal"
+              documentId={disposal?.id ?? null}
+              title={`Stock Disposal ${disposal?.disposal_number || ""}`}
+              showHint={false}
+            >
             <div className="flex items-center gap-2.5">
               <div
                 className={`p-2 rounded-xl border ${
@@ -131,6 +139,7 @@ export default function DisposalCertificateModal({
                 </span>
               </div>
             </div>
+            </DraggableDocument>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
