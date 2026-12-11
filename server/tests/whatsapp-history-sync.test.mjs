@@ -189,7 +189,7 @@ async function conversations() {
 }
 
 async function threadMessages(phone, extra = '') {
-  const r = await api(`/api/whatsapp/messages?phone=${phone}&per_page=100${extra}`, { token: bearer });
+  const r = await api(`/api/whatsapp/messages?phone=${phone}&per_page=500${extra}`, { token: bearer });
   assert.equal(r.status, 200, `messages must answer 200: ${JSON.stringify(r.json)}`);
   return r.json.data;
 }
@@ -362,16 +362,22 @@ test('history-sync requires the sidecar key and rejects bad payloads', async () 
   });
   assert.equal(badKey.status, 401);
 
-  // History messages never carry media — a batch that does is a 422
-  // and stores nothing.
+  // History media (2026-12-11): valid media fields are accepted and
+  // stored; a traversal media_path is a 422 and stores nothing.
   const withMedia = historyBatch();
   withMedia.messages = [
-    { provider_message_id: 'HIST-MEDIA-1', remote_jid: `${A}@s.whatsapp.net`, phone: A, direction: 'inbound', message_type: 'image', body: null, message_timestamp: 1700004000, media_path: 'media/2026-12-09/x.jpg' },
+    { provider_message_id: 'HIST-MEDIA-1', remote_jid: `${A}@s.whatsapp.net`, phone: A, direction: 'inbound', message_type: 'image', body: null, message_timestamp: 1700004000, media_path: 'media/2026-12-09/x.jpg', media_mime: 'image/jpeg', media_size: 100 },
   ];
-  const bad = await syncHistory(withMedia);
-  assert.equal(bad.status, 422);
+  const good = await syncHistory(withMedia);
+  assert.equal(good.status, 200, JSON.stringify(good.json));
   const rows = await threadMessages(A);
-  assert.equal(rows.find((m) => m.provider_message_id === 'HIST-MEDIA-1'), undefined);
+  assert.equal(rows.find((m) => m.provider_message_id === 'HIST-MEDIA-1')?.media_path, 'media/2026-12-09/x.jpg');
+  const traversal = historyBatch();
+  traversal.messages = [
+    { provider_message_id: 'HIST-MEDIA-2', remote_jid: `${A}@s.whatsapp.net`, phone: A, direction: 'inbound', message_type: 'image', body: null, message_timestamp: 1700004001, media_path: '../x.jpg', media_mime: 'image/jpeg' },
+  ];
+  const bad = await syncHistory(traversal);
+  assert.equal(bad.status, 422);
 
   // Bad phone shape is a 422 too.
   const badPhone = historyBatch();
@@ -380,9 +386,9 @@ test('history-sync requires the sidecar key and rejects bad payloads', async () 
   assert.equal(bad2.status, 422);
 });
 
-// 9. Server-side caps: 105 chats -> 100 stored; 60 messages in one chat -> 50 stored.
+// 9. Server-side caps (raised 2026-12-11): 505 chats -> 500 stored; 210 messages in one chat -> 200 stored.
 test('server-side caps bound an oversized batch (defence in depth)', async () => {
-  const chats = Array.from({ length: 105 }, (_, i) => ({
+  const chats = Array.from({ length: 505 }, (_, i) => ({
     phone: `92301000${String(100 + i).padStart(3, '0')}`,
     name: `Cap Chat ${i}`,
     unread_count: 0,
@@ -390,10 +396,10 @@ test('server-side caps bound an oversized batch (defence in depth)', async () =>
   }));
   const r = await syncHistory({ account_phone: '923000000001', chats, contacts: [], messages: [] });
   assert.equal(r.status, 200);
-  assert.equal(r.json.stored.chats, 100);
-  assert.equal(r.json.stored.contacts, 100);
+  assert.equal(r.json.stored.chats, 500);
+  assert.equal(r.json.stored.contacts, 500);
 
-  const many = Array.from({ length: 60 }, (_, i) => ({
+  const many = Array.from({ length: 210 }, (_, i) => ({
     provider_message_id: `HIST-CAP-${i}`, remote_jid: '923019999999@s.whatsapp.net',
     phone: '923019999999', direction: 'inbound', message_type: 'text',
     body: `msg ${i}`, message_timestamp: 1700020000 + i,
@@ -405,8 +411,8 @@ test('server-side caps bound an oversized batch (defence in depth)', async () =>
     messages: many,
   });
   assert.equal(r2.status, 200);
-  assert.equal(r2.json.stored.messages, 50);
+  assert.equal(r2.json.stored.messages, 200);
   assert.equal(r2.json.stored.duplicates, 0);
   const rows = await threadMessages('923019999999');
-  assert.equal(rows.length, 50);
+  assert.equal(rows.length, 200);
 });

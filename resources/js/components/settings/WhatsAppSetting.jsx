@@ -178,6 +178,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
   });
   const [pairingPhone, setPairingPhone] = useState("");
   const [requestingPairCode, setRequestingPairCode] = useState(false);
+  const [resyncingStates, setResyncingStates] = useState(false);
   const [showPairingInput, setShowPairingInput] = useState(false);
 
   const buttonStyle = theme?.button_style || "modern";
@@ -219,6 +220,9 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
           agent_url: data.agent_url || "http://127.0.0.1:3001",
           outbox_pending: data.outbox_pending ?? prev.outbox_pending ?? 0,
           outbox_dead: data.outbox_dead ?? prev.outbox_dead ?? 0,
+          history_sync: data.history_sync ?? prev.history_sync ?? null,
+          history_media: data.history_media ?? prev.history_media ?? null,
+          sync_counters: data.sync_counters ?? prev.sync_counters ?? null,
         }));
       } catch {
         setAgentState((prev) => ({ ...prev, loading: false, starting: false, restarting: false }));
@@ -392,6 +396,23 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
       toast.success("Local WhatsApp Agent stopped");
     } catch {
       toast.error("Failed to stop agent");
+    }
+  };
+
+  // Manual chat-state re-sync (2026-12-11): read/archive/pin/mute from
+  // the phone, same Syncd collections WhatsApp Web syncs at connect.
+  const handleResyncChatStates = async () => {
+    setResyncingStates(true);
+    try {
+      const { data } = await axios.post("/api/whatsapp/sync/chat-states");
+      toast.success(data?.message || "Chat states re-synced from WhatsApp.");
+      fetchLocalAgentStatus(true);
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message || "Could not re-sync chat states."
+      );
+    } finally {
+      setResyncingStates(false);
     }
   };
 
@@ -843,6 +864,35 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                   )}
                 </div>
               )}
+
+              {/* Sync completeness (2026-12-11): what the sidecar pulls
+                  from the phone, like WhatsApp Web — history at link,
+                  offline catch-up, phone-sent messages, read/archive/
+                  pin/mute states, edits/deletes/reactions. Older
+                  messages per chat load from the thread itself. */}
+              <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
+                    Phone sync
+                  </div>
+                  <p className="text-xs text-gray-500 dark:text-slate-400">
+                    Chats, contacts and recent messages sync from the phone when linked; messages received while this PC was off, messages you send from the phone, and read / archived / pinned / muted states keep syncing automatically. To pull older messages in a chat, open it and tap &ldquo;Load older messages from phone&rdquo;.
+                    {agentState.history_sync?.state === "done" &&
+                      ` Last history sync: ${agentState.history_sync.messages ?? 0} messages, ${agentState.history_sync.chats ?? 0} chats.`}
+                    {agentState.history_media?.downloaded > 0 &&
+                      ` ${agentState.history_media.downloaded} history photo/file(s) downloaded.`}
+                  </p>
+                </div>
+                <GlassBtn
+                  type="button"
+                  disabled={resyncingStates || agentState.status !== "connected"}
+                  onClick={handleResyncChatStates}
+                  className={`h-9 px-3 text-xs font-semibold shrink-0 ${btnClasses.secondary.className}`}
+                  style={btnClasses.secondary.style}
+                >
+                  {resyncingStates ? "Syncing…" : "Re-sync chat states"}
+                </GlassBtn>
+              </div>
 
               {/* Media retention (Phase 1) */}
               <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

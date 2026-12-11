@@ -151,3 +151,38 @@ export function shareErrorMessage(err) {
   if (err?.message) return String(err.message);
   return "Failed to send document on WhatsApp";
 }
+
+// Manual recipient entry (2026-12-11 Lane A): the picker lets the user
+// type a number that has no existing conversation. Pakistani mobiles are
+// accepted in every form people actually type — 03xx-xxxxxxx, +92 3xx…,
+// 92 3xx…, 0092…, bare 3xx… — with spaces/dashes/brackets, and
+// normalised to the international digit form the rest of the app stores
+// (92xxxxxxxxxx, i.e. JID 92xxxxxxxxxx@s.whatsapp.net). A non-Pakistani
+// number is accepted only in explicit +<country> form. Anything else is
+// rejected with a clear error and NEVER reaches a send: a mistyped digit
+// must not silently deliver an invoice to a stranger.
+export function parseManualWhatsAppNumber(raw) {
+  const input = String(raw ?? "").trim();
+  const error =
+    "Enter a valid WhatsApp number, e.g. 0300 1234567 or +92 300 1234567";
+  if (!input) return { ok: false, phone: null, jid: null, error };
+  // Only digits, one leading +, and common separators may appear.
+  if (!/^\+?[\d\s\-().]+$/.test(input)) {
+    return { ok: false, phone: null, jid: null, error };
+  }
+  const hasPlus = input.startsWith("+");
+  let digits = input.replace(/\D/g, "");
+  if (digits.startsWith("0092")) digits = digits.slice(2); // 0092… -> 92…
+  let phone = null;
+  if (/^03\d{9}$/.test(digits)) {
+    phone = `92${digits.slice(1)}`; // 03xx… -> 923xx…
+  } else if (/^923\d{9}$/.test(digits)) {
+    phone = digits; // +92 / 92 form already normalised
+  } else if (!hasPlus && /^3\d{9}$/.test(digits)) {
+    phone = `92${digits}`; // bare 3xx… mobile
+  } else if (hasPlus && !digits.startsWith("92") && /^[1-9]\d{7,14}$/.test(digits)) {
+    phone = digits; // explicit international, non-Pakistani
+  }
+  if (!phone) return { ok: false, phone: null, jid: null, error };
+  return { ok: true, phone, jid: `${phone}@s.whatsapp.net`, error: null };
+}

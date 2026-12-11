@@ -431,19 +431,81 @@ async function getLatestLidJidForPhone(phone) {
 }
 
 function normalizePhone(raw) {
-  const digits = String(raw || '').replace(/\D/g, '');
+  let digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
+  if (digits.startsWith('0092')) digits = digits.slice(2);
   if (digits.startsWith('92')) return digits;
   if (digits.startsWith('0')) return `92${digits.slice(1)}`;
+  // Bare Pakistani mobile (3xxxxxxxxx) typed without the leading 0.
+  if (/^3\d{9}$/.test(digits)) return `92${digits}`;
   return digits;
+}
+
+// A document send is a PDF send: the sidecar already sends
+// mimetype application/pdf, so the filename must agree — a bare name
+// ending in .pdf (any other extension is replaced, a missing one added).
+// Path separators / control characters never survive into WhatsApp or
+// the stored media_name.
+function ensurePdfFilename(filename) {
+  const bare = String(filename || 'document.pdf')
+    .split(/[\\/]/).pop()
+    .replace(/[\u0000-\u001f\u007f"]/g, '')
+    .trim() || 'document.pdf';
+  if (/\.pdf$/i.test(bare)) return bare.slice(0, 255);
+  return `${bare.replace(/\.[A-Za-z0-9]{1,10}$/, '')}.pdf`.slice(0, 255);
+}
+
+const MAX_OUTBOUND_MEDIA_BYTES = 16 * 1024 * 1024;
+
+// Store a successfully sent PDF under the SAME media tree inbound media
+// uses (<storage>/media/<yyyy-mm-dd>/<file>), so the thread renders it
+// as a PDF card and the in-chat viewer opens it exactly like a received
+// PDF (GET /api/whatsapp/media/:id). The sidecar's retention sweep
+// (default 90 days) covers these files too — they do not grow forever.
+// Best-effort: a storage failure must never turn a sent message into a
+// reported failure; the row then simply has no media, as before.
+function storeOutboundDocumentPdf({ filename, documentBase64 }) {
+  try {
+    const buf = Buffer.from(String(documentBase64 || ''), 'base64');
+    if (!buf.length || buf.length > MAX_OUTBOUND_MEDIA_BYTES) return null;
+    if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+    const day = new Date().toISOString().slice(0, 10);
+    const file = `outbound-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.pdf`;
+    const dir = path.join(STORAGE_DIR, 'media', day);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, file), buf);
+    return {
+      mediaPath: `media/${day}/${file}`,
+      mediaMime: 'application/pdf',
+      mediaSize: buf.length,
+      mediaName: ensurePdfFilename(filename),
+    };
+  } catch (err) {
+    console.error('[whatsapp] failed to store outbound PDF:', err?.message || err);
+    return null;
+  }
 }
 
 // Best-effort outbound record. The whatsapp_messages table only exists after
 // the Phase 1 migration; on an unmigrated DB this must never break sending.
-async function recordOutboundMessage({ phone, remoteJid, body, messageType, providerMessageId, status, error }) {
+async function recordOutboundMessage({ phone, remoteJid, body, messageType, providerMessageId, status, error, media = null }) {
   try {
+    // A successful send to a number with no conversation yet (manually
+    // entered in the picker / Share modal) must create the contact, or
+    // GET /conversations (contacts-driven) never shows the thread and
+    // the sent document is invisible on our side. Existing names/photos
+    // are never overwritten. Best-effort, sent-only: failed sends must
+    // not create phantom chats.
+    if (status === 'sent' && phone) {
+      try {
+        await pool.query(
+          'INSERT INTO whatsapp_contacts (shop_id, phone, display_name) VALUES (1, ?, NULL) ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP',
+          [phone],
+        );
+      } catch { /* unmigrated DB — the message row below still stands */ }
+    }
     const [result] = await pool.query(
-      'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, message_timestamp, status, error) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         providerMessageId || null,
         remoteJid || `${phone}@s.whatsapp.net`,
@@ -451,6 +513,10 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
         'outbound',
         messageType || 'text',
         body ? String(body).slice(0, 65535) : null,
+        media?.mediaPath || null,
+        media?.mediaMime || null,
+        media?.mediaSize ?? null,
+        media?.mediaName || null,
         Math.floor(Date.now() / 1000),
         status,
         error ? String(error).slice(0, 500) : null,
@@ -461,8 +527,29 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
     // Duplicate provider_message_id (a retried send that did dispatch) is
     // not an error — the first row stands.
     if (err?.errno === 1062) return null;
-    console.error('[whatsapp] failed to record outbound message:', err?.message || err);
-    return null;
+    // Unmigrated DB without the media columns: retry with the legacy
+    // column set so the outbound row is never lost over media fields.
+    try {
+      const [result] = await pool.query(
+        'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, message_timestamp, status, error) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          providerMessageId || null,
+          remoteJid || `${phone}@s.whatsapp.net`,
+          phone || '',
+          'outbound',
+          messageType || 'text',
+          body ? String(body).slice(0, 65535) : null,
+          Math.floor(Date.now() / 1000),
+          status,
+          error ? String(error).slice(0, 500) : null,
+        ],
+      );
+      return result?.insertId || null;
+    } catch (err2) {
+      if (err2?.errno === 1062) return null;
+      console.error('[whatsapp] failed to record outbound message:', err2?.message || err2);
+      return null;
+    }
   }
 }
 
@@ -485,12 +572,14 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
       sendJid = null;
     }
   }
-  const messageType = documentBase64 && filename ? 'document' : 'text';
+  const isDocument = Boolean(documentBase64 && filename);
+  const pdfFilename = isDocument ? ensurePdfFilename(filename) : null;
+  const messageType = isDocument ? 'document' : 'text';
   const status = await getStatus();
   if (status.running && (status.connected || status.status === 'connected')) {
-    const endpoint = documentBase64 && filename ? '/send-document' : '/send-text';
-    const payload = documentBase64 && filename
-      ? { phone: normalized, filename, document_base64: documentBase64, caption: message }
+    const endpoint = isDocument ? '/send-document' : '/send-text';
+    const payload = isDocument
+      ? { phone: normalized, filename: pdfFilename, document_base64: documentBase64, caption: message }
       : { phone: normalized, message };
     if (sendJid) payload.jid = sendJid;
     const timeoutMs = documentBase64 ? 15000 : 12000;
@@ -518,6 +607,12 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
         providerMessageId,
         status: 'sent',
         error: null,
+        // Keep our own copy of the sent PDF so the thread shows a PDF
+        // card that opens in-chat, like a received PDF (Malik
+        // 2026-12-11: "that document should open our side too").
+        media: isDocument
+          ? storeOutboundDocumentPdf({ filename: pdfFilename, documentBase64 })
+          : null,
       });
       return { ok: true, status: 'sent', channel: 'local_agent', normalized_phone: normalized, provider_message_id: providerMessageId, recorded_message_id: recordedId };
     }
@@ -722,6 +817,33 @@ async function refreshProfilePhoto(phone) {
   return { ok: false, reason: String(res.data?.reason || res.data?.message || res.error || `sidecar_http_${res.status}`) };
 }
 
+// On-demand older history (2026-12-11): relay one fetch-older request
+// to the sidecar. Soft-fails like refreshProfilePhoto — the caller
+// surfaces the message, nothing throws for a down sidecar.
+async function fetchOlderMessages({ remoteJid, oldestMessageId, oldestTimestamp, oldestFromMe, count }) {
+  const res = await callAgent('/fetch-older', {
+    method: 'POST',
+    body: {
+      remote_jid: remoteJid,
+      oldest_message_id: oldestMessageId,
+      oldest_timestamp: oldestTimestamp,
+      oldest_from_me: Boolean(oldestFromMe),
+      count: count || 50,
+    },
+    timeoutMs: 15000,
+  });
+  if (res.ok && res.data?.ok) return { ok: true, requested: res.data.requested, message: res.data.message };
+  if (res.status === 0) return { ok: false, status: 422, message: 'WhatsApp agent is not running. Start it in Settings first.' };
+  return { ok: false, status: res.status || 422, message: String(res.data?.message || res.error || `sidecar_http_${res.status}`) };
+}
+
+async function resyncChatStates() {
+  const res = await callAgent('/resync-app-state', { method: 'POST', body: {}, timeoutMs: 30000 });
+  if (res.ok && res.data?.ok) return { ok: true, message: res.data.message };
+  if (res.status === 0) return { ok: false, status: 422, message: 'WhatsApp agent is not running. Start it in Settings first.' };
+  return { ok: false, status: res.status || 422, message: String(res.data?.message || res.error || `sidecar_http_${res.status}`) };
+}
+
 module.exports = {
   getStatus,
   startAgent,
@@ -732,6 +854,8 @@ module.exports = {
   normalizePhone,
   sendWhatsAppMessage,
   refreshProfilePhoto,
+  fetchOlderMessages,
+  resyncChatStates,
   getAgentApiKey,
   getAgentStorageDir,
   getEventsUrl,
@@ -743,4 +867,6 @@ module.exports = {
   setWhatsappEnabled,
   computeSupervisorDelay,
   recordOutboundMessage,
+  ensurePdfFilename,
+  storeOutboundDocumentPdf,
 };

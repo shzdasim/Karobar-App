@@ -118,7 +118,22 @@ export default function WhatsAppInbox({
 
   const [conversations, setConversations] = useState([]);
   const [selectedPhone, setSelectedPhone] = useState(null);
+  // The chat the USER explicitly opened (tapped a conversation/contact,
+  // picked a recipient, or arrived via a notification/deep link). The
+  // initial auto-select of the first conversation is NOT explicit:
+  // document drops must never hijack to that first chat (Malik,
+  // 2026-12-11 — icon drops "always ask to send to first number").
+  const [explicitPhone, setExplicitPhone] = useState(null);
   const [thread, setThread] = useState([]);
+  // Thread pagination (2026-12-11): the thread used to hard-cap at the
+  // latest 50 stored messages, hiding synced history. threadLimit grows
+  // via "Show older messages"; once everything stored is shown, the
+  // same button asks the PHONE for the page before our oldest message
+  // (fetch-older) and the poll picks the answer up.
+  const [threadLimit, setThreadLimit] = useState(50);
+  const [threadTotal, setThreadTotal] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [olderNote, setOlderNote] = useState("");
   const [loading, setLoading] = useState(true);
   const [threadLoading, setThreadLoading] = useState(false);
   const [reply, setReply] = useState("");
@@ -344,26 +359,72 @@ export default function WhatsAppInbox({
     [markSeen, toastOnArrival]
   );
 
-  const fetchThread = useCallback(async (phone) => {
-    if (!phone) return;
-    setThreadLoading(true);
-    try {
-      const { data } = await axios.get("/api/whatsapp/messages", {
-        params: { phone, per_page: 50 },
-      });
-      const rows = (data?.data || []).slice().reverse(); // oldest first
-      for (const m of rows) knownIdsRef.current.add(m.id);
-      setThread(rows);
-    } catch (err) {
-      if (err?.response?.status === 403) setForbidden(true);
-    } finally {
-      setThreadLoading(false);
+  const fetchThread = useCallback(
+    async (phone, limit = threadLimit) => {
+      if (!phone) return;
+      setThreadLoading(true);
+      try {
+        const { data } = await axios.get("/api/whatsapp/messages", {
+          params: { phone, per_page: Math.min(limit, 500) },
+        });
+        const rows = (data?.data || []).slice().reverse(); // oldest first
+        for (const m of rows) knownIdsRef.current.add(m.id);
+        setThread(rows);
+        setThreadTotal(Number(data?.total ?? data?.meta?.total ?? rows.length) || rows.length);
+      } catch (err) {
+        if (err?.response?.status === 403) setForbidden(true);
+      } finally {
+        setThreadLoading(false);
+      }
+    },
+    [threadLimit]
+  );
+
+  // Reset pagination when switching chats.
+  useEffect(() => {
+    setThreadLimit(50);
+    setOlderNote("");
+  }, [selectedPhone]);
+
+  const hasOlderStored = thread.length < threadTotal;
+  const handleLoadOlder = useCallback(async () => {
+    if (!selectedPhone || loadingOlder) return;
+    if (hasOlderStored) {
+      const next = Math.min(threadLimit + 100, 500);
+      setThreadLimit(next);
+      await fetchThread(selectedPhone, next);
+      return;
     }
-  }, []);
+    // Everything stored is shown — ask the phone for older messages.
+    setLoadingOlder(true);
+    setOlderNote("");
+    try {
+      const { data } = await axios.post(
+        `/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/fetch-older`
+      );
+      setOlderNote(
+        data?.message ||
+          "Asked the phone for older messages — they appear here in a few seconds if the phone is online."
+      );
+      const next = Math.min(threadLimit + 100, 500);
+      setThreadLimit(next);
+      // Give the phone a moment to answer, then refresh twice.
+      setTimeout(() => fetchThread(selectedPhone, next), 4000);
+      setTimeout(() => fetchThread(selectedPhone, next), 10000);
+    } catch (err) {
+      setOlderNote(
+        err?.response?.data?.message ||
+          "Could not request older messages from the phone."
+      );
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [selectedPhone, loadingOlder, hasOlderStored, threadLimit, fetchThread]);
 
   const selectConversation = useCallback(
-    (phone, { openThread = true } = {}) => {
+    (phone, { openThread = true, explicit = true } = {}) => {
       setSelectedPhone(phone);
+      setExplicitPhone(explicit ? phone : null);
       // A user tap opens the thread; the initial auto-select does NOT —
       // the dropdown opens on the LIST (all conversations + photos), and
       // only a tap (or a notification click, which passes a phone)
@@ -390,6 +451,9 @@ export default function WhatsAppInbox({
         if (match) appliedRequestedPhoneRef.current = requestedPhone;
         selectConversation(match ? match.phone : convs[0].phone, {
           openThread: Boolean(match),
+          // A notification/deep-link match is a chat the user asked for;
+          // the first-conversation fallback is only an auto-select.
+          explicit: Boolean(match),
         });
       }
     })();
@@ -582,7 +646,7 @@ export default function WhatsAppInbox({
   // overlay, no toast — a plain no-op. The effect is a copy: the
   // document is sent, never moved.
   const routeDocumentDrop = useCallback(
-    (doc) => {
+    (doc, { forcePicker = false } = {}) => {
       if (!doc || !isValidDocumentDragPayload(doc)) {
         toast.error(UNSUPPORTED_DOCUMENT_MESSAGE);
         return;
@@ -598,18 +662,23 @@ export default function WhatsAppInbox({
         toast.error(ALREADY_SENDING_MESSAGE);
         return;
       }
-      if (selectedConv) {
+      // Confirm straight away ONLY for a chat the user explicitly
+      // opened. An auto-selected first conversation (popup hover-open,
+      // fresh page load) must not hijack routing, and a Topbar-icon
+      // drop (forcePicker) always asks who — even with a chat open.
+      if (!forcePicker && selectedConv && explicitPhone === selectedConv.phone) {
         setConfirmTarget({
           doc,
           recipient: { phone: selectedConv.phone, name: displayName(selectedConv) },
         });
       } else {
-        // No chat open: pick the recipient first, then confirm.
+        // Pick the recipient first (existing chat or a typed number),
+        // then confirm. Nothing sends from the picker itself.
         setDropDoc(doc);
         setPickerOpen(true);
       }
     },
-    [canReply, documentSending, selectedConv]
+    [canReply, documentSending, selectedConv, explicitPhone]
   );
 
   // A document released directly on the Topbar icon is parsed there and
@@ -625,7 +694,9 @@ export default function WhatsAppInbox({
     if (permsLoading || loading) return;
     if (pendingDocumentHandledRef.current === pendingDocument) return;
     pendingDocumentHandledRef.current = pendingDocument;
-    routeDocumentDrop(pendingDocument);
+    // Released on the Topbar icon: always ask who, never auto-confirm
+    // to whatever chat happens to be selected/auto-selected.
+    routeDocumentDrop(pendingDocument, { forcePicker: true });
     onPendingDocumentConsumed?.();
   }, [
     pendingDocument,
@@ -739,7 +810,7 @@ export default function WhatsAppInbox({
         >
           <div className="rounded-2xl border-2 border-dashed border-[#00A884] bg-white dark:bg-[#111B21] px-5 py-4 text-center shadow-xl">
             <p className="text-sm font-bold text-[#008069] dark:text-[#25D366]">
-              {selectedConv
+              {selectedConv && explicitPhone === selectedConv.phone
                 ? `Drop to send to ${displayName(selectedConv)}`
                 : "Drop to choose who to send to"}
             </p>
@@ -978,6 +1049,11 @@ export default function WhatsAppInbox({
                     <span className="block text-[11px] text-[#8696A0] mt-0.5">
                       +{c.phone} · {c.message_count} message
                       {c.message_count === 1 ? "" : "s"}
+                      {c.pinned_at ? " · 📌 Pinned" : ""}
+                      {Number(c.archived) === 1 ? " · Archived" : ""}
+                      {c.mute_end_time && Number(c.mute_end_time) * 1000 > Date.now()
+                        ? " · 🔇 Muted"
+                        : ""}
                     </span>
                   </span>
                 </button>
@@ -1010,7 +1086,10 @@ export default function WhatsAppInbox({
               {compact && (
                 <button
                   type="button"
-                  onClick={() => setMobileThread(false)}
+                  onClick={() => {
+                    setMobileThread(false);
+                    setExplicitPhone(null);
+                  }}
                   aria-label="Back to conversations"
                   className="shrink-0 p-1.5 rounded-full text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
@@ -1050,6 +1129,27 @@ export default function WhatsAppInbox({
                 backgroundSize: "18px 18px",
               }}
             >
+              {thread.length > 0 && (
+                <div className="flex flex-col items-center gap-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlder}
+                    disabled={loadingOlder}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold bg-white dark:bg-[#202C33] text-[#008069] dark:text-[#25D366] shadow-xs hover:bg-[#F0F2F5] dark:hover:bg-[#2A3942] disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingOlder
+                      ? "Asking phone…"
+                      : hasOlderStored
+                        ? `Show older messages (${thread.length} of ${threadTotal} shown)`
+                        : "Load older messages from phone"}
+                  </button>
+                  {olderNote && (
+                    <span className="text-[11px] text-[#667781] dark:text-[#8696A0] text-center">
+                      {olderNote}
+                    </span>
+                  )}
+                </div>
+              )}
               {threadLoading && thread.length === 0 ? (
                 <div className="text-sm text-[#667781] dark:text-[#8696A0]">
                   Loading messages…
@@ -1074,7 +1174,11 @@ export default function WhatsAppInbox({
                             : "bg-[#D9FDD3] dark:bg-[#005C4B] text-[#111B21] dark:text-[#E9EDEF] rounded-tr-none"
                         }`}
                       >
-                        {m.media_path ? (
+                        {m.deleted_at ? (
+                          <div className="italic text-[#667781] dark:text-[#8696A0]">
+                            🚫 This message was deleted
+                          </div>
+                        ) : m.media_path ? (
                           <WhatsAppMedia message={m} onMediaLoad={handleMediaLoad} />
                         ) : (
                           <>
@@ -1094,9 +1198,14 @@ export default function WhatsAppInbox({
                             </div>
                           </>
                         )}
-                        {m.media_path && m.body ? (
+                        {!m.deleted_at && m.media_path && m.body ? (
                           <div className="whitespace-pre-wrap break-words leading-relaxed mt-1">
                             {m.body}
+                          </div>
+                        ) : null}
+                        {m.reaction ? (
+                          <div className="mt-1 text-sm" aria-label="Reaction">
+                            {m.reaction}
                           </div>
                         ) : null}
                         <div
@@ -1105,6 +1214,7 @@ export default function WhatsAppInbox({
                           } text-[#667781] dark:text-[#8696A0]`}
                         >
                           <span>{formatMessageTime(m.message_timestamp)}</span>
+                          {m.edited_at && !m.deleted_at ? <span>· edited</span> : null}
                           {status?.label && (
                             <span className={statusToneClass(status.tone)}>
                               {status.label}
@@ -1189,11 +1299,15 @@ export default function WhatsAppInbox({
           onSendingChange={setDocumentSending}
           onClose={() => setConfirmTarget(null)}
           onSent={() => {
-            // Success: refresh the thread + list so the sent document
+            // Success: refresh the list + thread so the sent document
             // appears in the thread at once (the modal itself stays open
-            // on its success state until Done is tapped).
-            fetchThread(confirmTarget.recipient.phone);
-            fetchConversations({ silent: true });
+            // on its success state until Done is tapped). List first: a
+            // manually entered number only becomes a conversation once
+            // the server records the sent message + contact.
+            (async () => {
+              await fetchConversations({ silent: true });
+              fetchThread(confirmTarget.recipient.phone);
+            })();
           }}
         />
       )}

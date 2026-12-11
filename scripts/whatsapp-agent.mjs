@@ -8,13 +8,21 @@
  * under strict size/type limits, and every event is delivered at-least-once
  * to the main backend via a persisted outbox (never silently dropped).
  *
- * History sync (2026-12-09): on first link Baileys fires
- * `messaging-history.set` with the phone's chats/contacts/messages. The
- * sidecar accumulates each chunk (capped: 100 chats / 50 msgs per chat /
- * 2000 msgs total / 500 contacts) and POSTs it as ONE batch to
- * /agent/history-sync. History rows are stored with source='history' and
- * never notify; fromMe history messages store as outbound/sent; groups
- * are skipped; historical media is NOT downloaded (type + text only).
+ * History sync (2026-12-09, completeness pass 2026-12-11): on first link
+ * Baileys fires `messaging-history.set` with the phone's
+ * chats/contacts/messages. The sidecar accumulates each chunk (capped:
+ * 500 chats / 200 msgs per chat / 10000 msgs total / 2000 contacts) and
+ * POSTs it as ONE batch to /agent/history-sync. History rows are stored
+ * with source='history' and never notify; fromMe history messages store
+ * as outbound/sent; groups are skipped. Historical media IS downloaded
+ * now — paced, age- and count-bounded (see whatsapp-agent-lib.mjs) — and
+ * backfilled onto the stored rows; expired media keeps its type label.
+ * Live completeness: phone-sent (fromMe) messages are captured, offline
+ * catch-up ("append") messages store as source='offline' (never toast),
+ * app-state read/archive/pin/mute syncs via chats.update, and
+ * edits/revokes/reactions are forwarded. Older history per chat can be
+ * pulled on demand (POST /fetch-older -> sock.fetchMessageHistory; the
+ * phone answers via an ON_DEMAND messaging-history.set).
  *
  * Endpoints (127.0.0.1:3002 by default, x-api-key required on ALL of them):
  *   GET  /status         -> Live connection state, QR code Data URL, pairing code, connected phone,
@@ -23,6 +31,8 @@
  *   POST /send-text      -> Send a text message { phone, text }
  *   POST /send-document  -> Send actual PDF Buffer + caption { phone, filename, document_base64, caption }
  *   POST /refresh-profile-photo -> Re-fetch a contact's profile picture { phone } (force, 200 + ok:false when hidden/missing)
+ *   POST /fetch-older    -> Ask phone for older messages in one chat { remote_jid, oldest_message_id, oldest_timestamp, oldest_from_me, count } (rate-limited; answer arrives via messaging-history.set)
+ *   POST /resync-app-state -> Re-pull read/archive/pin/mute chat states (rate-limited 1/min)
  *   POST /logout         -> Unlink current WhatsApp device & clear auth state
  *   POST /restart        -> Restart WhatsApp socket & refresh QR code
  *   POST /shutdown       -> Flush the outbox, close the socket, stop the agent
@@ -83,6 +93,15 @@ import {
   resolveHistoryContactPhone,
   historyContactDisplayName,
   capHistoryBatch,
+  historyMediaEligible,
+  clampOnDemandCount,
+  sourceForUpsertType,
+  chatStateFromUpdate,
+  extractEditedText,
+  isRevokeUpdate,
+  MAX_HISTORY_MEDIA_PER_RUN,
+  HISTORY_MEDIA_PACE_MS,
+  MAX_HISTORY_PROFILE_PHOTOS_PER_RUN,
   Outbox,
 } from "./whatsapp-agent-lib.mjs";
 
@@ -110,6 +129,9 @@ const EVENTS_URL = (process.env.WHATSAPP_EVENTS_URL || "").trim();
 // <server>/api/whatsapp/agent/events -> <server>/api/whatsapp/agent/history-sync
 const HISTORY_SYNC_URL = EVENTS_URL.endsWith("/events")
   ? EVENTS_URL.slice(0, -"/events".length) + "/history-sync"
+  : "";
+const CHAT_STATE_URL = EVENTS_URL.endsWith("/events")
+  ? EVENTS_URL.slice(0, -"/events".length) + "/chat-state"
   : "";
 const MEDIA_RETENTION_DAYS = Math.max(0, parseInt(process.env.WHATSAPP_MEDIA_RETENTION_DAYS || "90", 10) || 0);
 
@@ -152,7 +174,24 @@ let shuttingDown = false;
 
 // Inbound skip counters — nothing is skipped silently (Phase 1 scope: no
 // groups, no status broadcasts, no echoes of our own phone sends).
-const skipped = { from_me: 0, group: 0, broadcast: 0, no_key: 0, no_content: 0 };
+const skipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
+// Sync-completeness counters (2026-12-11), surfaced in /status.
+const syncCounters = {
+  from_me_stored: 0,
+  offline_stored: 0,
+  chat_state_updates: 0,
+  reactions: 0,
+  edits: 0,
+  revokes: 0,
+  on_demand_requests: 0,
+  on_demand_last_at: null,
+  app_state_resyncs: 0,
+};
+const historyMedia = { queued: 0, downloaded: 0, failed: 0, skipped_old: 0, skipped_cap: 0 };
+let fetchOlderInFlight = false;
+const fetchOlderLastByChat = new Map();
+let lastAppStateResyncAt = 0;
+const historyPhotos = { queued: 0, downloaded: 0, failed: 0 };
 let inboundSeen = 0;
 let inboundStored = 0;
 
@@ -167,11 +206,14 @@ let inboundStored = 0;
 // source=live filter on the fresh-message fetches).
 //
 // Reconnects do NOT re-push history (Baileys: accountSyncCounter > 0 skips
-// the wait and goes Online immediately — the device already has its data),
-// so there is no re-sync path here: live messages cover the gap, and a
-// fresh sync needs unlink + re-link. Baileys' only on-demand API is the
-// per-chat fetchMessageHistory (oldest-msg key + count), not a
-// whole-account re-sync, so no "Sync now" button was built either.
+// the wait and goes Online immediately — the device already has its data).
+// The gap is covered two ways: WhatsApp itself delivers messages that
+// arrived while this device was offline as messages.upsert type='append'
+// (stored source='offline', never toast), and older history per chat can
+// be pulled on demand via POST /fetch-older (sock.fetchMessageHistory —
+// the phone answers with an ON_DEMAND messaging-history.set, handled by
+// the same merge below). There is no whole-account re-sync API; a fresh
+// full sync still needs unlink + re-link, which we never force.
 // ---------------------------------------------------------------------------
 const historySync = {
   state: "idle", // 'idle' | 'syncing' | 'done' | 'paused'
@@ -193,6 +235,16 @@ const pendingHistory = {
   messages: new Map(), // provider_message_id -> history event
 };
 const historySkipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
+// Paced history-media queue: { wamessage, event } jobs drained one at a
+// time with a delay; completed downloads are POSTed as a follow-up
+// history batch and backfilled server-side onto rows stored without
+// media (INSERT IGNORE + media UPDATE where media_path IS NULL).
+const historyMediaQueue = [];
+const historyMediaSeen = new Set();
+let historyMediaWorkerRunning = false;
+const historyPhotoQueue = [];
+const historyPhotoSeen = new Set();
+let historyPhotoWorkerRunning = false;
 let historyRetryTimer = null;
 
 async function postHistoryBatch(payload) {
@@ -282,10 +334,12 @@ async function flushHistoryBatch() {
 // resolution via extractPhoneFromKey) with ONE exception: fromMe history
 // messages are the shop's own messages sent from the phone, so they are
 // stored as outbound/sent (WhatsApp Web shows them in threads). The live
-// handler skips fromMe echoes only because those duplicate Karobar-sent
-// rows. Media is NOT downloaded for history rows: body + type only, so a
-// media-only history row stores body=null + type and the thread renders
-// its type label ("Photo"/"Video"/...) instead of empty text.
+// rows duplicate Karobar-sent rows (dedupe by provider_message_id makes
+// capturing them safe — see handleUpsertMessage). Media starts null and
+// is backfilled by the paced history-media worker when the blob is
+// still downloadable; a media-only history row whose media expired
+// stores body=null + type and the thread renders its type label
+// ("Photo"/"Video"/...) instead of empty text.
 function buildHistoryEvent(wamessage) {
   const event = buildInboundEvent(wamessage);
   const fromMe = Boolean(wamessage?.key?.fromMe);
@@ -294,12 +348,116 @@ function buildHistoryEvent(wamessage) {
     event.status = "sent";
   }
   event.source = "history";
-  event.media_path = null;
-  event.media_mime = null;
-  event.media_size = null;
-  event.media_name = null;
-  event.media_error = null;
   return event;
+}
+
+// Queue a history message's media for the paced worker. Bounded three
+// ways (age, per-run count, dedupe) so link-time sync stays gentle.
+function queueHistoryMedia(wamessage, event) {
+  if (!hasMedia(wamessage)) return;
+  if (historyMediaSeen.has(event.provider_message_id)) return;
+  if (!historyMediaEligible(event.message_timestamp)) {
+    historyMedia.skipped_old += 1;
+    return;
+  }
+  if (historyMedia.queued >= MAX_HISTORY_MEDIA_PER_RUN) {
+    historyMedia.skipped_cap += 1;
+    return;
+  }
+  historyMediaSeen.add(event.provider_message_id);
+  historyMedia.queued += 1;
+  historyMediaQueue.push({ wamessage, event: { ...event } });
+  runHistoryMediaWorker().catch(() => {});
+}
+
+async function runHistoryMediaWorker() {
+  if (historyMediaWorkerRunning) return;
+  historyMediaWorkerRunning = true;
+  const completed = [];
+  try {
+    while (historyMediaQueue.length > 0) {
+      const job = historyMediaQueue.shift();
+      // No reupload request for history media: asking the sender's
+      // phone to re-upload old media would bother customers; if the
+      // blob expired on WhatsApp's servers the row keeps its type
+      // label, exactly like WhatsApp Web's "download failed" state.
+      const media = await downloadInboundMedia(job.wamessage, job.event.provider_message_id, { reupload: false });
+      if (media.media_path) {
+        historyMedia.downloaded += 1;
+        completed.push({ ...job.event, ...media });
+      } else {
+        historyMedia.failed += 1;
+      }
+      if (completed.length >= 20) {
+        await postHistoryBatch({
+          account_phone: connectedUser?.phone || null,
+          chats: [], contacts: [], messages: completed.splice(0),
+          sync_type: historySync.sync_type, progress: historySync.progress, is_latest: false,
+        });
+      }
+      // Pace: one download at a time, a beat between — never a burst.
+      await new Promise((r) => setTimeout(r, HISTORY_MEDIA_PACE_MS));
+    }
+    if (completed.length > 0) {
+      await postHistoryBatch({
+        account_phone: connectedUser?.phone || null,
+        chats: [], contacts: [], messages: completed.splice(0),
+        sync_type: historySync.sync_type, progress: historySync.progress, is_latest: false,
+      });
+    }
+  } finally {
+    historyMediaWorkerRunning = false;
+  }
+}
+
+// Queue a history chat contact's profile photo (paced, capped). The
+// 7-day on-disk cache inside downloadProfilePhoto makes repeats free.
+function queueHistoryPhoto(phone) {
+  if (!phone || historyPhotoSeen.has(phone)) return;
+  if (historyPhotos.queued >= MAX_HISTORY_PROFILE_PHOTOS_PER_RUN) return;
+  historyPhotoSeen.add(phone);
+  historyPhotos.queued += 1;
+  historyPhotoQueue.push(phone);
+  runHistoryPhotoWorker().catch(() => {});
+}
+
+async function runHistoryPhotoWorker() {
+  if (historyPhotoWorkerRunning) return;
+  historyPhotoWorkerRunning = true;
+  const completed = [];
+  try {
+    while (historyPhotoQueue.length > 0) {
+      const phone = historyPhotoQueue.shift();
+      try {
+        const photo = await downloadProfilePhoto({ sock, phone, mediaDir: MEDIA_DIR });
+        if (photo.profile_photo_path) {
+          historyPhotos.downloaded += 1;
+          completed.push({ phone, display_name: null, profile_photo_path: photo.profile_photo_path });
+        } else {
+          historyPhotos.failed += 1;
+        }
+      } catch {
+        historyPhotos.failed += 1;
+      }
+      if (completed.length >= 20) {
+        await postHistoryBatch({
+          account_phone: connectedUser?.phone || null,
+          chats: [], contacts: completed.splice(0), messages: [],
+          sync_type: historySync.sync_type, progress: historySync.progress, is_latest: false,
+        });
+      }
+      await new Promise((r) => setTimeout(r, HISTORY_MEDIA_PACE_MS));
+    }
+    if (completed.length > 0) {
+      await postHistoryBatch({
+        account_phone: connectedUser?.phone || null,
+        chats: [], contacts: completed.splice(0), messages: [],
+        sync_type: historySync.sync_type, progress: historySync.progress, is_latest: false,
+      });
+    }
+  } finally {
+    historyPhotoWorkerRunning = false;
+  }
 }
 
 function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, progress, syncType }) {
@@ -331,7 +489,13 @@ function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, p
         name: name || prev?.name || null,
         unread_count: Math.max(0, Number(chat.unreadCount) || 0),
         conversation_timestamp: ts,
+        // App-state carried on the history chat itself (WhatsApp Web
+        // shows archived/pinned/muted chats as such from first link).
+        archived: typeof chat.archived === "boolean" ? chat.archived : prev?.archived,
+        pinned_at: chat.pinned ? Math.floor((Number(chat.pinned) > 1e12 ? Number(chat.pinned) / 1000 : Number(chat.pinned)) || 0) || null : prev?.pinned_at,
+        mute_end_time: chat.muteEndTime ? Math.floor((Number(chat.muteEndTime) > 1e12 ? Number(chat.muteEndTime) / 1000 : Number(chat.muteEndTime)) || 0) || null : prev?.mute_end_time,
       });
+      queueHistoryPhoto(phone);
     }
   }
 
@@ -378,6 +542,7 @@ function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, p
     if (!pendingHistory.messages.has(event.provider_message_id)) {
       pendingHistory.messages.set(event.provider_message_id, event);
     }
+    queueHistoryMedia(wamessage, event);
   }
 
   historySync.chats = pendingHistory.chats.size;
@@ -584,7 +749,7 @@ function contentMime(content) {
   return null;
 }
 
-async function downloadInboundMedia(wamessage, providerMessageId) {
+async function downloadInboundMedia(wamessage, providerMessageId, { reupload = true } = {}) {
   const content = unwrapContent(wamessage);
   const mime = contentMime(content);
   const check = validateMediaMime(mime);
@@ -607,7 +772,9 @@ async function downloadInboundMedia(wamessage, providerMessageId) {
   try {
     const effective = content === wamessage.message ? wamessage : { ...wamessage, message: content };
     const stream = await downloadMediaMessage(effective, "stream", { logger }, {
-      reuploadRequest: (msg) => sock.updateMediaMessage(msg),
+      // Live media may ask the sender's phone to re-upload an expired
+      // blob (WhatsApp Web does the same); history media must not.
+      ...(reupload && sock ? { reuploadRequest: (msg) => sock.updateMediaMessage(msg) } : {}),
       logger,
     });
     const buffer = await collectStreamWithLimit(stream, MAX_MEDIA_BYTES);
@@ -657,10 +824,11 @@ function buildInboundEvent(wamessage) {
     media_name: null,
     media_error: null,
     status: "received",
+    source: "live",
   };
 }
 
-async function handleUpsertMessage(wamessage) {
+async function handleUpsertMessage(wamessage, upsertType = "notify") {
   inboundSeen += 1;
   const key = wamessage?.key || {};
   const remoteJid = String(key.remoteJid || "");
@@ -668,13 +836,12 @@ async function handleUpsertMessage(wamessage) {
     skipped.no_key += 1;
     return;
   }
-  if (key.fromMe) {
-    // Echo of a message sent from the linked phone itself — Phase 1 stores
-    // only customer inbound + Karobar-sent outbound (recorded server-side).
-    skipped.from_me += 1;
-    rememberMessage(wamessage);
-    return;
-  }
+  // fromMe (2026-12-11): messages the shop sends from the PHONE itself
+  // are captured as outbound/sent, like WhatsApp Web shows them. Echoes
+  // of Karobar-sent messages carry the same provider_message_id the
+  // server already recorded, so the UNIQUE dedupe absorbs them — no
+  // double row, and phone-sent messages finally appear in the thread.
+  const fromMe = Boolean(key.fromMe);
   if (isGroupJid(remoteJid)) {
     skipped.group += 1;
     return;
@@ -685,6 +852,12 @@ async function handleUpsertMessage(wamessage) {
   }
   rememberMessage(wamessage);
   const event = buildInboundEvent(wamessage);
+  if (fromMe) {
+    event.direction = "outbound";
+    event.status = "sent";
+  }
+  // Offline catch-up ("append") is stored but never toasts.
+  event.source = sourceForUpsertType(upsertType);
   if (hasMedia(wamessage)) {
     const media = await downloadInboundMedia(wamessage, event.provider_message_id);
     Object.assign(event, media);
@@ -708,7 +881,9 @@ async function handleUpsertMessage(wamessage) {
   }
   outbox.enqueue(event);
   inboundStored += 1;
-  console.log(`[WhatsApp Agent] Inbound ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)}`);
+  if (fromMe) syncCounters.from_me_stored += 1;
+  if (event.source === "offline") syncCounters.offline_stored += 1;
+  console.log(`[WhatsApp Agent] ${fromMe ? "Outbound(phone)" : "Inbound"} ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)} source=${event.source}`);
   scheduleOutboxFlush();
 }
 
@@ -722,6 +897,38 @@ function receiptStatusFromCode(statusCode) {
 
 function handleMessageUpdate(update) {
   const key = update?.key || {};
+  // Edits + delete-for-everyone (2026-12-11): Baileys surfaces both via
+  // messages.update — an edit carries the new text, a revoke carries
+  // message:null + stub type REVOKE. Forward them so the thread matches
+  // the phone instead of keeping stale/deleted text forever.
+  if (key.id && isRevokeUpdate(update)) {
+    syncCounters.revokes += 1;
+    outbox.enqueue({
+      event_type: "revoke",
+      provider_message_id: String(key.id),
+      remote_jid: String(key.remoteJid || ""),
+      phone: extractPhoneFromKey(key),
+      account_phone: connectedUser?.phone || null,
+      message_timestamp: Math.floor(Date.now() / 1000),
+    });
+    scheduleOutboxFlush();
+    return;
+  }
+  const editedText = key.id ? extractEditedText(update) : null;
+  if (editedText !== null) {
+    syncCounters.edits += 1;
+    outbox.enqueue({
+      event_type: "edit",
+      provider_message_id: String(key.id),
+      remote_jid: String(key.remoteJid || ""),
+      phone: extractPhoneFromKey(key),
+      account_phone: connectedUser?.phone || null,
+      body: editedText,
+      message_timestamp: Math.floor(Date.now() / 1000),
+    });
+    scheduleOutboxFlush();
+    return;
+  }
   const statusCode = update?.update?.status;
   if (!key.id || statusCode === undefined || statusCode === null) return;
   // Server REJECTION (WAMessageStatus.ERROR = 0): the server refused the
@@ -779,6 +986,83 @@ function handleReceiptUpdate(update) {
   scheduleOutboxFlush();
 }
 
+// Reactions (2026-12-11): the emoji a customer (or the shop phone) put
+// on a message. Empty text = reaction removed. Stored on the target row.
+function handleReactionUpdate(entry) {
+  const key = entry?.key || {};
+  if (!key.id) return;
+  const text = typeof entry?.reaction?.text === "string" ? entry.reaction.text.slice(0, 64) : "";
+  syncCounters.reactions += 1;
+  outbox.enqueue({
+    event_type: "reaction",
+    provider_message_id: String(key.id),
+    remote_jid: String(key.remoteJid || ""),
+    phone: extractPhoneFromKey(key),
+    account_phone: connectedUser?.phone || null,
+    reaction: text || null,
+    message_timestamp: Math.floor(Date.now() / 1000),
+  });
+  scheduleOutboxFlush();
+}
+
+// App-state sync (2026-12-11): read/archive/pin/mute actions taken on
+// the phone arrive as chats.update (initial sync + live). Forward them
+// batched to /agent/chat-state; the server applies only fields present.
+// chats.delete (delete-chat on phone) is forwarded as archived — Karobar
+// keeps the CRM record, it never deletes message history on a sync event.
+const pendingChatStates = new Map();
+let chatStateTimer = null;
+async function flushChatStates() {
+  if (pendingChatStates.size === 0 || !CHAT_STATE_URL) return;
+  const chats = [...pendingChatStates.values()];
+  pendingChatStates.clear();
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 10000);
+    const resp = await fetch(CHAT_STATE_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": API_KEY },
+      body: JSON.stringify({ chats }),
+      signal: ctrl.signal,
+    }).finally(() => clearTimeout(t));
+    if (!resp.ok) throw new Error(`http_${resp.status}`);
+    syncCounters.chat_state_updates += chats.length;
+  } catch (err) {
+    // Re-queue for the next flush — app-state is idempotent server-side.
+    for (const c of chats) if (!pendingChatStates.has(c.phone)) pendingChatStates.set(c.phone, c);
+    lastError = `chat_state_sync_failed:${err?.message || err}`.slice(0, 200);
+  }
+}
+function queueChatStates(states) {
+  let added = false;
+  for (const st of states || []) {
+    if (!st?.phone) continue;
+    const prev = pendingChatStates.get(st.phone) || {};
+    pendingChatStates.set(st.phone, { ...prev, ...st });
+    added = true;
+  }
+  if (!added) return;
+  if (chatStateTimer) clearTimeout(chatStateTimer);
+  chatStateTimer = setTimeout(() => { chatStateTimer = null; flushChatStates().catch(() => {}); }, 1500);
+  chatStateTimer.unref?.();
+}
+function handleChatUpdates(updates) {
+  const states = [];
+  for (const u of updates || []) {
+    const st = chatStateFromUpdate(u, null);
+    if (st) states.push(st);
+  }
+  queueChatStates(states);
+}
+function handleChatDeletes(ids) {
+  const states = [];
+  for (const id of ids || []) {
+    const st = chatStateFromUpdate({ id, archived: true }, null);
+    if (st) states.push(st);
+  }
+  queueChatStates(states);
+}
+
 async function initWhatsAppSocket() {
   if (isStartingSocket || shuttingDown) return;
   isStartingSocket = true;
@@ -800,6 +1084,10 @@ async function initWhatsAppSocket() {
         sock.ev.removeAllListeners("messaging-history.status");
         sock.ev.removeAllListeners("contacts.upsert");
         sock.ev.removeAllListeners("contacts.update");
+        sock.ev.removeAllListeners("chats.update");
+        sock.ev.removeAllListeners("chats.upsert");
+        sock.ev.removeAllListeners("chats.delete");
+        sock.ev.removeAllListeners("messages.reaction");
         sock.end(undefined);
       } catch {
         // ignore cleanup error
@@ -833,7 +1121,20 @@ async function initWhatsAppSocket() {
       logger,
       printQRInTerminal: false,
       browser: Browsers.macOS("Chrome"),
-      syncFullHistory: false,
+      // Sync completeness (2026-12-11): ask the phone for full history
+      // at (re-)link time. requireFullSync is part of the REGISTRATION
+      // payload only, so flipping this does not touch the existing
+      // linked session — it takes effect if the shop ever re-links.
+      // The browser identity is deliberately unchanged (macOS Chrome):
+      // Baileys' docs pair full history with the macOS *Desktop* preset,
+      // but changing the device identity presented on every login of a
+      // precious live session is not a risk worth taking for it.
+      syncFullHistory: true,
+      // Baileys' DEFAULT shouldSyncHistoryMessage drops FULL chunks
+      // (lib/Defaults: syncType !== FULL). Accept every sync type —
+      // INITIAL_BOOTSTRAP / RECENT / FULL / ON_DEMAND / PUSH_NAME —
+      // our own caps bound what is stored.
+      shouldSyncHistoryMessage: () => true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
       connectTimeoutMs: 30000,
@@ -854,7 +1155,7 @@ async function initWhatsAppSocket() {
       // provider_message_id. History-sync messages do NOT arrive here:
       // they come only via `messaging-history.set` (below).
       for (const m of messages || []) {
-        try { await handleUpsertMessage(m); } catch (err) {
+        try { await handleUpsertMessage(m, type); } catch (err) {
           lastError = `upsert_failed:${err?.message || err}`.slice(0, 200);
           console.error(`[WhatsApp Agent] ${lastError}`);
         }
@@ -911,6 +1212,24 @@ async function initWhatsAppSocket() {
     sock.ev.on("message-receipt.update", (updates) => {
       for (const u of updates || []) {
         try { handleReceiptUpdate(u); } catch { /* ignore */ }
+      }
+    });
+
+    // App-state: read/archive/pin/mute from the phone (initial sync +
+    // live). chats.upsert carries full chat objects (unreadCount,
+    // archived, pinned, muteEndTime) — same extraction applies.
+    sock.ev.on("chats.update", (updates) => {
+      try { handleChatUpdates(updates); } catch { /* best-effort */ }
+    });
+    sock.ev.on("chats.upsert", (chats) => {
+      try { handleChatUpdates(chats); } catch { /* best-effort */ }
+    });
+    sock.ev.on("chats.delete", (ids) => {
+      try { handleChatDeletes(ids); } catch { /* best-effort */ }
+    });
+    sock.ev.on("messages.reaction", (entries) => {
+      for (const e of entries || []) {
+        try { handleReactionUpdate(e); } catch { /* ignore */ }
       }
     });
 
@@ -1099,6 +1418,9 @@ const server = http.createServer(async (req, res) => {
       skipped,
       history_sync: { ...historySync },
       history_skipped: { ...historySkipped },
+      history_media: { ...historyMedia },
+      history_photos: { ...historyPhotos },
+      sync_counters: { ...syncCounters },
       media_retention_days: MEDIA_RETENTION_DAYS,
       events_url_configured: Boolean(EVENTS_URL),
       reconnect_attempt: reconnectAttempt,
@@ -1364,6 +1686,95 @@ const server = http.createServer(async (req, res) => {
       }
     } catch (err) {
       sendJson(res, 422, { ok: false, message: `Could not refresh profile photo: ${err?.message || err}` });
+    }
+    return;
+  }
+
+  // On-demand older history for ONE chat (2026-12-11): asks the phone
+  // for messages older than our oldest stored one
+  // (sock.fetchMessageHistory — a peer-data request to the primary
+  // device). The answer arrives asynchronously as an ON_DEMAND
+  // messaging-history.set and flows through the normal history merge
+  // (dedupe + caps + paced media). Rate-limited hard: one request per
+  // chat per 15s, one in flight globally — a user tap, never a scrape.
+  // The phone must be online; if it is not, nothing arrives and the
+  // user can tap again later (no error, no retry loop).
+  if (req.method === "POST" && pathname === "/fetch-older") {
+    try {
+      const body = await parseJsonBody(req);
+      const remoteJid = String(body.remote_jid || "").trim();
+      const oldestId = String(body.oldest_message_id || "").trim();
+      const oldestTs = Number(body.oldest_timestamp) || 0;
+      if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(remoteJid) || !oldestId || !oldestTs) {
+        sendJson(res, 422, { ok: false, message: "remote_jid, oldest_message_id and oldest_timestamp are required." });
+        return;
+      }
+      if (!sock || connectionStatus !== "connected" || typeof sock.fetchMessageHistory !== "function") {
+        sendJson(res, 422, { ok: false, message: "WhatsApp is not connected." });
+        return;
+      }
+      const now = Date.now();
+      if (fetchOlderInFlight) {
+        sendJson(res, 429, { ok: false, message: "An older-messages request is already in progress. Wait a few seconds." });
+        return;
+      }
+      const lastForChat = fetchOlderLastByChat.get(remoteJid) || 0;
+      if (now - lastForChat < 15000) {
+        sendJson(res, 429, { ok: false, message: "Please wait a few seconds before loading more from the phone." });
+        return;
+      }
+      fetchOlderInFlight = true;
+      fetchOlderLastByChat.set(remoteJid, now);
+      try {
+        const count = clampOnDemandCount(body.count);
+        // Baileys passes this straight into oldestMsgTimestampMs.
+        const tsMs = oldestTs > 1e12 ? Math.floor(oldestTs) : Math.floor(oldestTs * 1000);
+        await sock.fetchMessageHistory(count, {
+          remoteJid,
+          id: oldestId,
+          fromMe: Boolean(body.oldest_from_me),
+        }, tsMs);
+        syncCounters.on_demand_requests += 1;
+        syncCounters.on_demand_last_at = new Date().toISOString();
+        sendJson(res, 200, {
+          ok: true,
+          requested: count,
+          message: "Asked the phone for older messages. They appear here in a few seconds if the phone is online.",
+        });
+      } finally {
+        // Brief global pacing even after the request is sent.
+        setTimeout(() => { fetchOlderInFlight = false; }, 3000).unref?.();
+      }
+    } catch (err) {
+      fetchOlderInFlight = false;
+      sendJson(res, 422, { ok: false, message: `Could not request older messages: ${err?.message || err}` });
+    }
+    return;
+  }
+
+  // Manual app-state resync (2026-12-11): re-pull read/archive/pin/mute
+  // state for all chats (the same Syncd collections Baileys syncs at
+  // connect). One tap in Settings; rate-limited to once a minute.
+  if (req.method === "POST" && pathname === "/resync-app-state") {
+    try {
+      if (!sock || connectionStatus !== "connected" || typeof sock.resyncAppState !== "function") {
+        sendJson(res, 422, { ok: false, message: "WhatsApp is not connected." });
+        return;
+      }
+      const now = Date.now();
+      if (now - lastAppStateResyncAt < 60000) {
+        sendJson(res, 429, { ok: false, message: "Chat states were synced less than a minute ago." });
+        return;
+      }
+      lastAppStateResyncAt = now;
+      await sock.resyncAppState(
+        ["critical_block", "critical_unblock_low", "regular_high", "regular_low", "regular"],
+        false,
+      );
+      syncCounters.app_state_resyncs += 1;
+      sendJson(res, 200, { ok: true, message: "Chat states (read, archived, pinned, muted) re-synced from WhatsApp." });
+    } catch (err) {
+      sendJson(res, 422, { ok: false, message: `Could not re-sync chat states: ${err?.message || err}` });
     }
     return;
   }

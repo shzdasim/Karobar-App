@@ -20,10 +20,10 @@ import {
   capHistoryBatch,
 } from '../../scripts/whatsapp-agent-lib.mjs';
 
-assert.equal(MAX_HISTORY_CHATS, 100);
-assert.equal(MAX_HISTORY_MESSAGES_PER_CHAT, 50);
-assert.equal(MAX_HISTORY_MESSAGES_TOTAL, 2000);
-assert.equal(MAX_HISTORY_CONTACTS, 500);
+assert.equal(MAX_HISTORY_CHATS, 500); // raised 2026-12-11 (Lane B)
+assert.equal(MAX_HISTORY_MESSAGES_PER_CHAT, 200);
+assert.equal(MAX_HISTORY_MESSAGES_TOTAL, 10000);
+assert.equal(MAX_HISTORY_CONTACTS, 2000);
 
 // --- LID mapping ------------------------------------------------------------
 test('buildLidPnMap maps LID digits to PN digits, skips identity rows', () => {
@@ -99,47 +99,47 @@ const chat = (i) => ({ phone: `923000000${String(i).padStart(3, '0')}`, name: `C
 const msg = (phone, i, ts = 1700000000 + i) => ({ provider_message_id: `HIST-${phone}-${i}`, phone, remote_jid: `${phone}@s.whatsapp.net`, message_timestamp: ts });
 const contact = (i) => ({ phone: `923000000${String(i).padStart(3, '0')}`, display_name: `Contact ${i}` });
 
-test('chats cap: 100 most recent by conversationTimestamp, dropped counted', () => {
-  const chats = Array.from({ length: 150 }, (_, i) => chat(i));
+test('chats cap: 500 most recent by conversationTimestamp, dropped counted', () => {
+  const chats = Array.from({ length: 650 }, (_, i) => chat(i));
   const out = capHistoryBatch({ chats, contacts: [], messages: [] });
-  assert.equal(out.chats.length, 100);
-  assert.equal(out.dropped.chats, 50);
-  // Most recent first: chat 149 (newest timestamp) is kept, chat 0 dropped.
-  assert.equal(out.chats[0].phone, chat(149).phone);
-  assert.equal(out.chats[99].phone, chat(50).phone);
+  assert.equal(out.chats.length, 500);
+  assert.equal(out.dropped.chats, 150);
+  // Most recent first: chat 649 (newest timestamp) is kept, chat 0 dropped.
+  assert.equal(out.chats[0].phone, chat(649).phone);
+  assert.equal(out.chats[499].phone, chat(150).phone);
 });
 
-test('messages cap: 50 most recent per chat', () => {
+test('messages cap: 200 most recent per chat', () => {
   const phone = '923001234567';
-  const messages = Array.from({ length: 60 }, (_, i) => msg(phone, i));
+  const messages = Array.from({ length: 260 }, (_, i) => msg(phone, i));
   const out = capHistoryBatch({ chats: [], contacts: [], messages });
-  assert.equal(out.messages.length, 50);
-  assert.equal(out.dropped.messages, 10);
-  assert.equal(out.messages[0].provider_message_id, `HIST-${phone}-59`);
+  assert.equal(out.messages.length, 200);
+  assert.equal(out.dropped.messages, 60);
+  assert.equal(out.messages[0].provider_message_id, `HIST-${phone}-259`);
 });
 
-test('messages cap: 2000 total across chats (per-chat cap applied first)', () => {
+test('messages cap: 10000 total across chats (per-chat cap applied first)', () => {
   const messages = [];
-  for (let c = 0; c < 50; c += 1) {
+  for (let c = 0; c < 60; c += 1) {
     const phone = `92300000${String(100 + c).padStart(3, '0')}`;
-    for (let i = 0; i < 50; i += 1) messages.push(msg(phone, i, 1700000000 + c * 100 + i));
+    for (let i = 0; i < 200; i += 1) messages.push(msg(phone, i, 1700000000 + c * 1000 + i));
   }
-  assert.equal(messages.length, 2500);
+  assert.equal(messages.length, 12000);
   const out = capHistoryBatch({ chats: [], contacts: [], messages });
-  assert.equal(out.messages.length, 2000);
-  assert.equal(out.dropped.messages, 500);
+  assert.equal(out.messages.length, 10000);
+  assert.equal(out.dropped.messages, 2000);
 });
 
-test('contacts cap: 500, first occurrence per phone wins (name preferred)', () => {
-  const contacts = Array.from({ length: 600 }, (_, i) => contact(i));
+test('contacts cap: 2000, first occurrence per phone wins (name preferred)', () => {
+  const contacts = Array.from({ length: 2100 }, (_, i) => contact(i));
   contacts.push({ phone: contact(0).phone, display_name: null }); // dup, no name
   contacts.push({ phone: '923009999999', display_name: null });
   contacts.push({ phone: '923009999999', display_name: 'Late Name' }); // dup, name wins
   const out = capHistoryBatch({ chats: [], contacts, messages: [] });
-  assert.equal(out.contacts.length, 500);
-  assert.equal(out.dropped.contacts, 101); // 602 unique - 500 kept (600 + 1 named dup phone)
+  assert.equal(out.contacts.length, 2000);
+  assert.equal(out.dropped.contacts, 101); // 2101 unique - 2000 kept
   const late = out.contacts.find((c) => c.phone === '923009999999');
-  assert.equal(late, undefined); // beyond the 500 cap, order preserved
+  assert.equal(late, undefined); // beyond the 2000 cap, order preserved
   const first = out.contacts.find((c) => c.phone === contact(0).phone);
   assert.equal(first.display_name, 'Contact 0');
 });

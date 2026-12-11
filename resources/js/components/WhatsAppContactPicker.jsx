@@ -20,6 +20,7 @@ import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
 import {
   filterPickerContacts,
   displayNameForContact,
+  parseManualWhatsAppNumber,
 } from "@/utils/whatsappDocumentSend.js";
 
 export default function WhatsAppContactPicker({ onSelect, onClose }) {
@@ -27,6 +28,28 @@ export default function WhatsAppContactPicker({ onSelect, onClose }) {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  // Manual number entry (2026-12-11 Lane A): send to a number with no
+  // existing conversation. Validated + normalised by
+  // parseManualWhatsAppNumber; an invalid number shows an error here and
+  // never reaches the confirmation modal or a send.
+  const [manualNumber, setManualNumber] = useState("");
+  const [manualError, setManualError] = useState("");
+
+  const useManualNumber = () => {
+    const parsed = parseManualWhatsAppNumber(manualNumber);
+    if (!parsed.ok) {
+      setManualError(parsed.error);
+      return;
+    }
+    setManualError("");
+    // If the typed number is an existing conversation, keep its name.
+    const existing = conversations.find((c) => c.phone === parsed.phone);
+    onSelect?.({
+      phone: parsed.phone,
+      name: existing ? displayNameForContact(existing) : `+${parsed.phone}`,
+      manual: !existing,
+    });
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -120,8 +143,8 @@ export default function WhatsAppContactPicker({ onSelect, onClose }) {
               </p>
               <p className="mt-1">
                 When a customer messages the linked shop number, their chat
-                appears here. Open a chat first, or wait for a message, then
-                drop the document again.
+                appears here. You can also enter a number below and send
+                straight to it.
               </p>
             </div>
           ) : filtered.length === 0 ? (
@@ -153,6 +176,56 @@ export default function WhatsAppContactPicker({ onSelect, onClose }) {
                 </span>
               </button>
             ))
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t border-gray-200 dark:border-slate-700 shrink-0">
+          <label
+            htmlFor="document-picker-manual-number"
+            className="block text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1.5"
+          >
+            Or enter a number
+          </label>
+          <div className="flex items-stretch gap-2">
+            <input
+              id="document-picker-manual-number"
+              data-testid="document-picker-manual-input"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              value={manualNumber}
+              onChange={(e) => {
+                setManualNumber(e.target.value);
+                if (manualError) setManualError("");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  useManualNumber();
+                }
+              }}
+              placeholder="e.g. 0300 1234567"
+              aria-label="Enter a WhatsApp number manually"
+              aria-invalid={manualError ? "true" : undefined}
+              className="flex-1 min-w-0 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#25D366]"
+            />
+            <button
+              type="button"
+              onClick={useManualNumber}
+              data-testid="document-picker-manual-use"
+              className="shrink-0 px-3.5 py-2 text-sm font-semibold rounded-lg bg-[#00A884] hover:bg-[#008069] text-white cursor-pointer"
+            >
+              Use this number
+            </button>
+          </div>
+          {manualError && (
+            <p
+              role="alert"
+              data-testid="document-picker-manual-error"
+              className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400"
+            >
+              {manualError}
+            </p>
           )}
         </div>
 

@@ -259,8 +259,10 @@ test('events: /media/:id is 404 without media and 410 when the file is gone', as
   assert.equal(swept.status, 410);
 });
 
-// --- History sync: media stays type + text only ----------------------------
-test('history-sync: a message carrying media_name is a 422', async () => {
+// --- History sync media (2026-12-11, Lane B): downloaded paced by the
+// sidecar and backfilled — valid media fields are accepted now; a
+// path-shaped media_name is still a 422.
+test('history-sync: valid history media accepted; path media_name is a 422', async () => {
   const batch = {
     account_phone: '923000000001',
     sync_type: 3,
@@ -275,6 +277,10 @@ test('history-sync: a message carrying media_name is a 422', async () => {
     }],
   };
   const res = await api('/api/whatsapp/agent/history-sync', { method: 'POST', key: AGENT_KEY, body: batch });
-  assert.equal(res.status, 422, JSON.stringify(res.json));
-  assert.ok(JSON.stringify(res.json).includes('media_name'), 'the error must name media_name');
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  batch.messages[0].provider_message_id = 'HIST-MEDIA-NAME-2';
+  batch.messages[0].media_name = '../Price List.pdf';
+  const bad = await api('/api/whatsapp/agent/history-sync', { method: 'POST', key: AGENT_KEY, body: batch });
+  assert.equal(bad.status, 422, JSON.stringify(bad.json));
+  assert.ok(JSON.stringify(bad.json).includes('media_name'), 'the error must name media_name');
 });

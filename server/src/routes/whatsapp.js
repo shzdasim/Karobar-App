@@ -55,14 +55,15 @@ const MESSAGE_TYPES = new Set([
 // sending (see scripts/whatsapp-agent-lib.mjs); the server re-applies the
 // same bounds as defence in depth, so a misbehaving or future sidecar can
 // never land an unbounded batch in one transaction.
+// Raised 2026-12-11 (Lane B): mirror of the sidecar lib caps.
 const HISTORY_SYNC_CAPS = {
-  chats: 100,
-  messagesPerChat: 50,
-  messagesTotal: 2000,
-  contacts: 500,
+  chats: 500,
+  messagesPerChat: 200,
+  messagesTotal: 10000,
+  contacts: 2000,
 };
 // Hard payload limits: anything above these is a bad sender, not a sync.
-const HISTORY_SYNC_MAX_RAW = { chats: 500, contacts: 1000, messages: 5000 };
+const HISTORY_SYNC_MAX_RAW = { chats: 1000, contacts: 4000, messages: 20000 };
 
 // Contacts merge rule (2026-12-09): upsert by (shop_id, phone), filling
 // display_name ONLY when the stored name is empty — never overwrite a
@@ -109,7 +110,7 @@ function validateEvent(body) {
   if (!body || typeof body !== 'object') return { errors: { body: ['Event payload must be a JSON object.'] } };
   const str = (v) => (typeof v === 'string' ? v : '');
   const eventType = str(body.event_type);
-  if (!['message', 'receipt'].includes(eventType)) errors.event_type = ['event_type must be "message" or "receipt".'];
+  if (!['message', 'receipt', 'edit', 'revoke', 'reaction'].includes(eventType)) errors.event_type = ['event_type must be "message", "receipt", "edit", "revoke" or "reaction".'];
   const providerMessageId = str(body.provider_message_id);
   if (!providerMessageId || providerMessageId.length > 128) errors.provider_message_id = ['provider_message_id is required (max 128 chars).'];
   const remoteJid = str(body.remote_jid);
@@ -176,7 +177,12 @@ function validateEvent(body) {
       phone,
       accountPhone: accountPhone || null,
       messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Math.floor(Date.now() / 1000),
-      direction: 'inbound',
+      // fromMe phone-sent messages arrive as outbound/sent (2026-12-11);
+      // anything else is inbound. Source: live (toast-eligible) vs
+      // offline catch-up / history (never toast).
+      direction: str(body.direction) === 'outbound' ? 'outbound' : 'inbound',
+      source: ['live', 'offline', 'history'].includes(str(body.source)) ? str(body.source) : 'live',
+      reaction: typeof body.reaction === 'string' ? body.reaction.slice(0, 64) : null,
       messageType: str(body.message_type) || 'text',
       body: typeof body.body === 'string' ? body.body.slice(0, 65535) : null,
       pushName: typeof body.push_name === 'string' ? body.push_name.slice(0, 255) : null,
@@ -198,6 +204,29 @@ router.post('/agent/events', async (req, res, next) => {
     }
     const { errors, data } = validateEvent(req.body);
     if (errors) return validationError(res, errors);
+
+    if (data.eventType === 'edit' || data.eventType === 'revoke' || data.eventType === 'reaction') {
+      // Thread-state updates from the phone (2026-12-11). Unknown
+      // provider ids update 0 rows — never an error, never a new row.
+      let upd;
+      if (data.eventType === 'edit') {
+        [upd] = await pool.query(
+          'UPDATE whatsapp_messages SET body = ?, edited_at = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND deleted_at IS NULL',
+          [data.body, data.messageTimestamp, data.providerMessageId],
+        );
+      } else if (data.eventType === 'revoke') {
+        [upd] = await pool.query(
+          'UPDATE whatsapp_messages SET deleted_at = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ?',
+          [data.messageTimestamp, data.providerMessageId],
+        );
+      } else {
+        [upd] = await pool.query(
+          'UPDATE whatsapp_messages SET reaction = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ?',
+          [data.reaction, data.providerMessageId],
+        );
+      }
+      return res.json({ ok: true, stored: true, updated: upd?.affectedRows || 0 });
+    }
 
     if (data.eventType === 'receipt') {
       // Forward-only status progression; unknown provider ids update 0 rows.
@@ -250,11 +279,12 @@ router.post('/agent/events', async (req, res, next) => {
     }
     try {
       const [result] = await pool.query(
-        "INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'live')",
+        'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           data.providerMessageId, data.remoteJid, data.phone, data.direction,
           data.messageType, data.body, data.mediaPath, data.mediaMime,
-          data.mediaSize, data.mediaName, data.messageTimestamp, 'received',
+          data.mediaSize, data.mediaName, data.messageTimestamp,
+          data.direction === 'outbound' ? 'sent' : 'received', data.source,
         ],
       );
       // Per-chat unread (2026-12-09): a live inbound row raises the
@@ -297,8 +327,8 @@ router.post('/agent/events', async (req, res, next) => {
 // source='history', so the fresh-message fetches (source=live) can never
 // toast or desktop-notify for them, while the badge total still counts all
 // inbound. Contacts merge with the fill-empty rule; chat unread counts are
-// set from the sync payload; historical media is never downloaded (media
-// fields must be null — a batch carrying media is a 422).
+// set from the sync payload; historical media arrives in paced
+// follow-up batches and backfills rows stored without it.
 // ---------------------------------------------------------------------------
 function validateHistorySync(body) {
   const errors = {};
@@ -327,6 +357,9 @@ function validateHistorySync(body) {
       name: typeof c.name === 'string' ? c.name.slice(0, 255) : null,
       unreadCount: Math.max(0, Math.floor(Number(c.unread_count) || 0)),
       conversationTimestamp: Math.max(0, Math.floor(Number(c.conversation_timestamp) || 0)),
+      archived: typeof c.archived === 'boolean' ? c.archived : undefined,
+      pinnedAt: c.pinned_at === undefined ? undefined : (Number(c.pinned_at) > 0 ? Math.floor(Number(c.pinned_at)) : null),
+      muteEndTime: c.mute_end_time === undefined ? undefined : (Number(c.mute_end_time) > 0 ? Math.floor(Number(c.mute_end_time)) : null),
     });
   });
   const cleanContacts = [];
@@ -334,9 +367,15 @@ function validateHistorySync(body) {
     if (!c || typeof c !== 'object') { errors[`contacts[${i}]`] = ['contact must be an object.']; return; }
     const phone = str(c.phone);
     if (!/^\d{1,32}$/.test(phone)) { errors[`contacts[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    const photo = typeof c.profile_photo_path === 'string' ? c.profile_photo_path : null;
+    if (photo && !/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(photo)) {
+      errors[`contacts[${i}].profile_photo_path`] = ['profile_photo_path must be a media/profiles/<phone>.<ext> relative path.'];
+      return;
+    }
     cleanContacts.push({
       phone,
       displayName: typeof c.display_name === 'string' ? c.display_name.slice(0, 255) : null,
+      profilePhotoPath: photo,
     });
   });
   const cleanMessages = [];
@@ -356,10 +395,28 @@ function validateHistorySync(body) {
     if (!['inbound', 'outbound'].includes(direction)) { errors[`messages[${i}].direction`] = ['direction must be "inbound" or "outbound".']; return; }
     const messageType = str(m.message_type) || 'text';
     if (!MESSAGE_TYPES.has(messageType)) { errors[`messages[${i}].message_type`] = ['Unknown message_type.']; return; }
-    if (m.media_path !== undefined && m.media_path !== null) { errors[`messages[${i}].media_path`] = ['History messages never carry media (body + type only).']; return; }
-    if (m.media_mime !== undefined && m.media_mime !== null) { errors[`messages[${i}].media_mime`] = ['History messages never carry media.']; return; }
-    if (m.media_size !== undefined && m.media_size !== null) { errors[`messages[${i}].media_size`] = ['History messages never carry media.']; return; }
-    if (m.media_name !== undefined && m.media_name !== null) { errors[`messages[${i}].media_name`] = ['History messages never carry media.']; return; }
+    // History media (2026-12-11): the sidecar downloads it paced and
+    // backfills it in a follow-up batch — same validation as live media.
+    const mediaPath = typeof m.media_path === 'string' ? m.media_path : null;
+    if (mediaPath && !/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(mediaPath)) {
+      errors[`messages[${i}].media_path`] = ['media_path must be a media/<yyyy-mm-dd>/<file> relative path.'];
+      return;
+    }
+    const mediaMime = typeof m.media_mime === 'string' ? m.media_mime : null;
+    if (mediaMime && !ALLOWED_MEDIA_MIME.has(mediaMime)) {
+      errors[`messages[${i}].media_mime`] = ['media_mime is not in the allow-list.'];
+      return;
+    }
+    const mediaSize = m.media_size === undefined || m.media_size === null ? null : Number(m.media_size);
+    if (mediaSize !== null && (!Number.isInteger(mediaSize) || mediaSize < 0 || mediaSize > MAX_MEDIA_BYTES)) {
+      errors[`messages[${i}].media_size`] = ['media_size is out of range.'];
+      return;
+    }
+    const mediaName = typeof m.media_name === 'string' ? m.media_name.slice(0, 255) : null;
+    if (mediaName && (/[/\\]/.test(mediaName) || /[\u0000-\u001f\u007f]/.test(mediaName))) {
+      errors[`messages[${i}].media_name`] = ['media_name must be a bare filename (max 255 chars).'];
+      return;
+    }
     const body = typeof m.body === 'string' ? m.body.slice(0, 65535) : null;
     const hasText = typeof body === 'string' && body.length > 0;
     const hasTypeLabel = messageType !== 'text' && messageType !== 'other';
@@ -372,6 +429,10 @@ function validateHistorySync(body) {
       direction,
       messageType,
       body,
+      mediaPath,
+      mediaMime,
+      mediaSize,
+      mediaName,
       messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Math.floor(Date.now() / 1000),
       status: direction === 'outbound' ? 'sent' : 'received',
     });
@@ -434,9 +495,16 @@ router.post('/agent/history-sync', async (req, res, next) => {
       // unread from the sync payload), then the messages themselves.
       const touchedContacts = new Set();
       for (const c of contacts) {
-        if (touchedContacts.has(c.phone)) continue;
-        touchedContacts.add(c.phone);
-        await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.displayName]);
+        if (!touchedContacts.has(c.phone)) {
+          touchedContacts.add(c.phone);
+          await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.displayName]);
+        }
+        if (c.profilePhotoPath) {
+          await conn.query(
+            'UPDATE whatsapp_contacts SET profile_photo_path = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+            [c.profilePhotoPath, c.phone],
+          );
+        }
       }
       let chatsStored = 0;
       for (const c of chats) {
@@ -446,21 +514,42 @@ router.post('/agent/history-sync', async (req, res, next) => {
           'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
           [c.unreadCount, c.phone],
         );
+        if (c.archived !== undefined || c.pinnedAt !== undefined || c.muteEndTime !== undefined) {
+          const sets = [];
+          const vals = [];
+          if (c.archived !== undefined) { sets.push('archived = ?'); vals.push(c.archived ? 1 : 0); }
+          if (c.pinnedAt !== undefined) { sets.push('pinned_at = ?'); vals.push(c.pinnedAt); }
+          if (c.muteEndTime !== undefined) { sets.push('mute_end_time = ?'); vals.push(c.muteEndTime); }
+          await conn.query(
+            `UPDATE whatsapp_contacts SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE phone = ?`,
+            [...vals, c.phone],
+          );
+        }
         chatsStored += 1;
       }
       let storedMessages = 0;
       for (let i = 0; i < messages.length; i += 200) {
         const chunk = messages.slice(i, i + 200);
-        const placeholders = chunk.map(() => "(1, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 'history')").join(', ');
+        const placeholders = chunk.map(() => "(1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'history')").join(', ');
         const params = [];
         for (const m of chunk) {
-          params.push(m.providerMessageId, m.remoteJid, m.phone, m.direction, m.messageType, m.body, m.messageTimestamp, m.status);
+          params.push(m.providerMessageId, m.remoteJid, m.phone, m.direction, m.messageType, m.body, m.mediaPath, m.mediaMime, m.mediaSize, m.mediaName, m.messageTimestamp, m.status);
         }
         const [result] = await conn.query(
-          'INSERT IGNORE INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, message_timestamp, status, source) VALUES ' + placeholders,
+          'INSERT IGNORE INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source) VALUES ' + placeholders,
           params,
         );
         storedMessages += Number(result?.affectedRows || 0);
+        // Media backfill: rows stored earlier without media (first
+        // history pass, or an on-demand re-fetch) gain their file now.
+        // Only fills NULL media — never overwrites an existing file.
+        for (const m of chunk) {
+          if (!m.mediaPath) continue;
+          await conn.query(
+            'UPDATE whatsapp_messages SET media_path = ?, media_mime = ?, media_size = ?, media_name = ?, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND media_path IS NULL',
+            [m.mediaPath, m.mediaMime, m.mediaSize, m.mediaName, m.providerMessageId],
+          );
+        }
       }
       // LID merges, once per distinct @lid remote in the batch.
       const lidRemotes = new Map();
@@ -492,6 +581,56 @@ router.post('/agent/history-sync', async (req, res, next) => {
     next(e);
   } finally {
     try { conn?.release?.(); } catch { /* ignore */ }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// App-state chat sync — sidecar-key auth ONLY (same as /events above).
+// Read/archive/pin/mute actions from the phone (Baileys chats.update).
+// Only fields present are applied; unread_count -1 means "marked unread"
+// on the phone (stored as at least 1), 0 means read. Idempotent.
+// ---------------------------------------------------------------------------
+router.post('/agent/chat-state', async (req, res, next) => {
+  try {
+    if (!isSidecarKey(req)) {
+      return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
+    }
+    const chats = Array.isArray(req.body?.chats) ? req.body.chats : null;
+    if (!chats || chats.length > 1000) {
+      return validationError(res, { chats: ['chats must be an array (max 1000).'] });
+    }
+    let applied = 0;
+    for (const c of chats) {
+      const phone = String(c?.phone || '');
+      if (!/^\d{1,32}$/.test(phone)) continue;
+      await pool.query(CONTACT_UPSERT_SQL, [phone, typeof c.name === 'string' ? c.name.slice(0, 255) : null]).catch(() => {});
+      if (c.remote_jid && String(c.remote_jid).endsWith('@lid')) {
+        await mergeLidContact(pool, phone, String(c.remote_jid));
+      }
+      const sets = [];
+      const vals = [];
+      if (typeof c.archived === 'boolean') { sets.push('archived = ?'); vals.push(c.archived ? 1 : 0); }
+      if (c.pinned_at !== undefined) { sets.push('pinned_at = ?'); vals.push(Number(c.pinned_at) > 0 ? Math.floor(Number(c.pinned_at)) : null); }
+      if (c.mute_end_time !== undefined) { sets.push('mute_end_time = ?'); vals.push(Number(c.mute_end_time) > 0 ? Math.floor(Number(c.mute_end_time)) : null); }
+      if (c.unread_count !== undefined && c.unread_count !== null) {
+        const n = Math.floor(Number(c.unread_count));
+        if (Number.isFinite(n)) {
+          if (n === 0) { sets.push('unread_count = ?'); vals.push(0); }
+          else if (n > 0) { sets.push('unread_count = ?'); vals.push(n); }
+          else { sets.push('unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END'); }
+        }
+      }
+      if (sets.length) {
+        await pool.query(
+          `UPDATE whatsapp_contacts SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE phone = ?`,
+          [...vals, phone],
+        );
+        applied += 1;
+      }
+    }
+    return res.json({ ok: true, applied });
+  } catch (e) {
+    next(e);
   }
 });
 
@@ -529,7 +668,7 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
 router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     const [rows] = await pool.query(
-      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, ' +
+      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, ' +
       '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
       '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
       '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
@@ -540,7 +679,8 @@ router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next
       "(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.direction = 'inbound') AS inbound_count " +
       'FROM whatsapp_contacts c ' +
       'WHERE EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) ' +
-      'ORDER BY last_message_timestamp DESC, c.phone ASC LIMIT 100');
+      // WhatsApp Web order: pinned first, archived last, then recency.
+      'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, last_message_timestamp DESC, c.phone ASC LIMIT 500');
     // photo_url is the app's OWN authenticated route — never a WhatsApp
     // CDN URL (those expire/rotate). Null when no photo is stored yet.
     const data = serialize(rows).map((c) => ({
@@ -579,7 +719,7 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
 // (GET /messages?phone=<digits>), newest first.
 router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
-    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const { perPage, page, offset } = pageParams(req, 25, 500) // thread pagination up to 500;
     const where = [];
     const params = [];
     if (req.query.phone) {
@@ -594,7 +734,7 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     // Topbar hook) pass source=live on their after_id growth fetch, so
     // history-sync rows can never toast or desktop-notify. Lenient, like
     // the other filters — an unknown value is ignored, never a 400.
-    if (req.query.source && ['live', 'history'].includes(String(req.query.source))) {
+    if (req.query.source && ['live', 'history', 'offline'].includes(String(req.query.source))) {
       where.push('m.source = ?');
       params.push(String(req.query.source));
     }
@@ -619,7 +759,7 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql.replace(/m\./g, '')}`, params);
     const total = Number(countRows?.[0]?.n || 0);
     const [rows] = await pool.query(
-      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, created_at, updated_at FROM whatsapp_messages ' +
+      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, reaction, edited_at, deleted_at, created_at, updated_at FROM whatsapp_messages ' +
       `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset],
     );
@@ -643,6 +783,49 @@ router.post('/conversations/:phone/read', requirePerm('whatsapp.view'), async (r
       [phone],
     );
     return res.json({ ok: true, phone, unread_count: 0 });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Load older messages for one chat from the phone (2026-12-11): finds
+// our oldest stored message in the thread and asks the sidecar to
+// request the page before it (fetchMessageHistory). The phone answers
+// asynchronously via history sync — the thread poll picks the rows up.
+// whatsapp.manage: this makes the linked device talk to the phone.
+router.post('/conversations/:phone/fetch-older', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
+    if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
+    const [rows] = await pool.query(
+      'SELECT provider_message_id, remote_jid, direction, message_timestamp FROM whatsapp_messages WHERE phone = ? AND provider_message_id IS NOT NULL ORDER BY message_timestamp ASC, id ASC LIMIT 1',
+      [phone],
+    );
+    const oldest = rows?.[0];
+    if (!oldest) {
+      return res.status(422).json({ ok: false, message: 'No stored message in this chat to page back from yet.' });
+    }
+    const result = await whatsappAgent.fetchOlderMessages({
+      remoteJid: oldest.remote_jid,
+      oldestMessageId: oldest.provider_message_id,
+      oldestTimestamp: oldest.message_timestamp,
+      oldestFromMe: oldest.direction === 'outbound',
+      count: 50,
+    });
+    if (!result.ok) return res.status(result.status || 422).json({ ok: false, message: result.message || 'Could not request older messages.' });
+    return res.json({ ok: true, phone, requested: result.requested || 50, message: result.message });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Manual chat-state re-sync (Settings button): re-pull read/archive/
+// pin/mute for all chats from WhatsApp via the sidecar.
+router.post('/sync/chat-states', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const result = await whatsappAgent.resyncChatStates();
+    if (!result.ok) return res.status(result.status || 422).json({ ok: false, message: result.message || 'Could not re-sync chat states.' });
+    return res.json({ ok: true, message: result.message });
   } catch (e) {
     next(e);
   }

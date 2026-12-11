@@ -32,7 +32,7 @@ test('inbox: messages with stored media render WhatsAppMedia, captions below', (
     'thread must render WhatsAppMedia for a message with media_path',
   );
   assert.ok(
-    inbox.includes('{m.media_path && m.body ? ('),
+    inbox.includes('{!m.deleted_at && m.media_path && m.body ? ('),
     'a media caption (body) must render below the media',
   );
   // The old text-only render (body || snippet) must only apply to messages

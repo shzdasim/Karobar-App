@@ -38,7 +38,7 @@ test('inbox: seed + growth fresh-message fetches pass source=live', () => {
   }
   // The thread fetch (?phone=) is NOT a fresh-detection fetch — it must
   // show history rows, so it must NOT filter by source.
-  const thread = fetches.filter((f) => /params: \{ phone, per_page: 50 \}/.test(f));
+  const thread = fetches.filter((f) => /params: \{ phone, per_page: Math\.min\(limit, 500\) \}/.test(f));
   assert.equal(thread.length, 1, 'exactly one thread fetch (?phone=)');
   assert.ok(!/source/.test(thread[0]), 'thread fetch must NOT filter by source (history rows show in threads)');
 });

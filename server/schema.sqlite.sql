@@ -2057,6 +2057,9 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   display_name VARCHAR(255) NULL,
   profile_photo_path VARCHAR(255) NULL,
   unread_count INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  pinned_at INTEGER NULL,
+  mute_end_time INTEGER NULL,
   automation_paused INTEGER NOT NULL DEFAULT 0,
   automation_paused_at DATETIME NULL,
   linked_customer_id INTEGER NULL,
@@ -2085,6 +2088,9 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   status VARCHAR(32) NOT NULL DEFAULT 'received',
   error VARCHAR(500) NULL,
   source VARCHAR(16) NOT NULL DEFAULT 'live',
+  reaction VARCHAR(64) NULL,
+  edited_at INTEGER NULL,
+  deleted_at INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );

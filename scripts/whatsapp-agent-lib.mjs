@@ -363,10 +363,108 @@ export async function downloadProfilePhoto({ sock, phone, mediaDir, fetchImpl = 
 // bounds (a 2000-row bulk insert is fast; the conversations list itself
 // caps at 100).
 // ---------------------------------------------------------------------------
-export const MAX_HISTORY_CHATS = 100; // most recent by conversationTimestamp
-export const MAX_HISTORY_MESSAGES_PER_CHAT = 50; // most recent per chat
-export const MAX_HISTORY_MESSAGES_TOTAL = 2000; // most recent overall
-export const MAX_HISTORY_CONTACTS = 500;
+// Raised 2026-12-11 (Lane B sync completeness, Malik: "pull all messages
+// like whatsapp web does"): the old 100/50/2000/500 caps were OURS, not
+// WhatsApp's — a busy shop chat easily holds >50 messages and the phone
+// may hand over far more at link time. The new bounds still protect the
+// PC (one 10k-row INSERT IGNORE batch is fast; the conversations list
+// caps at 500) while keeping effectively the whole working set WhatsApp
+// Web would show. Anything beyond is dropped oldest-first, never stored.
+export const MAX_HISTORY_CHATS = 500; // most recent by conversationTimestamp
+export const MAX_HISTORY_MESSAGES_PER_CHAT = 200; // most recent per chat
+export const MAX_HISTORY_MESSAGES_TOTAL = 10000; // most recent overall
+export const MAX_HISTORY_CONTACTS = 2000;
+
+// History media (2026-12-11): historical photos/voice/documents ARE
+// downloaded now, but paced and bounded so a link-time sync can never
+// hammer WhatsApp's media hosts or the shop PC: at most this many files
+// per sidecar run, one at a time with a delay between, and only for
+// messages younger than the age limit (WhatsApp's servers drop the
+// encrypted blob after delivery / a few weeks; older keys almost always
+// 404/410, and we deliberately do NOT ask the sender's phone to re-upload
+// for history rows — that would bother customers for old media).
+export const MAX_HISTORY_MEDIA_PER_RUN = 200;
+export const HISTORY_MEDIA_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const HISTORY_MEDIA_PACE_MS = 700;
+export const MAX_HISTORY_PROFILE_PHOTOS_PER_RUN = 100;
+
+export function historyMediaEligible(messageTimestampSec, nowMs = Date.now()) {
+  const ts = Number(messageTimestampSec) || 0;
+  if (!ts) return false;
+  const ageMs = nowMs - ts * 1000;
+  return ageMs >= -5 * 60 * 1000 && ageMs <= HISTORY_MEDIA_MAX_AGE_MS;
+}
+
+// On-demand older-history fetch (fetchMessageHistory): one page at a
+// time, hard-clamped — a single user tap must never become a bulk scrape.
+export const ON_DEMAND_PAGE_SIZE = 50;
+export function clampOnDemandCount(count) {
+  const n = Math.floor(Number(count) || ON_DEMAND_PAGE_SIZE);
+  return Math.max(1, Math.min(ON_DEMAND_PAGE_SIZE, n));
+}
+
+// messages.upsert type -> stored source. "notify" is a live arrival;
+// "append" is WhatsApp delivering messages that arrived while this
+// device was offline (or a retry/placeholder resend) — those are real
+// messages and must be stored, but they are NOT fresh: source='offline'
+// keeps them out of the source=live toast/desktop-notification fetch, so
+// reconnecting after a weekend never fires a toast storm for old chats.
+export function sourceForUpsertType(type) {
+  return type === 'append' ? 'offline' : 'live';
+}
+
+// App-state (Syncd) chat update -> the chat-state row the server stores.
+// Baileys emits chats.update for archive/pin/mute/mark-read actions taken
+// on the phone (or another linked device); fields absent from the update
+// stay undefined here so the server only touches what actually changed.
+// unreadCount: 0 = read on phone, -1 = explicitly marked unread, >0 =
+// count from a chat upsert. Groups/broadcast/status resolve to null.
+export function chatStateFromUpdate(update, lidMap) {
+  if (!update || typeof update !== 'object') return null;
+  const id = String(update.id || '');
+  if (!id || isGroupJid(id) || isBroadcastJid(id) || isStatusJid(id)) return null;
+  let phone = '';
+  if (update.pnJid) phone = extractPhoneFromJid(update.pnJid);
+  else if (isLidJid(id)) phone = lidMap?.get(extractPhoneFromJid(id)) || '';
+  else phone = extractPhoneFromJid(id);
+  if (!phone) return null;
+  const state = { phone, remote_jid: id };
+  if (typeof update.archived === 'boolean') state.archived = update.archived;
+  if (update.pinned !== undefined) {
+    const pinned = Number(update.pinned) || 0;
+    state.pinned_at = pinned > 0 ? Math.floor(pinned > 1e12 ? pinned / 1000 : pinned) : null;
+  }
+  if (update.muteEndTime !== undefined) {
+    const mute = Number(update.muteEndTime) || 0;
+    state.mute_end_time = mute > 0 ? Math.floor(mute > 1e12 ? mute / 1000 : mute) : null;
+  }
+  if (update.unreadCount !== undefined && update.unreadCount !== null) {
+    const n = Math.floor(Number(update.unreadCount));
+    if (Number.isFinite(n)) state.unread_count = n;
+  }
+  const name = [update.displayName, update.name, update.username]
+    .find((v) => typeof v === 'string' && v.trim());
+  if (name) state.name = name.trim().slice(0, 255);
+  // A bare id with no state fields carries nothing worth a round-trip.
+  if (Object.keys(state).length <= 2) return null;
+  return state;
+}
+
+// Edited-message text from a messages.update payload: Baileys surfaces
+// edits as update.message.editedMessage.message (a proto.IMessage) —
+// reuse the normal text extraction on that inner content.
+export function extractEditedText(update) {
+  const inner = update?.update?.message?.editedMessage?.message;
+  if (!inner) return null;
+  const text = extractMessageText({ message: inner });
+  return text || null;
+}
+
+export function isRevokeUpdate(update) {
+  const u = update?.update || {};
+  // WAMessageStubType.REVOKE = 1; Baileys sets message:null + stub type.
+  return u.messageStubType === 1 || u.messageStubType === 'REVOKE';
+}
 
 // LID -> PN map from Baileys' `lidPnMappings` ({ lid, pn } JIDs): the
 // lookup key/value are the DIGITS (not full JIDs) so both sides compare

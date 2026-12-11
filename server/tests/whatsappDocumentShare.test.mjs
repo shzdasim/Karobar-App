@@ -68,7 +68,7 @@ function stubHandler(req, res) {
       let parsed = {};
       try { parsed = JSON.parse(body); } catch {}
       stub.sendCalls.push(parsed);
-      sendJson(200, { ok: true, sent: true, message_id: `STUB-DOC-${stub.sendCalls.length}`, recipient: `${parsed.phone}@s.whatsapp.net` });
+      sendJson(200, { ok: true, sent: true, message_id: `STUB-DOC-${Date.now()}-${stub.sendCalls.length}`, recipient: `${parsed.phone}@s.whatsapp.net` });
     });
     return;
   }
@@ -250,4 +250,41 @@ test('API GET responses carry Cache-Control: no-store (no stale cached status/co
   const c = await api('/api/whatsapp/conversations', { token: bearer });
   assert.equal(c.status, 200);
   assert.equal(c.headers.get('cache-control'), 'no-store');
+});
+
+test('sent PDF is stored locally: media fields on the row, file on disk, media route serves it', async () => {
+  resetStub();
+  const r = await share({ type: 'sale_invoice', id: 9001, message: 'Sale Invoice SI-SHARE-9001', phone: '923001234567', size: 'a4', template: 'standard' });
+  assert.equal(r.json.ok, true);
+  assert.match(stub.sendCalls[0].filename, /\.pdf$/);
+  const row = dbq(`SELECT id||'|'||COALESCE(media_path,'NULL')||'|'||COALESCE(media_mime,'NULL')||'|'||COALESCE(media_name,'NULL')||'|'||COALESCE(media_size,'NULL') FROM whatsapp_messages WHERE direction='outbound' AND message_type='document' AND status='sent' ORDER BY id DESC LIMIT 1;`);
+  const [id, mediaPath, mediaMime, mediaName, mediaSize] = row.split('|');
+  assert.match(mediaPath, /^media\/\d{4}-\d{2}-\d{2}\/outbound-[^/]+\.pdf$/);
+  assert.equal(mediaMime, 'application/pdf');
+  assert.equal(mediaName, stub.sendCalls[0].filename);
+  assert.ok(Number(mediaSize) > 1000);
+  const onDisk = path.join(AGENT_STORAGE, 'app', 'whatsapp-agent', mediaPath);
+  assert.equal(fs.readFileSync(onDisk).subarray(0, 5).toString(), '%PDF-');
+  // The in-chat viewer path: authed media route returns the same PDF.
+  const resp = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/whatsapp/media/${id}`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  });
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('content-type'), 'application/pdf');
+  const buf = Buffer.from(await resp.arrayBuffer());
+  assert.equal(buf.subarray(0, 5).toString(), '%PDF-');
+  assert.equal(buf.length, Number(mediaSize));
+});
+
+test('manual-format number (03xx) normalises, creates the contact so the thread exists', async () => {
+  resetStub();
+  const r = await share({ type: 'sale_invoice', id: 9001, message: 'Sale Invoice SI-SHARE-9001', phone: '0321-765 4321', size: 'a4', template: 'standard' });
+  assert.equal(r.json.ok, true);
+  assert.equal(stub.sendCalls[0].phone, '923217654321');
+  assert.equal(r.json.normalized_phone, '923217654321');
+  assert.equal(dbq(`SELECT COUNT(*) FROM whatsapp_contacts WHERE phone='923217654321';`), '1');
+  const row = dbq(`SELECT phone||'|'||remote_jid||'|'||COALESCE(media_mime,'NULL') FROM whatsapp_messages WHERE direction='outbound' AND message_type='document' ORDER BY id DESC LIMIT 1;`);
+  assert.equal(row, '923217654321|923217654321@s.whatsapp.net|application/pdf');
+  const convs = await api('/api/whatsapp/conversations', { token: bearer });
+  assert.ok((convs.json.data || []).some((c) => c.phone === '923217654321'), 'manual-number conversation listed');
 });

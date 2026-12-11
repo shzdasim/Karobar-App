@@ -38,6 +38,7 @@ import {
   filterPickerContacts,
   interpretAgentStatus,
   shareErrorMessage,
+  parseManualWhatsAppNumber,
   PERMISSION_DENIED_MESSAGE,
   NOT_LINKED_MESSAGE,
   AGENT_NOT_RUNNING_MESSAGE,
@@ -465,9 +466,10 @@ test('inbox drop guards: bad payload, no permission, double-send', () => {
   assert.match(src, /const \[documentSending, setDocumentSending\] = useState\(false\)/);
 });
 
-test('inbox drop routes: open chat → confirm, no chat → picker', () => {
+test('inbox drop routes: explicitly-open chat → confirm, otherwise → picker', () => {
   const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
-  assert.match(src, /if \(selectedConv\) \{\s*setConfirmTarget\(/);
+  // Lane A: auto-selected first chat must NOT route straight to confirm.
+  assert.match(src, /if \(!forcePicker && selectedConv && explicitPhone === selectedConv\.phone\) \{\s*setConfirmTarget\(/);
   assert.match(src, /setDropDoc\(doc\);\s*setPickerOpen\(true\)/);
   assert.match(src, /<WhatsAppContactPicker/);
   assert.match(src, /<WhatsAppDocumentSendConfirm/);
@@ -617,7 +619,53 @@ test('inbox consumes a Topbar-icon pending document once through shared guards',
   assert.match(src, /pendingDocument = null/);
   assert.match(src, /pendingDocumentHandledRef/);
   assert.match(src, /if \(permsLoading \|\| loading\) return;/);
-  assert.match(src, /routeDocumentDrop\(pendingDocument\)/);
+  assert.match(src, /routeDocumentDrop\(pendingDocument, \{ forcePicker: true \}\)/);
   assert.match(src, /onPendingDocumentConsumed\?\.\(\)/);
   assert.match(src, /const routeDocumentDrop = useCallback/);
+});
+
+// --- (c) Lane A (Malik, 2026-12-11): picker always asks who; manual
+// number entry; sent PDF opens on our side -------------------------------
+
+test('manual number: Pakistani formats normalise to 92… JID form', () => {
+  for (const raw of [
+    '0321-765 4321', '03217654321', '+92 321 7654321', '923217654321',
+    '92 321 7654321', '0092 321 7654321', '3217654321', '(0321) 765.4321',
+  ]) {
+    const r = parseManualWhatsAppNumber(raw);
+    assert.equal(r.ok, true, raw);
+    assert.equal(r.phone, '923217654321', raw);
+    assert.equal(r.jid, '923217654321@s.whatsapp.net', raw);
+  }
+  const intl = parseManualWhatsAppNumber('+44 20 7946 0958');
+  assert.equal(intl.ok, true);
+  assert.equal(intl.phone, '442079460958');
+});
+
+test('manual number: invalid input is rejected with a clear error, never a phone', () => {
+  for (const raw of ['', '12345', '0300123', '032176543210', 'abc', '0300-ABC-4567', '04235712345', '+92 421 2345678']) {
+    const r = parseManualWhatsAppNumber(raw);
+    assert.equal(r.ok, false, raw);
+    assert.equal(r.phone, null, raw);
+    assert.match(r.error, /valid WhatsApp number/);
+  }
+});
+
+test('icon drop always forces the picker; auto-select cannot hijack routing', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(src, /const \[explicitPhone, setExplicitPhone\] = useState\(null\)/);
+  assert.match(src, /explicit: Boolean\(match\)/);
+  assert.match(src, /!forcePicker && selectedConv && explicitPhone === selectedConv\.phone/);
+  assert.match(src, /routeDocumentDrop\(pendingDocument, \{ forcePicker: true \}\)/);
+  // Back to the list: the chat is no longer explicitly open.
+  assert.match(src, /setMobileThread\(false\);\s*setExplicitPhone\(null\);/);
+});
+
+test('picker offers manual number entry with validation error, sends nothing itself', () => {
+  const src = readSrc('resources/js/components/WhatsAppContactPicker.jsx');
+  assert.match(src, /data-testid="document-picker-manual-input"/);
+  assert.match(src, /data-testid="document-picker-manual-use"/);
+  assert.match(src, /data-testid="document-picker-manual-error"/);
+  assert.match(src, /parseManualWhatsAppNumber\(manualNumber\)/);
+  assert.doesNotMatch(src, /share\/whatsapp/);
 });
