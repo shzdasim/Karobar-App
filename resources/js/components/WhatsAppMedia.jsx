@@ -18,13 +18,15 @@
 //              round green play button + waveform + duration; the <audio>
 //              element stays hidden and carries the sound/metadata only.
 //   sticker -> <img>, small
-//   document -> download card: sender's filename + size, downloads on tap.
-//              The link uses the blob URL + download attribute, so it
-//              downloads even though the route serves inline for media.
+//   document -> card with the sender's filename + size. PDFs open in the
+//              in-chat viewer (PdfViewerModal.jsx) on tap; other documents
+//              still download on tap. The viewer download button keeps the
+//              old behaviour as a secondary action.
 import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { DocumentIcon } from "@heroicons/react/24/outline";
 import VoiceNotePlayer from "./VoiceNotePlayer.jsx";
+import PdfViewerModal from "./PdfViewerModal.jsx";
 
 // One network fetch per message id per session, shared by every mount of
 // the same message (thread re-renders, popup + page both mounted).
@@ -60,6 +62,7 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   const m = message || {};
   const [src, setSrc] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -154,6 +157,38 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   if (type === "document" || mime === "application/pdf" || mime.startsWith("application/") || mime.startsWith("text/")) {
     const name = (m.media_name || "").trim() || fallbackName(m);
     const size = formatBytes(m.media_size);
+    // PDFs open in the chat (viewer modal); every other document still
+    // downloads on tap. The mime is the authority — the server allow-list
+    // only ever stores PDFs as application/pdf.
+    if (mime === "application/pdf") {
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => setPdfOpen(true)}
+            className="flex w-full items-center gap-2.5 rounded-lg bg-black/5 dark:bg-white/10 px-3 py-2.5 text-left hover:bg-black/10 dark:hover:bg-white/15"
+          >
+            <DocumentIcon className="h-6 w-6 shrink-0 text-[#008069] dark:text-[#25D366]" aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block truncate text-[13px] font-medium">
+                {name}
+              </span>
+              <span className="block text-[11px] text-[#667781] dark:text-[#8696A0]">
+                {size ? `${size} · ` : ""}Tap to view
+              </span>
+            </span>
+          </button>
+          {pdfOpen && (
+            <PdfViewerModal
+              src={src}
+              name={name}
+              size={size}
+              onClose={() => setPdfOpen(false)}
+            />
+          )}
+        </>
+      );
+    }
     return (
       <a
         href={src}
