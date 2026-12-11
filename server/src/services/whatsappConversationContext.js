@@ -54,6 +54,21 @@
 'use strict';
 
 const { normalizeInquiry } = require('./whatsappProductMatch');
+const lexicon = require('./whatsappRomanUrduLexicon');
+
+// Derived views (Phase 1, spec §4.0) — the lexicon is the single
+// authority; these are derived at load time in whatsappRomanUrduLexicon.js,
+// never hand lists. The loader still throws on any double-mapping.
+const NUMBER_WORDS = lexicon.NUMBER_WORDS;
+const NUMBER_WORD_SET = lexicon.NUMBER_WORD_SET;
+const PACK_WORDS = lexicon.PACK_WORDS;
+const UNIT_WORDS = lexicon.FOLLOW_UP_UNIT_WORDS;
+const STRIP_WORDS = lexicon.STRIP_WORDS;
+const PRICE_WORDS = lexicon.PRICE_WORDS;
+const AVAIL_WORDS = lexicon.AVAIL_WORDS;
+const FILLER_WORDS = lexicon.FILLER_WORDS;
+const REAL_PRICE_WORDS = lexicon.REAL_PRICE_WORDS;
+const CURRENCY_WORDS = lexicon.CURRENCY_WORDS;
 
 // Context lives this long after the last relevant inquiry (inactivity
 // window, sliding: every identified product or answered follow-up
@@ -175,173 +190,42 @@ async function clearContext(pool, phone) {
 // still means 2, and the closed-vocabulary guard below admits it
 // either way). B2.1: 'aik'/'ik' are Urdu 1 (variant spellings of 'ek');
 // 'gayarah'/'barah' are Urdu 11/12.
-const NUMBER_WORDS = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
-  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
-  ek: 1, aik: 1, ik: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5,
-  chhe: 6, che: 6, saat: 7, aath: 8, ath: 8, nau: 9, dus: 10, das: 10,
-  gayarah: 11, barah: 12,
-  // B2.2-RU: 'chay'/'cheh' are the 6 spellings the brief lists, 'gyarah'
-  // the 11 variant. Same closed dictionary — nothing outside 1-12 is
-  // ever a safely recognisable quantity.
-  chay: 6, cheh: 6, gyarah: 11,
-  // Phase 3 (B2.2-RU §25): 10s — individual vocabulary, never a tens+units formula.
-  terah: 13, teerah: 13, thirteen: 13,
-  chaudah: 14, chodah: 14, fourteen: 14,
-  pandrah: 15, fifteen: 15,
-  solah: 16, sixteen: 16,
-  satrah: 17, satarah: 17, seventeen: 17,
-  atharah: 18, athaarah: 18, eighteen: 18,
-  unnees: 19, unees: 19, nineteen: 19,
-  // Phase 3 (B2.2-RU §25): 20s — individual vocabulary, never a tens+units formula.
-  bees: 20, bis: 20, twenty: 20,
-  ikkees: 21, ikees: 21,
-  baaees: 22, baees: 22,
-  teis: 23, teyees: 23,
-  chaubees: 24, chobees: 24,
-  pachees: 25, pachis: 25,
-  chhabbees: 26, chhabees: 26,
-  sattais: 27, satais: 27,
-  athais: 28,
-  untees: 29, untis: 29,
-  // Phase 3 (B2.2-RU §25): 30s — individual vocabulary, never a tens+units formula.
-  tees: 30, tis: 30, thirty: 30,
-  iktees: 31, iktis: 31,
-  battees: 32, battis: 32,
-  taintis: 33, tentis: 33,
-  chauntis: 34, chontis: 34,
-  paintis: 35, pentis: 35,
-  chhattis: 36, chhatis: 36,
-  saintis: 37, sentis: 37,
-  arthis: 38, artees: 38,
-  untalis: 39, antalis: 39,
-  // Phase 3 (B2.2-RU §25): 40s — individual vocabulary, never a tens+units formula.
-  chaalees: 40, chalees: 40, forty: 40,
-  iktalis: 41, ektalis: 41,
-  bayalis: 42, bealis: 42,
-  taintalis: 43, tentalis: 43,
-  chawalis: 44, chowalis: 44,
-  paintalis: 45, pentalis: 45,
-  chhiyalis: 46,
-  saintalis: 47, sentalis: 47,
-  artalis: 48,
-  unchaas: 49, unchas: 49,
-  // Phase 3 (B2.2-RU §25): 50s — individual vocabulary, never a tens+units formula.
-  pachaas: 50, pachas: 50, fifty: 50,
-  ikyawan: 51, ekyawan: 51, ikyavan: 51,
-  bawaan: 52, bawan: 52,
-  tirpan: 53, terpan: 53,
-  chauwan: 54, chowan: 54, chauvan: 54,
-  pachpan: 55,
-  chhappan: 56, chhapan: 56,
-  sattawan: 57, satawan: 57, sattavan: 57,
-  athawan: 58, athavan: 58,
-  unsath: 59,
-  // Phase 3 (B2.2-RU §25): 60s — individual vocabulary, never a tens+units formula.
-  saath: 60, sixty: 60,
-  iksath: 61, eksath: 61,
-  baasath: 62, basath: 62,
-  tirsath: 63, tersath: 63,
-  chaunsath: 64, chonsath: 64,
-  painsath: 65, pensath: 65,
-  chhiyasath: 66,
-  sarsath: 67,
-  arsath: 68,
-  unhattar: 69, unhatar: 69,
-  // Phase 3 (B2.2-RU §25): 70s — individual vocabulary, never a tens+units formula.
-  sattar: 70, satar: 70, seventy: 70,
-  ikhattar: 71, ikhatar: 71,
-  bahattar: 72, bahatar: 72,
-  tihattar: 73, tihatar: 73,
-  chauhattar: 74, chauhatar: 74, chohattar: 74,
-  pachhattar: 75, pachhatar: 75,
-  chihattar: 76, chihatar: 76,
-  satattar: 77, satatar: 77,
-  athattar: 78, athatar: 78,
-  unasi: 79, unaasi: 79,
-  // Phase 3 (B2.2-RU §25): 80s — individual vocabulary, never a tens+units formula.
-  assi: 80, asi: 80, eighty: 80,
-  ikasi: 81, ekasi: 81,
-  bayasi: 82, beasi: 82,
-  tirasi: 83, terasi: 83,
-  chaurasi: 84, chorasi: 84,
-  pachasi: 85, pechasi: 85,
-  chhiyasi: 86,
-  satasi: 87, sataasi: 87,
-  athasi: 88, athaasi: 88,
-  navasi: 89, navaasi: 89,
-  // Phase 3 (B2.2-RU §25): 90s — individual vocabulary, never a tens+units formula.
-  nabbe: 90, naway: 90, nawway: 90, ninety: 90,
-  ikyanwe: 91, ikyanve: 91, ikaanve: 91,
-  baanwe: 92, baanve: 92,
-  tiranwe: 93, tiranve: 93,
-  chauranwe: 94, chauranve: 94, choranwe: 94,
-  pachanwe: 95, pachanve: 95,
-  chhiyanwe: 96, chhiyanve: 96,
-  satanwe: 97, satanve: 97,
-  athanwe: 98, athanve: 98,
-  ninyanwe: 99, ninyanve: 99, ninaanve: 99,
-};
-const NUMBER_WORD_SET = new Set(Object.keys(NUMBER_WORDS));
-
-const PACK_WORDS = new Set(['pack', 'packs', 'packet', 'packets', 'box', 'boxes']);
-const UNIT_WORDS = new Set([
-  'unit', 'units', 'pc', 'pcs', 'piece', 'pieces',
-  'tablet', 'tablets', 'capsule', 'capsules',
-]);
-// Strips have NO known size in the catalogue (no strip_size column), so
-// a strip follow-up is never converted — it is not a follow-up at all
-// and falls through to the normal pipeline (general availability).
-const STRIP_WORDS = new Set(['strip', 'strips', 'patta', 'pattay']);
-const PRICE_WORDS = new Set([
-  'price', 'rate', 'cost', 'costs', 'kitne', 'ka', 'ki', 'ke',
-  'kya', 'hai', 'hain', 'ho', 'ga', 'gi', 'ge',
-  'batao', 'bataein', 'batayen', 'zara', 'please', 'much', 'total', 'per',
-  // B2.1: Roman Urdu price words — qeemat/keemat/kimat (price), daam (price).
-  'qeemat', 'keemat', 'kimat', 'daam',
-  // B2.2-RU: 'bata' (tell, imperative) — "Iska rate bata dein" is a
-  // price question; the batao/bataein/batayen family was already here
-  // but the bare imperative was missing.
-  'bata',
-]);
-const AVAIL_WORDS = new Set([
-  'available', 'avail', 'availability', 'stock',
-  'mil', 'milega', 'milegi', 'milenge',
-  'jayega', 'jayegi', 'jayenge',
-  // B2.1: 'dastiyab' is Roman Urdu for "available".
-  'dastiyab',
-]);
-// Question / connector filler. Every token of a follow-up must be in
-// one of these sets (or a digit) — that is the whole guard: a product
-// name, a strength ("500mg"), or any unrelated word fails it and the
-// message goes to the normal pipeline.
-const FILLER_WORDS = new Set([
-  'what', 'about', 'is', 'it', 'there', 'any', 'aur', 'or', 'and',
-  'bhi', 'to', 'mein', 'main', 'mujhe', 'chahiye', 'the', 'you',
-  'have', 'for', 'of', 'in', 'on', 'me', 'my', 'a', 'an',
-  // B2.2-RU: Roman Urdu connectors / auxiliaries that carry no product
-  // meaning — without them "Kya ye available hai?", "Iska rate bata
-  // dein", "Teen packet de dein", "Mil sakti hai?" and "Abhi mil sakti
-  // hai?" fail the closed-vocabulary guard and fall through to the
-  // matcher, which searches them as product names. 'de'/'dein' are the
-  // "give" imperative ("de dein" = please give); 'sakti'/'sakta'/
-  // 'sakte' the "can" modal; 'hoga'/'hogi'/'honge' future auxiliaries;
-  // 'ye'/'yeh'/"iska"/'iski' demonstratives ("this" / "its").
-  'ye', 'yeh', 'iska', 'iski', 'de', 'dein', 'den',
-  'sakti', 'sakta', 'sakte', 'hoga', 'hogi', 'honge', 'abhi',
-]);
-
-const DIGIT_RE = /^\d+(?:\.\d+)?$/;
-// Price words that actually ask about price. 'hai'/'hain' are in
-// PRICE_WORDS (so "kitne ka hai?" is a price question) but on their own
-// they are only the copula — see the Phase 3 §27 guard in parseFollowUp.
-const REAL_PRICE_WORDS = new Set([
-  'price', 'rate', 'cost', 'costs', 'kitne', 'qeemat', 'keemat', 'kimat',
-  'daam', 'total', 'per', 'batao', 'bataein', 'batayen', 'bata',
-]);
+// Follow-up recogniser (pure — no I/O, no catalogue access)
+//
+// Phase 1 (spec §4.0): the closed vocabulary is derived from the
+// lexicon at load time (see the imports at the top of this file), not
+// hand-maintained. The tokens come from the DISCOURSE view
+// (phrase-aware): a phrase such as "pack ki qeemat" or "do you have"
+// is ONE token, and every token is its canonical form ("kitna" ->
+// "kitne", "kemat" -> "qeemat", "one" -> "aik"). A number word counts
+// as a quantity ONLY immediately before a pack/unit reference — the
+// same guard normalizeMessage already has ("do you have it?" must not
+// count its "do" as a quantity; "do hai" / "saath hai" stays
+// ambiguous_quantity by the Phase 3 §27 guard, never a pack price).
+//
+// Number words are bounded and closed: English 1-19 + tens, Roman Urdu
+// 1-99 (13-99 are individual vocabulary, Phase 3 §25 — never a
+// tens+units formula). Anything outside this dictionary is NOT a
+// safely recognisable quantity — the recogniser returns ambiguous
+// instead of guessing.
+// 'do' is Urdu 2 (it is also an English filler word; as a quantity it
+// still means 2, and the closed-vocabulary guard below admits it
+// either way). B2.1: 'aik'/'ik' are Urdu 1 (variant spellings of 'ek');
+// 'gayarah'/'barah' are Urdu 11/12.
 // A bare digit is a quantity only in this range: 0 packs is meaningless,
 // and a huge number is not a safely recognisable pack count.
 const MAX_FOLLOW_UP_QTY = 10000;
+
+// Phase 2 (merged spec §7 decision #3, proposed default applied — the
+// decision itself stays open): the sane pack limit is 100 packs. A pack
+// quantity above it clarifies, never prices — 500 packs is almost
+// certainly a misunderstanding, not an order. The limit is PACKS only:
+// a 200-tablet request is an ordinary unit quantity and is unaffected.
+// One named constant — Malik can adjust it here and the recogniser and
+// tests all follow.
+const MAX_PACK_QTY = 100;
+
+const DIGIT_RE = /^\d+(?:\.\d+)?$/;
 
 function isDigitToken(t) {
   return DIGIT_RE.test(t);
@@ -360,7 +244,12 @@ function isDigitToken(t) {
 function parseFollowUp(text) {
   const normalized = normalizeInquiry(text);
   if (!normalized) return null;
-  const tokens = normalized.split(' ').filter(Boolean);
+  // Tokenise through the DISCOURSE view (phrase-aware): a phrase such
+  // as "pack ki qeemat" or "do you have" is ONE token, and every token
+  // is its canonical form. The `normalized` returned to the caller is
+  // still the normalizeInquiry output — the discourse view is only
+  // used for recognition, never for what is recorded.
+  const { tokens } = lexicon.normalizeDiscourseView(text);
   if (!tokens.length) return null;
 
   // Strip requests are never follow-ups (no known strip size).
@@ -380,12 +269,39 @@ function parseFollowUp(text) {
     FILLER_WORDS.has(t);
   if (!tokens.every(allowed)) return null;
 
-  // Quantity extraction: digits + number words + 'a'/'an' immediately
-  // before a pack/unit word ("a pack" = 1). Two DIFFERENT quantities
-  // in one message is ambiguous, never the first or the last.
+  // A pack/unit reference can be a bare word ("pack") or a phrase
+  // ("pack ki qeemat", "price per pack", "per tablet"): a phrase token
+  // counts as a reference when it contains a pack/unit word.
+  const isPackRef = (t) => PACK_WORDS.has(t) ||
+    (t.includes(' ') && t.split(' ').some((w) => PACK_WORDS.has(w)));
+  const isUnitRef = (t) => UNIT_WORDS.has(t) ||
+    (t.includes(' ') && t.split(' ').some((w) => UNIT_WORDS.has(w)));
+  const isUnitRefWord = (t) => isPackRef(t) || isUnitRef(t);
+
+  // Quantity extraction: digits always count; a number word counts
+  // ONLY immediately before a pack/unit reference (the same guard
+  // normalizeMessage already has) — "do you have it?" must not count
+  // its "do" as a quantity. 'a'/'an' immediately before a pack/unit
+  // reference is 1. Two DIFFERENT quantities in one message is
+  // ambiguous, never the first or the last. A number word that was
+  // present but NOT counted (no unit follows) is remembered as
+  // sawNumberWord: "do hai" / "saath hai" is a number with no unit
+  // and no real price word, and must stay ambiguous_quantity (Phase 3
+  // §27), not fall through to pack_price 1.
   const quantities = new Set();
+  let sawNumberWord = false;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
+    // Currency amounts are not follow-ups at all: a number immediately
+    // before a currency word ("bees rupay", "2 rs", "10 rupay") is a
+    // price the customer is stating, never a quantity — the message
+    // goes to the normal pipeline. (A real price word next to a
+    // currency word, "kitne rupay?", is still a price question and
+    // reaches the pack_price branch below; it has no number.)
+    if ((isDigitToken(t) || NUMBER_WORD_SET.has(t)) &&
+        i + 1 < tokens.length && CURRENCY_WORDS.has(tokens[i + 1])) {
+      return null;
+    }
     if (isDigitToken(t)) {
       const v = Number(t);
       if (!Number.isFinite(v) || v <= 0 || v > MAX_FOLLOW_UP_QTY) {
@@ -393,9 +309,11 @@ function parseFollowUp(text) {
       }
       quantities.add(v);
     } else if (NUMBER_WORD_SET.has(t)) {
-      quantities.add(NUMBER_WORDS[t]);
-    } else if ((t === 'a' || t === 'an') && i + 1 < tokens.length &&
-        (PACK_WORDS.has(tokens[i + 1]) || UNIT_WORDS.has(tokens[i + 1]))) {
+      sawNumberWord = true;
+      if (i + 1 < tokens.length && isUnitRefWord(tokens[i + 1])) {
+        quantities.add(NUMBER_WORDS[t]);
+      }
+    } else if ((t === 'a' || t === 'an') && i + 1 < tokens.length && isUnitRefWord(tokens[i + 1])) {
       quantities.add(1);
     }
   }
@@ -403,8 +321,9 @@ function parseFollowUp(text) {
   const qty = quantities.size === 1 ? [...quantities][0] : null;
 
   const hasAvail = tokens.some((t) => AVAIL_WORDS.has(t));
-  const hasUnit = tokens.some((t) => UNIT_WORDS.has(t));
-  const hasPack = tokens.some((t) => PACK_WORDS.has(t));
+  const hasUnit = tokens.some((t) => isUnitRef(t));
+  const hasPack = tokens.some((t) => isPackRef(t));
+  const hasBarePack = tokens.some((t) => PACK_WORDS.has(t));
   const hasPrice = tokens.some((t) => PRICE_WORDS.has(t));
   // Phase 3 (§27): a bare number + the copula is NOT a quantity.
   // 'hai'/'hain' are price words (so "kitne ka hai?" reaches the
@@ -419,6 +338,17 @@ function parseFollowUp(text) {
   // pack_price behaviour.
   const hasRealPriceWord = tokens.some((t) => REAL_PRICE_WORDS.has(t));
 
+  // Phase 2 (spec §7 decision #3, proposed default applied): a pack
+  // quantity above the sane pack limit (100 packs) clarifies, never
+  // prices. Packs only — a 200-tablet request is an ordinary unit
+  // quantity (hasUnit, no pack) and is unaffected, and a bare number is
+  // already ambiguous. The check sits before the availability branch:
+  // "150 packs available hain?" is a stock question, but quoting stock
+  // for 150 packs is not what the customer asked — the engine clarifies.
+  if (qty !== null && qty > MAX_PACK_QTY && hasPack && !hasUnit) {
+    return { kind: 'ambiguous_quantity', normalized };
+  }
+
   // Availability wins when the customer asks about stock: the reply
   // states the stock, which answers "is it available?" and "how many
   // packs are there?" alike. ("Kitne packs available hain?" carries
@@ -426,12 +356,15 @@ function parseFollowUp(text) {
   if (hasAvail) return { kind: 'availability', packs: null, normalized };
   if (hasUnit) return { kind: 'unit_price', packs: null, normalized };
   if (hasPack) {
-    // B2.2-RU: "Kitne packs hain?" asks how many packs exist — a stock
-    // question, not a request for 1 pack. A pack mention with 'kitne'
-    // (or 'kitna', when the caller did not normalise first) and NO
-    // explicit quantity is availability; the pack_price default of 1
-    // would falsely claim the customer asked for one pack.
-    if (qty === null && (tokens.includes('kitne') || tokens.includes('kitna'))) {
+    // B2.2-RU: "Kitne packs hain?" / "Kitni packs hain?" asks how many
+    // packs exist — a stock question, not a request for 1 pack. A pack
+    // mention with 'kitne'/'kitni' and NO explicit quantity is
+    // availability; the pack_price default of 1 would falsely claim the
+    // customer asked for one pack. The rule fires only for a BARE pack
+    // word: "Pack ki kimat kitni hai?" is a price question about the
+    // pack (the pack mention sits inside the price phrase), so it must
+    // reach pack_price.
+    if (qty === null && hasBarePack && (tokens.includes('kitne') || tokens.includes('kitni'))) {
       return { kind: 'availability', packs: null, normalized };
     }
     return { kind: 'pack_price', packs: qty ?? 1, normalized };
@@ -442,14 +375,87 @@ function parseFollowUp(text) {
     // pack total. One pack by default — unless the message carries a
     // number with no real price word ("do hai", "saath hai"): that is
     // not a price question at all (see the §27 guard above).
-    if (qty !== null && !hasRealPriceWord) return { kind: 'ambiguous_quantity', normalized };
+    if ((qty !== null || sawNumberWord) && !hasRealPriceWord) return { kind: 'ambiguous_quantity', normalized };
     return { kind: 'pack_price', packs: qty ?? 1, normalized };
   }
-  if (qty !== null) {
+  if (qty !== null || sawNumberWord) {
     // A bare number with no unit ("3", "do") — 3 what? Ambiguous.
     return { kind: 'ambiguous_quantity', normalized };
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Context-aware follow-up (Phase 2, spec §6 P-1)
+// ---------------------------------------------------------------------------
+//
+// A follow-up that NAMES the context product: "Risek kitne ka hai?"
+// with a live RISEK context. parseFollowUp rejects product names by
+// design (its closed-vocabulary guard), so this function strips the
+// context product's name tokens from the discourse tokens first and
+// runs parseFollowUp on the remainder. Pure recogniser — no DB, no
+// catalogue lookup.
+//
+// Rules:
+//   - The message must contain at least one token of the context
+//     product's name, and that token must be an exact token of the
+//     stored product name (not a substring, not a fuzzy match).
+//   - EVERY product-name token present must belong to the context
+//     product's name: "Panadol kitne ka hai?" with a RISEK context
+//     fails (a different product's name is not stripped), and the
+//     message falls through to the normal product-matching pipeline.
+//   - Strength/form tokens in the product name ("20mg", "capsule") are
+//     part of the name: they are stripped with it, so "Risek 20mg
+//     kitne ka hai?" also works. A DIFFERENT strength
+//     ("Risek 40mg kitne ka hai?") does NOT strip — "40mg" is not in
+//     the name — and the message falls through to the matcher, which
+//     resolves the variant (never silently picks one).
+//   - The remainder after stripping must itself parse as a follow-up
+//     (parseFollowUp on the remainder, so "Risek" alone returns null
+//     and the engine clarifies rather than quoting a price for a bare
+//     product name).
+//   - The caller (engine) must skip this branch while a pending
+//     selection is live: answering about one variant while a list is
+//     pending would violate R6 (never auto-select a variant not clearly
+//     identified).
+function parseFollowUpWithProductName(text, productName) {
+  if (!text || !productName) return null;
+  const { tokens } = lexicon.normalizeDiscourseView(text);
+  if (!tokens.length) return null;
+  const nameTokens = lexicon.normalizeDiscourseView(productName).tokens;
+  if (!nameTokens.length) return null;
+  // Product-name tokens, flattened to single words: a phrase token in
+  // the name ("capsule 20mg") is split, because the discourse view
+  // tokenises the MESSAGE by phrase and the name tokens must be
+  // matched word by word. Product-name tokens are compared as whole
+  // words only — "risek" must not match "risek-plus".
+  const nameWords = new Set();
+  for (const t of nameTokens) {
+    for (const w of t.split(' ')) {
+      if (w) nameWords.add(w);
+    }
+  }
+  // Which message tokens belong to the product name? A token matches
+  // when it IS a name word, or when it is a phrase token whose words
+  // are all name words ("capsule 20mg" inside "Risek capsule 20mg
+  // kitne ka hai?"). Any other token stays for the remainder.
+  const remainder = [];
+  let removed = 0;
+  for (const t of tokens) {
+    if (nameWords.has(t)) {
+      removed++;
+    } else if (t.includes(' ') && t.split(' ').every((w) => nameWords.has(w))) {
+      removed++;
+    } else {
+      remainder.push(t);
+    }
+  }
+  if (removed === 0) return null;
+  // The remainder is re-joined and parsed as a plain follow-up. The
+  // join is safe: remainder tokens are discourse canonicals (single
+  // words or already-matched phrases), and parseFollowUp re-tokenises
+  // through the same discourse view.
+  return parseFollowUp(remainder.join(' '));
 }
 
 module.exports = {
@@ -460,6 +466,8 @@ module.exports = {
   touchContext,
   clearContext,
   parseFollowUp,
+  parseFollowUpWithProductName,
   NUMBER_WORDS,
   MAX_FOLLOW_UP_QTY,
+  MAX_PACK_QTY,
 };

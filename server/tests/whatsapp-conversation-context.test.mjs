@@ -318,11 +318,12 @@ test('recogniser: B2.1 order-intent and unsupported expressions are NOT follow-u
   // Order-intent words belong to B2.4, not to the follow-up recogniser:
   // these must fall through to the normal pipeline, never be answered
   // as price/availability follow-ups about the context product.
+  // "aap ke paas hai?" is NOT in this list any more: Phase 1 adds it
+  // as an availability phrase (§2.4), so it is availability now.
   assert.equal(parse('order confirm kar dein'), null);
   assert.equal(parse('book kar dein'), null);
   assert.equal(parse('mujhe ye order chahiye'), null);
   assert.equal(parse('delivery chahiye'), null);
-  assert.equal(parse('aap ke paas hai?'), null);
   assert.equal(parse('prescription bhej doon?'), null);
   assert.equal(parse('khud lene aa jaunga'), null);
 });

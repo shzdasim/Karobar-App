@@ -163,7 +163,10 @@ test('para / padi / pari are known context words, never counted', () => {
   const productTokens = new Set(['risek', 'tablet', '20mg']);
   const { tokens, excluded } = measurement.extractEligibleUnknownTokens('Risek pari hai?', { productNameTokens: productTokens });
   assert.deepEqual(tokens, []);
-  assert.equal(excluded.pari, 'known_context_word');
+  // Phase 1: "pari hai" is a lexicon phrase now, so "pari" is known
+  // via the lexicon (known_lexicon) rather than the context-word
+  // branch — it is still never counted.
+  assert.equal(excluded.pari, 'known_lexicon');
   assert.equal(excluded.risek, 'product_candidate');
   assert.equal(excluded.hai, 'known_lexicon');
 });
@@ -179,14 +182,17 @@ test('numeric strings, strengths and number words are excluded', () => {
 });
 
 test('formulation and bare strength-unit tokens are excluded', () => {
-  // 'tablet'/'capsule' are lexicon-known; 'syrup' is not in the lexicon
-  // but is a matcher form word, so it takes the formulation branch.
+  // Phase 1: 'syrup' IS in the lexicon now (UNIT_FORM) and 'mg' IS in
+  // the lexicon now (MEASUREMENT), so both are known_lexicon — the
+  // 'formulation' / 'strength_unit' branches are defence-in-depth for
+  // form/unit words that have no lexicon entry (none remain for the
+  // Phase 1 vocabulary). The tokens are still excluded, never counted.
   const { tokens, excluded } = measurement.extractEligibleUnknownTokens('tablet capsule syrup mg zqxwv');
   assert.deepEqual(tokens, ['zqxwv']);
   assert.equal(excluded.tablet, 'known_lexicon');
   assert.equal(excluded.capsule, 'known_lexicon');
-  assert.equal(excluded.syrup, 'formulation');
-  assert.equal(excluded.mg, 'strength_unit');
+  assert.equal(excluded.syrup, 'known_lexicon');
+  assert.equal(excluded.mg, 'known_lexicon');
 });
 
 test('medical questions contribute nothing', () => {

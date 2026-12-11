@@ -71,15 +71,14 @@ const intents = require('./whatsappRomanUrduIntents');
 // message like "Mjhe aik box chahiye" fails the closed-vocabulary
 // guard ("mjhe" is in no set) and falls through to a not-found reply
 // quoting "mjhe chahiye".
-const SPELLING_MAP = {
-  chahye: 'chahiye',
-  chahie: 'chahiye',
-  chaiye: 'chahiye',
-  kitna: 'kitne',
-  hay: 'hai',
-  he: 'hai',
-  mjhe: 'mujhe',
-};
+// Phase 1 (spec §4.0): the spelling map is derived from the lexicon
+// at load time (whatsappRomanUrduLexicon.js) — every single-token
+// variant spelling -> its canonical ("chahye" -> "chahiye",
+// "milligram" -> "mg", "keemat" -> "qeemat", "one" -> "aik"). The
+// canonical itself is never a key. normalizeMessage applies it before
+// any parse decision, so the matcher sees the canonical form. Phrases
+// are not in this map (they are matched by the phrase map).
+const SPELLING_MAP = lexicon.SPELLING_MAP;
 
 // Multi-word phrases, checked on the token stream before the
 // single-token map: 'milay gi' / 'mil jaegi' are the same "will it be
@@ -112,119 +111,37 @@ function applyPhraseMap(tokens) {
 // is left alone — "do you have panadol" keeps its 'do', a bare "do"
 // never becomes "2", and a strength digit is never touched (digits are
 // not in this map at all).
-const NUMBER_WORDS = {
-  aik: 1, ek: 1, ik: 1, do: 2, teen: 3, chaar: 4, char: 4, paanch: 5, panch: 5,
-  chay: 6, cheh: 6, chhe: 6, che: 6, saat: 7, aath: 8, ath: 8, nau: 9, das: 10, dus: 10,
-  gayarah: 11, gyarah: 11, barah: 12,
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
-  nine: 9, ten: 10, eleven: 11, twelve: 12,
-  // Phase 3 (B2.2-RU §25): 10s — individual vocabulary, never a tens+units formula.
-  terah: 13, teerah: 13, thirteen: 13,
-  chaudah: 14, chodah: 14, fourteen: 14,
-  pandrah: 15, fifteen: 15,
-  solah: 16, sixteen: 16,
-  satrah: 17, satarah: 17, seventeen: 17,
-  atharah: 18, athaarah: 18, eighteen: 18,
-  unnees: 19, unees: 19, nineteen: 19,
-  // Phase 3 (B2.2-RU §25): 20s — individual vocabulary, never a tens+units formula.
-  bees: 20, bis: 20, twenty: 20,
-  ikkees: 21, ikees: 21,
-  baaees: 22, baees: 22,
-  teis: 23, teyees: 23,
-  chaubees: 24, chobees: 24,
-  pachees: 25, pachis: 25,
-  chhabbees: 26, chhabees: 26,
-  sattais: 27, satais: 27,
-  athais: 28,
-  untees: 29, untis: 29,
-  // Phase 3 (B2.2-RU §25): 30s — individual vocabulary, never a tens+units formula.
-  tees: 30, tis: 30, thirty: 30,
-  iktees: 31, iktis: 31,
-  battees: 32, battis: 32,
-  taintis: 33, tentis: 33,
-  chauntis: 34, chontis: 34,
-  paintis: 35, pentis: 35,
-  chhattis: 36, chhatis: 36,
-  saintis: 37, sentis: 37,
-  arthis: 38, artees: 38,
-  untalis: 39, antalis: 39,
-  // Phase 3 (B2.2-RU §25): 40s — individual vocabulary, never a tens+units formula.
-  chaalees: 40, chalees: 40, forty: 40,
-  iktalis: 41, ektalis: 41,
-  bayalis: 42, bealis: 42,
-  taintalis: 43, tentalis: 43,
-  chawalis: 44, chowalis: 44,
-  paintalis: 45, pentalis: 45,
-  chhiyalis: 46,
-  saintalis: 47, sentalis: 47,
-  artalis: 48,
-  unchaas: 49, unchas: 49,
-  // Phase 3 (B2.2-RU §25): 50s — individual vocabulary, never a tens+units formula.
-  pachaas: 50, pachas: 50, fifty: 50,
-  ikyawan: 51, ekyawan: 51, ikyavan: 51,
-  bawaan: 52, bawan: 52,
-  tirpan: 53, terpan: 53,
-  chauwan: 54, chowan: 54, chauvan: 54,
-  pachpan: 55,
-  chhappan: 56, chhapan: 56,
-  sattawan: 57, satawan: 57, sattavan: 57,
-  athawan: 58, athavan: 58,
-  unsath: 59,
-  // Phase 3 (B2.2-RU §25): 60s — individual vocabulary, never a tens+units formula.
-  saath: 60, sixty: 60,
-  iksath: 61, eksath: 61,
-  baasath: 62, basath: 62,
-  tirsath: 63, tersath: 63,
-  chaunsath: 64, chonsath: 64,
-  painsath: 65, pensath: 65,
-  chhiyasath: 66,
-  sarsath: 67,
-  arsath: 68,
-  unhattar: 69, unhatar: 69,
-  // Phase 3 (B2.2-RU §25): 70s — individual vocabulary, never a tens+units formula.
-  sattar: 70, satar: 70, seventy: 70,
-  ikhattar: 71, ikhatar: 71,
-  bahattar: 72, bahatar: 72,
-  tihattar: 73, tihatar: 73,
-  chauhattar: 74, chauhatar: 74, chohattar: 74,
-  pachhattar: 75, pachhatar: 75,
-  chihattar: 76, chihatar: 76,
-  satattar: 77, satatar: 77,
-  athattar: 78, athatar: 78,
-  unasi: 79, unaasi: 79,
-  // Phase 3 (B2.2-RU §25): 80s — individual vocabulary, never a tens+units formula.
-  assi: 80, asi: 80, eighty: 80,
-  ikasi: 81, ekasi: 81,
-  bayasi: 82, beasi: 82,
-  tirasi: 83, terasi: 83,
-  chaurasi: 84, chorasi: 84,
-  pachasi: 85, pechasi: 85,
-  chhiyasi: 86,
-  satasi: 87, sataasi: 87,
-  athasi: 88, athaasi: 88,
-  navasi: 89, navaasi: 89,
-  // Phase 3 (B2.2-RU §25): 90s — individual vocabulary, never a tens+units formula.
-  nabbe: 90, naway: 90, nawway: 90, ninety: 90,
-  ikyanwe: 91, ikyanve: 91, ikaanve: 91,
-  baanwe: 92, baanve: 92,
-  tiranwe: 93, tiranve: 93,
-  chauranwe: 94, chauranve: 94, choranwe: 94,
-  pachanwe: 95, pachanve: 95,
-  chhiyanwe: 96, chhiyanve: 96,
-  satanwe: 97, satanve: 97,
-  athanwe: 98, athanve: 98,
-  ninyanwe: 99, ninyanve: 99, ninaanve: 99,
-};
+// Phase 1 (spec §4.0): the number words are derived from the lexicon
+// at load time (whatsappRomanUrduLexicon.js) — NUMBER category entries
+// (Roman Urdu 1-99, individual vocabulary, Phase 3 §25 — never a
+// tens+units formula, plus the English 1-19 and the tens). A plain
+// object (not a Map): the measurement loop reads it by bracket access
+// (romanUrdu.NUMBER_WORDS[token] !== undefined). The guard is the
+// whole safety story: a number word with no unit word after it is
+// left alone — "do you have panadol" keeps its 'do', a bare "do"
+// never becomes "2", and a strength digit is never touched (digits are
+// not in this map at all).
+const NUMBER_WORDS = lexicon.NUMBER_WORDS;
 
 // Unit words that make a preceding number word a quantity. Mirrors the
 // matcher's UNIT_WORDS (whatsappProductMatch.js) — strips included:
 // the conversion is about the NUMBER, and the engine's strip handling
 // applies to the resulting digit phrase exactly as it does to a typed
 // digit ("2 strips" and "do strips" must behave identically).
+// Unit words that make a preceding number word a quantity (Phase 1,
+// spec §4.0): the follow-up unit words + the strip words + the
+// MEASUREMENT single-token spellings — so "das mg" -> "10 mg" (and
+// the join in the matcher then yields the strength "10mg"), "do
+// strips" -> "2 strips", "das goli" -> "10 goli". Mirrors the
+// matcher's UNIT_WORDS (whatsappProductMatch.js) — strips included:
+// the conversion is about the NUMBER, and the engine's strip handling
+// applies to the resulting digit phrase exactly as it does to a typed
+// digit ("2 strips" and "do strips" must behave identically).
 const UNIT_WORDS = new Set([
-  'pack', 'packs', 'packet', 'packets', 'box', 'boxes',
-  'strip', 'strips', 'unit', 'units', 'pc', 'pcs', 'piece', 'pieces',
-  'tablet', 'tablets', 'capsule', 'capsules',
+  ...lexicon.PACK_WORDS,
+  ...lexicon.FOLLOW_UP_UNIT_WORDS,
+  ...lexicon.STRIP_WORDS,
+  ...lexicon.MEASUREMENT_UNITS.map((u) => u.spelling),
 ]);
 
 function convertNumberWords(tokens) {
@@ -267,14 +184,11 @@ function normalizeDiscourseView(text) {
 // Greeting — the message is ONLY greeting words (prompt section 7).
 // ---------------------------------------------------------------------------
 
-const GREETING_WORDS = new Set([
-  'assalam', 'alaikum', 'salam', 'aoa', 'hello', 'hi', 'hey', 'adaab',
-  'wa', 'o', 'salam-o-alaikum', 'assalam-o-alaikum',
-  // Phase 1 lexicon: WAS / WS are the "wa alaikum assalam" abbreviations
-  // (spec §10 I). They are greeting words only in a greeting-only
-  // message, exactly like every other word in this set.
-  'was', 'ws',
-]);
+// Phase 1 (spec §4.0): the greeting words are derived from the
+// lexicon's GREETING category at load time. 'wa'/'o' are fragments,
+// not lexicon tokens, so they are not here — a bare "wa" is not a
+// greeting. 'salam-o-alaikum' is a variant of assalam-o-alaikum.
+const GREETING_WORDS = lexicon.GREETING_WORDS;
 
 // True only when EVERY token is a greeting word — "Assalam o alaikum,
 // Novidat chahiye" is a product inquiry, not a greeting, because it
@@ -285,10 +199,13 @@ const GREETING_WORDS = new Set([
 // selection/follow-up branches and returns before matching, so the list
 // survives).
 function isGreeting(text) {
-  const discourse = normalizeDiscourseView(text);
-  if (!discourse) return false;
-  const tokens = discourse.split(' ').filter(Boolean);
-  return tokens.length > 0 && tokens.every((t) => GREETING_WORDS.has(t));
+  // Phrase-aware tokens (not a space split of the discourse string):
+  // "Wa alaikum assalam" is ONE discourse token (the phrase), and it
+  // is a greeting word — splitting it would leave the fragment "wa",
+  // which is not a greeting word on its own.
+  const { tokens } = lexicon.normalizeDiscourseView(text);
+  if (!tokens.length) return false;
+  return tokens.every((t) => GREETING_WORDS.has(t));
 }
 
 // ---------------------------------------------------------------------------
@@ -311,32 +228,188 @@ const USE_WORDS = new Set([
   'lena', 'lene', 'khana', 'khaon', 'istemal', 'istamal', 'lagana', 'lagani',
 ]);
 
+// Phase 2 (spec §4.9) closed sets for the medical patterns above.
+// These are exact-token sets (same discipline as TAKE_WORDS /
+// USE_WORDS), not lexicon derivations: they combine lexicon words
+// ('take', 'safe', 'doctor') with non-lexicon function words
+// ('this', 'it', 'how', 'can') that the patterns need as the second
+// half of a closed combination.
+// 'take'/'use' — the English verbs (MEDICAL entries, scope medical).
+const TAKE_USE_WORDS = new Set(['take', 'use']);
+// Demonstratives — "this / that / it / ye / wo" point at the medicine
+// the customer is asking about. 'is'/'us' are deliberately NOT here:
+// 'is' is the English copula ("what is this medicine for?") and
+// would fire on any 'is' + medical word.
+const DEMONSTRATIVE_WORDS = new Set(['this', 'that', 'it', 'ye', 'yeh', 'wo', 'woh', 'wahi']);
+// Question / modal words that make a medical noun a medical question.
+const MEDICAL_QUESTION_WORDS = new Set([
+  'how', 'how many', 'kaise', 'kitne', 'kitni', 'kya', 'should', 'can',
+  'could', 'kab', 'what', 'why', 'sakta', 'sakti', 'sakte',
+]);
+// Product words — their presence means the message is a product
+// inquiry, not a medical question ("allergy ki dawa", "pregnancy ki
+// dawa", "emergency pill"). 'dawa'/'medicine' are MEDICAL entries
+// (scope medical) but here they are product words: a customer asking
+// for a medicine by name is buying, not asking for advice.
+const PRODUCT_WORDS = new Set(['dawa', 'dawai', 'dawaiyan', 'medicine', 'med']);
+// Pregnancy / breastfeeding words.
+const PREGNANCY_WORDS = new Set(['pregnancy', 'pregnant', 'hamal', 'breastfeeding']);
+// Child words (MEDICAL entries, scope medical).
+const CHILD_WORDS = new Set(['child', 'children', 'baby', 'bacha', 'bachay']);
+// Dosage words for the child pattern ("Bachay ko kitni deni hai?").
+const CHILD_DOSAGE_WORDS = new Set([
+  'take', 'use', 'kitni', 'kitne', 'how many', 'deni', 'dena',
+  'dose', 'khurak', 'kaise',
+]);
+// Symptom / condition words — their presence in a "medicine for X"
+// message makes it a product inquiry, not a medical question. The
+// spec §4.9 list (bukhar, dard, fever, pain, khansi, cough) plus the
+// common Roman Urdu symptom/condition words a customer asks medicine
+// for (sardi, zukam, nazla, ulti, dast, kharish, jalan, pait, gala,
+// daant, kamar, sar, sugar, bp, pressure, diabetes, asthma, dama,
+// khoon, neend, thakan, sujan, zakham, chot, baal, jild, skin, munh,
+// naak, kaan, aankh, seenay, peet, badan). 'allergy' / 'pregnancy' /
+// 'reaction' are deliberately NOT here: they are medical triggers,
+// not symptoms.
+const SYMPTOM_WORDS = new Set([
+  'bukhar', 'dard', 'fever', 'pain', 'khansi', 'cough', 'sardi', 'zukam',
+  'nazla', 'ulti', 'dast', 'kharish', 'jalan', 'pait', 'gala', 'daant',
+  'kamar', 'sar', 'sugar', 'bp', 'pressure', 'diabetes', 'asthma', 'dama',
+  'khoon', 'neend', 'thakan', 'sujan', 'zakham', 'chot', 'baal', 'jild',
+  'skin', 'munh', 'naak', 'kaan', 'aankh', 'seenay', 'peet', 'badan',
+]);
+// Prescription words (PRESCRIPTION entries, scope medical).
+const PRESCRIPTION_WORDS = new Set(['prescription', 'rx', 'parcha', 'parchi', 'nuskha']);
+// Form words — their presence means the message names a product form,
+// not an urgent situation ("emergency pill").
+const FORM_WORDS = new Set([
+  'pill', 'tablet', 'capsule', 'injection', 'syrup', 'drops', 'cream',
+  'gel', 'spray', 'tab', 'cap', 'susp', 'suspension', 'ointment', 'lotion',
+]);
+// Medical nouns that give 'urgent'/'foran' a medical context.
+const MEDICAL_NOUN_WORDS = new Set([
+  'dose', 'khurak', 'dosage', 'nuqsan', 'side', 'effect', 'effects',
+  'allergy', 'pregnancy', 'pregnant', 'hamal', 'breastfeeding', 'doctor',
+  'dawa', 'medicine', 'reaction', 'emergency', 'overdose',
+]);
+
 // Returns true only for one of the closed patterns below. Anything
 // else — including a product inquiry that merely mentions a symptom —
 // is not a medical question and goes through the normal pipeline.
 // Recognised through the discourse view, so spelling variants ('kesy'
 // -> 'kaise', 'doz' -> 'dose', 'kis liye' -> 'kisliye') count as the
 // words they are. The patterns themselves are unchanged.
+//
+// Phase 2 (spec §4.9): English verbs take/use and the medical nouns
+// safe / allergy / pregnancy / children / doctor / emergency — all
+// handover, never advice. Every Phase 2 pattern is a CLOSED
+// combination, never a single keyword alone: a lone 'take' / 'use' /
+// 'safe' / 'doctor' is a product name or a fragment, not a question
+// ('TAKE ONE TABLET', 'BABY SAFE FEEDER', 'DOCTOR TOOTH PASTE' are
+// real catalogue products). Symptom words are deliberately NOT
+// triggers: "medicine for fever" stays a product inquiry (the
+// SYMPTOM_WORDS guard on the medicine+for pattern).
 function detectMedicalQuestion(text) {
-  const discourse = normalizeDiscourseView(text);
-  if (!discourse) return false;
-  const tokens = discourse.split(' ').filter(Boolean);
+  // Phrase-aware tokens (not a space split of the discourse string):
+  // "medical advice" / "dawa ka mashwara" / "kitni leni" / "how many"
+  // / "side effect" are ONE discourse token each, and splitting the
+  // string would tear them apart (the same reason isGreeting uses
+  // lexicon.normalizeDiscourseView). Single words are unaffected.
+  const { tokens } = lexicon.normalizeDiscourseView(text);
+  if (!tokens.length) return false;
   const has = (w) => tokens.includes(w);
+  const hasAny = (set) => tokens.some((t) => set.has(t));
   // "Panadol kis liye hai?" — what is it for (purpose question).
   if (has('kisliye')) return true;
   if (has('kis') && has('liye')) return true;
   // "Is ki dose kya hai?" / "Khurak kitni hai?" — dosage.
   if (has('dose') || has('khurak')) return true;
   // "Is se koi nuqsan to nahi?" / "Is ke side effects kya hain?" —
-  // harm / side effects.
+  // harm / side effects. 'side effect' is one phrase token; the split
+  // form ('side' + 'effect'/'effects') is kept for a message where the
+  // phrase did not match.
   if (has('nuqsan')) return true;
-  if (has('side') && (has('effect') || has('effects'))) return true;
+  if (has('side effect') || (has('side') && (has('effect') || has('effects')))) return true;
   // "Brufen kab lena chahiye?" — when to take it. 'kab' alone is not
   // enough: "Dawa kab milegi?" (when will it be available) is an
   // availability question, not a medical one.
   if (has('kab') && tokens.some((t) => TAKE_WORDS.has(t))) return true;
   // "Ye kaise lena hai?" — how to take / use it.
   if (has('kaise') && tokens.some((t) => USE_WORDS.has(t))) return true;
+  // Phase 2 patterns (spec §4.9). Demonstratives and question words
+  // are the second half of every pattern: they are what makes a
+  // medical NOUN a medical QUESTION.
+  // "kitni leni hai?" / "medical advice" / "health question" /
+  // "dawa ka mashwara" — phrase entries, one discourse token each.
+  if (has('kitni leni') || has('medical advice') || has('health question') || has('dawa ka mashwara')) return true;
+  // "dosage" / "reaction" — never a product name, so the word alone
+  // is a medical question ("Panadol dosage" is a dosage question
+  // about Panadol, not a product called 'dosage').
+  if (has('dosage') || has('reaction')) return true;
+  // take/use + a demonstrative ("how do i take this?", "can i take
+  // this with another medicine?", "can i take it in pregnancy?") or
+  // a question word ("How many tablets should I take?"). A bare
+  // 'take' + a number ("take 2 tablets") is a quantity request, not
+  // medical, and 'take' + a product name ("take panadol") is a
+  // product inquiry — neither has a demonstrative or question word.
+  if (hasAny(TAKE_USE_WORDS) && (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS))) return true;
+  // ("kitni"/"kitne") + a take word ("kitni tablet leni hai?").
+  if ((has('kitni') || has('kitne')) && tokens.some((t) => TAKE_WORDS.has(t))) return true;
+  // 'safe' + a demonstrative / question word / pregnancy /
+  // breastfeeding ("is it safe?", "Pregnancy mein safe hai?", "is it
+  // safe for children?"). 'baby'/'children' ALONE is not enough:
+  // 'BABY SAFE FEEDER' is a product, and "baby safe feeder" must
+  // reach the matcher.
+  if (has('safe') && (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) ||
+      has('pregnancy') || has('pregnant') || has('hamal') || has('breastfeeding'))) return true;
+  // 'allergy' + a demonstrative / question word / 'hai' — but never
+  // with a product word ("allergy ki dawa", "allergy medicine hai?"
+  // are product inquiries, not medical questions).
+  if (has('allergy') && !hasAny(PRODUCT_WORDS) &&
+      (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) || has('hai') || has('hain'))) return true;
+  // 'pregnancy'/'pregnant'/'hamal'/'breastfeeding' + a demonstrative /
+  // question word / 'safe' / 'take' / 'hai' — but never with a product
+  // or test word ("pregnancy test", "pregnancy test kit" are product
+  // inquiries for the HCG strips; "pregnancy ki dawa" is a product
+  // inquiry too).
+  if (hasAny(PREGNANCY_WORDS) && !hasAny(PRODUCT_WORDS) && !has('test') && !has('strip') && !has('kit') &&
+      (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) ||
+       has('safe') || hasAny(TAKE_USE_WORDS) || has('hai') || has('hain'))) return true;
+  // 'doctor' + a demonstrative / question word / 'ne' / 'se' /
+  // 'likhi' ("Doctor ne ye likhi hai?", "doctor se baat karni hai").
+  // 'doctor' + a product word ("doctor tooth paste", "doctor hair
+  // fall solution") has none of those and reaches the matcher.
+  if (has('doctor') && (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) ||
+      has('ne') || has('se') || has('likhi') || has('likha'))) return true;
+  // A child word + a dosage word ("Bachay ko kitni deni hai?", "can
+  // children take it?"). "bachay ki dawa chahiye" has no dosage word
+  // and is a product inquiry (children's medicine).
+  if (hasAny(CHILD_WORDS) && hasAny(CHILD_DOSAGE_WORDS)) return true;
+  // 'medicine'/'dawa' + 'for' with NO symptom word ("what is this
+  // medicine for?"). A symptom/condition word makes it a product
+  // inquiry ("medicine for fever", "medicine for sardi").
+  if ((has('medicine') || has('dawa')) && has('for') && !hasAny(SYMPTOM_WORDS)) return true;
+  // Prescription words + a question word / demonstrative / 'chahiye'
+  // / 'likhi' / 'doctor', or alone ("prescription", "parchi") — a
+  // prescription is a document, never a product. Never with a
+  // receipt/payment word ("parchi" can also mean a receipt: "bill ki
+  // parchi" is a payment question, not medical).
+  if (hasAny(PRESCRIPTION_WORDS) && !has('bill') && !has('receipt') && !has('payment') &&
+      (tokens.length === 1 || hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) ||
+       has('chahiye') || has('likhi') || has('likha') || has('doctor'))) return true;
+  // Urgent words — an urgent cry for help, not a product — unless a
+  // form/product word or a delivery/payment/order word is present
+  // ("emergency pill" is a product; "emergency delivery" is a
+  // delivery request; "foran bhej dein" is a delivery request too,
+  // so 'foran'/'urgent' need a medical context while 'emergency'/
+  // 'overdose' trigger on their own).
+  if (has('emergency') || has('overdose')) {
+    if (!hasAny(PRODUCT_WORDS) && !hasAny(FORM_WORDS) && !has('delivery') && !has('payment') && !has('order')) return true;
+  }
+  if ((has('urgent') || has('foran')) &&
+      (hasAny(DEMONSTRATIVE_WORDS) || hasAny(MEDICAL_QUESTION_WORDS) ||
+       has('hai') || has('hain') || has('madad') || has('help') || has('doctor') ||
+       hasAny(MEDICAL_NOUN_WORDS))) return true;
   return false;
 }
 

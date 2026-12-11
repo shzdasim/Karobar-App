@@ -137,7 +137,7 @@ const limits = require('./whatsappAutomationLimits');
 // Dedicated services, required directly at module top (no try/catch
 // fallback — see the header comment). These are the ONLY implementations
 // of matching, pricing, stock and unit conversion.
-const { parseInquiry, matchProduct: dedicatedMatchProduct, canonicalStrengthToken, strengthTokensInText } = require('./whatsappProductMatch');
+const { parseInquiry, matchProduct: dedicatedMatchProduct, matchExactProductName, canonicalStrengthToken, strengthTokensInText } = require('./whatsappProductMatch');
 const { getRetailPrice: dedicatedGetRetailPrice, getRetailPriceForQuantity: dedicatedGetRetailPriceForQuantity } = require('./whatsappRetailPricing');
 const { getSellableStock: dedicatedGetSellableStock } = require('./whatsappStock');
 const { validatePackSize, packsToUnits, unitsToPacks } = require('./whatsappUnits');
@@ -896,16 +896,65 @@ async function processAutomationJob(pool, job, { sendFn = null, matchFn = null, 
             match = resolvedAfterStrip.match;
           }
         }
+        // Phase 2 (spec §6 P-1) — context-aware follow-up: a follow-up
+        // that NAMES the context product ("Risek kitne ka hai?" with a
+        // live RISEK context) is answered about that product. The plain
+        // (d0) follow-up rejects product names by design, so this branch
+        // strips the context product's name tokens first
+        // (parseFollowUpWithProductName — pure recogniser, exact token
+        // match; a different product's name fails the guard and the
+        // message falls through to the matcher). It runs AFTER the
+        // edge-strip re-check (a greeting in front of the product name
+        // is stripped first) and BEFORE parse + match. Guard: a live
+        // pending selection skips this branch — answering about one
+        // variant while a list is pending would violate R6 (never
+        // auto-select a variant not clearly identified); the message
+        // falls through to the matcher and the list is re-offered
+        // (Phase 1 behaviour). resolveFollowUp re-reads the context
+        // itself and prices the context product, so this branch never
+        // re-matches a product name.
+        if (!match) {
+          let ctxRow = null;
+          try { ctxRow = await contextService.getContext(pool, job.phone); } catch { ctxRow = null; }
+          if (ctxRow && ctxRow.product_name) {
+            const namedFollowUp = contextService.parseFollowUpWithProductName(pipelineText, ctxRow.product_name);
+            if (namedFollowUp) {
+              let liveSelection = null;
+              try { liveSelection = await pendingSelection.getSelection(pool, job.phone); } catch { /* best-effort: no selection means no guard */ }
+              if (!liveSelection) {
+                const resolvedNamed = await resolveFollowUp(pool, job, base, namedFollowUp, sendOpts, finish);
+                if (resolvedNamed.finished) return resolvedNamed.finished;
+                parsed = resolvedNamed.parsed;
+                match = resolvedNamed.match;
+              }
+            }
+          }
+        }
         if (!match) {
           parsed = doParse(pipelineText);
           base.intent = deriveIntent(parsed);
           base.normalized_inquiry = parsed?.normalized || String(inbound.body || '').slice(0, 500);
 
           try {
-            match = await doMatch(pool, parsed);
+            // F-1 fix: pass the message normaliser so the matcher can
+            // try the whole normalised message as a product name
+            // (matchByFullText in whatsappProductMatch.js) — the same
+            // function that normalised the message, so query and name
+            // can never drift apart. Callers that pass no opts keep
+            // exactly the old behaviour.
+            match = await doMatch(pool, parsed, { normalizeName: romanUrdu.normalizeMessage });
           } catch (e) {
             // Matching-service failure: fail closed — no reply, no retry.
             return await finish('error', { error_code: 'match_error', error_message: String(e?.message || e).slice(0, 500) }, 'fail');
+          }
+
+          // F-1 fix: a full-text name match means the customer named
+          // the product — any quantity parseInquiry extracted is
+          // spurious (it came from the name itself); clear it so it
+          // never reaches the reply math, the log, or the stored
+          // selection quantity (see clearNameQuantity).
+          if (match?.method === 'full_text_name' && parsed) {
+            parsed = clearNameQuantity(parsed, base);
           }
 
           // Corrective pass (supersede narrowing, prompt §3): a genuine
@@ -1685,8 +1734,48 @@ async function sendSelectionList(pool, job, base, match, queryText, parsed, send
 // The synthetic `parsed` carries the follow-up quantity in the same
 // shape parseInquiry produces, so the shared flow prices N packs
 // exactly as it would a fresh "N packs of <product>" inquiry.
+// F-1 fix (2026-12-10): when the matcher identifies a product by its
+// full name, any quantity parseInquiry extracted is spurious — it came
+// from the name itself ("DO ONE TAB" parses as quantity 1 of unit
+// "tab") — and must not reach the reply math, the log, or the stored
+// selection quantity. The customer asked for no quantity; the plain
+// availability reply is the correct one. The intent is the product
+// inquiry the name states (the parse's productText is empty here
+// because the quantity ate the name, so re-deriving from the cleared
+// parse would say 'unknown').
+function clearNameQuantity(parsed, base) {
+  if (!parsed) return parsed;
+  if (base) base.intent = 'product_inquiry';
+  return { ...parsed, quantity: null, unit: null, unitWord: null };
+}
+
 async function resolveFollowUp(pool, job, base, followUp, sendOpts, finish) {
   base.normalized_inquiry = followUp.normalized;
+  // F-1 fix (2026-12-10): a message that IS a product name can be
+  // misread by the follow-up grammar as a follow-up about the context
+  // product — "DO ONE TAB" normalises to "do 1 tab", which
+  // parseFollowUp reads as a unit-price request, and "DO ONE TAB 2
+  // packs" as an ambiguous quantity — so the message would be
+  // clarified (or answered about the WRONG product) and never reach
+  // the matcher. Before answering any follow-up, check whether the
+  // whole message exactly equals a catalogue name (same
+  // trailing-token drop as the matcher). Exact only: a bare form
+  // word ("cap", "1 tab") never exactly equals a product name, so a
+  // genuine follow-up is unaffected, and the check is a direct
+  // catalogue read — it never calls the injected matcher seam.
+  // A product name wins over the follow-up reading. A failed lookup
+  // falls through to the follow-up path, which surfaces DB errors
+  // itself where they matter.
+  let nameMatch = null;
+  try {
+    nameMatch = await matchExactProductName(pool, followUp.normalized, romanUrdu.normalizeMessage);
+  } catch {
+    nameMatch = null;
+  }
+  if (nameMatch) {
+    const nameParsed = clearNameQuantity(parseInquiry(followUp.normalized), base);
+    return { parsed: nameParsed, match: nameMatch };
+  }
   if (followUp.kind === 'ambiguous_quantity') {
     base.intent = 'follow_up_ambiguous';
     const reply = buildAutomationReply('followupClarifyQuantity', {});

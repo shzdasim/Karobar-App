@@ -266,7 +266,9 @@ test('(B2.2-RU) normalisation: spelling variants map to the canonical form', () 
   assert.equal(romanUrdu.normalizeMessage('Kitna stock hai?'), 'kitne stock hai');
   assert.equal(romanUrdu.normalizeMessage('Milay gi?'), 'mil jayegi');
   assert.equal(romanUrdu.normalizeMessage('Mil jaegi?'), 'mil jayegi');
-  assert.equal(romanUrdu.normalizeMessage('Iski keemat kya hai?'), 'iski keemat kya hai');
+  // Phase 1: normalizeMessage applies the FULL variant map, so
+  // "keemat" maps to its canonical "qeemat" (and "kimat"/"kemat" too).
+  assert.equal(romanUrdu.normalizeMessage('Iski keemat kya hai?'), 'iski qeemat kya hai');
   // Already-canonical variants are NOT re-mapped (no drift).
   assert.equal(romanUrdu.normalizeMessage('Iski qeemat kya hai?'), 'iski qeemat kya hai');
   // 'ik' before 'packet' converts to a digit — that IS the conversion
@@ -379,9 +381,10 @@ test('(B2.2-RU) parseFollowUp: new Roman Urdu vocabulary + "Kitne packs hain?" i
   assert.deepEqual(parseFollowUp('kya ye available hai?'), { kind: 'availability', packs: null, normalized: 'kya ye available hai' });
   // Order-intent / unsupported stay null (B2.1 assertions, still true
   // after the new filler words — 'ye' alone cannot make an order).
+  // "aap ke paas hai?" is NOT in this list any more: Phase 1 adds it
+  // as an availability phrase (§2.4), so it is availability now.
   assert.equal(parseFollowUp('mujhe ye order chahiye'), null);
   assert.equal(parseFollowUp('order confirm kar dein'), null);
-  assert.equal(parseFollowUp('aap ke paas hai?'), null);
   assert.equal(parseFollowUp('delivery chahiye'), null);
 });
 
@@ -444,7 +447,10 @@ test('(B2.2-RU) medical: "Dawa kab milegi?" is availability, not a medical quest
   // No product token: the not-found reply, NOT the medical handover.
   // (The not-found template mentions the team too, so the negative
   // assertion targets the medical template's distinctive phrase.)
-  assert.match(r.send.calls[0].message, /humein "dawa kab milegi" hamare stock mein nahi mila/);
+  // Phase 1: the reply quotes the product ("dawa") — "kab milegi"
+  // is an availability word, stripped at the matcher's edge, so it no
+  // longer appears in the quoted query.
+  assert.match(r.send.calls[0].message, /humein "dawa" hamare stock mein nahi mila/);
   assert.doesNotMatch(r.send.calls[0].message, /dawa ke istemal ya dose ke baare mein/);
 });
 

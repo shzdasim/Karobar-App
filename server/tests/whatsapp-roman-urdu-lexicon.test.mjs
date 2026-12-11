@@ -18,7 +18,11 @@ const EXPECTED_CATEGORIES = new Set([
   'REQUEST_PRONOUN', 'REQUEST_ACTION', 'QUESTION', 'AVAILABILITY', 'PRICE',
   'POLITENESS', 'NEGATION', 'CONFIRMATION', 'GREETING', 'SMALL_TALK',
   'MEDICAL', 'DELIVERY_PAYMENT', 'NUMBER', 'UNIT', 'UNIT_FORM',
-  'CONNECTOR', 'ENGLISH_FUNCTION',
+  'CONNECTOR', 'ENGLISH_FUNCTION', 'MEASUREMENT',
+  // Phase 2 (spec §5): 8 new categories. The lexicon version stays 2
+  // ("v2 minor") — no meaning change to any existing entry.
+  'RESPECTFUL_ADDRESS', 'DELIVERY_TIME', 'ORDER_INTENT', 'PAYMENT_METHOD',
+  'MEDICAL_URGENT', 'PRESCRIPTION', 'LARGE_NUMBER', 'FRACTION',
 ]);
 
 // ---------------------------------------------------------------------------
@@ -26,7 +30,7 @@ const EXPECTED_CATEGORIES = new Set([
 // ---------------------------------------------------------------------------
 
 test('(B2.2-RU P1) lexicon schema: every entry has all §9 fields, unique ids, valid categories', () => {
-  assert.equal(LEXICON.version, 1);
+  assert.equal(LEXICON.version, 2);
   assert.equal(LEXICON.reviewStatus, 'approved');
   assert.ok(LEXICON.entries.length >= 150, `expected >=150 canonical entries, got ${LEXICON.entries.length}`);
   const ids = new Set();
@@ -88,11 +92,16 @@ test('(B2.2-RU P1) invariant: every canonical word and every approved variant re
       check(variant.spelling, 'variant');
     }
   }
-  // Phrase entries resolve through the phrase map, not the token map.
+  // Phrase entries resolve through the phrase map, not the token map —
+  // except a single-token variant of a phrase entry ('wsalam' for 'wa
+  // alaikum assalam', 'khushamdeed' for 'khush amdeed', Phase 2),
+  // which is a token and resolves through the token map (the loader
+  // routes it there; the first loop above already asserts it).
   for (const entry of LEXICON.entries) {
     if (!entry.canonical.includes(' ')) continue;
     assert.ok(PHRASE_MAP.get(entry.canonical), `phrase "${entry.canonical}" must be in the phrase map`);
     for (const variant of entry.variants) {
+      if (!variant.spelling.includes(' ')) continue;
       assert.ok(PHRASE_MAP.get(variant.spelling), `phrase variant "${variant.spelling}" must be in the phrase map`);
     }
   }
@@ -205,9 +214,12 @@ test('(B2.2-RU P1) findDiscourseTokens: only recognised discourse tokens, at the
   ]);
   // Product tokens are never reported as discourse tokens.
   assert.deepEqual(findDiscourseTokens('Panadol 500mg'), []);
+  // The bare word is context-only, but the PHRASE "pari hai" is a
+  // recognised discourse token (Phase 1: the phrase entries "pari hai"
+  // / "para hai" are pattern-only availability phrases, §3).
   assert.deepEqual(findDiscourseTokens('Risek pari hai?'), [
-    { token: 'hai', canonical: 'hai', id: 'hai', category: 'AVAILABILITY', index: 2 },
-  ], 'pari is context-only and must not appear as a discourse token');
+    { token: 'pari hai', canonical: 'pari hai', id: 'pari-hai', category: 'AVAILABILITY', index: 1 },
+  ], 'the phrase "pari hai" is a discourse token; bare "pari" alone is context-only');
   // A phrase occupies its tokens as one entry.
   assert.deepEqual(findDiscourseTokens('kya haal hai'), [
     { token: 'kya haal hai', canonical: 'kya haal hai', id: 'kya-haal-hai', category: 'SMALL_TALK', index: 0 },
@@ -276,7 +288,14 @@ test('(B2.2-RU P1) safety flags: strip/patta/dabba are recognised but never quan
   // Strength tokens are never lexicon words.
   assert.equal(lookupDiscourseToken('500mg'), null);
   assert.equal(lookupDiscourseToken('2/500mg'), null);
-  assert.equal(lookupDiscourseToken('mg'), null);
+  // Phase 1: "mg" alone IS a lexicon word now (MEASUREMENT) — a
+  // measurement unit, never a strength on its own. A strength token
+  // is a number WITH a unit; the bare unit is just the unit.
+  const mg = lookupDiscourseToken('mg');
+  assert.ok(mg, '"mg" must resolve as a measurement word');
+  assert.equal(mg.canonical, 'mg');
+  assert.equal(mg.category, 'MEASUREMENT');
+  assert.equal(mg.quantityUsable, false, '"mg" must never be a quantity');
 });
 
 test('(B2.2-RU P1) greeting/medical recognisers use the discourse view (safe normalisation only)', () => {

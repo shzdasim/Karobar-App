@@ -261,7 +261,11 @@ test('(B2.2-RU-P2) thanks: near-misses are NOT thanks — recognition is the who
   // A thanks word next to a product token is not a thanks-only message.
   assert.equal(detect('shukriya Panadol'), null);
   // Unapproved spelling stays unrecognised (exact lookup only).
-  assert.equal(detect('shukriyaa'), null);
+  // ('shukriyaa' was the Phase 1 example here, but Phase 2 approves
+  // it — the spec NEW-APPROVES it, superseding the review file's R6
+  // rejection — so the near-miss is 'shukrya' now, which is still
+  // unapproved.)
+  assert.equal(detect('shukrya'), null);
   // Strength / digit content is product content, never conversational.
   assert.equal(detect('shukriya 500mg'), null);
   assert.equal(detect('thanks 2'), null);
