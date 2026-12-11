@@ -686,6 +686,7 @@ export default function PurchaseReturnsIndex() {
           onClick={handleCloseView}
         >
           <div
+            data-document-surface="true"
             className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-gray-200 dark:border-slate-700 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -697,6 +698,7 @@ export default function PurchaseReturnsIndex() {
                 documentId={viewingReturn?.id ?? null}
                 title={`Purchase Return ${viewingReturn?.posted_number || ""}`}
                 showHint={false}
+                surfaceSelector="[data-document-surface]"
               >
               <div className="flex items-center gap-3">
                 <div

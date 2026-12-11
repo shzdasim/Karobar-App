@@ -719,6 +719,7 @@ return (
               to: toDate || undefined,
             }}
             enabled={Boolean(customerId)}
+            surfaceSelector="main"
           >
           <div className="flex items-center gap-3">
             <div

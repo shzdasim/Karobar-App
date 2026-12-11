@@ -484,6 +484,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
             documentType="sale_invoice"
             documentId={Number(id)}
             title={`Sale Invoice ${inv?.posted_number || `#${id}`}`}
+            surfaceSelector=".sale-entry"
           >
           <div className="flex items-center gap-3">
             <div

@@ -87,6 +87,7 @@ export default function DisposalCertificateModal({
 
       <div className="relative w-full max-w-3xl my-8">
         <GlassCard
+          data-document-surface="true"
           className={`border shadow-2xl rounded-2xl overflow-hidden transition-colors ${
             isDark
               ? "bg-slate-900/95 border-slate-700/80 text-slate-100"
@@ -107,6 +108,7 @@ export default function DisposalCertificateModal({
               documentId={disposal?.id ?? null}
               title={`Stock Disposal ${disposal?.disposal_number || ""}`}
               showHint={false}
+              surfaceSelector="[data-document-surface]"
             >
             <div className="flex items-center gap-2.5">
               <div

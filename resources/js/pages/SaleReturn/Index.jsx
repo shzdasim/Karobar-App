@@ -656,6 +656,7 @@ export default function SaleReturnsIndex() {
           }}
         >
           <GlassCard
+            data-document-surface="true"
             className={`w-full max-w-4xl border shadow-2xl rounded-2xl overflow-hidden my-8 ${
               isDark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-gray-200 text-gray-900"
             }`}
@@ -671,6 +672,7 @@ export default function SaleReturnsIndex() {
                 documentId={viewingReturn?.id ?? null}
                 title={`Sale Return ${viewingReturn?.posted_number || ""}`}
                 showHint={false}
+                surfaceSelector="[data-document-surface]"
               >
               <div className="flex items-center gap-2.5">
                 <DocumentTextIcon className="w-5 h-5" style={{ color: themeColors.secondary }} />

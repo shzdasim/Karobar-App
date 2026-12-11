@@ -35,6 +35,10 @@ import {
   splitNotifyBatch,
 } from "@/utils/whatsappFresh.js";
 import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
+import {
+  isKarobarDocumentDrag,
+  parseDocumentDragPayload,
+} from "@/utils/karobarDocumentDrag.js";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -583,12 +587,14 @@ export default function Topbar({
   // Drag-and-drop document sharing (2026-12-11): while a Karobar
   // document drag is active anywhere in the app, the WhatsApp icon
   // highlights as a drop target. Hovering it mid-drag (~500ms) opens the
-  // popup, whose inbox handles the drop. The popup closes on mousedown
-  // outside it — a drop ends with mouseup, so no mousedown fires
-  // mid-drop and the popup cannot close under the drop. Normal
+  // popup, whose inbox handles the drop; releasing directly on the icon
+  // also drops there. WhatsAppPopup defers its outside-mousedown close
+  // for a document grab so the popup cannot vanish before dragstart.
+  // Normal
   // click-to-open, Escape / click-outside close, and the popup's own
   // behaviour are untouched.
   const [documentDragActive, setDocumentDragActive] = useState(false);
+  const [pendingWhatsAppDocument, setPendingWhatsAppDocument] = useState(null);
   const docDragHoverTimerRef = useRef(null);
   useEffect(() => {
     const onDragStart = () => setDocumentDragActive(true);
@@ -607,20 +613,59 @@ export default function Topbar({
       if (docDragHoverTimerRef.current) clearTimeout(docDragHoverTimerRef.current);
     };
   }, []);
-  const handleWhatsAppDragEnter = () => {
-    if (!documentDragActive || whatsappPopupOpen) return;
-    if (docDragHoverTimerRef.current) return;
+  const clearWhatsAppDragHoverTimer = useCallback(() => {
+    if (docDragHoverTimerRef.current) {
+      clearTimeout(docDragHoverTimerRef.current);
+      docDragHoverTimerRef.current = null;
+    }
+  }, []);
+  const startWhatsAppDragHoverTimer = useCallback(() => {
+    if (whatsappPopupOpen || docDragHoverTimerRef.current) return;
     docDragHoverTimerRef.current = setTimeout(() => {
       docDragHoverTimerRef.current = null;
       setWhatsappPopupPhone("");
       setWhatsappPopupOpen(true);
     }, 500);
+  }, [whatsappPopupOpen]);
+  const handleWhatsAppDragEnter = (e) => {
+    if (!documentDragActive && !isKarobarDocumentDrag(e)) return;
+    // dragenter/dragleave also fire when crossing the icon/badge inside
+    // the button. Those child transitions are still hovering the icon;
+    // cancelling the timer for them made a real drag unreliable.
+    if (e.currentTarget?.contains?.(e.relatedTarget)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    startWhatsAppDragHoverTimer();
   };
-  const handleWhatsAppDragLeave = () => {
-    if (docDragHoverTimerRef.current) {
-      clearTimeout(docDragHoverTimerRef.current);
-      docDragHoverTimerRef.current = null;
+  const handleWhatsAppDragLeave = (e) => {
+    if (e.currentTarget?.contains?.(e.relatedTarget)) return;
+    clearWhatsAppDragHoverTimer();
+  };
+  const handleWhatsAppDragOver = (e) => {
+    if (!documentDragActive && !isKarobarDocumentDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    // Dragover is the reliable hover signal during a real HTML5 drag;
+    // start the spring-open timer here too in case dragenter was a
+    // child transition or was missed while the popup was mounting.
+    startWhatsAppDragHoverTimer();
+  };
+  const handleWhatsAppDrop = (e) => {
+    if (!isKarobarDocumentDrag(e)) return;
+    e.preventDefault();
+    clearWhatsAppDragHoverTimer();
+    const doc = parseDocumentDragPayload(e);
+    if (!doc) {
+      toast.error("This document can't be sent on WhatsApp");
+      return;
     }
+    // Releasing directly on the icon is a real drop, not a no-op. Keep
+    // the parsed document in Topbar state and hand it through the popup
+    // to the inbox once it mounts; the inbox applies the same permission,
+    // double-send, picker, and confirmation guards as a thread drop.
+    setPendingWhatsAppDocument(doc);
+    setWhatsappPopupPhone("");
+    setWhatsappPopupOpen(true);
   };
   // The full page IS the inbox: if the user navigates there (sidebar,
   // "Open full page", bookmark) while the popup is open, close the card
@@ -1069,11 +1114,11 @@ export default function Topbar({
                 data-document-drag-active={documentDragActive ? "true" : "false"}
                 onDragEnter={handleWhatsAppDragEnter}
                 onDragLeave={handleWhatsAppDragLeave}
-                onDragOver={(e) => {
-                  if (documentDragActive) e.preventDefault();
-                }}
+                onDragOver={handleWhatsAppDragOver}
+                onDrop={handleWhatsAppDrop}
                 onClick={() => {
                   if (whatsappPopupOpen) {
+                    setPendingWhatsAppDocument(null);
                     setWhatsappPopupOpen(false);
                   } else {
                     setWhatsappPopupPhone("");
@@ -1242,8 +1287,14 @@ export default function Topbar({
             open={whatsappPopupOpen}
             initialPhone={whatsappPopupPhone}
             anchorRef={whatsappBtnRef}
-            onClose={() => setWhatsappPopupOpen(false)}
+            pendingDocument={pendingWhatsAppDocument}
+            onPendingDocumentConsumed={() => setPendingWhatsAppDocument(null)}
+            onClose={() => {
+              setPendingWhatsAppDocument(null);
+              setWhatsappPopupOpen(false);
+            }}
             onOpenFullPage={() => {
+              setPendingWhatsAppDocument(null);
               setWhatsappPopupOpen(false);
               navigate("/whatsapp");
             }}

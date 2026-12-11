@@ -222,6 +222,7 @@ export default function RegularRefillReminderModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="refill-reminder-modal-title"
+        data-document-surface="true"
         className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -233,6 +234,7 @@ export default function RegularRefillReminderModal({
             documentId={customer?.id ?? null}
             title={`Refill Reminder — ${customer?.name || ""}`}
             showHint={false}
+            surfaceSelector="[data-document-surface]"
           >
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-xs">

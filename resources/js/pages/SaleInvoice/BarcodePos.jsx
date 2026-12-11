@@ -2103,6 +2103,7 @@ export default function BarcodePos() {
       {completedSale && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div
+            data-document-surface="true"
             className={`rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-5 text-center border ${
               isDark ? "bg-slate-900 border-slate-700 text-white" : "bg-white border-slate-200 text-slate-900"
             }`}
@@ -2127,6 +2128,7 @@ export default function BarcodePos() {
               documentId={completedSale.invoice_id}
               title={`Sale Invoice ${completedSale.posted_number || `#${completedSale.invoice_id}`}`}
               showHint={false}
+              surfaceSelector="[data-document-surface]"
             >
             <div className="space-y-1">
               <h3 className="text-lg font-black">
@@ -2247,6 +2249,7 @@ export default function BarcodePos() {
                 {parkedCarts.map((p) => (
                   <div
                     key={p.id}
+                    data-document-surface="true"
                     className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${
                       isDark ? "bg-slate-800 border-slate-700" : "bg-slate-50 border-slate-200"
                     }`}
@@ -2257,6 +2260,7 @@ export default function BarcodePos() {
                       documentId={p.draftId ?? null}
                       title={`Quotation — ${p.customer?.name || "Walk-in Customer"}`}
                       showHint={false}
+                      surfaceSelector="[data-document-surface]"
                     >
                     <div>
                       <div className="font-bold text-xs">

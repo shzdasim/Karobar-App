@@ -55,6 +55,8 @@ export default function WhatsAppPopup({
   anchorRef,
   onClose,
   onOpenFullPage,
+  pendingDocument = null,
+  onPendingDocumentConsumed,
 }) {
   const navigate = useNavigate();
   const panelRef = useRef(null);
@@ -166,7 +168,8 @@ export default function WhatsAppPopup({
   // otherwise close the popup underneath it too. A drop itself ends with
   // mouseup, never mousedown, so it can never close the popup mid-drop.
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
+    let cancelPendingClose = null;
     const onDown = (e) => {
       const target = e.target;
       if (panelRef.current?.contains(target)) return;
@@ -178,10 +181,49 @@ export default function WhatsAppPopup({
       ) {
         return;
       }
+
+      // Grabbing a document starts with a mousedown OUTSIDE this popup,
+      // before HTML5 dragstart. Closing here was Malik's bug: the popup
+      // vanished before the drag began, leaving nowhere to drop. Defer
+      // the outside-close decision for a possible document grab: a real
+      // Karobar drag cancels it and the popup stays open as the drop
+      // zone; mouseup with no drag is an ordinary outside click and
+      // closes exactly as before.
+      if (
+        target?.closest?.(
+          '[data-testid="draggable-document"], [data-document-drag-surface="true"]'
+        )
+      ) {
+        cancelPendingClose?.();
+        const cleanup = () => {
+          window.removeEventListener(
+            "karobar:document-drag-start",
+            onDocumentDragStart
+          );
+          window.removeEventListener("mouseup", onMouseUp);
+          if (cancelPendingClose === cleanup) cancelPendingClose = null;
+        };
+        const onDocumentDragStart = () => cleanup();
+        const onMouseUp = () => {
+          cleanup();
+          onClose();
+        };
+        cancelPendingClose = cleanup;
+        window.addEventListener(
+          "karobar:document-drag-start",
+          onDocumentDragStart
+        );
+        window.addEventListener("mouseup", onMouseUp);
+        return;
+      }
+
       onClose();
     };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    return () => {
+      cancelPendingClose?.();
+      window.removeEventListener("mousedown", onDown);
+    };
   }, [open, onClose, anchorRef]);
 
   // Focus returns to the Topbar icon when the panel closes.
@@ -298,6 +340,8 @@ export default function WhatsAppPopup({
           compact
           initialPhone={initialPhone}
           historySync={agentStatus?.history_sync ?? null}
+          pendingDocument={pendingDocument}
+          onPendingDocumentConsumed={onPendingDocumentConsumed}
           className="h-full min-h-0 rounded-none border-0"
         />
       </div>

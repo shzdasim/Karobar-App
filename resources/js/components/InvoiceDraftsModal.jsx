@@ -297,6 +297,7 @@ export default function InvoiceDraftsModal({
               return (
                 <div
                   key={d.id}
+                  data-document-surface="true"
                   onClick={() => setSelectedIndex(index)}
                   className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
                     isSelected
@@ -316,6 +317,7 @@ export default function InvoiceDraftsModal({
                         documentId={d.id}
                         title={`Quotation ${d.title || `#${d.id}`}`}
                         showHint={false}
+                        surfaceSelector="[data-document-surface]"
                       >
                       <div className="flex items-center gap-2">
                         <span className={`font-semibold text-sm truncate ${isDark ? "text-white" : "text-gray-900"}`}>

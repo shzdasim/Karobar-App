@@ -761,6 +761,25 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 return (
                   <tr
                     key={invoice.id}
+                    onClick={(event) => {
+                      // Full-row drag surface: a no-movement click opens
+                      // the invoice; buttons/links keep their own action
+                      // and Alt-click is reserved for text selection.
+                      if (
+                        event.altKey ||
+                        event.target.closest(
+                          "button, a[href], input, select, textarea, label, summary, [role='button'], [role='link']"
+                        ) ||
+                        window.getSelection?.()?.toString()
+                      ) {
+                        return;
+                      }
+                      navigate(
+                        invoice.sale_type === "wholesale" || defaultSaleType === "wholesale"
+                          ? `/wholesale-invoices/${invoice.id}`
+                          : `/sale-invoices/${invoice.id}`
+                      );
+                    }}
                     className={`
                       transition-colors
                       odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/40 dark:even:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-slate-600/50
@@ -804,6 +823,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                         documentId={invoice.id}
                         title={`Sale Invoice ${invoice.posted_number || `#${invoice.id}`}`}
                         showHint={false}
+                        surfaceSelector="tr"
                       >
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
                         <DocumentTextIcon className="w-3.5 h-3.5" />

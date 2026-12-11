@@ -5819,3 +5819,30 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
 }
 
 
+
+/* Full-surface document dragging (2026-12-11): the whole invoice row,
+   card, modal, or document body is grab-able. Interactive descendants
+   keep their normal cursors and never start the surface drag. */
+[data-document-drag-surface="true"] {
+  cursor: grab;
+}
+[data-document-drag-surface="true"]:active {
+  cursor: grabbing;
+}
+[data-document-drag-surface="true"] button,
+[data-document-drag-surface="true"] a[href],
+[data-document-drag-surface="true"] summary,
+[data-document-drag-surface="true"] [role="button"],
+[data-document-drag-surface="true"] [role="link"],
+[data-document-drag-surface="true"] [role="tab"] {
+  cursor: pointer;
+}
+[data-document-drag-surface="true"] input,
+[data-document-drag-surface="true"] textarea,
+[data-document-drag-surface="true"] [contenteditable="true"] {
+  cursor: text;
+}
+[data-document-drag-surface="true"] select,
+[data-document-drag-surface="true"] label {
+  cursor: auto;
+}

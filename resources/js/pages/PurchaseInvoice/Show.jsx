@@ -428,6 +428,7 @@ export default function PurchaseInvoiceShow() {
             documentType="purchase_invoice"
             documentId={Number(inv?.id || id) || null}
             title={`Purchase Invoice ${inv?.posted_number || `#${inv?.id || id}`}`}
+            surfaceSelector=".purchase-show"
           >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="purchase-show-icon purchase-entry-icon w-8 h-8 rounded-lg flex items-center justify-center shadow-inner shrink-0">

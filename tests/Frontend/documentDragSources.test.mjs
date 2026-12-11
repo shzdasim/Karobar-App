@@ -363,3 +363,74 @@ test('no wired source touches the forbidden drop-side / modal files', () => {
     assert.doesNotMatch(readSrc(file), /DraggableDocument/, `${file}: drop side must not import the drag source`);
   }
 });
+
+
+// --- (b) Full-surface dragging (Malik, 2026-12-11) --------------------------
+
+test('DraggableDocument makes the whole surface draggable with interactive guards', () => {
+  const src = readSrc('resources/js/components/DraggableDocument.jsx');
+  assert.match(src, /surfaceSelector = null/);
+  assert.match(src, /surfaceEnabled = true/);
+  assert.match(src, /wrapper\?\.closest\?\.\(surfaceSelector\)/);
+  assert.match(src, /surface\.draggable = true/);
+  assert.match(src, /data-document-drag-surface/);
+  assert.match(src, /"button"/);
+  assert.match(src, /"a\[href\]"/);
+  assert.match(src, /"input"/);
+  assert.match(src, /"select"/);
+  assert.match(src, /"textarea"/);
+  assert.match(src, /isInteractiveDragTarget\(event\.target, surface\)/);
+  assert.match(src, /setDragImage\(\s*wrapper,/);
+  assert.match(src, /__karobarDocumentDragHandled/);
+  const css = readSrc('resources/css/app.css');
+  assert.match(css, /\[data-document-drag-surface="true"\] \{\s*cursor: grab;/);
+});
+
+test('every document source except the explicit challan button has a full surface', () => {
+  const files = [
+    'resources/js/components/DisposalCertificateModal.jsx',
+    'resources/js/components/InvoiceDraftsModal.jsx',
+    'resources/js/components/PaymentReceiptModal.jsx',
+    'resources/js/components/RegularRefillReminderModal.jsx',
+    'resources/js/pages/CashDrawer/index.jsx',
+    'resources/js/pages/Ledger/CustomerLedgerPage.jsx',
+    'resources/js/pages/Ledger/SupplierLedgerPage.jsx',
+    'resources/js/pages/Payments/index.jsx',
+    'resources/js/pages/PurchaseInvoice/Show.jsx',
+    'resources/js/pages/PurchaseInvoice/index.jsx',
+    'resources/js/pages/PurchaseReturn/index.jsx',
+    'resources/js/pages/Reports/MissingReports.jsx',
+    'resources/js/pages/SaleInvoice/BarcodePos.jsx',
+    'resources/js/pages/SaleInvoice/Index.jsx',
+    'resources/js/pages/SaleInvoice/Show.jsx',
+    'resources/js/pages/SaleReturn/Index.jsx',
+    'resources/js/pages/stocktake/Review.jsx',
+    'resources/js/pages/stocktake/Session.jsx',
+    'resources/js/pages/PurchaseOrders.jsx',
+  ];
+  let total = 0;
+  let surfaces = 0;
+  for (const file of files) {
+    const tags = readSrc(file).match(/<DraggableDocument[\s\S]*?>/g) || [];
+    total += tags.length;
+    surfaces += tags.filter((tag) => tag.includes('surfaceSelector=')).length;
+    for (const tag of tags) {
+      if (tag.includes('documentType="delivery_challan"')) continue;
+      assert.ok(tag.includes('surfaceSelector='), `${file}: full surface missing`);
+    }
+  }
+  assert.equal(total, 24);
+  assert.equal(surfaces, 23);
+});
+
+test('invoice rows open on a no-movement click but not from row actions', () => {
+  const sale = readSrc('resources/js/pages/SaleInvoice/Index.jsx');
+  assert.match(sale, /surfaceSelector="tr"/);
+  assert.match(sale, /Full-row drag surface: a no-movement click opens/);
+  assert.match(sale, /event\.target\.closest\(\s*"button, a\[href\]/);
+  const purchase = readSrc('resources/js/pages/PurchaseInvoice/index.jsx');
+  assert.match(purchase, /surfaceSelector="tr"/);
+  assert.match(purchase, /navigate\(`\/purchase-invoices\/\$\{inv\.id\}`\)/);
+  const show = readSrc('resources/js/pages/SaleInvoice/Show.jsx');
+  assert.match(show, /surfaceSelector="\.sale-entry"/);
+});

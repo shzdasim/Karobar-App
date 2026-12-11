@@ -206,6 +206,7 @@ export default function StocktakeReview() {
           documentId={session?.id ?? null}
           title={`Stocktake ${session?.reference_no || ""}`}
           showHint={false}
+          surfaceSelector="main"
         >
         <GlassSectionHeader
           title={`Review — ${session.reference_no}`}

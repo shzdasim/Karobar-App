@@ -427,17 +427,17 @@ test('guard copy is exact', () => {
 
 // --- (b) Inbox drop zone ----------------------------------------------------
 
-test('inbox thread pane is the drop zone with all four handlers + testid', () => {
+test('whole inbox is the drop zone with all four handlers + testid', () => {
   const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
   assert.match(src, /data-testid="whatsapp-drop-zone"/);
-  assert.match(src, /onDragEnter=\{handleThreadDragEnter\}/);
-  assert.match(src, /onDragLeave=\{handleThreadDragLeave\}/);
-  assert.match(src, /onDragOver=\{handleThreadDragOver\}/);
-  assert.match(src, /onDrop=\{handleThreadDrop\}/);
+  assert.match(src, /onDragEnter=\{handleInboxDragEnter\}/);
+  assert.match(src, /onDragLeave=\{handleInboxDragLeave\}/);
+  assert.match(src, /onDragOver=\{handleInboxDragOver\}/);
+  assert.match(src, /onDrop=\{handleInboxDrop\}/);
   // Only Karobar drags accepted; anything else is a no-op (early return).
   assert.match(src, /if \(!isKarobarDocumentDrag\(e\)\) return;/);
   assert.match(src, /parseDocumentDragPayload\(e\)/);
-  assert.match(src, /e\.dataTransfer\.dropEffect = "copy"/);
+  assert.match(src, /dropEffect = "copy"/);
   // The shared module is imported — no second copy of the MIME string.
   assert.match(src, /from "@\/utils\/karobarDocumentDrag\.js"/);
   assert.doesNotMatch(src, /application\/x-karobar-document/);
@@ -586,4 +586,38 @@ test('shared drag module is the single source of the contract', () => {
   }
   assert.match(drag, /karobar:document-drag-start/);
   assert.match(drag, /karobar:document-drag-end/);
+});
+
+
+// --- (b) Real-input popup/icon regressions (Malik, 2026-12-11) -------------
+
+test('popup defers outside-close for a document grab, closes on plain mouseup', () => {
+  const src = readSrc('resources/js/components/WhatsAppPopup.jsx');
+  assert.match(src, /data-document-drag-surface="true"/);
+  assert.match(src, /karobar:document-drag-start/);
+  assert.match(src, /window\.addEventListener\("mouseup", onMouseUp\)/);
+  assert.match(src, /const onMouseUp = \(\) => \{\s*cleanup\(\);\s*onClose\(\);/);
+  assert.match(src, /pendingDocument=\{pendingDocument\}/);
+  assert.match(src, /onPendingDocumentConsumed=\{onPendingDocumentConsumed\}/);
+});
+
+test('topbar hover ignores child transitions and direct icon drop is handled', () => {
+  const src = readSrc('resources/js/components/Topbar.jsx');
+  assert.match(src, /currentTarget.*contains.*relatedTarget/);
+  assert.match(src, /onDragOver=\{handleWhatsAppDragOver\}/);
+  assert.match(src, /onDrop=\{handleWhatsAppDrop\}/);
+  assert.match(src, /parseDocumentDragPayload\(e\)/);
+  assert.match(src, /setPendingWhatsAppDocument\(doc\)/);
+  assert.match(src, /pendingDocument=\{pendingWhatsAppDocument\}/);
+  assert.match(src, /dropEffect = "copy"/);
+});
+
+test('inbox consumes a Topbar-icon pending document once through shared guards', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(src, /pendingDocument = null/);
+  assert.match(src, /pendingDocumentHandledRef/);
+  assert.match(src, /if \(permsLoading \|\| loading\) return;/);
+  assert.match(src, /routeDocumentDrop\(pendingDocument\)/);
+  assert.match(src, /onPendingDocumentConsumed\?\.\(\)/);
+  assert.match(src, /const routeDocumentDrop = useCallback/);
 });

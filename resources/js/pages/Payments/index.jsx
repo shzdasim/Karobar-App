@@ -628,6 +628,7 @@ export default function PaymentsPage() {
                           documentId={payment.id}
                           title={`Payment ${payment.payment_number || `#${payment.id}`}`}
                           showHint={false}
+                          surfaceSelector="tr"
                         >
                         <span className={`font-mono text-xs font-semibold ${isDark ? "text-slate-200" : "text-slate-800"}`}>
                           {payment.payment_number}

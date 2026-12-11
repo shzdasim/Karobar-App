@@ -541,6 +541,19 @@ export default function PurchaseInvoicesIndex() {
               {rows.map((inv, idx) => (
                 <tr
                   key={inv.id}
+                  onClick={(event) => {
+                    if (
+                      !can.view ||
+                      event.altKey ||
+                      event.target.closest(
+                        "button, a[href], input, select, textarea, label, summary, [role='button'], [role='link']"
+                      ) ||
+                      window.getSelection?.()?.toString()
+                    ) {
+                      return;
+                    }
+                    navigate(`/purchase-invoices/${inv.id}`);
+                  }}
                   className="odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/40 dark:even:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-slate-600/50 transition-colors border-b border-gray-100 dark:border-slate-600/30"
                 >
                   <td className="px-3 py-2.5 text-gray-600 dark:text-gray-400">{(page - 1) * pageSize + idx + 1}</td>
@@ -569,6 +582,7 @@ export default function PurchaseInvoicesIndex() {
                       documentId={inv.id}
                       title={`Purchase Invoice ${inv.posted_number || `#${inv.id}`}`}
                       showHint={false}
+                      surfaceSelector="tr"
                     >
                       {inv.posted_number || "-"}
                     </DraggableDocument>

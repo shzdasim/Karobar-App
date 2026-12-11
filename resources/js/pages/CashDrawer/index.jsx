@@ -1518,6 +1518,7 @@ function HistoryRow({ session, formatCurrency, isDark, selectStyles, onOpenZRepo
             documentId={session.id}
             title={`Cash Drawer Session #${session.id}`}
             showHint={false}
+            surfaceSelector="tr"
           >
             #{session.id}
           </DraggableDocument>
@@ -1903,7 +1904,7 @@ export default function CashDrawerPage() {
 
       {/* ── Closed State: Last Closed Shift Summary Card ────────────────────── */}
       {!loadingCurrent && !isOpen && lastClosedSession && (
-        <GlassCard className="p-5">
+        <GlassCard className="p-5" data-document-surface="true">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             {/* Draggable: grab the last-closed shift to drag it to WhatsApp */}
             <DraggableDocument
@@ -1911,6 +1912,7 @@ export default function CashDrawerPage() {
               documentId={lastClosedSession.id}
               title={`Cash Drawer Session #${lastClosedSession.id}`}
               showHint={false}
+              surfaceSelector="[data-document-surface]"
             >
             <div>
               <div className="flex items-center gap-2">
@@ -2078,7 +2080,7 @@ export default function CashDrawerPage() {
 
       {/* ── Current Session Two-Column Cash In / Cash Out Ledger ────────────── */}
       {!loadingCurrent && session && (
-        <GlassCard className="p-0 overflow-hidden">
+        <GlassCard className="p-0 overflow-hidden" data-document-surface="true">
           <div className={`px-5 py-4 border-b flex flex-wrap items-center justify-between gap-2 ${isDark ? "border-slate-700" : "border-slate-100"}`}>
             {/* Draggable: grab the session header to drag it to WhatsApp */}
             <DraggableDocument
@@ -2086,6 +2088,7 @@ export default function CashDrawerPage() {
               documentId={session.id}
               title={`Cash Drawer Session #${session.id}`}
               showHint={false}
+              surfaceSelector="[data-document-surface]"
             >
             <div>
               <div className="flex items-center gap-2">
