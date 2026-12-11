@@ -50,7 +50,17 @@ test('media: images render <img>, GIFs loop muted autoplay, videos have controls
   assert.ok(media.includes('type === "gif"'), 'GIFs must be distinguished from videos');
   assert.ok(media.includes('loop') && media.includes('muted') && media.includes('autoPlay'), 'GIF video must loop muted autoplay');
   assert.ok(media.includes('<video') && media.includes('controls'), 'videos must render a <video controls>');
-  assert.ok(media.includes('<audio') && media.includes('controls'), 'audio must render an <audio controls>');
+});
+
+test('media: voice notes render the WhatsApp-style player, never a native <audio controls>', () => {
+  assert.ok(media.includes('VoiceNotePlayer'), 'audio must render the WhatsApp-style VoiceNotePlayer');
+  // The string "<audio" also appears in a header comment; the pin is that
+  // no JSX <audio ...> element exists (a tag is "<audio" + whitespace).
+  assert.ok(!/<audio\s/.test(media), 'WhatsAppMedia must not render a native <audio> element at all (the player owns the hidden one)');
+  // The only `controls` JSX prop in the file must be the <video controls>
+  // for video messages (the word also appears in header comments).
+  assert.ok(/<video[^>]*controls/.test(media), 'videos must keep their <video controls>');
+  assert.ok(!/<audio[^>]*controls/.test(media), 'no <audio> element may carry controls');
 });
 
 test('media: documents render a download card with the sender filename + size', () => {

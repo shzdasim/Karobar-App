@@ -14,7 +14,9 @@
 //   gif     -> looping muted autoplay <video> (WhatsApp GIFs are video/mp4
 //              with gifPlayback; they play silently on a loop, no controls)
 //   video   -> <video controls>
-//   audio   -> <audio controls> (voice notes included)
+//   audio   -> WhatsApp-style voice-note player (VoiceNotePlayer.jsx):
+//              round green play button + waveform + duration; the <audio>
+//              element stays hidden and carries the sound/metadata only.
 //   sticker -> <img>, small
 //   document -> download card: sender's filename + size, downloads on tap.
 //              The link uses the blob URL + download attribute, so it
@@ -22,6 +24,7 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
 import { DocumentIcon } from "@heroicons/react/24/outline";
+import VoiceNotePlayer from "./VoiceNotePlayer.jsx";
 
 // One network fetch per message id per session, shared by every mount of
 // the same message (thread re-renders, popup + page both mounted).
@@ -131,12 +134,10 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   }
   if (type === "audio" || mime.startsWith("audio/")) {
     return (
-      <audio
+      <VoiceNotePlayer
         src={src}
-        controls
-        preload="metadata"
+        messageId={m.id}
         onLoadedMetadata={notifyLoaded}
-        className="w-full max-w-[240px]"
       />
     );
   }
