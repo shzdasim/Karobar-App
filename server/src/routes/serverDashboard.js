@@ -120,10 +120,11 @@ async function todaySales() {
 
 async function openDrawerFor(userId) {
   try {
+    // One shop-wide session (Malik, 2026-12-12): the open drawer is the
+    // shop's, whoever opened it — not the requesting user's own.
     const [rows] = await pool.query(
       `SELECT id, opening_balance, closing_balance_expected AS expected_balance, opened_at
-         FROM cash_drawer_sessions WHERE status = 'open' AND user_id = ? ORDER BY id DESC LIMIT 1`,
-      [userId]);
+         FROM cash_drawer_sessions WHERE status = 'open' ORDER BY opened_at ASC, id ASC LIMIT 1`);
     return rows.length ? serialize(rows[0]) : null;
   } catch { return null; }
 }

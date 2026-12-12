@@ -97,8 +97,12 @@ function isMoneyEffective(payment) {
 
 // Post the money movement for a payment that is effective now: a customer
 // payment deposits into the resolved account, a supplier payment withdraws
-// from it (the withdraw guard applies — a supplier payment larger than the
-// account balance 422s and the whole payment rolls back). A settled
+// from it. Supplier CASH payments may take Cash in Hand negative (Malik,
+// 2026-12-12: "save negative for supplier payments" — same no-snag rule as
+// purchase invoices; stored cash can be introduced later, and the drawer
+// mirrors negative with it). Bank/wallet/card/cheque supplier payments keep
+// the withdraw guard: that money is external and real, so an over-balance
+// payment 422s and the whole payment rolls back. A settled
 // non-cash payment with no (or a nonexistent) account_id 422s the same way
 // (resolvePaymentAccount — no default-bank fallback). Called from
 // recordPayment (cash at record time, a cheque recorded already cleared, or
@@ -126,7 +130,13 @@ async function postPaymentCashMovement(conn, payment, user) {
   if (payment.party_type === 'customer') {
     return deposit(conn, account, amount, refType, payment.id, desc, user ? user.id : null);
   }
-  return withdraw(conn, account, amount, refType, payment.id, desc, user ? user.id : null);
+  // Cash supplier payment (single or pay-all allocations — both record
+  // through here): allowNegative only when the method is cash AND the
+  // resolved account is a cash account. A cash-method payment pointed at a
+  // bank account, and every bank/wallet/card/cheque payment, keeps the
+  // overdraw guard.
+  return withdraw(conn, account, amount, refType, payment.id, desc, user ? user.id : null,
+    { allowNegative: payment.payment_method === 'cash' && account.type === 'cash' });
 }
 
 // Reverse the cash movement for a payment, if one was ever posted for it.

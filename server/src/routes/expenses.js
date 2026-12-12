@@ -1,7 +1,8 @@
 // Expenses + Expense Categories — port of App\Http\Controllers\ExpenseController,
 // ExpenseCategoryController and App\Services\ExpenseService (treasury parts only).
-// Cash-drawer session linking is skipped: the cash_drawer_sessions table is
-// not ported yet, so expenses never attach to a drawer session. Receipt file
+// Cash expenses mirror into the open drawer session via Cash in Hand
+// (accounts.js mirrorDrawerMovement); linkExpenseToOpenDrawerTx only
+// attaches the session id without double-posting. Receipt file
 // upload/storage is not supported in this Node port (no public disk); a
 // receipt_path string supplied by the client is stored as-is, and
 // GET /expenses/:id/receipt redirects for http(s) URLs and 404s otherwise.

@@ -7,8 +7,8 @@
 //   Malik's decision): a sale return withdraws the refund from the resolved
 //   account, a purchase return deposits it; reverting a settlement reverses
 //   the cash. credit_note / invoice_offset modes move no cash (ledger credit
-//   only). Cash-drawer session effects are still NOT applied: returns do
-//   not write cash_drawer_transactions.
+//   only). Cash-drawer session effects mirror automatically when the resolved
+//   account is Cash in Hand (accounts.js mirrorDrawerMovement).
 // - The ledgers in this DB have NO `sale_return_id` / `purchase_return_id`
 //   columns (Laravel's updateOrCreate key). Ledger rows for a return are
 //   identified by payment_ref = the return's posted_number + entry_type

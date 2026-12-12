@@ -136,7 +136,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
           res.data?.cash_in_hand_balance ??
           res.data?.last_closed_session?.closing_balance_actual ??
           0;
-        setOpeningBalance(String(Math.max(0, Number(suggested) || 0)));
+        setOpeningBalance(String(Number(suggested) || 0));
       }
     } catch (err) {
       setErrorMsg(err.response?.data?.message || "Failed to load cash drawer status.");
@@ -377,7 +377,11 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
         opening_balance: Number(openingBalance) || 0,
         notes: openingNotes,
       });
-      setSuccessMsg("Cash drawer register opened successfully.");
+      // One shop-wide session: already_open means another user opened the
+      // drawer first and this is that same shop session, not a new one.
+      setSuccessMsg(res.data?.already_open
+        ? (res.data.message || "Cash drawer is already open — using the shop session.")
+        : "Cash drawer register opened successfully.");
       setOpeningBalance("0");
       setOpeningNotes("");
       await fetchCurrentDrawer();
@@ -514,7 +518,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
               </div>
               <p className={`text-xs ${isDark ? "text-slate-400" : "text-gray-500"}`}>
                 {isOpenShift && session
-                  ? `Shift started ${new Date(session.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} by ${session.user?.name || "Cashier"}`
+                  ? `Shop session (one drawer for the whole shop) — started ${new Date(session.opened_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} by ${session.user?.name || "Cashier"}`
                   : "Start a new register shift with an opening cash float"}
               </p>
             </div>
@@ -641,7 +645,6 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
                   <input
                     type="number"
                     step="any"
-                    min="0"
                     required
                     value={openingBalance}
                     onChange={(e) => setOpeningBalance(e.target.value)}

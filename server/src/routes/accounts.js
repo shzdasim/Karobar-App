@@ -1,7 +1,6 @@
 // Accounts — port of App\Http\Controllers\AccountController + App\Services\AccountService
-// (treasury-account parts only; cash-drawer session syncing is deferred —
-// the cash_drawer_sessions table is not ported yet, so there is never an
-// open drawer session to reconcile against).
+// (treasury accounts; the default Cash in Hand account is synchronised with
+// the open cash-drawer session — see mirrorDrawerMovement below).
 const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
@@ -245,28 +244,189 @@ async function resolveChequeAccount(conn, accountId) {
   );
 }
 
+// ---- Cash in Hand <-> cash drawer synchronisation (Malik, 2026-12-12) ----
+// One cash truth: the default Cash in Hand account and the ONE shop-wide
+// cash-drawer session (Malik, 2026-12-12: "one shop wide session" — there
+// is one physical drawer, so there is one open session for the whole shop,
+// whoever opened it; every user's cash movements mirror into it) are the
+// same physical cash, so every movement of that account
+// mirrors into the open drawer session exactly once, inside the same
+// transaction. This is the single choke point — sale/purchase invoices,
+// payments, expenses, returns, journals, adjustments and transfers all
+// post through deposit()/withdraw()/adjustAccount()/transferAccounts()
+// below, so none of them can move Cash in Hand without moving the drawer
+// (the reported bug: a purchase invoice took Cash in Hand negative while
+// the drawer never moved). Drawer-originated movements (manual cash in/out,
+// session open/close alignment) post back through deposit()/withdraw() with
+// cash_drawer_* reference types; open/close/reconcile alignments are NOT
+// mirrored (they align the account TO the drawer — mirroring them would
+// double-count). With no session open the account still moves; the next
+// session open aligns the account to the counted opening float, so no cash
+// is lost or double-counted. A pre-existing divergence (sessions opened
+// before this sync existed) is healed with one audited cash_drawer_sync
+// drawer transaction, never by rewriting history.
+const DRAWER_IN_TYPES = ['cash_sale', 'customer_payment', 'purchase_return', 'cash_in'];
+const DRAWER_OUT_TYPES = ['cash_purchase', 'cash_return', 'supplier_payment', 'expense', 'cash_out'];
+const MIRROR_SKIP_REF_TYPES = ['cash_drawer_open', 'cash_drawer_close', 'cash_drawer_reconcile', 'opening_balance'];
+
+function drawerTypeFor(direction, refType) {
+  const ref = String(refType || '');
+  if (direction === 'in') {
+    if (ref.startsWith('sale_invoice') && !ref.includes('reversal') && !ref.includes('deletion')) return 'cash_sale';
+    if (ref === 'customer_payment') return 'customer_payment';
+    if (ref.startsWith('purchase_return') || ref.startsWith('purchase_invoice')) return 'purchase_return';
+    return 'cash_in';
+  }
+  if (ref.startsWith('purchase_invoice')) return 'cash_purchase';
+  if (ref === 'supplier_payment') return 'supplier_payment';
+  if (ref.startsWith('sale_return') || ref.startsWith('sale_invoice')) return 'cash_return';
+  if (ref.endsWith('Expense')) return 'expense';
+  return 'cash_out';
+}
+
+async function drawerExpected(conn, session) {
+  const [rows] = await conn.query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN type IN (${DRAWER_IN_TYPES.map(() => '?').join(',')}) THEN amount ELSE 0 END), 0) AS cash_in,
+       COALESCE(SUM(CASE WHEN type IN (${DRAWER_OUT_TYPES.map(() => '?').join(',')}) THEN amount ELSE 0 END), 0) AS cash_out
+     FROM cash_drawer_transactions WHERE session_id = ?`,
+    [...DRAWER_IN_TYPES, ...DRAWER_OUT_TYPES, session.id]);
+  return Math.round((Number(session.opening_balance || 0) + Number(rows[0].cash_in) - Number(rows[0].cash_out)) * 100) / 100;
+}
+
+async function openDrawerSessions(conn) {
+  const [rows] = await conn.query(
+    "SELECT * FROM cash_drawer_sessions WHERE status = 'open' ORDER BY opened_at ASC, id ASC");
+  return rows;
+}
+
+// ONE shop-wide drawer session (Malik, 2026-12-12). Returns the single
+// open session, or null. Databases that already hold several open sessions
+// (per-user sessions from before this rule) heal deterministically on any
+// drawer access: the OLDEST open session becomes the shop session; every
+// later one is auto-closed at its recalculated expected balance
+// (difference 0, explanatory note appended). Their recorded movements are
+// never moved or rewritten — they stay in that session's history — and the
+// shop session then heals to the Cash in Hand truth via the audited
+// cash_drawer_sync row (alignDrawerToCashInHand / mirror pre-heal), so no
+// cash is lost or double-counted. Must run inside a transaction.
+async function ensureShopDrawerSession(conn) {
+  const open = await openDrawerSessions(conn);
+  if (!open.length) return null;
+  const [shop, ...extras] = open;
+  for (const extra of extras) {
+    const expected = await drawerExpected(conn, extra);
+    const notes = [extra.notes,
+      `Auto-closed: one shop-wide drawer session (merged into session #${shop.id}); movements retained in this session's history.`]
+      .filter((n) => n && String(n).trim() !== '').join('\n');
+    await conn.query(
+      `UPDATE cash_drawer_sessions
+       SET status = 'closed', closed_at = NOW(), closing_balance_expected = ?,
+           closing_balance_actual = ?, difference = 0, notes = ?
+       WHERE id = ? AND status = 'open'`,
+      [expected, expected, notes, extra.id]);
+  }
+  return shop;
+}
+
+// Heal a pre-sync divergence between the shop session and Cash in Hand
+// with one audited drawer transaction. No-op when balanced or when no
+// session is open (closed history is never rewritten).
+async function alignDrawerToCashInHand(conn, session, userId) {
+  const shop = await ensureShopDrawerSession(conn);
+  if (!shop) return 0;
+  session = shop;
+  const cashAccount = await getCashInHandAccount(conn);
+  if (!cashAccount) return 0;
+  const expected = await drawerExpected(conn, session);
+  const diff = Math.round((Number(cashAccount.current_balance) - expected) * 100) / 100;
+  if (Math.abs(diff) < 0.01) return 0;
+  await conn.query(
+    `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
+     VALUES (?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
+    [session.id, userId || null, diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
+  const newExpected = Math.round((expected + diff) * 100) / 100;
+  await conn.query('UPDATE cash_drawer_sessions SET closing_balance_expected = ? WHERE id = ?',
+    [newExpected, session.id]);
+  return diff;
+}
+
+// The Cash in Hand account row (default cash account, else first cash
+// account) without syncCashDrawer's opening-balance mutation — safe for
+// read paths. Null when no cash account exists yet.
+async function getCashInHandAccount(conn) {
+  const [rows] = await conn.query(
+    "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 LIMIT 1");
+  if (rows.length) return rows[0];
+  const [anyCash] = await conn.query("SELECT * FROM accounts WHERE type = 'cash' ORDER BY id ASC LIMIT 1");
+  return anyCash[0] || null;
+}
+
+// Mirror one Cash in Hand movement into the one shop-wide drawer session
+// (whoever opened it, whoever is acting). balanceBefore is the account
+// balance before this movement, used to heal any pre-existing divergence
+// first (audited cash_drawer_sync row) so the session and the account
+// agree before and after the movement.
+async function mirrorDrawerMovement(conn, { accountRow, direction, amount, refType, refId, description, userId, balanceBefore, drawerRefType, drawerRefId }) {
+  if (!accountRow || accountRow.type !== 'cash') return null;
+  if (MIRROR_SKIP_REF_TYPES.includes(String(refType || ''))) return null;
+  const cashAccount = await getCashInHandAccount(conn);
+  if (!cashAccount || Number(cashAccount.id) !== Number(accountRow.id)) return null;
+  const session = await ensureShopDrawerSession(conn);
+  if (!session) return null;
+  if (balanceBefore !== undefined && balanceBefore !== null) {
+    const expected = await drawerExpected(conn, session);
+    const diff = Math.round((Number(balanceBefore) - expected) * 100) / 100;
+    if (Math.abs(diff) >= 0.01) {
+      await conn.query(
+        `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
+         VALUES (?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
+        [session.id, userId || null, diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
+    }
+  }
+  const isManual = String(refType || '') === 'cash_drawer_manual';
+  const [ins] = await conn.query(
+    `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [session.id, userId || null, drawerTypeFor(direction, refType), amount,
+     drawerRefType !== undefined ? drawerRefType : (isManual ? 'manual' : (refType || null)),
+     drawerRefId !== undefined ? drawerRefId : (isManual ? null : (refId || null)),
+     txnDesc(description || '') || null]);
+  const expected = await drawerExpected(conn, session);
+  await conn.query('UPDATE cash_drawer_sessions SET closing_balance_expected = ? WHERE id = ?',
+    [expected, session.id]);
+  return ins.insertId;
+}
+
 // Deposit into an account inside an existing transaction (locks the row).
 async function deposit(conn, account, amount, refType, refId, description, userId) {
   const amt = Math.round(Number(amount) * 100) / 100;
   if (!(amt > 0)) throw Object.assign(new Error('Deposit amount must be greater than zero.'), { status: 422 });
   const [locked] = await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [account.id]);
   const row = locked[0];
-  const newBalance = Math.round((Number(row.current_balance) + amt) * 100) / 100;
+  const balanceBefore = Math.round(Number(row.current_balance) * 100) / 100;
+  const newBalance = Math.round((balanceBefore + amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [newBalance, row.id]);
   const [ins] = await conn.query(
     `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
      VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?, NOW())`,
     [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Deposit to ${row.name}`)]
   );
+  await mirrorDrawerMovement(conn, {
+    accountRow: row, direction: 'in', amount: amt, refType, refId,
+    description: description || `Deposit to ${row.name}`, userId, balanceBefore,
+  });
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
 }
 
 // Withdraw from an account inside an existing transaction (locks the row).
-// allowNegative (Malik, 2026-12-12): purchase-invoice saving must not hit a
-// snag when Cash in Hand is low — the drawer may go negative (the shop may
-// hold stored cash to introduce later). Callers opt in explicitly and only
-// for cash accounts; every other caller keeps the overdraw guard.
+// allowNegative (Malik, 2026-12-12): purchase-invoice saving and cash
+// supplier payments must not hit a snag when Cash in Hand is low — the
+// drawer may go negative (the shop may hold stored cash to introduce
+// later). Callers opt in explicitly and only for cash accounts; every
+// other caller (bank/wallet/card/cheque, expenses, returns, adjustments,
+// transfers, journal) keeps the overdraw guard.
 async function withdraw(conn, account, amount, refType, refId, description, userId, options = {}) {
   const amt = Math.round(Number(amount) * 100) / 100;
   if (!(amt > 0)) throw Object.assign(new Error('Withdrawal amount must be greater than zero.'), { status: 422 });
@@ -286,6 +446,10 @@ async function withdraw(conn, account, amount, refType, refId, description, user
      VALUES (?, ?, 'withdrawal', ?, ?, ?, ?, ?, NOW())`,
     [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Withdrawal from ${row.name}`)]
   );
+  await mirrorDrawerMovement(conn, {
+    accountRow: row, direction: 'out', amount: amt, refType, refId,
+    description: description || `Withdrawal from ${row.name}`, userId, balanceBefore: currentBal,
+  });
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
 }
@@ -315,6 +479,11 @@ async function adjustAccount(conn, account, type, amount, reason, userId) {
      VALUES (?, ?, 'adjustment', ?, ?, 'manual', NULL, ?, NOW())`,
     [row.id, userId || null, amt, newBalance, txnDesc(desc)]
   );
+  await mirrorDrawerMovement(conn, {
+    accountRow: row, direction: type === 'deposit' ? 'in' : 'out', amount: amt,
+    refType: 'account_adjustment', refId: ins.insertId, description: desc, userId,
+    balanceBefore: currentBal,
+  });
   const [txn] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
   return txn[0];
 }
@@ -356,6 +525,17 @@ async function transferAccounts(conn, fromAccount, toAccount, amount, notes, use
   );
   const [[outTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [outIns.insertId]);
   const [[inTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [inIns.insertId]);
+  // A transfer touching Cash in Hand moves physical drawer cash too.
+  await mirrorDrawerMovement(conn, {
+    accountRow: fromLocked, direction: 'out', amount: amt, refType: 'account_transfer',
+    refId: outIns.insertId, description: `Transfer to ${toLocked.name}${desc}`, userId,
+    balanceBefore: fromBal,
+  });
+  await mirrorDrawerMovement(conn, {
+    accountRow: toLocked, direction: 'in', amount: amt, refType: 'account_transfer',
+    refId: inIns.insertId, description: `Transfer from ${fromLocked.name}${desc}`, userId,
+    balanceBefore: Math.round(Number(toLocked.current_balance) * 100) / 100,
+  });
   const [[fromFresh]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [fromLocked.id]);
   const [[toFresh]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [toLocked.id]);
   return { from_transaction: outTxn, to_transaction: inTxn, from_account: fromFresh, to_account: toFresh };
@@ -736,6 +916,10 @@ module.exports.withdraw = withdraw;
 module.exports.adjustAccount = adjustAccount;
 module.exports.transferAccounts = transferAccounts;
 module.exports.syncCashDrawer = syncCashDrawer;
+module.exports.getCashInHandAccount = getCashInHandAccount;
+module.exports.alignDrawerToCashInHand = alignDrawerToCashInHand;
+module.exports.openDrawerSessions = openDrawerSessions;
+module.exports.ensureShopDrawerSession = ensureShopDrawerSession;
 module.exports.getDefaultAccount = getDefaultAccount;
 module.exports.resolveAccount = resolveAccount;
 module.exports.resolveChequeAccount = resolveChequeAccount;

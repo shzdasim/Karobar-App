@@ -4,7 +4,8 @@
 // are not ported yet, so there are no return-credit payments to sync.
 // Cash-account effects ARE applied (services/payments.js: cash payments and
 // cleared cheques move the resolved account); cash-drawer session effects
-// are still deferred — payments do not write cash_drawer_transactions.
+// mirror automatically when the resolved account is Cash in Hand
+// (accounts.js mirrorDrawerMovement, Malik 2026-12-12).
 const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');

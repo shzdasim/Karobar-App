@@ -2,16 +2,26 @@
 // App\Services\CashDrawerService (session open / manual transactions / close
 // with reconciliation, history, single-session detail).
 //
-// NOTE: the Laravel service also syncs every open/close/transaction into the
-// `accounts` / AccountTransaction treasury tables. Those tables do not exist
-// in this Node MySQL DB (Phase 3 accounting is a separate module), so the
-// account sync is skipped and `cash_in_hand_balance` is returned as null.
-// Drawer balances themselves are fully computed from the session's own
-// transactions, exactly like Laravel's recalculateExpectedBalance().
+// SYNCHRONISED with Cash in Hand (Malik, 2026-12-12): the drawer and the
+// default Cash in Hand account are one cash truth. Every Cash in Hand
+// movement mirrors into the open session (routes/accounts.js
+// mirrorDrawerMovement); manual drawer cash in/out posts to Cash in Hand;
+// opening aligns Cash in Hand to the counted float and closing aligns it
+// to the counted cash (variance still recorded), so the two can never
+// diverge. cash_in_hand_balance is the real account balance.
+//
+// ONE shop-wide session (Malik, 2026-12-12): one physical drawer, one open
+// session for the whole shop. Whoever opens it, every user sees and uses
+// that session; a second "open" returns the existing session instead of
+// creating another. Any user holding cash-drawer.close may close it with a
+// count. Legacy multi-open databases heal deterministically (oldest open
+// session wins, later ones auto-close with history retained — see
+// ensureShopDrawerSession in routes/accounts.js).
 const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { deposit, withdraw, getCashInHandAccount, alignDrawerToCashInHand, ensureShopDrawerSession } = require('./accounts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -35,6 +45,25 @@ async function withTx(fn) {
 }
 
 function r2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+
+// Align Cash in Hand to a counted drawer figure (opening float / closing
+// count) with one audited account movement. These reference types are
+// excluded from drawer mirroring in accounts.js — the account is being
+// aligned TO the drawer, so mirroring would double-count.
+async function alignCashInHandTo(conn, target, refType, description, userId) {
+  const account = await getCashInHandAccount(conn);
+  if (!account) return null;
+  const delta = r2(Number(target) - Number(account.current_balance));
+  if (Math.abs(delta) < 0.01) return null;
+  return delta > 0
+    ? deposit(conn, account, delta, refType, null, description, userId)
+    : withdraw(conn, account, Math.abs(delta), refType, null, description, userId, { allowNegative: true });
+}
+
+async function cashInHandBalance(conn) {
+  const account = await getCashInHandAccount(conn);
+  return account ? r2(account.current_balance) : null;
+}
 
 function durationLabel(openedAt, closedAt) {
   const start = new Date(openedAt).getTime();
@@ -111,23 +140,18 @@ async function recalcExpected(conn, session) {
   return expected;
 }
 
-async function getCurrentSession(conn, userId) {
+// The one shop-wide open session, whoever opened it (oldest open wins;
+// ensureShopDrawerSession heals legacy multi-open data inside a tx).
+async function getCurrentSession(conn) {
   const [rows] = await conn.query(
-    "SELECT * FROM cash_drawer_sessions WHERE status = 'open' AND user_id = ? ORDER BY opened_at DESC, id DESC LIMIT 1",
-    [userId]);
+    "SELECT * FROM cash_drawer_sessions WHERE status = 'open' ORDER BY opened_at ASC, id ASC LIMIT 1");
   return rows[0] || null;
 }
 
-async function getLastClosedSession(conn, userId) {
+async function getLastClosedSession(conn) {
   const [rows] = await conn.query(
-    "SELECT * FROM cash_drawer_sessions WHERE status = 'closed' AND user_id = ? ORDER BY closed_at DESC, id DESC LIMIT 1",
-    [userId]);
-  if (rows.length) return rows[0];
-  const [anyOpen] = await conn.query("SELECT id FROM cash_drawer_sessions WHERE status = 'open' LIMIT 1");
-  if (anyOpen.length) return null;
-  const [all] = await conn.query(
     "SELECT * FROM cash_drawer_sessions WHERE status = 'closed' ORDER BY closed_at DESC, id DESC LIMIT 1");
-  return all[0] || null;
+  return rows[0] || null;
 }
 
 async function enrichTransactionsWithRefs(conn, txns) {
@@ -282,26 +306,33 @@ router.get('/cash-drawer/current',
     'sale-invoice.create', 'barcode-pos.view', 'barcode-pos.create'),
   async (req, res, next) => {
     try {
-      const session = await getCurrentSession(pool, req.user.id);
       const summaryOnly = req.query.summary_only === 'true' || req.query.summary_only === '1';
+      // One shop-wide session: heal legacy multi-open data and any
+      // pre-sync divergence so every user sees the same drawer, agreeing
+      // with Cash in Hand on sight (audited rows; closed history kept).
+      let session = await withTx(async (conn) => {
+        const shop = await ensureShopDrawerSession(conn);
+        if (shop) await alignDrawerToCashInHand(conn, shop, req.user.id);
+        return shop;
+      });
       if (!session) {
-        const lastClosed = await getLastClosedSession(pool, req.user.id);
+        const lastClosed = await getLastClosedSession(pool);
         return res.json({
           is_open: false,
           session: null,
           summary: null,
           last_closed_session: summaryOnly ? null : serialize(lastClosed),
           last_closed_summary: (summaryOnly || !lastClosed) ? null : await sessionSummary(pool, lastClosed),
-          // No accounts table in the Node DB, so no treasury cash-in-hand figure.
-          cash_in_hand_balance: null,
+          cash_in_hand_balance: await cashInHandBalance(pool),
         });
       }
+      session = await getCurrentSession(pool) || session;
       const summary = await sessionSummary(pool, session);
       if (summaryOnly) {
-        return res.json({ is_open: true, session: null, summary, cash_in_hand_balance: null });
+        return res.json({ is_open: true, session: null, summary, cash_in_hand_balance: await cashInHandBalance(pool) });
       }
       const full = await loadSessionWithTxns(pool, session.id);
-      return res.json({ is_open: true, session: serialize(full), summary, cash_in_hand_balance: null });
+      return res.json({ is_open: true, session: serialize(full), summary, cash_in_hand_balance: await cashInHandBalance(pool) });
     } catch (e) { next(e); }
   });
 
@@ -320,34 +351,48 @@ router.post('/cash-drawer/open', requirePerm('cash-drawer.open'), async (req, re
   try {
     const data = req.body || {};
     const errors = {};
+    // Opening float is the counted cash; it may be negative on the books
+    // when Cash in Hand is negative and stored cash has not been introduced
+    // yet (Malik, 2026-12-12) — the drawer and Cash in Hand must agree.
     if (data.opening_balance === undefined || data.opening_balance === null || data.opening_balance === ''
-      || Number.isNaN(Number(data.opening_balance)) || Number(data.opening_balance) < 0) {
-      errors.opening_balance = ['The opening balance field is required and must be at least 0.'];
+      || Number.isNaN(Number(data.opening_balance))) {
+      errors.opening_balance = ['The opening balance field is required and must be a number.'];
     }
     if (data.notes !== undefined && data.notes !== null && String(data.notes).length > 500) {
       errors.notes = ['The notes must not be greater than 500 characters.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
-      const [existing] = await conn.query(
-        "SELECT id FROM cash_drawer_sessions WHERE user_id = ? AND status = 'open' LIMIT 1 FOR UPDATE",
-        [req.user.id]);
-      if (existing.length) {
-        const e = new Error('Validation failed');
-        e.status = 422;
-        e.body = { message: 'The given data was invalid.', errors: { session: ['A cash drawer session is already open for this user. Please close it first.'] } };
-        throw e;
+      // One shop-wide session: if the drawer is already open (by anyone),
+      // hand back THAT session — never create a second, and never align
+      // Cash in Hand to a second user's float. The submitted opening
+      // balance is ignored in that case.
+      const existing = await ensureShopDrawerSession(conn);
+      if (existing) {
+        await alignDrawerToCashInHand(conn, existing, req.user.id);
+        return { id: existing.id, alreadyOpen: true };
       }
-      const opening = r2(Math.max(Number(data.opening_balance), 0));
+      const opening = r2(Number(data.opening_balance));
       const [ins] = await conn.query(
         `INSERT INTO cash_drawer_sessions
            (user_id, opened_at, status, opening_balance, closing_balance_expected, closing_balance_actual, difference, notes)
          VALUES (?, NOW(), 'open', ?, ?, NULL, 0, ?)`,
         [req.user.id, opening, opening, data.notes ?? null]);
-      return ins.insertId;
+      // Counted float is the physical truth at open: align Cash in Hand to
+      // it (cash introduced/removed, audited).
+      await alignCashInHandTo(conn, opening, 'cash_drawer_open',
+        'Cash drawer opened — Cash in Hand aligned to opening float', req.user.id);
+      return { id: ins.insertId, alreadyOpen: false };
     });
-    const session = await loadSessionWithTxns(pool, result);
+    const session = await loadSessionWithTxns(pool, result.id);
     const summary = await sessionSummary(pool, session);
+    if (result.alreadyOpen) {
+      const opener = session.user?.name || 'another user';
+      return res.status(200).json({
+        message: `Cash drawer is already open (opened by ${opener}). You are using the shop session.`,
+        already_open: true, session: serialize(session), summary,
+      });
+    }
     res.status(201).json({ message: 'Cash drawer opened successfully.', session: serialize(session), summary });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -369,7 +414,7 @@ router.post('/cash-drawer/transaction', requirePerm('cash-drawer.transaction'), 
     else if (String(data.notes).length > 255) errors.notes = ['The notes must not be greater than 255 characters.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
-      const session = await getCurrentSession(conn, req.user.id);
+      const session = await ensureShopDrawerSession(conn);
       if (!session) {
         const e = new Error('No active drawer');
         e.status = 422;
@@ -384,13 +429,27 @@ router.post('/cash-drawer/transaction', requirePerm('cash-drawer.transaction'), 
         e.body = { message: 'No active cash drawer is open. Please open the drawer first.' };
         throw e;
       }
-      const [ins] = await conn.query(
-        `INSERT INTO cash_drawer_transactions
-           (session_id, user_id, type, amount, reference_type, reference_id, notes)
-         VALUES (?, ?, ?, ?, 'manual', NULL, ?)`,
-        [session.id, req.user.id, data.type, r2(Math.abs(Number(data.amount))), data.notes]);
+      const account = await getCashInHandAccount(conn);
+      if (!account) {
+        const e = new Error('No Cash in Hand account');
+        e.status = 422;
+        e.body = { message: 'Cash in Hand account not found.' };
+        throw e;
+      }
+      // Post through Cash in Hand; the account movement mirrors into this
+      // drawer session exactly once (accounts.js mirrorDrawerMovement), so
+      // a payout/deposit moves both sides together. A payout may take the
+      // book balance negative, like a purchase invoice (stored cash can be
+      // introduced later) — no snag at the counter.
+      const amount = r2(Math.abs(Number(data.amount)));
+      if (data.type === 'cash_in') {
+        await deposit(conn, account, amount, 'cash_drawer_manual', null, data.notes, req.user.id);
+      } else {
+        await withdraw(conn, account, amount, 'cash_drawer_manual', null, data.notes, req.user.id, { allowNegative: true });
+      }
       await recalcExpected(conn, locked[0]);
-      const [tRows] = await conn.query('SELECT * FROM cash_drawer_transactions WHERE id = ? LIMIT 1', [ins.insertId]);
+      const [tRows] = await conn.query(
+        'SELECT * FROM cash_drawer_transactions WHERE session_id = ? ORDER BY id DESC LIMIT 1', [session.id]);
       const [fresh] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [session.id]);
       return { txn: tRows[0], session: fresh[0] };
     });
@@ -420,25 +479,19 @@ router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, 
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
-      let session = null;
-      if (data.session_id) {
+      // One shop-wide session: any user holding cash-drawer.close may close
+      // it with a count, whoever opened it (permission unchanged — the
+      // route still requires cash-drawer.close). Legacy extras heal first.
+      let session = await ensureShopDrawerSession(conn);
+      if (data.session_id && session && Number(data.session_id) !== Number(session.id)) {
         const [rows] = await conn.query(
-          "SELECT * FROM cash_drawer_sessions WHERE status = 'open' AND id = ? LIMIT 1 FOR UPDATE", [data.session_id]);
-        session = rows[0] || null;
-        if (session && Number(session.user_id) !== Number(req.user.id)
-          && !(req.user.roles || []).some((r) => ['Admin', 'admin', 'super-admin'].includes(r.name))) {
-          const e = new Error('Forbidden');
-          e.status = 403;
-          e.body = { message: "You are not authorized to close another user's cash drawer session." };
-          throw e;
-        }
-      } else {
-        session = await getCurrentSession(conn, req.user.id);
-        if (session) {
-          const [locked] = await conn.query(
-            'SELECT * FROM cash_drawer_sessions WHERE id = ? FOR UPDATE', [session.id]);
-          session = locked[0] || null;
-        }
+          'SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [data.session_id]);
+        const e = new Error(rows.length ? 'Already closed' : 'No active drawer');
+        e.status = 422;
+        e.body = rows.length
+          ? { message: 'This cash drawer session has already been closed.', errors: { session: ['This cash drawer session has already been closed.'] } }
+          : { message: 'No active cash drawer session is open to close.' };
+        throw e;
       }
       if (!session) {
         const e = new Error('No active drawer');
@@ -446,12 +499,18 @@ router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, 
         e.body = { message: 'No active cash drawer session is open to close.' };
         throw e;
       }
-      if (session.status !== 'open') {
+      const [locked] = await conn.query(
+        'SELECT * FROM cash_drawer_sessions WHERE id = ? FOR UPDATE', [session.id]);
+      session = locked[0] || null;
+      if (!session || session.status !== 'open') {
         const e = new Error('Already closed');
         e.status = 422;
         e.body = { message: 'This cash drawer session has already been closed.', errors: { session: ['This cash drawer session has already been closed.'] } };
         throw e;
       }
+      // Heal any divergence first so expected/variance are against the
+      // Cash in Hand truth, then count.
+      await alignDrawerToCashInHand(conn, session, req.user.id);
       const expected = await recalcExpected(conn, session);
       const actual = r2(Number(data.closing_balance_actual));
       const difference = r2(actual - expected);
@@ -461,6 +520,11 @@ router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, 
          SET status = 'closed', closed_at = NOW(), closing_balance_expected = ?, closing_balance_actual = ?, difference = ?, notes = ?
          WHERE id = ?`,
         [expected, actual, difference, notes, session.id]);
+      // Counted cash is the physical truth at close: align Cash in Hand to
+      // it (variance above stays exact and audited). This was the one shop
+      // session, so alignment always applies.
+      await alignCashInHandTo(conn, actual, 'cash_drawer_close',
+        'Cash drawer closed — Cash in Hand aligned to counted cash', req.user.id);
       return session.id;
     });
     const session = await loadSessionWithTxns(pool, result);

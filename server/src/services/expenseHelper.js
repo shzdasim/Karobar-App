@@ -1,6 +1,6 @@
 // Shared transactional helpers for operating expenses & cash drawer linking.
 const { todayStr } = require('../helpers');
-const { getDefaultAccount, withdraw, deposit } = require('../routes/accounts');
+const { getDefaultAccount, withdraw, deposit, ensureShopDrawerSession } = require('../routes/accounts');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -33,11 +33,22 @@ async function findOrCreateSystemCategory(conn, name, description = null) {
 async function linkExpenseToOpenDrawerTx(conn, { expenseId, amount, paymentMethod, notes, userId }) {
   if (paymentMethod !== 'cash' || !(amount > 0)) return null;
   try {
-    const [sessions] = await conn.query(
-      "SELECT * FROM cash_drawer_sessions WHERE status = 'open' ORDER BY id DESC LIMIT 1 FOR UPDATE"
-    );
-    if (!sessions.length) return null;
-    const session = sessions[0];
+    // Cash in Hand movements already mirror into the open drawer session
+    // (accounts.js mirrorDrawerMovement) — if that row exists, only link
+    // the expense to its session; inserting again would double-count.
+    const [existing] = await conn.query(
+      `SELECT session_id FROM cash_drawer_transactions
+       WHERE reference_type = 'App\\Models\\Expense' AND reference_id = ? AND type = 'expense'
+       ORDER BY id DESC LIMIT 1`,
+      [expenseId]);
+    if (existing.length) {
+      await conn.query('UPDATE expenses SET cash_drawer_session_id = ? WHERE id = ?', [existing[0].session_id, expenseId]);
+      const [sess] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [existing[0].session_id]);
+      return sess[0] || null;
+    }
+    // One shop-wide session (Malik, 2026-12-12) — never a per-user drawer.
+    const session = await ensureShopDrawerSession(conn);
+    if (!session) return null;
     await conn.query(
       `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
        VALUES (?, ?, 'expense', ?, 'App\\Models\\Expense', ?, ?)`,
@@ -112,7 +123,9 @@ async function deleteSystemExpenseByRefTx(conn, referenceNumber, userId = null) 
           `Reversal of system expense ${exp.expense_number}`, userId);
       }
     }
-    await conn.query("DELETE FROM cash_drawer_transactions WHERE reference_type = 'App\\Models\\Expense' AND reference_id = ?", [exp.id]);
+    // The deposit above mirrors a reversal row into the open drawer
+    // session; the original expense row stays as history (never delete
+    // drawer history — a closed session must not be rewritten).
     await conn.query('UPDATE expenses SET deleted_at = NOW() WHERE id = ?', [exp.id]);
   }
 }

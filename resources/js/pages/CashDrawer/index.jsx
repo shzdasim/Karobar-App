@@ -1114,11 +1114,15 @@ function OpenDrawerModal({ onClose, onSuccess, isDark, btnPrimary, btnSecondary,
     e.preventDefault();
     setSaving(true);
     try {
-      await axios.post("/api/cash-drawer/open", {
+      const { data } = await axios.post("/api/cash-drawer/open", {
         opening_balance: parseFloat(openingBalance) || 0,
         notes,
       });
-      toast.success("Drawer opened successfully.");
+      // One shop-wide session: if another user already opened the drawer,
+      // the server returns that session instead of creating a second one.
+      toast.success(data?.already_open
+        ? (data.message || "Cash drawer is already open — using the shop session.")
+        : "Drawer opened successfully.");
       onSuccess();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to open drawer.");
@@ -1143,7 +1147,7 @@ function OpenDrawerModal({ onClose, onSuccess, isDark, btnPrimary, btnSecondary,
         </p>
         {suggestedFloat !== null && suggestedFloat !== undefined && (
           <div className={`flex items-center justify-between px-3 py-2 rounded-lg border text-xs ${isDark ? "border-blue-800/60 bg-blue-950/30 text-blue-300" : "border-blue-200 bg-blue-50 text-blue-800"}`}>
-            <span>Last closed shift actual cash: <strong>{formatCurrency(suggestedFloat)}</strong></span>
+            <span>Cash in Hand balance: <strong>{formatCurrency(suggestedFloat)}</strong></span>
             <button
               type="button"
               onClick={() => setOpeningBalance(String(suggestedFloat))}
@@ -1159,7 +1163,6 @@ function OpenDrawerModal({ onClose, onSuccess, isDark, btnPrimary, btnSecondary,
           </label>
           <GlassInput
             type="number"
-            min="0"
             step="0.01"
             placeholder="0.00"
             value={openingBalance}
@@ -1880,7 +1883,7 @@ export default function CashDrawerPage() {
                 <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse flex-shrink-0" />
                 <span className="font-bold text-base">OPEN (SHIFT #{session?.id})</span>
                 <span className="text-slate-500 dark:text-slate-400 font-normal">
-                  — Opened {fmtDateTime(session?.opened_at)}
+                  — Shop session (one drawer for the whole shop), opened {fmtDateTime(session?.opened_at)}
                   {(session?.user?.name || session?.opened_by?.name) ? ` by ${session.user?.name || session.opened_by?.name}` : ""}
                 </span>
               </>

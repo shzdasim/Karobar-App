@@ -29,7 +29,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm, isAdmin } = require('../auth');
-const { syncCashDrawer, deposit, withdraw } = require('./accounts');
+const { syncCashDrawer, deposit, withdraw, ensureShopDrawerSession, alignDrawerToCashInHand } = require('./accounts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -150,6 +150,12 @@ router.get('/cash-drawer/reconciliation-check',
       const cashAccountBalance = cashAccount ? r2(cashAccount.current_balance) : 0;
 
       const ledgerSum = cashAccountId > 0 ? await accountLedgerSum(pool, cashAccountId) : 0;
+      // One shop-wide session (Malik, 2026-12-12): heal legacy multi-open
+      // data + divergence first, so diagnostics describe the single drawer.
+      await withTx(async (conn) => {
+        const shop = await ensureShopDrawerSession(conn);
+        if (shop) await alignDrawerToCashInHand(conn, shop, req.user.id);
+      });
       const { diagnostics, storedTotal, calcTotal, staleCount } = await openSessionDiagnostics(pool);
 
       // Other active cash accounts (e.g. Petty Cash) tracked separately
@@ -254,6 +260,13 @@ router.post('/cash-drawer/reconcile',
           throw e;
         }
 
+        // One shop-wide session: legacy extras auto-close deterministically
+        // (history retained) and the shop session heals to Cash in Hand
+        // before any target is computed, so reconcile can never move the
+        // account by a stray session's net. close_stray_shifts below is
+        // then a legacy no-op.
+        const shop = await ensureShopDrawerSession(conn);
+        if (shop) await alignDrawerToCashInHand(conn, shop, req.user.id);
         const [openRows] = await conn.query(
           "SELECT * FROM cash_drawer_sessions WHERE status = 'open' ORDER BY id ASC");
         let sessionsToSum = openRows;
