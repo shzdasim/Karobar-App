@@ -473,3 +473,145 @@ test('pairing gate: connected / registered / breaker / cooldown / allow', () => 
   assert.equal(decidePairingRequest({ status: 'qr_ready', lastRequestAt: now - PAIRING_REQUEST_MIN_INTERVAL_MS, now }).allow, true);
   assert.equal(decidePairingRequest({ status: 'connecting', registrationRefusals: 2 }).allow, true);
 });
+
+// --- Platform identity + diagnostics + persistent breaker (2026-12-12) ---
+import {
+  resolveWhatsAppBrowser,
+  defaultBrowserKeyForPlatform,
+  recordRegistrationRefusal,
+  resetBreakerState,
+  loadBreakerState,
+  saveBreakerState,
+  breakerCooldownRemainingMs,
+  isBreakerCoolingDown,
+  createGenerationGuard,
+  buildRegistrationDiagnostics,
+  classifyConnectionClose,
+} from '../../scripts/whatsapp-agent-lib.mjs';
+
+const fakeBrowsers = {
+  windows: (b) => ['Windows', b, '10.0.22631'],
+  macOS: (b) => ['Mac OS', b, '14.4.1'],
+  ubuntu: (b) => ['Ubuntu', b, '22.04.4'],
+};
+
+test('browser identity: platform defaults (win desktop, mac chrome, linux ubuntu)', () => {
+  assert.equal(defaultBrowserKeyForPlatform('win32'), 'windows-desktop');
+  assert.equal(defaultBrowserKeyForPlatform('darwin'), 'macos-chrome');
+  assert.equal(defaultBrowserKeyForPlatform('linux'), 'ubuntu-desktop');
+  assert.equal(defaultBrowserKeyForPlatform('freebsd'), 'windows-desktop');
+  const win = resolveWhatsAppBrowser({ platform: 'win32', browsers: fakeBrowsers });
+  assert.deepEqual(win.tuple, ['Windows', 'Desktop', '10.0.22631']);
+  assert.equal(win.history_class, 'desktop');
+  assert.equal(win.source, 'platform');
+  const mac = resolveWhatsAppBrowser({ platform: 'darwin', browsers: fakeBrowsers });
+  assert.deepEqual(mac.tuple, ['Mac OS', 'Chrome', '14.4.1']);
+  assert.equal(mac.history_class, 'browser');
+  const linux = resolveWhatsAppBrowser({ platform: 'linux', browsers: fakeBrowsers });
+  assert.deepEqual(linux.tuple, ['Ubuntu', 'Desktop', '22.04.4']);
+});
+
+test('browser identity: env override honoured, invalid ignored + reported', () => {
+  const over = resolveWhatsAppBrowser({ platform: 'darwin', override: ' Windows-Desktop ', browsers: fakeBrowsers });
+  assert.equal(over.key, 'windows-desktop');
+  assert.equal(over.source, 'env_override');
+  assert.equal(over.invalid_override, null);
+  const bad = resolveWhatsAppBrowser({ platform: 'darwin', override: 'netscape-navigator', browsers: fakeBrowsers });
+  assert.equal(bad.key, 'macos-chrome');
+  assert.equal(bad.invalid_override, 'netscape-navigator');
+  const missing = resolveWhatsAppBrowser({
+    platform: 'linux',
+    browsers: { windows: fakeBrowsers.windows, macOS: fakeBrowsers.macOS },
+  });
+  assert.equal(missing.key, 'windows-desktop');
+  assert.equal(missing.source, 'fallback');
+});
+
+test('persistent breaker: record, cooldown, persistence round-trip 0600, reset', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'karobar-breaker-'));
+  const file = path.join(dir, 'registration-breaker.json');
+  const now = 1_700_000_000_000;
+  assert.deepEqual(loadBreakerState(file).refusals, 0);
+  const first = recordRegistrationRefusal(loadBreakerState(file), { now, jitter: 0 });
+  assert.equal(first.state.refusals, 1);
+  assert.equal(first.delayMs, 30000);
+  assert.equal(first.stopped, false);
+  assert.equal(isBreakerCoolingDown(first.state, now + 1000), true);
+  assert.equal(breakerCooldownRemainingMs(first.state, now + 31000), 0);
+  saveBreakerState(file, first.state);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const reloaded = loadBreakerState(file);
+  assert.equal(reloaded.refusals, 1);
+  assert.equal(reloaded.cooldown_until, first.state.cooldown_until);
+  // Sixth refusal stops auto-retry; cooldown still applies to manual.
+  let state = reloaded;
+  let last;
+  for (let i = 0; i < 5; i += 1) { last = recordRegistrationRefusal(state, { now, jitter: 0 }); state = last.state; }
+  assert.equal(state.refusals, 6);
+  assert.equal(last.stopped, true);
+  assert.ok(isBreakerCoolingDown(state, now + 1000));
+  const reset = resetBreakerState(now);
+  assert.equal(reset.refusals, 0);
+  assert.equal(reset.cooldown_until, null);
+  // Corrupt file never crashes: empty state.
+  fs.writeFileSync(file, '{nope');
+  assert.equal(loadBreakerState(file).refusals, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('pairing gate: breaker cooldown blocks pairing too', () => {
+  const now = 1_000_000;
+  const gate = decidePairingRequest({
+    status: 'connecting',
+    registrationRefusals: 2,
+    breakerCooldownUntil: new Date(now + 45000).toISOString(),
+    now,
+  });
+  assert.equal(gate.allow, false);
+  assert.equal(gate.code, 'registration_cooldown');
+  assert.equal(gate.retryAfterSeconds, 45);
+});
+
+test('generation guard: obsolete socket events ignored', () => {
+  const guard = createGenerationGuard();
+  const first = guard.next();
+  assert.equal(guard.isCurrent(first), true);
+  const second = guard.next();
+  assert.equal(guard.isCurrent(first), false);
+  assert.equal(guard.isCurrent(second), true);
+});
+
+test('registration diagnostics: shape, elapsed, no secret fields', () => {
+  const diag = buildRegistrationDiagnostics({
+    attempt_id: 'a1',
+    socket_generation: 3,
+    started_at_ms: 1000,
+    now_ms: 2500,
+    node_version: 'v20.0.0',
+    platform: 'darwin',
+    arch: 'arm64',
+    cwd: '/tmp/x',
+    baileys_version: '7.1.1',
+    browser_key: 'macos-chrome',
+    browser_tuple: ['Mac OS', 'Chrome', '14.4.1'],
+    history_class: 'browser',
+    sync_full_history: true,
+    protocol_version: [2, 3000, 1],
+    protocol_version_source: 'remote_latest',
+    proxy_enabled: false,
+    auth_registered: false,
+    qr_seen: false,
+    close_code: 428,
+    close_classification: classifyConnectionClose(428, false),
+    time_to_close_ms: 700,
+    registration_refusals: 2,
+    cooldown_until: '2026-12-12T00:00:00.000Z',
+  });
+  assert.equal(diag.elapsed_ms, 1500);
+  assert.equal(diag.close_classification, 'pre_qr_connection_closed');
+  assert.equal(diag.browser_key, 'macos-chrome');
+  const serialized = JSON.stringify(diag);
+  assert.doesNotMatch(serialized, /qr_data|api_key|password|pairing_code|noise|private/i);
+  assert.equal(classifyConnectionClose(401, false), 'logged_out');
+  assert.equal(classifyConnectionClose(428, true), 'post_qr_or_open_close');
+});

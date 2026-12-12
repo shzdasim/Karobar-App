@@ -855,6 +855,12 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                         <li>Tap <strong>Link a Device</strong> and point your camera at the QR code on the left.</li>
                         <li>Once linked, your Local API Key is active and invoices will send automatically!</li>
                       </ol>
+                      {agentState.browser_identity?.history_class === "browser" && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                          Note: on this computer WhatsApp links as a browser-class device, so only recent
+                          chat history syncs. For full history, link from the Windows shop PC.
+                        </p>
+                      )}
                     </div>
 
                     {/* 8-Digit Pairing Code Alternative */}
@@ -920,12 +926,12 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
               {agentState.last_error && agentState.status !== "connected" && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-300 font-medium break-words">
                   <strong>Diagnostic Note:</strong> {agentState.last_error}
-                  {/code 428|refusing registration|refused registration/i.test(agentState.last_error) && (
+                  {/code 428|before a QR code could be generated|registration/i.test(agentState.last_error) && (
                     <span className="block mt-1">
-                      WhatsApp terminated the connection before a QR code could be generated. Do not keep
+                      The connection closed before a QR code could be generated. Do not keep
                       pressing Connect — repeated attempts can trigger a rate limit. Wait 15–30 minutes,
                       on the phone open WhatsApp → Linked devices and remove stale sessions (max 4 companion
-                      devices), disconnect/unlink here to clear any stale saved session, then connect once.
+                      devices), then connect once.
                     </span>
                   )}
                 </div>

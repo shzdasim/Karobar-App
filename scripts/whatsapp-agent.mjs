@@ -71,9 +71,17 @@ const { HttpsProxyAgent } = httpsProxyAgentPkg;
 import {
   computeBackoffDelay,
   isRegistrationRefusal,
-  registrationRefusalDelay,
   shouldStopRegistrationRetry,
   REGISTRATION_REFUSED_MESSAGE,
+  resolveWhatsAppBrowser,
+  loadBreakerState,
+  saveBreakerState,
+  recordRegistrationRefusal,
+  resetBreakerState,
+  breakerCooldownRemainingMs,
+  createGenerationGuard,
+  buildRegistrationDiagnostics,
+  classifyConnectionClose,
   describeDisconnect,
   normalizePairingPhone,
   formatPairingCode,
@@ -134,6 +142,7 @@ const AUTH_DIR = path.join(BASE_STORAGE_DIR, "auth");
 const MEDIA_DIR = path.join(BASE_STORAGE_DIR, "media");
 const OUTBOX_FILE = path.join(BASE_STORAGE_DIR, "outbox.json");
 const META_FILE = path.join(BASE_STORAGE_DIR, "agent-runtime.json");
+const BREAKER_FILE = path.join(BASE_STORAGE_DIR, "registration-breaker.json");
 const EVENTS_URL = (process.env.WHATSAPP_EVENTS_URL || "").trim();
 // History sync posts to the sibling endpoint of the events URL:
 // <server>/api/whatsapp/agent/events -> <server>/api/whatsapp/agent/history-sync
@@ -169,6 +178,44 @@ function proxyAgentFor(envName) {
 const PROXY_URL = (process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || "").trim();
 const proxyAgent = PROXY_URL ? proxyAgentFor("HTTPS_PROXY") || proxyAgentFor("https_proxy") || proxyAgentFor("HTTP_PROXY") || proxyAgentFor("http_proxy") : null;
 
+// Platform browser identity (2026-12-12, see whatsapp-agent-lib.mjs):
+// win32 -> windows Desktop (desktop-class, deep history, shop PC),
+// darwin -> macOS Chrome (links; DARWIN Desktop 428s pre-QR, Windows
+// identity also 428s on a Mac), linux -> ubuntu Desktop.
+// KAROBAR_WHATSAPP_BROWSER overrides for diagnostics. Applies at
+// registration only — an existing linked session is never forced to
+// re-link by an identity change.
+const browserIdentity = resolveWhatsAppBrowser({
+  platform: process.platform,
+  override: process.env.KAROBAR_WHATSAPP_BROWSER,
+  browsers: Browsers,
+});
+if (browserIdentity.invalid_override) {
+  console.log(
+    `[WhatsApp Agent] Ignoring invalid KAROBAR_WHATSAPP_BROWSER="${browserIdentity.invalid_override}" ` +
+    `(valid: windows-desktop, macos-chrome, macos-desktop, windows-chrome, ubuntu-desktop); using ${browserIdentity.key}.`
+  );
+}
+console.log(
+  `[WhatsApp Agent] Browser identity: ${browserIdentity.key} ${JSON.stringify(browserIdentity.tuple)} ` +
+  `(platform=${process.platform}, source=${browserIdentity.source}, history_class=${browserIdentity.history_class})`
+);
+
+// Baileys identity for diagnostics: prove which package actually loaded
+// (stale bundled sidecar vs pulled code was a prime 428 suspect).
+function baileysDiagnostics() {
+  let modulePath = null;
+  let version = null;
+  try { modulePath = import.meta.resolve("@whiskeysockets/baileys"); } catch { /* older Node */ }
+  try {
+    const pkgPath = path.join(ROOT_DIR, "node_modules", "@whiskeysockets", "baileys", "package.json");
+    version = JSON.parse(fs.readFileSync(pkgPath, "utf8"))?.version || null;
+    if (!modulePath) modulePath = pkgPath;
+  } catch { /* diagnostics only */ }
+  return { baileys_version: version, baileys_module_path: modulePath };
+}
+const BAILEYS_DIAGNOSTICS = baileysDiagnostics();
+
 let sock = null;
 let connectionStatus = "starting"; // 'starting' | 'connecting' | 'qr_ready' | 'connected' | 'disconnected' | 'error'
 let qrRaw = null;
@@ -182,12 +229,65 @@ let connectedUser = null;
 let lastError = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
-// Registration-refusal circuit breaker (2026-12-12): consecutive closes
-// before any QR/open with 428/403. See whatsapp-agent-lib.mjs.
-let registrationRefusals = 0;
+// Registration circuit breaker (2026-12-12): consecutive pre-QR closes
+// with 428/403, PERSISTED across restarts (registration-breaker.json,
+// 0600) so restarting the app cannot reset the hammer. Manual Connect
+// does not reset during an active cooldown; QR/open resets. Auth is
+// never cleared on 428. See whatsapp-agent-lib.mjs.
+let breakerState = loadBreakerState(BREAKER_FILE);
+let registrationRefusals = breakerState.refusals;
 let sawQrOrOpen = false;
 let lastDisconnectDetail = null;
-let nextReconnectAt = null;
+let nextReconnectAt = breakerState.cooldown_until && breakerCooldownRemainingMs(breakerState) > 0
+  ? breakerState.cooldown_until
+  : null;
+const socketGuard = createGenerationGuard();
+let registrationDiagnostics = null;
+let registrationAttemptStartedAt = null;
+
+function persistBreaker() {
+  registrationRefusals = breakerState.refusals;
+  try { breakerState = saveBreakerState(BREAKER_FILE, breakerState); }
+  catch (err) { console.error(`[WhatsApp Agent] breaker_save_failed: ${err?.message || err}`); }
+}
+
+function resetBreaker() {
+  if (breakerState.refusals === 0 && !breakerState.cooldown_until) return;
+  breakerState = resetBreakerState();
+  nextReconnectAt = null;
+  persistBreaker();
+}
+
+function refreshDiagnostics(patch = {}) {
+  registrationDiagnostics = buildRegistrationDiagnostics({
+    ...(registrationDiagnostics || {}),
+    attempt_id: registrationDiagnostics?.attempt_id || null,
+    socket_generation: socketGuard.current(),
+    started_at_ms: registrationAttemptStartedAt,
+    node_version: process.version,
+    electron_version: process.versions.electron || null,
+    platform: process.platform,
+    arch: process.arch,
+    cwd: process.cwd(),
+    ...BAILEYS_DIAGNOSTICS,
+    browser_key: browserIdentity.key,
+    browser_tuple: browserIdentity.tuple,
+    browser_source: browserIdentity.source,
+    history_class: browserIdentity.history_class,
+    sync_full_history: true,
+    proxy_enabled: Boolean(proxyAgent),
+    auth_registered: authRegistered,
+    saw_qr_or_open: sawQrOrOpen,
+    registration_refusals: registrationRefusals,
+    cooldown_until: breakerState.cooldown_until,
+    ...patch,
+  });
+  return registrationDiagnostics;
+}
+
+function logDiagnostics(event) {
+  console.log(`[WhatsApp Agent] registration_diagnostic ${JSON.stringify({ event, ...refreshDiagnostics() })}`);
+}
 let isStartingSocket = false;
 let shuttingDown = false;
 
@@ -1097,7 +1197,30 @@ function handleChatDeletes(ids) {
 
 async function initWhatsAppSocket() {
   if (isStartingSocket || shuttingDown) return;
+  // Persistent cooldown: no registration attempt (auto, manual Connect,
+  // pairing, restart) may bypass it. The reconnect fires at expiry.
+  const cooldownRemainingMs = breakerCooldownRemainingMs(breakerState);
+  if (cooldownRemainingMs > 0 && connectionStatus !== "connected" && connectionStatus !== "qr_ready") {
+    connectionStatus = shouldStopRegistrationRetry(registrationRefusals) ? "error" : "connecting";
+    lastError = shouldStopRegistrationRetry(registrationRefusals)
+      ? REGISTRATION_REFUSED_MESSAGE
+      : `The WhatsApp connection closed before a QR code could be generated (attempt ${registrationRefusals}). Waiting before retrying; repeated attempts can trigger a rate limit.`;
+    nextReconnectAt = breakerState.cooldown_until;
+    writeRuntimeMeta();
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      nextReconnectAt = null;
+      initWhatsAppSocket();
+    }, cooldownRemainingMs);
+    reconnectTimer.unref?.();
+    return;
+  }
   isStartingSocket = true;
+  const generation = socketGuard.next();
+  registrationAttemptStartedAt = Date.now();
+  registrationDiagnostics = null;
+  refreshDiagnostics({ attempt_id: crypto.randomUUID(), qr_seen: false, opened: false, close_code: null, close_classification: null, time_to_close_ms: null });
 
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
@@ -1134,40 +1257,49 @@ async function initWhatsAppSocket() {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     authRegistered = Boolean(state.creds?.registered);
 
+    // Protocol version selection is explicit + logged: silently falling
+    // back meant VM and Mac could run different versions unknowingly.
     let versionOption = {};
+    let protocolVersion = null;
+    let protocolVersionSource = "baileys_default_fallback";
+    let protocolVersionFallbackReason = null;
+    let versionTimer = null;
     try {
       const latest = await Promise.race([
         fetchLatestWaWebVersion(),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("version_fetch_timeout")), 2500)
-        ),
+        new Promise((_, reject) => {
+          versionTimer = setTimeout(() => reject(new Error("version_fetch_timeout")), 2500);
+        }),
       ]);
       if (latest?.version && latest.isLatest) {
         versionOption = { version: latest.version };
+        protocolVersion = latest.version;
+        protocolVersionSource = "remote_latest";
+      } else {
+        protocolVersionFallbackReason = "remote_version_not_latest";
       }
-    } catch {
-      // Use Baileys built-in default version when slow or offline
+    } catch (err) {
+      protocolVersionFallbackReason = String(err?.message || err).slice(0, 120);
+    } finally {
+      if (versionTimer) clearTimeout(versionTimer);
     }
+    refreshDiagnostics({
+      protocol_version: protocolVersion,
+      protocol_version_source: protocolVersionSource,
+      protocol_version_fallback_reason: protocolVersionFallbackReason,
+    });
+    logDiagnostics("socket_creation_started");
 
-    sock = makeWASocket({
+    const currentSock = makeWASocket({
       ...versionOption,
       auth: state,
       logger,
       printQRInTerminal: false,
-      // CRITICAL (2026-12-12): desktop-class, not browser-class.
-      // Baileys getWebInfo() only sets a desktop webSubPlatform when
-      // browser[1] === 'Desktop'; 'Chrome' registers as WEB_BROWSER,
-      // and WhatsApp serves browser-class linked devices only a
-      // shallow recent window — link-time sync brought nothing older
-      // and on-demand fetch-older answered empty across two re-links
-      // on the shop PC. requireFullSync alone does not override the
-      // browser class. Takes effect at next registration (re-link).
-      // Windows, NOT macOS: Browsers.macOS("Desktop") (DARWIN) makes
-      // WhatsApp terminate the connection at QR stage ("Connection
-      // Terminated", 428, reproduced locally 2026-12-12 — no QR ever
-      // generated). Browsers.windows("Desktop") maps to WIN_HYBRID
-      // desktop-class and generates QR normally (verified locally).
-      browser: Browsers.windows("Desktop"),
+      // Platform-resolved identity (see browserIdentity above):
+      // desktop-class on Windows for deep history; macOS Chrome so a
+      // Mac can link at all (DARWIN Desktop and Windows identity both
+      // 428 pre-QR there). Takes effect at next registration.
+      browser: browserIdentity.tuple,
       // Sync completeness (2026-12-11): ask the phone for full history
       // at (re-)link time. requireFullSync is part of the REGISTRATION
       // payload only, so flipping this does not touch the existing
@@ -1188,12 +1320,17 @@ async function initWhatsAppSocket() {
       getMessage: async (key) => messageStore.get(key?.id),
     });
 
-    sock.ev.on("creds.update", async () => {
-      authRegistered = Boolean(sock?.authState?.creds?.registered ?? authRegistered);
+    sock = currentSock;
+
+    currentSock.ev.on("creds.update", async () => {
+      // Generation guard: a replaced socket's late creds event must not
+      // mutate shared state or race the new socket's auth writes.
+      if (!socketGuard.isCurrent(generation)) return;
+      authRegistered = Boolean(currentSock?.authState?.creds?.registered ?? authRegistered);
       try { await saveCreds(); } finally { chmodAuthFiles(); }
     });
 
-    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    currentSock.ev.on("messages.upsert", async ({ messages, type }) => {
       // `type` is "notify" for live messages and "append" for offline /
       // retried messages — both are stored; the backend dedupes by
       // provider_message_id. History-sync messages do NOT arrive here:
@@ -1212,7 +1349,7 @@ async function initWhatsAppSocket() {
     // still arrive via processMessage regardless of phase, so this listener
     // stays registered for the socket's whole life. Each emit is merged
     // into the pending batch (capped) and POSTed to /agent/history-sync.
-    sock.ev.on("messaging-history.set", (payload) => {
+    currentSock.ev.on("messaging-history.set", (payload) => {
       try {
         mergeHistorySet({
           chats: payload?.chats,
@@ -1230,7 +1367,7 @@ async function initWhatsAppSocket() {
       }
     });
 
-    sock.ev.on("messaging-history.status", (payload) => {
+    currentSock.ev.on("messaging-history.status", (payload) => {
       try {
         handleHistoryStatus(payload || {});
       } catch { /* status is best-effort — never break the socket */ }
@@ -1240,20 +1377,20 @@ async function initWhatsAppSocket() {
     // fill-empty merge as history, so names keep arriving without a
     // re-sync. `contacts.update` carries partial contacts — the same
     // resolver + fill-empty rule applies.
-    sock.ev.on("contacts.upsert", (contacts) => {
+    currentSock.ev.on("contacts.upsert", (contacts) => {
       try { handleLiveContacts(contacts); } catch { /* best-effort */ }
     });
-    sock.ev.on("contacts.update", (contacts) => {
+    currentSock.ev.on("contacts.update", (contacts) => {
       try { handleLiveContacts(contacts); } catch { /* best-effort */ }
     });
 
-    sock.ev.on("messages.update", (updates) => {
+    currentSock.ev.on("messages.update", (updates) => {
       for (const u of updates || []) {
         try { handleMessageUpdate(u); } catch { /* ignore */ }
       }
     });
 
-    sock.ev.on("message-receipt.update", (updates) => {
+    currentSock.ev.on("message-receipt.update", (updates) => {
       for (const u of updates || []) {
         try { handleReceiptUpdate(u); } catch { /* ignore */ }
       }
@@ -1262,27 +1399,30 @@ async function initWhatsAppSocket() {
     // App-state: read/archive/pin/mute from the phone (initial sync +
     // live). chats.upsert carries full chat objects (unreadCount,
     // archived, pinned, muteEndTime) — same extraction applies.
-    sock.ev.on("chats.update", (updates) => {
+    currentSock.ev.on("chats.update", (updates) => {
       try { handleChatUpdates(updates); } catch { /* best-effort */ }
     });
-    sock.ev.on("chats.upsert", (chats) => {
+    currentSock.ev.on("chats.upsert", (chats) => {
       try { handleChatUpdates(chats); } catch { /* best-effort */ }
     });
-    sock.ev.on("chats.delete", (ids) => {
+    currentSock.ev.on("chats.delete", (ids) => {
       try { handleChatDeletes(ids); } catch { /* best-effort */ }
     });
-    sock.ev.on("messages.reaction", (entries) => {
+    currentSock.ev.on("messages.reaction", (entries) => {
       for (const e of entries || []) {
         try { handleReactionUpdate(e); } catch { /* ignore */ }
       }
     });
 
-    sock.ev.on("connection.update", async (update) => {
+    currentSock.ev.on("connection.update", async (update) => {
+      if (!socketGuard.isCurrent(generation)) return;
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
         sawQrOrOpen = true;
-        registrationRefusals = 0;
+        resetBreaker();
+        refreshDiagnostics({ qr_seen: true });
+        logDiagnostics("qr_received");
         qrRaw = qr;
         qrUpdatedAt = new Date().toISOString();
         try {
@@ -1313,16 +1453,18 @@ async function initWhatsAppSocket() {
         lastError = null;
         reconnectAttempt = 0; // backoff resets on a successful open
         sawQrOrOpen = true;
-        registrationRefusals = 0;
+        resetBreaker();
+        refreshDiagnostics({ opened: true });
+        logDiagnostics("connection_open");
         connectionStatus = "connected";
 
-        const rawId = sock?.user?.id || "";
+        const rawId = currentSock?.user?.id || "";
         connectedUser = {
           id: rawId,
           phone: extractPhoneFromJid(rawId),
           name:
-            sock?.user?.name ||
-            sock?.user?.verifiedName ||
+            currentSock?.user?.name ||
+            currentSock?.user?.verifiedName ||
             "Linked WhatsApp Business",
         };
         console.log(
@@ -1352,21 +1494,41 @@ async function initWhatsAppSocket() {
 
         lastDisconnectDetail = { ...describeDisconnect(lastDisconnect?.error), at: new Date().toISOString(), saw_qr_or_open: sawQrOrOpen };
         console.log(`[WhatsApp Agent] Connection closed: ${JSON.stringify(lastDisconnectDetail)}`);
+        refreshDiagnostics({
+          close_code: statusCode == null ? null : Number(statusCode),
+          close_classification: classifyConnectionClose(statusCode, sawQrOrOpen),
+          time_to_close_ms: registrationAttemptStartedAt ? Date.now() - registrationAttemptStartedAt : null,
+        });
+        logDiagnostics("connection_closed");
 
         if (!isLoggedOut && isRegistrationRefusal(statusCode, sawQrOrOpen)) {
-          // WhatsApp refused registration before any QR (428/403).
-          // Back off hard, then stop: hammering sustains IP rate limits.
-          registrationRefusals += 1;
-          if (shouldStopRegistrationRetry(registrationRefusals)) {
+          // Pre-QR close (428/403): classified, not proven refusal.
+          // Persist count + cooldown; back off hard, then stop auto
+          // retry. Auth is NOT cleared on 428.
+          const recorded = recordRegistrationRefusal(breakerState);
+          breakerState = recorded.state;
+          persistBreaker();
+          refreshDiagnostics();
+          if (recorded.stopped) {
             connectionStatus = "error";
             lastError = REGISTRATION_REFUSED_MESSAGE;
-            nextReconnectAt = null;
+            nextReconnectAt = breakerState.cooldown_until;
             writeRuntimeMeta();
+            // One timer at cooldown expiry so a rested attempt can
+            // proceed without a restart; manual Connect before then
+            // is refused by the cooldown guard in initWhatsAppSocket.
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              nextReconnectAt = null;
+              initWhatsAppSocket();
+            }, recorded.delayMs);
+            reconnectTimer.unref?.();
           } else {
             connectionStatus = "connecting";
-            lastError = `${reasonMsg} (code ${statusCode}) — WhatsApp refused registration before a QR code could be generated (attempt ${registrationRefusals}). Retrying with a longer wait; repeated attempts can trigger a rate limit.`;
+            lastError = `${reasonMsg} (code ${statusCode}) — the connection closed before a QR code could be generated (attempt ${registrationRefusals}). Retrying with a longer wait; repeated attempts can trigger a rate limit.`;
             writeRuntimeMeta();
-            scheduleReconnect(registrationRefusalDelay(registrationRefusals - 1));
+            scheduleReconnect(recorded.delayMs);
           }
         } else if (isLoggedOut || isStaleAuth) {
           connectedUser = null;
@@ -1509,8 +1671,18 @@ const server = http.createServer(async (req, res) => {
       events_url_configured: Boolean(EVENTS_URL),
       reconnect_attempt: reconnectAttempt,
       registration_refusals: registrationRefusals,
+      registration_cooldown_until: breakerState.cooldown_until,
+      registration_cooldown_remaining_ms: breakerCooldownRemainingMs(breakerState),
       next_reconnect_at: nextReconnectAt,
       last_disconnect: lastDisconnectDetail,
+      browser_identity: {
+        key: browserIdentity.key,
+        tuple: browserIdentity.tuple,
+        source: browserIdentity.source,
+        history_class: browserIdentity.history_class,
+        platform: process.platform,
+      },
+      registration_diagnostics: refreshDiagnostics(),
     });
     return;
   }
@@ -1538,6 +1710,7 @@ const server = http.createServer(async (req, res) => {
         status: connectionStatus,
         registered: authRegistered,
         registrationRefusals,
+        breakerCooldownUntil: breakerState.cooldown_until,
         lastRequestAt: lastPairingRequestAt,
       });
       if (!gate.allow) {
@@ -1614,7 +1787,7 @@ const server = http.createServer(async (req, res) => {
         code: "pairing_failed",
         message:
           detail.code === 428 || detail.code === 403
-            ? "WhatsApp refused the registration connection (code " + detail.code + "). Wait 15-30 minutes before trying again — repeated attempts can trigger a rate limit."
+            ? "The WhatsApp connection closed before linking could start (code " + detail.code + "). Wait 15-30 minutes before trying again — repeated attempts can trigger a rate limit."
             : `Could not generate pairing code: ${err?.message || err}`,
       });
     }
@@ -1931,7 +2104,8 @@ const server = http.createServer(async (req, res) => {
       connectionStatus = "disconnected";
       isStartingSocket = false;
       reconnectAttempt = 0;
-      registrationRefusals = 0;
+      // Breaker deliberately NOT reset by unlink: it guards the
+      // registration endpoint, and resetting here would be a bypass.
       clearAuthDirectory();
       writeRuntimeMeta();
 
@@ -1953,15 +2127,29 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Restart socket & refresh QR code
+  // Restart socket & refresh QR code (manual Connect). During an active
+  // registration cooldown this must NOT reset the breaker or start a
+  // new attempt — that hammering is what the breaker exists to stop.
   if (req.method === "POST" && pathname === "/restart") {
+    const cooldownRemainingMs = breakerCooldownRemainingMs(breakerState);
+    if (cooldownRemainingMs > 0 && connectionStatus !== "connected" && connectionStatus !== "qr_ready") {
+      const retryAfterSeconds = Math.ceil(cooldownRemainingMs / 1000);
+      sendJson(res, 429, {
+        ok: false,
+        code: "registration_cooldown",
+        status: connectionStatus,
+        retry_after_seconds: retryAfterSeconds,
+        registration_cooldown_until: breakerState.cooldown_until,
+        message: `The WhatsApp connection closed before a QR code could be generated. Wait ${retryAfterSeconds} second(s) before pressing Connect again — repeated attempts can trigger a rate limit.`,
+      });
+      return;
+    }
     qrRaw = null;
     qrDataUrl = null;
     pairingCode = null;
     pairingCodeExpiresAt = null;
     isStartingSocket = false;
     reconnectAttempt = 0;
-    registrationRefusals = 0;
     initWhatsAppSocket();
     sendJson(res, 200, {
       ok: true,

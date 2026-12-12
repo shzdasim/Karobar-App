@@ -63,12 +63,245 @@ export function shouldStopRegistrationRetry(consecutiveRefusals) {
   return Number(consecutiveRefusals) >= REGISTRATION_REFUSAL_MAX_ATTEMPTS;
 }
 
+// 428 is a bare transport close with no error stanza: it proves the
+// connection ended before a QR was issued, NOT that WhatsApp definitively
+// refused registration (identity rejection, throttling and transport
+// failure all look the same). Copy must not assert a proven refusal.
 export const REGISTRATION_REFUSED_MESSAGE =
-  "WhatsApp is refusing registration right now (connection terminated before a QR code could be generated). " +
-  "Automatic retries have stopped so we do not make a rate limit worse. Wait at least 15-30 minutes, " +
+  "The WhatsApp connection closed before a QR code could be generated, and automatic retries have " +
+  "stopped so repeated attempts do not make a possible rate limit worse. Wait at least 15-30 minutes, " +
   "check the phone's WhatsApp > Linked devices (remove stale sessions; max 4 companion devices), " +
-  "disconnect/unlink in this app to clear any stale saved session, then press Connect once. " +
-  "If it still fails, try a different network.";
+  "then press Connect once. If it still fails, try a different network.";
+
+// ---------------------------------------------------------------------------
+// Platform browser identity (2026-12-12)
+// ---------------------------------------------------------------------------
+// Baileys getWebInfo() maps the browser tuple's OS to a webSubPlatform
+// (Windows -> WIN_HYBRID, Mac OS -> DARWIN, Ubuntu -> WEB_BROWSER) and only
+// advertises the desktop sub-platform when syncFullHistory is on AND
+// browser[1] === 'Desktop'. Desktop-class devices receive deep history;
+// browser-class (Chrome) devices receive a shallow recent window.
+//
+// Measured 2026-12-12: macOS "Desktop" (DARWIN) is terminated pre-QR
+// (428) deterministically, even in a VM with fresh auth. Windows
+// "Desktop" (WIN_HYBRID) generates QR in the VM and is platform-correct
+// on the Windows shop PC, but also 428s on Malik's Mac — identity/host
+// mismatch and/or rate limiting. So identity follows the host platform:
+//   win32  -> windows Desktop (shop PC; deep history)
+//   darwin -> macOS Chrome    (links; shallow-history trade-off)
+//   linux  -> ubuntu Desktop  (desktop tuple; sub-platform WEB_BROWSER
+//                              in Baileys 7.1.1, history depth unproven)
+//   other  -> windows Desktop (default)
+// KAROBAR_WHATSAPP_BROWSER overrides for diagnostics. Identity applies at
+// registration; changing it never forces an existing linked session to
+// re-link.
+export const WHATSAPP_BROWSER_KEYS = Object.freeze([
+  "windows-desktop",
+  "macos-chrome",
+  "macos-desktop",
+  "windows-chrome",
+  "ubuntu-desktop",
+]);
+
+const BROWSER_KEY_BUILDERS = Object.freeze({
+  "windows-desktop": (Browsers) => Browsers.windows("Desktop"),
+  "macos-chrome": (Browsers) => Browsers.macOS("Chrome"),
+  "macos-desktop": (Browsers) => Browsers.macOS("Desktop"),
+  "windows-chrome": (Browsers) => Browsers.windows("Chrome"),
+  "ubuntu-desktop": (Browsers) => Browsers.ubuntu("Desktop"),
+});
+
+export function defaultBrowserKeyForPlatform(platform) {
+  if (platform === "win32") return "windows-desktop";
+  if (platform === "darwin") return "macos-chrome";
+  if (platform === "linux") return "ubuntu-desktop";
+  return "windows-desktop";
+}
+
+// Resolve the identity. `browsers` is Baileys' Browsers map (injected so
+// tests can use a fake). Returns the tuple plus provenance; an invalid
+// override is reported (caller logs it) and the platform default is used.
+export function resolveWhatsAppBrowser({ platform, override, browsers } = {}) {
+  const rawOverride = String(override || "").trim().toLowerCase();
+  let key = defaultBrowserKeyForPlatform(platform);
+  let source = "platform";
+  let invalidOverride = null;
+  if (rawOverride) {
+    if (WHATSAPP_BROWSER_KEYS.includes(rawOverride)) {
+      key = rawOverride;
+      source = "env_override";
+    } else {
+      invalidOverride = rawOverride.slice(0, 64);
+    }
+  }
+  let tuple = null;
+  try {
+    tuple = BROWSER_KEY_BUILDERS[key](browsers);
+  } catch {
+    // A Baileys build without this tuple (e.g. no ubuntu): fall back to
+    // the proven windows Desktop rather than failing to start.
+    key = "windows-desktop";
+    source = "fallback";
+    tuple = browsers.windows("Desktop");
+  }
+  return {
+    key,
+    tuple: Array.isArray(tuple) ? [...tuple] : tuple,
+    source,
+    invalid_override: invalidOverride,
+    platform: platform || null,
+    // Desktop tuple = desktop-class registration (deep history where the
+    // sub-platform supports it); Chrome tuple = browser-class (shallow).
+    history_class: key.endsWith("-desktop") ? "desktop" : "browser",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Persistent registration circuit breaker (2026-12-12)
+// ---------------------------------------------------------------------------
+// Refusal count + cooldown survive sidecar restarts (an in-memory counter
+// let every app restart reset the hammer). Manual Connect does not reset
+// during an active cooldown; only a QR/open resets. Auth is never cleared
+// on 428. State file lives in agent storage, 0600, atomic tmp+rename.
+export function emptyBreakerState() {
+  return { refusals: 0, cooldown_until: null, last_refusal_at: null, updated_at: null };
+}
+
+export function normalizeBreakerState(raw) {
+  const refusals = Math.max(0, Math.floor(Number(raw?.refusals) || 0));
+  const cooldownUntil = raw?.cooldown_until && Number.isFinite(Date.parse(raw.cooldown_until))
+    ? new Date(Date.parse(raw.cooldown_until)).toISOString()
+    : null;
+  return {
+    refusals,
+    cooldown_until: cooldownUntil,
+    last_refusal_at: raw?.last_refusal_at || null,
+    updated_at: raw?.updated_at || null,
+  };
+}
+
+export function breakerCooldownRemainingMs(state, now = Date.now()) {
+  const until = state?.cooldown_until ? Date.parse(state.cooldown_until) : NaN;
+  if (!Number.isFinite(until)) return 0;
+  return Math.max(0, until - now);
+}
+
+export function isBreakerCoolingDown(state, now = Date.now()) {
+  return breakerCooldownRemainingMs(state, now) > 0;
+}
+
+// Record one pre-QR refusal. Returns { state, delayMs, stopped } —
+// stopped means auto-retry must not be scheduled (manual attempt allowed
+// only after the cooldown expires).
+export function recordRegistrationRefusal(state, { now = Date.now(), jitter = undefined, random = undefined } = {}) {
+  const prev = normalizeBreakerState(state);
+  const refusals = prev.refusals + 1;
+  const delayMs = registrationRefusalDelay(refusals - 1, {
+    ...(jitter !== undefined ? { jitter } : {}),
+    ...(random !== undefined ? { random } : {}),
+  });
+  const next = {
+    refusals,
+    cooldown_until: new Date(now + delayMs).toISOString(),
+    last_refusal_at: new Date(now).toISOString(),
+    updated_at: new Date(now).toISOString(),
+  };
+  return { state: next, delayMs, stopped: shouldStopRegistrationRetry(refusals) };
+}
+
+export function resetBreakerState(now = Date.now()) {
+  return { ...emptyBreakerState(), updated_at: new Date(now).toISOString() };
+}
+
+export function loadBreakerState(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return emptyBreakerState();
+    return normalizeBreakerState(JSON.parse(fs.readFileSync(filePath, "utf8")));
+  } catch {
+    return emptyBreakerState();
+  }
+}
+
+export function saveBreakerState(filePath, state) {
+  const normalized = normalizeBreakerState(state);
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2), { encoding: "utf8", mode: 0o600 });
+  const fd = fs.openSync(tmp, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  fs.renameSync(tmp, filePath);
+  try { fs.chmodSync(filePath, 0o600); } catch { /* best-effort */ }
+  return normalized;
+}
+
+// ---------------------------------------------------------------------------
+// Socket generation guard (2026-12-12)
+// ---------------------------------------------------------------------------
+// Every socket gets a generation; handlers captured by an obsolete socket
+// must not mutate shared state (late close/creds events from a replaced
+// socket previously referenced the mutable global `sock`).
+export function createGenerationGuard() {
+  let generation = 0;
+  return {
+    next() { generation += 1; return generation; },
+    isCurrent(gen) { return gen === generation; },
+    current() { return generation; },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Registration diagnostics (2026-12-12)
+// ---------------------------------------------------------------------------
+// One structured record per registration attempt, surfaced in /status and
+// logged as JSON. No secrets: no QR content, keys, pairing codes, proxy
+// credentials or phone numbers — identity/runtime/version facts only, so
+// "stale sidecar process vs identity vs rate limit" is answerable from
+// the status payload instead of guesswork.
+export function buildRegistrationDiagnostics(fields = {}) {
+  const startedAt = fields.started_at_ms ? Number(fields.started_at_ms) : null;
+  const now = fields.now_ms ? Number(fields.now_ms) : Date.now();
+  return {
+    attempt_id: fields.attempt_id || null,
+    socket_generation: fields.socket_generation ?? null,
+    started_at: startedAt ? new Date(startedAt).toISOString() : null,
+    elapsed_ms: startedAt ? Math.max(0, now - startedAt) : null,
+    node_version: fields.node_version || null,
+    electron_version: fields.electron_version || null,
+    platform: fields.platform || null,
+    arch: fields.arch || null,
+    cwd: fields.cwd || null,
+    baileys_version: fields.baileys_version || null,
+    baileys_module_path: fields.baileys_module_path || null,
+    browser_key: fields.browser_key || null,
+    browser_tuple: Array.isArray(fields.browser_tuple) ? [...fields.browser_tuple] : null,
+    browser_source: fields.browser_source || null,
+    history_class: fields.history_class || null,
+    sync_full_history: fields.sync_full_history ?? null,
+    protocol_version: Array.isArray(fields.protocol_version) ? [...fields.protocol_version] : null,
+    protocol_version_source: fields.protocol_version_source || null,
+    protocol_version_fallback_reason: fields.protocol_version_fallback_reason || null,
+    proxy_enabled: Boolean(fields.proxy_enabled),
+    auth_registered: Boolean(fields.auth_registered),
+    qr_seen: Boolean(fields.qr_seen),
+    opened: Boolean(fields.opened),
+    saw_qr_or_open: Boolean(fields.saw_qr_or_open),
+    close_code: fields.close_code ?? null,
+    close_classification: fields.close_classification || null,
+    time_to_close_ms: fields.time_to_close_ms ?? null,
+    registration_refusals: fields.registration_refusals ?? null,
+    cooldown_until: fields.cooldown_until || null,
+  };
+}
+
+// A pre-QR 428/403 close is classified, not asserted: the payload cannot
+// distinguish identity rejection, throttling or transport failure.
+export function classifyConnectionClose(statusCode, sawQrOrOpen) {
+  if (isRegistrationRefusal(statusCode, sawQrOrOpen)) return "pre_qr_connection_closed";
+  if (Number(statusCode) === 401) return "logged_out";
+  if (sawQrOrOpen) return "post_qr_or_open_close";
+  return "connection_closed";
+}
 
 // ---------------------------------------------------------------------------
 // Pairing-code linking fallback (2026-12-12)
@@ -76,8 +309,8 @@ export const REGISTRATION_REFUSED_MESSAGE =
 // "Link with phone number instead": Baileys requestPairingCode sends a
 // companion_hello over the same registration socket (different server path
 // than QR scan) and returns an 8-char code the user types on the phone.
-// Identity is unchanged (Browsers.windows("Desktop") + syncFullHistory), so
-// desktop-class history depth is preserved. The code is short-lived and
+// Identity is the platform-resolved browser identity + syncFullHistory
+// (desktop-class on Windows). The code is short-lived and
 // single-purpose: shown in the UI only, never logged in full.
 export const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
 export const PAIRING_REQUEST_MIN_INTERVAL_MS = 60 * 1000;
@@ -127,6 +360,7 @@ export function decidePairingRequest({
   status,
   registered = false,
   registrationRefusals = 0,
+  breakerCooldownUntil = null,
   lastRequestAt = 0,
   now = Date.now(),
 } = {}) {
@@ -143,6 +377,17 @@ export function decidePairingRequest({
   }
   if (shouldStopRegistrationRetry(registrationRefusals)) {
     return { allow: false, code: "registration_refused", httpStatus: 429, message: REGISTRATION_REFUSED_MESSAGE };
+  }
+  const breakerRemainingMs = breakerCooldownRemainingMs({ cooldown_until: breakerCooldownUntil }, now);
+  if (breakerRemainingMs > 0) {
+    const retryAfterSeconds = Math.ceil(breakerRemainingMs / 1000);
+    return {
+      allow: false,
+      code: "registration_cooldown",
+      httpStatus: 429,
+      retryAfterSeconds,
+      message: `The WhatsApp connection closed before linking could start. Wait ${retryAfterSeconds} second(s) before trying again — repeated attempts can trigger a rate limit.`,
+    };
   }
   const sinceLast = now - Number(lastRequestAt || 0);
   if (lastRequestAt && sinceLast < PAIRING_REQUEST_MIN_INTERVAL_MS) {
