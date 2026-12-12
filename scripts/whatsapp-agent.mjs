@@ -105,6 +105,7 @@ import {
   profilePhotoPath,
   isValidProfilePhotoPath,
   downloadProfilePhoto,
+  withTimeout,
   unwrapMessageContent,
   MAX_MEDIA_BYTES,
   buildLidPnMap,
@@ -322,6 +323,26 @@ let lastAppStateResyncAt = 0;
 const historyPhotos = { queued: 0, downloaded: 0, failed: 0 };
 let inboundSeen = 0;
 let inboundStored = 0;
+// Live-inbound liveness (2026-12-12): "Connected" only proves a socket
+// opened once. These stamps prove messages are actually flowing — a
+// zombie session (socket open, nothing arriving) is visible in /status
+// as connected + last_message_received_at hours old.
+const liveness = {
+  socket_open_at: null,
+  last_connection_update_at: null,
+  last_event_at: null,
+  last_event_kind: null,
+  last_upsert_at: null,
+  last_upsert_type: null,
+  last_upsert_count: 0,
+  last_message_received_at: null,
+  last_message_stored_at: null,
+  upsert_batches: 0,
+};
+function touchEvent(kind) {
+  liveness.last_event_at = new Date().toISOString();
+  liveness.last_event_kind = kind;
+}
 
 // ---------------------------------------------------------------------------
 // History sync (2026-12-09, link-time sync): on first link Baileys fires
@@ -767,7 +788,12 @@ async function postEventToBackend(event) {
     });
     const json = await resp.json().catch(() => ({}));
     if (resp.ok) return { ok: true, status: resp.status, data: json };
-    return { ok: false, status: resp.status, error: json?.message || `http_${resp.status}` };
+    // Include WHICH fields failed — "The given data was invalid." alone
+    // made dead-letter reasons useless for diagnosis.
+    const fields = json?.errors && typeof json.errors === "object"
+      ? Object.entries(json.errors).map(([k, v]) => `${k}: ${Array.isArray(v) ? v[0] : v}`).join("; ")
+      : "";
+    return { ok: false, status: resp.status, error: `${json?.message || `http_${resp.status}`}${fields ? ` (${fields})` : ""}`.slice(0, 300) };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   } finally {
@@ -924,13 +950,13 @@ async function downloadInboundMedia(wamessage, providerMessageId, { reupload = t
   }
   try {
     const effective = content === wamessage.message ? wamessage : { ...wamessage, message: content };
-    const stream = await downloadMediaMessage(effective, "stream", { logger }, {
+    const stream = await withTimeout(downloadMediaMessage(effective, "stream", { logger }, {
       // Live media may ask the sender's phone to re-upload an expired
       // blob (WhatsApp Web does the same); history media must not.
       ...(reupload && sock ? { reuploadRequest: (msg) => sock.updateMediaMessage(msg) } : {}),
       logger,
-    });
-    const buffer = await collectStreamWithLimit(stream, MAX_MEDIA_BYTES);
+    }), 45000, "media_download_start");
+    const buffer = await withTimeout(collectStreamWithLimit(stream, MAX_MEDIA_BYTES), 45000, "media_download");
     const day = mediaDayDir();
     const dir = path.join(MEDIA_DIR, day);
     fs.mkdirSync(dir, { recursive: true });
@@ -983,6 +1009,7 @@ function buildInboundEvent(wamessage) {
 
 async function handleUpsertMessage(wamessage, upsertType = "notify") {
   inboundSeen += 1;
+  liveness.last_message_received_at = new Date().toISOString();
   const key = wamessage?.key || {};
   const remoteJid = String(key.remoteJid || "");
   if (!key.id || !remoteJid) {
@@ -1030,10 +1057,12 @@ async function handleUpsertMessage(wamessage, upsertType = "notify") {
     // A message with neither text nor media (e.g. a bare reaction/protocol
     // frame) — count it, do not store an empty row.
     skipped.no_content += 1;
+    console.log(`[WhatsApp Agent] Skipped no-content ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)} keys=${Object.keys(unwrapContent(wamessage)).join(",").slice(0, 160)}`);
     return;
   }
   outbox.enqueue(event);
   inboundStored += 1;
+  liveness.last_message_stored_at = new Date().toISOString();
   if (fromMe) syncCounters.from_me_stored += 1;
   if (event.source === "offline") syncCounters.offline_stored += 1;
   console.log(`[WhatsApp Agent] ${fromMe ? "Outbound(phone)" : "Inbound"} ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)} source=${event.source}`);
@@ -1352,6 +1381,12 @@ async function initWhatsAppSocket() {
     });
 
     currentSock.ev.on("messages.upsert", async ({ messages, type }) => {
+      touchEvent("messages.upsert");
+      liveness.last_upsert_at = new Date().toISOString();
+      liveness.last_upsert_type = type || null;
+      liveness.last_upsert_count = (messages || []).length;
+      liveness.upsert_batches += 1;
+      console.log(`[WhatsApp Agent] messages.upsert type=${type} count=${(messages || []).length} generation=${generation}`);
       // `type` is "notify" for live messages and "append" for offline /
       // retried messages — both are stored; the backend dedupes by
       // provider_message_id. History-sync messages do NOT arrive here:
@@ -1371,6 +1406,7 @@ async function initWhatsAppSocket() {
     // stays registered for the socket's whole life. Each emit is merged
     // into the pending batch (capped) and POSTed to /agent/history-sync.
     currentSock.ev.on("messaging-history.set", (payload) => {
+      touchEvent("messaging-history.set");
       try {
         mergeHistorySet({
           chats: payload?.chats,
@@ -1418,12 +1454,14 @@ async function initWhatsAppSocket() {
     });
 
     currentSock.ev.on("messages.update", (updates) => {
+      touchEvent("messages.update");
       for (const u of updates || []) {
         try { handleMessageUpdate(u); } catch { /* ignore */ }
       }
     });
 
     currentSock.ev.on("message-receipt.update", (updates) => {
+      touchEvent("message-receipt.update");
       for (const u of updates || []) {
         try { handleReceiptUpdate(u); } catch { /* ignore */ }
       }
@@ -1433,6 +1471,7 @@ async function initWhatsAppSocket() {
     // live). chats.upsert carries full chat objects (unreadCount,
     // archived, pinned, muteEndTime) — same extraction applies.
     currentSock.ev.on("chats.update", (updates) => {
+      touchEvent("chats.update");
       try { handleChatUpdates(updates); } catch { /* best-effort */ }
     });
     currentSock.ev.on("chats.upsert", (chats) => {
@@ -1449,6 +1488,8 @@ async function initWhatsAppSocket() {
 
     currentSock.ev.on("connection.update", async (update) => {
       if (!socketGuard.isCurrent(generation)) return;
+      liveness.last_connection_update_at = new Date().toISOString();
+      touchEvent("connection.update");
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
@@ -1490,6 +1531,7 @@ async function initWhatsAppSocket() {
         refreshDiagnostics({ opened: true });
         logDiagnostics("connection_open");
         connectionStatus = "connected";
+        liveness.socket_open_at = new Date().toISOString();
 
         const rawId = currentSock?.user?.id || "";
         connectedUser = {
@@ -1695,6 +1737,14 @@ const server = http.createServer(async (req, res) => {
       outbox_dead_reasons: outbox.deadSummary(),
       inbound_seen: inboundSeen,
       inbound_stored: inboundStored,
+      liveness: {
+        ...liveness,
+        socket_ws_open: sock?.ws?.isOpen ?? (sock?.ws?.readyState === 1 ? true : sock?.ws ? false : null),
+        seconds_since_last_event: liveness.last_event_at
+          ? Math.floor((Date.now() - Date.parse(liveness.last_event_at)) / 1000) : null,
+        seconds_since_last_message: liveness.last_message_received_at
+          ? Math.floor((Date.now() - Date.parse(liveness.last_message_received_at)) / 1000) : null,
+      },
       skipped,
       history_sync: { ...historySync },
       history_skipped: { ...historySkipped },

@@ -303,3 +303,23 @@ test('events: disallowed/parameterised media_mime strips media, message still st
   assert.ok(row, 'message must store despite bad mime');
   assert.equal(row.media_mime ?? null, null);
 });
+
+test('events: receipt with empty remote_jid and message with unknown type still store (no dead-letter)', async () => {
+  const receipt = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'receipt', provider_message_id: 'RECEIPT-NO-JID-1',
+      remote_jid: '', phone: '', account_phone: '923000000001',
+      status: 'delivered', message_timestamp: 1700000000,
+    },
+  });
+  assert.equal(receipt.status, 200, JSON.stringify(receipt.json));
+  const ev = mediaEvent({ message_type: 'hologramMessage', body: 'future type', phone: `+${A}` });
+  const res = await api('/api/whatsapp/agent/events', { method: 'POST', key: AGENT_KEY, body: ev });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.stored, true);
+  const list = await api(`/api/whatsapp/messages?phone=${A}`, { token: bearer });
+  const row = (list.json.data || []).find((m) => m.provider_message_id === ev.provider_message_id);
+  assert.ok(row, 'unknown-type message must store');
+  assert.equal(row.message_type, 'other');
+});

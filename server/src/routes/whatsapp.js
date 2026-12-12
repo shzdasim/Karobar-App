@@ -213,19 +213,26 @@ function validateEvent(body) {
   const providerMessageId = str(body.provider_message_id);
   if (!providerMessageId || providerMessageId.length > 128) errors.provider_message_id = ['provider_message_id is required (max 128 chars).'];
   const remoteJid = str(body.remote_jid);
-  if (!remoteJid || remoteJid.length > 128) errors.remote_jid = ['remote_jid is required (max 128 chars).'];
-  const phone = str(body.phone);
-  if (phone && !/^\d{1,32}$/.test(phone)) errors.phone = ['phone must be digits only (max 32).'];
-  const accountPhone = str(body.account_phone);
-  if (accountPhone && !/^\d{1,32}$/.test(accountPhone)) errors.account_phone = ['account_phone must be digits only (max 32).'];
+  // remote_jid is only load-bearing for a message row. Receipt/edit/
+  // revoke/reaction updates key on provider_message_id alone, and
+  // Baileys sometimes emits them with no remoteJid — requiring it 422'd
+  // those events into the sidecar dead-letter (the 1 dead receipt,
+  // 2026-12-12) for zero benefit.
+  if (eventType === 'message' && (!remoteJid || remoteJid.length > 128)) errors.remote_jid = ['remote_jid is required (max 128 chars).'];
+  if (remoteJid.length > 128) errors.remote_jid = ['remote_jid max 128 chars.'];
+  // Phones: strip formatting instead of rejecting the whole event —
+  // a '+' or spaces must never dead-letter a customer message.
+  const phone = str(body.phone).replace(/\D+/g, '').slice(0, 32);
+  const accountPhone = str(body.account_phone).replace(/\D+/g, '').slice(0, 32);
   const ts = Number(body.message_timestamp);
   if (body.message_timestamp !== undefined && body.message_timestamp !== null && (!Number.isFinite(ts) || ts < 0)) {
     errors.message_timestamp = ['message_timestamp must be a unix timestamp.'];
   }
   if (eventType === 'message') {
-    const messageType = str(body.message_type) || 'text';
-    if (!MESSAGE_TYPES.has(messageType)) errors.message_type = ['Unknown message_type.'];
-    if (body.body !== undefined && body.body !== null && typeof body.body !== 'string') errors.body = ['body must be a string.'];
+    // Unknown type from a newer sidecar/Baileys: store as 'other',
+    // never 422 the customer's message over a label.
+    if (!MESSAGE_TYPES.has(str(body.message_type))) body.message_type = 'other';
+    if (body.body !== undefined && body.body !== null && typeof body.body !== 'string') body.body = null;
     if (body.media_path !== undefined && body.media_path !== null) {
       // Relative path only, inside the sidecar media dir — never absolute,
       // never `..`. The file itself is served only via /media/:id below.
@@ -449,8 +456,7 @@ function validateHistorySync(body) {
   const errors = {};
   if (!body || typeof body !== 'object') return { errors: { body: ['History sync payload must be a JSON object.'] } };
   const str = (v) => (typeof v === 'string' ? v : '');
-  const accountPhone = str(body.account_phone);
-  if (accountPhone && !/^\d{1,32}$/.test(accountPhone)) errors.account_phone = ['account_phone must be digits only (max 32).'];
+  const accountPhone = str(body.account_phone).replace(/\D+/g, '').slice(0, 32);
   const chats = Array.isArray(body.chats) ? body.chats : null;
   const contacts = Array.isArray(body.contacts) ? body.contacts : null;
   const messages = Array.isArray(body.messages) ? body.messages : null;
@@ -464,9 +470,9 @@ function validateHistorySync(body) {
 
   const cleanChats = [];
   (chats || []).forEach((c, i) => {
-    if (!c || typeof c !== 'object') { errors[`chats[${i}]`] = ['chat must be an object.']; return; }
-    const phone = str(c.phone);
-    if (!/^\d{1,32}$/.test(phone)) { errors[`chats[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    if (!c || typeof c !== 'object') return; // skip bad row, never fail the batch
+    const phone = str(c.phone).replace(/\D+/g, '').slice(0, 32);
+    if (!phone) return;
     cleanChats.push({
       phone,
       name: typeof c.name === 'string' ? c.name.slice(0, 255) : null,
@@ -479,14 +485,11 @@ function validateHistorySync(body) {
   });
   const cleanContacts = [];
   (contacts || []).forEach((c, i) => {
-    if (!c || typeof c !== 'object') { errors[`contacts[${i}]`] = ['contact must be an object.']; return; }
-    const phone = str(c.phone);
-    if (!/^\d{1,32}$/.test(phone)) { errors[`contacts[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
-    const photo = typeof c.profile_photo_path === 'string' ? c.profile_photo_path : null;
-    if (photo && !/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(photo)) {
-      errors[`contacts[${i}].profile_photo_path`] = ['profile_photo_path must be a media/profiles/<phone>.<ext> relative path.'];
-      return;
-    }
+    if (!c || typeof c !== 'object') return;
+    const phone = str(c.phone).replace(/\D+/g, '').slice(0, 32);
+    if (!phone) return;
+    let photo = typeof c.profile_photo_path === 'string' ? c.profile_photo_path : null;
+    if (photo && !/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(photo)) photo = null; // strip, keep contact
     cleanContacts.push({
       phone,
       displayName: typeof c.display_name === 'string' ? c.display_name.slice(0, 255) : null,
@@ -496,20 +499,17 @@ function validateHistorySync(body) {
   const cleanMessages = [];
   const skipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
   (messages || []).forEach((m, i) => {
-    if (!m || typeof m !== 'object') { errors[`messages[${i}]`] = ['message must be an object.']; return; }
+    if (!m || typeof m !== 'object') { skipped.no_key += 1; return; }
     const providerMessageId = str(m.provider_message_id);
     const remoteJid = str(m.remote_jid);
     if (!providerMessageId || providerMessageId.length > 128) { skipped.no_key += 1; return; }
     if (!remoteJid || remoteJid.length > 128) { skipped.no_key += 1; return; }
     if (remoteJid.endsWith('@g.us')) { skipped.group += 1; return; }
     if (remoteJid.endsWith('@broadcast') || remoteJid.endsWith('@status')) { skipped.broadcast += 1; return; }
-    const phone = str(m.phone);
-    if (phone && !/^\d{1,32}$/.test(phone)) { errors[`messages[${i}].phone`] = ['phone must be digits only (max 32).']; return; }
+    const phone = str(m.phone).replace(/\D+/g, '').slice(0, 32);
     if (!phone) { skipped.no_key += 1; return; }
-    const direction = str(m.direction);
-    if (!['inbound', 'outbound'].includes(direction)) { errors[`messages[${i}].direction`] = ['direction must be "inbound" or "outbound".']; return; }
-    const messageType = str(m.message_type) || 'text';
-    if (!MESSAGE_TYPES.has(messageType)) { errors[`messages[${i}].message_type`] = ['Unknown message_type.']; return; }
+    const direction = str(m.direction) === 'outbound' ? 'outbound' : 'inbound';
+    const messageType = MESSAGE_TYPES.has(str(m.message_type)) ? str(m.message_type) : 'other';
     // History media (2026-12-11): the sidecar downloads it paced and
     // backfills it in a follow-up batch — same validation as live media.
     // Strip bad media metadata instead of failing the WHOLE batch.

@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/package.json",
   "name": "karobar-app",
   "version": "3.0.16",
-  "minShellVersion": "3.0.64",
+  "minShellVersion": "3.0.67",
   "description": "Karobar App \u2014 POS, Inventory, Accounting & Pharmacy ERP",
   "author": "Karobar App <support@karobarapp.com>",
   "private": true,

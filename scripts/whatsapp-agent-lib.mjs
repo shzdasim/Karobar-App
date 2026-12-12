@@ -507,7 +507,69 @@ export function extractMessageText(wamessage) {
     const caption = content[key]?.caption;
     if (typeof caption === "string" && caption) return caption;
   }
+  // Non-text content that still IS a message the customer sent
+  // (2026-12-12 live-inbound audit): location/contact/poll/buttons/list/
+  // template/interactive/order messages have no conversation/caption, so
+  // they extracted to "" and handleUpsertMessage dropped them as
+  // no_content — the chat simply never showed them. Extract their human
+  // text, or a bracketed placeholder, so the row always stores.
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : "");
+  const loc = content.locationMessage || content.liveLocationMessage;
+  if (loc) {
+    const label = str(loc.name) || str(loc.address);
+    const coords = [loc.degreesLatitude, loc.degreesLongitude]
+      .filter((n) => typeof n === "number" && Number.isFinite(n)).join(", ");
+    return label ? `[Location] ${label}` : coords ? `[Location] ${coords}` : "[Location]";
+  }
+  if (content.contactMessage) {
+    const name = str(content.contactMessage.displayName);
+    return name ? `[Contact] ${name}` : "[Contact]";
+  }
+  if (content.contactsArrayMessage) return "[Contacts]";
+  if (content.pollCreationMessage) {
+    const q = str(content.pollCreationMessage.name);
+    return q ? `[Poll] ${q}` : "[Poll]";
+  }
+  if (content.pollUpdateMessage) return "[Poll vote]";
+  const rich =
+    str(content.buttonsMessage?.contentText) ||
+    str(content.listMessage?.description) || str(content.listMessage?.title) ||
+    str(content.templateMessage?.hydratedTemplate?.hydratedContentText) ||
+    str(content.templateMessage?.hydratedFourRowTemplate?.hydratedContentText) ||
+    str(content.interactiveMessage?.body?.text) ||
+    str(content.buttonsResponseMessage?.selectedDisplayText) ||
+    str(content.listResponseMessage?.title) ||
+    str(content.templateButtonReplyMessage?.selectedDisplayText) ||
+    str(content.orderMessage?.message) ||
+    str(content.productMessage?.product?.title) ||
+    str(content.invoiceMessage?.note) ||
+    str(content.requestPaymentMessage?.noteMessage?.extendedTextMessage?.text);
+  if (rich) return rich;
+  for (const key of ["buttonsMessage", "listMessage", "templateMessage",
+    "interactiveMessage", "orderMessage", "productMessage",
+    "paymentInviteMessage", "requestPaymentMessage", "sendPaymentMessage",
+    "invoiceMessage", "groupInviteMessage", "stickerMessage",
+    "audioMessage", "reactionMessage"]) {
+    if (content[key]) return `[${key.replace(/Message$/, "")}]`;
+  }
   return "";
+}
+
+// Race a promise against a deadline. The inbound path awaits media and
+// profile-photo downloads BEFORE enqueueing the message event, and
+// neither Baileys' profilePictureUrl nor a bare fetch() has a deadline
+// of its own — one hung CDN request silently swallowed that message
+// (never enqueued, never dead-lettered, nothing in /status). Every
+// pre-enqueue await now goes through a timeout.
+export function withTimeout(promise, ms, label = "operation") {
+  let timer = null;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label}_timeout_${ms}ms`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => { if (timer) clearTimeout(timer); });
 }
 
 const TYPE_KEYS = [
@@ -694,7 +756,7 @@ export async function downloadProfilePhoto({ sock, phone, mediaDir, fetchImpl = 
   }
   let url;
   try {
-    url = await sock.profilePictureUrl(`${digits}@s.whatsapp.net`);
+    url = await withTimeout(sock.profilePictureUrl(`${digits}@s.whatsapp.net`), 8000, "profile_picture_url");
   } catch (err) {
     // Non-existent number, hidden photo (privacy), or a Baileys error —
     // all are ordinary, none may break the message.
@@ -705,7 +767,7 @@ export async function downloadProfilePhoto({ sock, phone, mediaDir, fetchImpl = 
   }
   let resp;
   try {
-    resp = await fetchImpl(url);
+    resp = await withTimeout(fetchImpl(url), 8000, "profile_photo_fetch");
   } catch (err) {
     return { profile_photo_path: null, reason: `photo_download_failed:${String(err?.message || err).slice(0, 80)}` };
   }

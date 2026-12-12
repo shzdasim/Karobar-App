@@ -21,6 +21,7 @@ import {
   profilePhotoPath,
   isValidProfilePhotoPath,
   downloadProfilePhoto,
+  withTimeout,
   normalizeReadMessageKeys,
   buildMarkReadModification,
   MAX_READ_RECEIPT_KEYS,
@@ -697,4 +698,37 @@ test('outbox: 429 still retries with backoff, not dead-letter', async (t) => {
   const r = await box.flush();
   assert.equal(r.dead, 0);
   assert.equal(box.pendingCount, 1);
+});
+
+// --- Live-inbound audit 2026-12-12: non-text content must not vanish ---
+test('extractMessageText: location/contact/poll/buttons/list/template never extract empty', () => {
+  assert.match(extractMessageText({ message: { locationMessage: { degreesLatitude: 31.5, degreesLongitude: 74.3 } } }), /\[Location\]/);
+  assert.equal(extractMessageText({ message: { locationMessage: { name: 'City Pharmacy' } } }), '[Location] City Pharmacy');
+  assert.equal(extractMessageText({ message: { contactMessage: { displayName: 'Ali' } } }), '[Contact] Ali');
+  assert.equal(extractMessageText({ message: { pollCreationMessage: { name: 'Open Sunday?' } } }), '[Poll] Open Sunday?');
+  assert.equal(extractMessageText({ message: { buttonsMessage: { contentText: 'Choose one' } } }), 'Choose one');
+  assert.equal(extractMessageText({ message: { listMessage: { description: 'Price list' } } }), 'Price list');
+  assert.equal(extractMessageText({ message: { templateMessage: { hydratedTemplate: { hydratedContentText: 'Your order shipped' } } } }), 'Your order shipped');
+  assert.equal(extractMessageText({ message: { interactiveMessage: { body: { text: 'Tap to pay' } } } }), 'Tap to pay');
+  assert.match(extractMessageText({ message: { orderMessage: {} } }), /\[order\]/);
+  assert.equal(extractMessageText({ message: { protocolMessage: {} } }), '');
+});
+
+test('withTimeout rejects a hung promise and passes a fast one', async () => {
+  assert.equal(await withTimeout(Promise.resolve(7), 1000), 7);
+  await assert.rejects(withTimeout(new Promise(() => {}), 20, 'hung'), /hung_timeout_20ms/);
+});
+
+test('downloadProfilePhoto: hung profilePictureUrl times out instead of swallowing the message', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-photo-timeout-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const started = Date.now();
+  const r = await downloadProfilePhoto({
+    sock: { profilePictureUrl: () => new Promise(() => {}) },
+    phone: '923001234567', mediaDir: dir,
+  });
+  // 8s deadline: must return (null photo), never hang forever.
+  assert.equal(r.profile_photo_path, null);
+  assert.match(r.reason, /profile_url_failed:.*timeout/);
+  assert.ok(Date.now() - started < 12000);
 });

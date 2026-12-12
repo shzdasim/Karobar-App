@@ -386,11 +386,14 @@ test('history-sync requires the sidecar key and rejects bad payloads', async () 
   const rows2 = await threadMessages(A);
   assert.equal(rows2.find((m) => m.provider_message_id === 'HIST-MEDIA-2')?.media_path ?? null, null);
 
-  // Bad phone shape is a 422 too.
+  // Bad phone shape: row skipped, batch still stores (2026-12-12 —
+  // one bad row must never 422 the whole history batch).
   const badPhone = historyBatch();
   badPhone.chats = [{ phone: 'not-a-phone', name: 'Bad', unread_count: 0, conversation_timestamp: 1 }];
+  badPhone.messages = [];
   const bad2 = await syncHistory(badPhone);
-  assert.equal(bad2.status, 422);
+  assert.equal(bad2.status, 200, JSON.stringify(bad2.json));
+  assert.equal(bad2.json.stored.chats, 0);
 });
 
 // 9. Server-side caps (raised 2026-12-11): 505 chats -> 500 stored; 210 messages in one chat -> 200 stored.
