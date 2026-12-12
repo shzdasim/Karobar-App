@@ -268,6 +268,14 @@ export default function ClassicSidebar({
             quickCreateLabel: "Create Retail Sale Invoice",
           },
           {
+            // Live Billing — real-time bills per terminal on the
+            // server/main PC (Phase 1E). Admin permission only.
+            name: "Live Billing",
+            path: "/live-billing",
+            icon: <BoltIcon className="w-5 h-5" />,
+            perm: "live-billing.view",
+          },
+          {
             name: "Purchase Invoices",
             path: "/purchase-invoices",
             icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
