@@ -1006,10 +1006,17 @@ CREATE TABLE IF NOT EXISTS accounts (
   notes TEXT NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  -- Exactly one default Cash in Hand account (Lane A, 2026-12-12): the
+  -- generated guard is 'cash' only for type='cash' AND is_default=1 and
+  -- NULL otherwise, so the unique key admits one default cash row and
+  -- any number of other accounts. Existing DBs get this via
+  -- migrations/2026-12-12-duplicate-cash-in-hand-merge.sql (merge first).
+  default_cash_guard VARCHAR(20) GENERATED ALWAYS AS (CASE WHEN type = 'cash' AND is_default = 1 THEN 'cash' ELSE NULL END) STORED,
   KEY accounts_type_index (type),
   KEY accounts_code_index (code),
   KEY accounts_is_active_index (is_active),
-  KEY accounts_is_default_index (is_default)
+  KEY accounts_is_default_index (is_default),
+  UNIQUE KEY accounts_default_cash_unique (default_cash_guard)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS account_transactions (

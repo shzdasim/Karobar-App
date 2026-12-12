@@ -59,7 +59,7 @@ const getInitials = (name = "") =>
 
 export default function ProductsIndex() {
   const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   // Import / Export
   const [importOpen, setImportOpen] = useState(false);
@@ -239,7 +239,8 @@ const didMountFiltersRef = useRef(false);
 
 // Fetch when page or pageSize changes
 useEffect(() => {
-  if (permsLoading || !can.view) return;
+  if (permsLoading) return;
+  if (!can.view) { setLoading(false); return; }
   const ctrl = new AbortController();
   controllerRef.current = ctrl;
   fetchProducts(ctrl.signal);
@@ -390,7 +391,7 @@ useEffect(() => {
               <h1 className="products-title">Products</h1>
               <p className="products-subtitle">
                 <Squares2X2Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{total} products in this view</span>
+                <span className="truncate">{loading && rows.length === 0 ? "…" : total} products in this view</span>
               </p>
             </div>
           </div>
@@ -845,7 +846,7 @@ useEffect(() => {
         <div className="products-pagination flex-wrap justify-center sm:justify-between gap-2">
           <span className="text-xs text-gray-500 dark:text-gray-400">
             Page <span className="font-medium text-gray-700 dark:text-gray-200">{page}</span> of{" "}
-            <span className="font-medium text-gray-700 dark:text-gray-200">{lastPage}</span> · {total} total
+            <span className="font-medium text-gray-700 dark:text-gray-200">{lastPage}</span> · {loading && rows.length === 0 ? "…" : total} total
           </span>
 
           <div className="flex items-center gap-1">

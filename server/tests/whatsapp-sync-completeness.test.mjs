@@ -265,11 +265,23 @@ test('history media backfills a row stored without media, never overwrites', asy
   const row = (await thread()).find((m) => m.provider_message_id === 'SYNC-HIST-MEDIA-1');
   assert.equal(row.media_path, 'media/2026-12-11/SYNC-HIST-MEDIA-1.jpg');
   assert.equal(Number(row.media_size), 12345);
+  // Strip-and-store: a traversal media_path must not 422 the whole
+  // history batch. The message stores with every media field stripped,
+  // and the media route has nothing to serve for it.
   const bad = await api('/api/whatsapp/agent/history-sync', {
     method: 'POST', key: AGENT_KEY,
-    body: { chats: [], contacts: [], messages: [{ ...base, provider_message_id: 'SYNC-BAD-1', media_path: '../evil.jpg', media_mime: 'image/jpeg' }] },
+    body: { chats: [], contacts: [], messages: [{ ...base, provider_message_id: 'SYNC-BAD-1', message_timestamp: 1700000600, media_path: '../evil.jpg', media_mime: 'image/jpeg', media_size: 999, media_name: 'evil.jpg' }] },
   });
-  assert.equal(bad.status, 422);
+  assert.equal(bad.status, 200, JSON.stringify(bad.json));
+  assert.equal(bad.json.stored.messages, 1);
+  const badRow = (await thread()).find((m) => m.provider_message_id === 'SYNC-BAD-1');
+  assert.ok(badRow, 'message must store despite traversal media_path');
+  assert.equal(badRow.media_path ?? null, null, 'traversal media_path must never be stored');
+  assert.equal(badRow.media_mime ?? null, null, 'companion media_mime must be stripped with the bad path');
+  assert.equal(badRow.media_size ?? null, null);
+  assert.equal(badRow.media_name ?? null, null);
+  const served = await api(`/api/whatsapp/media/${badRow.id}`, { token: bearer });
+  assert.equal(served.status, 404, 'stripped media must never be served');
 });
 
 test('fetch-older relays the oldest stored message to the sidecar', async () => {

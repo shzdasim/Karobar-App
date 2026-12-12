@@ -1094,12 +1094,12 @@ export default function BarcodeIndex() {
                 <div class="lbl-footer" style="font-size:${fontPt - 2}pt;">
                   ${
                     layout.options.show_batch && label.batch_number
-                      ? `<span>B:${escapeHtml(label.batch_number)}</span>`
+                      ? `<span>B: ${escapeHtml(label.batch_number)}</span>`
                       : ""
                   }
                   ${
                     layout.options.show_expiry && expFormatted
-                      ? `<span>Exp:${escapeHtml(expFormatted)}</span>`
+                      ? `<span>Exp: ${escapeHtml(expFormatted)}</span>`
                       : ""
                   }
                   ${
@@ -1169,12 +1169,12 @@ export default function BarcodeIndex() {
                     <div class="lbl-footer" style="font-size:${fontPt - 2}pt;">
                       ${
                         layout.options.show_batch && label.batch_number
-                          ? `<span>B:${escapeHtml(label.batch_number)}</span>`
+                          ? `<span>B: ${escapeHtml(label.batch_number)}</span>`
                           : ""
                       }
                       ${
                         layout.options.show_expiry && expFormatted
-                          ? `<span>Exp:${escapeHtml(expFormatted)}</span>`
+                          ? `<span>Exp: ${escapeHtml(expFormatted)}</span>`
                           : ""
                       }
                       ${
@@ -1277,6 +1277,7 @@ export default function BarcodeIndex() {
               display: flex;
               align-items: center;
               justify-content: space-between;
+              gap: 1.5mm;
               font-weight: 600;
               line-height: 1.1;
               white-space: nowrap;
@@ -2897,14 +2898,14 @@ export default function BarcodeIndex() {
                 )}
 
                 {/* Batch, Expiry, & Price Footer */}
-                <div className="flex items-center justify-between font-semibold leading-tight pt-0.5 border-t border-slate-200 text-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-semibold leading-tight pt-0.5 border-t border-slate-200 text-slate-800">
                   <div className="flex items-center gap-1.5 text-[0.8em]">
                     {layout.options.show_batch && currentPreviewItem.batch_number && (
-                      <span>B:{currentPreviewItem.batch_number}</span>
+                      <span className="whitespace-nowrap">B: {currentPreviewItem.batch_number}</span>
                     )}
                     {layout.options.show_expiry && currentPreviewItem.expiry_date && (
-                      <span>
-                        Exp:
+                      <span className="whitespace-nowrap">
+                        Exp:{" "}
                         {formatExpiryDisplay(
                           currentPreviewItem.expiry_date,
                           layout.options.expiry_format

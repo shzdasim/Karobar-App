@@ -3218,6 +3218,57 @@ export const SCREEN_GUIDES = {
     ],
   },
 
+  "/data-management": {
+    key: "/data-management",
+    category: "system",
+    title: {
+      en: "Backups & Data Management",
+      ur: "بیک اپ اور ڈیٹا مینجمنٹ",
+    },
+    section: {
+      en: "System & Settings",
+      ur: "سسٹم اور سیٹنگز",
+    },
+    summary: {
+      en: "Protect and move your business data: create and restore database backups in the Backups & Storage tab, or import an existing SQLite database in the SQLite Data Import tab.",
+      ur: "اپنے کاروباری ڈیٹا کی حفاظت اور منتقلی: Backups & Storage ٹیب میں ڈیٹا بیس بیک اپ بنائیں یا ری اسٹور کریں، اور SQLite Data Import ٹیب میں موجودہ SQLite ڈیٹا بیس امپورٹ کریں۔",
+    },
+    features: {
+      en: [
+        "Backups & Storage tab: one-click database backups, download to USB/external drive, restore from a snapshot, automated schedules and offsite storage.",
+        "SQLite Data Import tab: import products, parties and records from an existing SQLite (.db/.sqlite) database file.",
+        "Restoring or importing replaces/merges shop data — always take a fresh backup first.",
+      ],
+      ur: [
+        "Backups & Storage ٹیب: ایک کلک سے بیک اپ بنائیں، USB میں ڈاؤن لوڈ کریں، پرانا بیک اپ ری اسٹور کریں اور آٹو بیک اپ شیڈول سیٹ کریں۔",
+        "SQLite Data Import ٹیب: موجودہ SQLite (.db/.sqlite) فائل سے پروڈکٹس، پارٹیز اور ریکارڈ امپورٹ کریں۔",
+        "ری اسٹور یا امپورٹ سے پہلے ہمیشہ نیا بیک اپ بنا لیں۔",
+      ],
+    },
+    steps: {
+      en: [
+        "Open the Backups & Storage tab and click 'Create Backup Now' before any restore or import.",
+        "Download the latest backup to a USB/external drive so a copy exists off this PC.",
+        "To bring data from another system, open the SQLite Data Import tab, choose the .db/.sqlite file and follow the import steps.",
+      ],
+      ur: [
+        "کسی بھی ری اسٹور یا امپورٹ سے پہلے Backups & Storage ٹیب میں 'Create Backup Now' سے نیا بیک اپ بنائیں۔",
+        "تازہ بیک اپ USB یا بیرونی ڈرائیو میں ڈاؤن لوڈ کر کے محفوظ رکھیں۔",
+        "دوسرے سسٹم کا ڈیٹا لانے کے لیے SQLite Data Import ٹیب کھول کر .db/.sqlite فائل منتخب کریں۔",
+      ],
+    },
+    impacts: {
+      en: "Backups are read-only snapshots. Restore/import changes live shop data, so it is permission-gated and should only be done after a fresh backup.",
+      ur: "بیک اپ صرف محفوظ کاپی ہے۔ ری اسٹور/امپورٹ لائیو ڈیٹا بدل دیتا ہے، اس لیے پہلے نیا بیک اپ ضروری ہے۔",
+    },
+    shortcuts: [],
+    faqs: [],
+    relatedRoutes: [
+      { path: "/settings", en: "System Settings", ur: "سسٹم سیٹنگز" },
+      { path: "/dashboard", en: "Go to Dashboard", ur: "ڈیش بورڈ پر جائیں" },
+    ],
+  },
+
   "/activate": {
     key: "/activate",
     category: "system",
@@ -3312,6 +3363,24 @@ export function resolveScreenGuide(pathname = "/dashboard", search = "", hash = 
       return {
         ...base,
         subContextBadge: { en: "Active Tab: Sales Commissions", ur: "فعال ٹیب: سیلز مین کمیشن" },
+      };
+    }
+  }
+
+  if (cleanPath === "/data-management" && search) {
+    const params = new URLSearchParams(search);
+    const tab = params.get("tab");
+    const base = SCREEN_GUIDES["/data-management"];
+    if (tab === "sqlite-import") {
+      return {
+        ...base,
+        subContextBadge: { en: "Active Tab: SQLite Data Import", ur: "فعال ٹیب: SQLite ڈیٹا امپورٹ" },
+      };
+    }
+    if (tab === "backups") {
+      return {
+        ...base,
+        subContextBadge: { en: "Active Tab: Backups & Storage", ur: "فعال ٹیب: بیک اپ اور سٹوریج" },
       };
     }
   }

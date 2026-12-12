@@ -296,7 +296,7 @@ const Sparkline = memo(function Sparkline({ data, color, suffix }) {
                 <stop offset="100%" stopColor={color} stopOpacity={0} />
               </linearGradient>
             </defs>
-            <Area type="monotone" dataKey="value" stroke={color} strokeWidth={2} fill={`url(#${gradId})`} isAnimationActive={false} />
+            <Area type="monotone" dataKey="value" stroke={color} strokeWidth={2} fill={`url(#${gradId})`} isAnimationActive={false} dot={data.length <= 2 ? { r: 3 } : false} />
           </AreaChart>
         </ResponsiveContainer>
       ) : (
@@ -522,6 +522,10 @@ export default function Dashboard() {
     return netSales > 0 ? ((grossMargin / netSales) * 100).toFixed(1) : "0.0";
   }, [grossMargin, netSales]);
 
+  // Zero-flash guard: render — instead of 0 until the first overview load settles
+  const num = (v) => (booted ? v : "—");
+  const money = (v) => (booted ? `Rs ${fmtCurrency(v)}` : "—");
+
   const alertCount = useMemo(() => {
     return (
       (Number(kpiMetrics.near_expiry) || 0) +
@@ -530,7 +534,12 @@ export default function Dashboard() {
     );
   }, [kpiMetrics]);
 
-  // Unified analytics master series
+  // Unified analytics master series. Lane A (2026-12-12): the default
+  // range is today-to-today, so this is a single point — with
+  // dot={false} Recharts draws no line and no dot for it, so the
+  // Sales vs Purchases chart looked empty (only the 0 axis) while the
+  // KPI figures showed purchases. Areas below show dots when the
+  // series has <= 2 points.
   const masterChartData = useMemo(() => {
     const sMap = new Map((series.sales || []).map((p) => [p.date, Number(p.value || 0)]));
     const pMap = new Map((series.purchases || []).map((p) => [p.date, Number(p.value || 0)]));
@@ -664,6 +673,7 @@ export default function Dashboard() {
     } finally {
       if (seq === fetchSeqRef.current) {
         setLoading(false);
+        setBooted(true);
       }
     }
   }, [from, to]);
@@ -909,7 +919,7 @@ export default function Dashboard() {
               id: "operations",
               label: "Operations & Stock",
               icon: CubeIcon,
-              badge: (Number(kpiMetrics.near_expiry) || 0) + (Number(kpiMetrics.low_stock) || 0),
+              badge: booted ? (Number(kpiMetrics.near_expiry) || 0) + (Number(kpiMetrics.low_stock) || 0) : 0,
             },
             { id: "financials", label: "Financials & Credit", icon: BanknotesIcon },
           ].map((tab) => {
@@ -1025,8 +1035,8 @@ export default function Dashboard() {
                   {booted ? `Rs ${fmtCurrency(netSales)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
-                  <span>Cash: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(cards.salesDebit)}</strong></span>
-                  <span>Credit: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(cards.salesCredit)}</strong></span>
+                  <span>Cash: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesDebit)}</strong></span>
+                  <span>Credit: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesCredit)}</strong></span>
                 </div>
               </div>
               <div className="mt-3 pt-2 border-t border-[var(--workspace-border)]">
@@ -1058,8 +1068,8 @@ export default function Dashboard() {
                   {booted ? `Rs ${fmtCurrency(cards.purchases)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
-                  <span>Paid: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(cards.purchasesDebit)}</strong></span>
-                  <span>Dues: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(cards.purchasesCredit)}</strong></span>
+                  <span>Paid: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesDebit)}</strong></span>
+                  <span>Dues: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesCredit)}</strong></span>
                 </div>
               </div>
               <div className="mt-3 pt-2 border-t border-[var(--workspace-border)]">
@@ -1076,7 +1086,7 @@ export default function Dashboard() {
                   </span>
                   <div className="flex items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                      {grossMarginPct}% Margin
+                      {booted ? `${grossMarginPct}% Margin` : "— Margin"}
                     </span>
                     <div className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400">
                       <ScaleIcon className="w-4 h-4" />
@@ -1087,8 +1097,8 @@ export default function Dashboard() {
                   {booted ? `Rs ${fmtCurrency(grossMargin)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
-                  <span>Net: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(netSales)}</strong></span>
-                  <span>Returns: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">Rs {fmtCurrency(cards.saleReturns)}</strong></span>
+                  <span>Net: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(netSales)}</strong></span>
+                  <span>Returns: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.saleReturns)}</strong></span>
                 </div>
               </div>
               <div className="mt-3 pt-2 border-t border-[var(--workspace-border)]">
@@ -1108,7 +1118,7 @@ export default function Dashboard() {
                   </div>
                 </div>
                 <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)]">
-                  {alertCount} <span className="text-xs font-normal text-[var(--workspace-muted)]">alerts requiring attention</span>
+                  {num(alertCount)} <span className="text-xs font-normal text-[var(--workspace-muted)]">alerts requiring attention</span>
                 </div>
               </div>
 
@@ -1120,28 +1130,28 @@ export default function Dashboard() {
                     onClick={() => setActiveTab("operations")}
                     className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 font-medium text-left hover:opacity-85 transition-opacity"
                   >
-                    <span className="font-bold">{kpiMetrics.near_expiry || 0}</span> Expiring Soon
+                    <span className="font-bold">{num(kpiMetrics.near_expiry || 0)}</span> Expiring Soon
                   </button>
                   <button
                     type="button"
                     onClick={() => navigate("/products")}
                     className="p-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 font-medium text-left hover:opacity-85 transition-opacity"
                   >
-                    <span className="font-bold">{kpiMetrics.low_stock || 0}</span> Low Stock
+                    <span className="font-bold">{num(kpiMetrics.low_stock || 0)}</span> Low Stock
                   </button>
                   <button
                     type="button"
                     onClick={() => navigate("/user-demands")}
                     className="p-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 font-medium text-left hover:opacity-85 transition-opacity"
                   >
-                    <span className="font-bold">{kpiMetrics.pending_demands || 0}</span> Demands
+                    <span className="font-bold">{num(kpiMetrics.pending_demands || 0)}</span> Demands
                   </button>
                   <button
                     type="button"
                     onClick={() => navigate("/purchase-orders")}
                     className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 font-medium text-left hover:opacity-85 transition-opacity"
                   >
-                    <span className="font-bold">{kpiMetrics.expected_orders_amount ? `Rs ${fmtCompact(kpiMetrics.expected_orders_amount)}` : "POs"}</span> Inbound
+                    <span className="font-bold">{booted && kpiMetrics.expected_orders_amount ? `Rs ${fmtCompact(kpiMetrics.expected_orders_amount)}` : booted ? "POs" : "—"}</span> Inbound
                   </button>
                 </div>
               </div>
@@ -1202,8 +1212,8 @@ export default function Dashboard() {
                         labelFormatter={(label) => fmtDateLabel(label)}
                       />
                       <Legend iconType="circle" iconSize={7} wrapperStyle={{ paddingTop: '10px', fontSize: '12px' }} />
-                      <Area type="monotone" dataKey="sales" name="Sales" stroke={themeColors.primary} strokeWidth={2.5} fill="url(#areaSales)" dot={false} activeDot={{ r: 4 }} />
-                      <Area type="monotone" dataKey="purchases" name="Purchases" stroke={themeColors.secondary} strokeWidth={2.5} fill="url(#areaPurchases)" dot={false} activeDot={{ r: 4 }} />
+                      <Area type="monotone" dataKey="sales" name="Sales" stroke={themeColors.primary} strokeWidth={2.5} fill="url(#areaSales)" dot={masterChartData.length <= 2 ? { r: 4 } : false} activeDot={{ r: 4 }} />
+                      <Area type="monotone" dataKey="purchases" name="Purchases" stroke={themeColors.secondary} strokeWidth={2.5} fill="url(#areaPurchases)" dot={masterChartData.length <= 2 ? { r: 4 } : false} activeDot={{ r: 4 }} />
                     </AreaChart>
                   ) : chartMetric === "margin" ? (
                     <AreaChart data={masterChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -1221,7 +1231,7 @@ export default function Dashboard() {
                         formatter={(val) => [`Rs ${fmtCurrency(val)}`, 'Net Daily Margin']}
                         labelFormatter={(label) => fmtDateLabel(label)}
                       />
-                      <Area type="monotone" dataKey="margin" name="Daily Spread" stroke="#10b981" strokeWidth={2.5} fill="url(#areaMargin)" dot={false} activeDot={{ r: 4 }} />
+                      <Area type="monotone" dataKey="margin" name="Daily Spread" stroke="#10b981" strokeWidth={2.5} fill="url(#areaMargin)" dot={masterChartData.length <= 2 ? { r: 4 } : false} activeDot={{ r: 4 }} />
                     </AreaChart>
                   ) : (
                     <AreaChart data={masterChartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
@@ -1244,8 +1254,8 @@ export default function Dashboard() {
                         labelFormatter={(label) => fmtDateLabel(label)}
                       />
                       <Legend iconType="circle" iconSize={7} wrapperStyle={{ paddingTop: '10px', fontSize: '12px' }} />
-                      <Area type="monotone" dataKey="saleReturns" name="Sale Returns" stroke="#ef4444" strokeWidth={2.2} fill="url(#areaSaleReturns)" dot={false} />
-                      <Area type="monotone" dataKey="purchaseReturns" name="Purchase Returns" stroke="#f59e0b" strokeWidth={2.2} fill="url(#areaPurchaseReturns)" dot={false} />
+                      <Area type="monotone" dataKey="saleReturns" name="Sale Returns" stroke="#ef4444" strokeWidth={2.2} fill="url(#areaSaleReturns)" dot={masterChartData.length <= 2 ? { r: 4 } : false} activeDot={{ r: 4 }} />
+                      <Area type="monotone" dataKey="purchaseReturns" name="Purchase Returns" stroke="#f59e0b" strokeWidth={2.2} fill="url(#areaPurchaseReturns)" dot={masterChartData.length <= 2 ? { r: 4 } : false} activeDot={{ r: 4 }} />
                     </AreaChart>
                   )}
                 </ResponsiveContainer>
@@ -1347,21 +1357,21 @@ export default function Dashboard() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="p-3 rounded-xl bg-[var(--workspace-reading-fill)] border border-[var(--workspace-border)] text-center">
                     <div className="text-lg font-bold font-mono text-[var(--workspace-ink)]">
-                      {invoiceCounts.total || 0}
+                      {num(invoiceCounts.total || 0)}
                     </div>
                     <div className="text-xs text-[var(--workspace-muted)] mt-0.5">Total Invoices</div>
                     <div className="text-[10px] text-[var(--workspace-muted)] mt-1">
-                      {invoiceCounts.sale_invoices || 0} Sales • {invoiceCounts.purchase_invoices || 0} Purchases
+                      {num(invoiceCounts.sale_invoices || 0)} Sales • {num(invoiceCounts.purchase_invoices || 0)} Purchases
                     </div>
                   </div>
 
                   <div className="p-3 rounded-xl bg-[var(--workspace-reading-fill)] border border-[var(--workspace-border)] text-center">
                     <div className="text-lg font-bold font-mono text-[var(--workspace-ink)]">
-                      {Number(kpiMetrics.stock_units || 0).toLocaleString()}
+                      {num(Number(kpiMetrics.stock_units || 0).toLocaleString())}
                     </div>
                     <div className="text-xs text-[var(--workspace-muted)] mt-0.5">Stock Units on Hand</div>
                     <div className="text-[10px] text-[var(--workspace-muted)] mt-1">
-                      Across {kpiMetrics.active_products || 0} active products
+                      Across {num(kpiMetrics.active_products || 0)} active products
                     </div>
                   </div>
                 </div>
@@ -1370,21 +1380,21 @@ export default function Dashboard() {
                   <div className="flex items-center justify-between p-2 rounded-lg bg-[var(--workspace-reading-fill)]">
                     <span className="text-[var(--workspace-muted)]">Inventory Valuation</span>
                     <span className="font-semibold text-[var(--workspace-ink)] tabular-nums">
-                      {kpiMetrics.stock_value ? `Rs ${fmtCurrency(kpiMetrics.stock_value)}` : "—"}
+                      {booted && kpiMetrics.stock_value ? `Rs ${fmtCurrency(kpiMetrics.stock_value)}` : "—"}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between p-2 rounded-lg bg-[var(--workspace-reading-fill)]">
                     <span className="text-[var(--workspace-muted)]">Active Network</span>
                     <span className="font-semibold text-[var(--workspace-ink)]">
-                      {kpiMetrics.customers || 0} Customers • {kpiMetrics.suppliers || 0} Suppliers
+                      {num(kpiMetrics.customers || 0)} Customers • {num(kpiMetrics.suppliers || 0)} Suppliers
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between p-2 rounded-lg bg-[var(--workspace-reading-fill)]">
                     <span className="text-[var(--workspace-muted)]">Customer Demands</span>
                     <span className="font-semibold text-blue-600 dark:text-blue-400">
-                      {kpiMetrics.pending_demands || 0} Pending
+                      {num(kpiMetrics.pending_demands || 0)} Pending
                     </span>
                   </div>
                 </div>
@@ -1423,7 +1433,7 @@ export default function Dashboard() {
                 Stock Valuation
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {kpiMetrics.stock_value ? `Rs ${fmtCurrency(kpiMetrics.stock_value)}` : "—"}
+                {booted && kpiMetrics.stock_value ? `Rs ${fmtCurrency(kpiMetrics.stock_value)}` : "—"}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Total estimated inventory value</p>
             </div>
@@ -1433,9 +1443,9 @@ export default function Dashboard() {
                 Units in Stock
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {Number(kpiMetrics.stock_units || 0).toLocaleString()}
+                {num(Number(kpiMetrics.stock_units || 0).toLocaleString())}
               </div>
-              <p className="text-xs text-[var(--workspace-muted)] mt-1">Across {kpiMetrics.active_products || 0} active products</p>
+              <p className="text-xs text-[var(--workspace-muted)] mt-1">Across {num(kpiMetrics.active_products || 0)} active products</p>
             </div>
 
             <div className="g-card p-4 border-l-4 border-l-rose-500 flex flex-col justify-between">
@@ -1443,7 +1453,7 @@ export default function Dashboard() {
                 Near Expiry Batches
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {kpiMetrics.near_expiry || 0}
+                {num(kpiMetrics.near_expiry || 0)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Batches expiring within 3 months</p>
             </div>
@@ -1453,7 +1463,7 @@ export default function Dashboard() {
                 Low Stock Warnings
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                {kpiMetrics.low_stock || 0}
+                {num(kpiMetrics.low_stock || 0)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Products below primary pack size</p>
             </div>
@@ -1641,7 +1651,7 @@ export default function Dashboard() {
                 Customer Receivables (Credit)
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                Rs {fmtCurrency(cards.salesCredit)}
+                {money(cards.salesCredit)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Credit sales in this period</p>
             </div>
@@ -1651,7 +1661,7 @@ export default function Dashboard() {
                 Supplier Payables (Dues)
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                Rs {fmtCurrency(cards.purchasesCredit)}
+                {money(cards.purchasesCredit)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Outstanding supplier payables</p>
             </div>
@@ -1661,7 +1671,7 @@ export default function Dashboard() {
                 Sale Returns
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                Rs {fmtCurrency(cards.saleReturns)}
+                {money(cards.saleReturns)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Customer returned goods value</p>
             </div>
@@ -1671,7 +1681,7 @@ export default function Dashboard() {
                 Purchase Returns
               </span>
               <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)] mt-2">
-                Rs {fmtCurrency(cards.purchaseReturns)}
+                {money(cards.purchaseReturns)}
               </div>
               <p className="text-xs text-[var(--workspace-muted)] mt-1">Stock returned to suppliers</p>
             </div>

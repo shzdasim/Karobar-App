@@ -284,14 +284,35 @@ test('events: inbound message stored once, duplicate delivery deduped, receipts 
   const after = await api('/api/whatsapp/messages?phone=923001234567', { token: bearer });
   assert.equal(after.json.data[0].status, 'read');
 
-  // Bad payloads are rejected, never trusted blindly.
+  // Structurally bad payloads are still rejected, never trusted blindly.
   const bad = await api('/api/whatsapp/agent/events', { method: 'POST', key: AGENT_KEY, body: { event_type: 'message' } });
   assert.equal(bad.status, 422);
+  // Strip-and-store (2026-12-12): bad media metadata must never 422 the
+  // customer's message into the sidecar dead-letter. The message stores,
+  // the executable path + disallowed mime are stripped from the row, and
+  // the media route has nothing to serve for it.
   const badMime = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
     body: { ...event, provider_message_id: 'TEST-MSG-002', media_path: 'media/2026-12-07/x.exe', media_mime: 'application/x-msdownload' },
   });
-  assert.equal(badMime.status, 422);
+  assert.equal(badMime.status, 200, JSON.stringify(badMime.json));
+  assert.equal(badMime.json.stored, true);
+  // Same for an executable path spoofed with an allow-listed mime.
+  const spoofedExe = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: { ...event, provider_message_id: 'TEST-MSG-003', media_path: 'media/2026-12-07/x.exe', media_mime: 'image/jpeg' },
+  });
+  assert.equal(spoofedExe.status, 200, JSON.stringify(spoofedExe.json));
+  assert.equal(spoofedExe.json.stored, true);
+  const stripped = await api('/api/whatsapp/messages?phone=923001234567&per_page=50', { token: bearer });
+  for (const id of ['TEST-MSG-002', 'TEST-MSG-003']) {
+    const row = stripped.json.data.find((m) => m.provider_message_id === id);
+    assert.ok(row, `${id} must store despite bad media metadata`);
+    assert.equal(row.media_path ?? null, null, `${id}: executable media_path must never be stored`);
+    assert.equal(row.media_mime ?? null, null, `${id}: bad/spoofed media_mime must never be stored`);
+    const served = await api(`/api/whatsapp/media/${row.id}`, { token: bearer });
+    assert.equal(served.status, 404, `${id}: stripped media must never be served`);
+  }
 });
 
 // --- Sidecar-key auth on the events endpoint ---
@@ -511,7 +532,7 @@ test('photos: inbound event stores profile_photo_path; conversations expose phot
   assert.equal(unknown.status, 404);
 });
 
-test('photos: bad profile_photo_path is 422 and stores nothing; an event without a photo leaves photo_url null', async () => {
+test('photos: bad profile_photo_path is stripped and the message still stores; an event without a photo leaves photo_url null', async () => {
   resetStub();
   const bad = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
@@ -522,7 +543,10 @@ test('photos: bad profile_photo_path is 422 and stores nothing; an event without
       profile_photo_path: 'https://cdn.whatsapp.net/evil.jpg',
     },
   });
-  assert.equal(bad.status, 422);
+  // Strip-and-store: a CDN URL is never stored (it would leak/expire),
+  // but the customer's message must not dead-letter over a photo path.
+  assert.equal(bad.status, 200, JSON.stringify(bad.json));
+  assert.equal(bad.json.stored, true);
   const traversal = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
     body: {
@@ -532,7 +556,23 @@ test('photos: bad profile_photo_path is 422 and stores nothing; an event without
       profile_photo_path: 'media/profiles/../../etc/passwd',
     },
   });
-  assert.equal(traversal.status, 422);
+  assert.equal(traversal.status, 200, JSON.stringify(traversal.json));
+  assert.equal(traversal.json.stored, true);
+
+  // Both messages stored; neither bad photo path reached the contact
+  // row, and the photo route has nothing to serve for this contact.
+  const badThread = await api('/api/whatsapp/messages?phone=923009993333&per_page=50', { token: bearer });
+  assert.deepEqual(
+    badThread.json.data.map((m) => m.provider_message_id).sort(),
+    ['TEST-PHOTO-002', 'TEST-PHOTO-003'],
+  );
+  const badConvs = await api('/api/whatsapp/conversations', { token: bearer });
+  const badConv = badConvs.json.data.find((c) => c.phone === '923009993333');
+  assert.ok(badConv, 'contact must exist from the stored messages');
+  assert.equal(badConv.profile_photo_path ?? null, null, 'CDN/traversal photo path must never be stored');
+  assert.equal(badConv.photo_url ?? null, null);
+  const badPhoto = await api('/api/whatsapp/contacts/923009993333/photo', { token: bearer });
+  assert.equal(badPhoto.status, 404, 'stripped photo must never be served');
 
   const plain = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
@@ -592,9 +632,14 @@ test('photos: duplicate delivery still refreshes the stored photo; refresh-photo
   assert.equal(hidden.json.ok, false);
   assert.equal(hidden.json.reason, 'no_profile_photo');
 
-  // Unknown contact -> 404; refresh requires auth.
+  // Unknown contact -> same ok:false contract as a hidden photo (the
+  // frontend only checks data.ok and keeps the initials avatar; a 404
+  // was a failed request for a chat that simply has no photo).
+  // Refresh still requires auth.
   const unknown = await api('/api/whatsapp/contacts/923009995555/refresh-photo', { method: 'POST', token: bearer });
-  assert.equal(unknown.status, 404);
+  assert.equal(unknown.status, 200, JSON.stringify(unknown.json));
+  assert.equal(unknown.json.ok, false);
+  assert.equal(unknown.json.reason, 'no_profile_photo');
   const anon = await api(`/api/whatsapp/contacts/${phone}/refresh-photo`, { method: 'POST' });
   assert.equal(anon.status, 401);
 });

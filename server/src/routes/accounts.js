@@ -56,42 +56,135 @@ function boolify(row, fields) {
 }
 
 function serializeAccount(row) {
-  return serialize(boolify({ ...row }, ['is_active', 'is_default']));
+  const { default_cash_guard, ...rest } = row || {};
+  return serialize(boolify({ ...rest }, ['is_active', 'is_default']));
+}
+
+// ---- Duplicate default Cash in Hand heal (Lane A, 2026-12-12) ----
+// Malik's live DB held TWO type='cash' AND is_default=1 accounts (both
+// labelled Default + Auto-synced, balances split -31,272.50 / +2,994.64).
+// How a second default could appear: nothing enforced uniqueness — the
+// AccountsModal preset directory offers 'Cash in Hand (Drawer)'
+// (code 'cash_drawer') as an addable account, POST /accounts accepted a
+// second cash_drawer code, and PUT /accounts/:id then treated ANY
+// code='cash_drawer' row as the primary and forced is_default=1 on it.
+// syncCashDrawer below also raced: two concurrent ensures on an empty
+// accounts table could both insert (no unique guard in either dialect).
+// Money paths then picked one duplicate (LIMIT 1, no ORDER BY) while the
+// UI labelled both auto-synced, so balances silently split.
+//
+// Heal: merge every extra default-cash account into the oldest one
+// (canonical) WITHOUT losing money — balances are summed onto the
+// canonical row, every account_id reference (documents + the
+// account_transactions ledger, so invoice reversals still read the exact
+// moved amounts) is repointed to it, and the duplicate row is retained
+// (never deleted) at balance 0, demoted, deactivated and renamed
+// code='cash_drawer_merged_<id>' with an explanatory note. One audited
+// zero-amount 'merge' ledger row per duplicate records what was folded
+// in (zero amount so ledger-sum checks are untouched; the repointed
+// history itself carries the money). Historical balance_after values on
+// repointed rows keep their original per-account figures.
+// Must run inside a transaction. Returns the canonical row or null.
+const ACCOUNT_ID_TABLES = [
+  'sale_invoices', 'purchase_invoices', 'sale_returns', 'purchase_returns',
+  'payments', 'expenses', 'journal_entries', 'employee_advances',
+  'payroll_items', 'account_transactions',
+];
+async function mergeDuplicateDefaultCashAccounts(conn, userId = null) {
+  const [defaults] = await conn.query(
+    "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 ORDER BY id ASC FOR UPDATE"
+  );
+  if (defaults.length <= 1) return defaults[0] || null;
+  const [canonical, ...duplicates] = defaults;
+  const r2 = (n) => Math.round(Number(n || 0) * 100) / 100;
+  let mergedBalance = r2(canonical.current_balance);
+  for (const dup of duplicates) mergedBalance = r2(mergedBalance + r2(dup.current_balance));
+
+  const [cols] = await conn.query(
+    `SELECT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'account_id' AND TABLE_NAME IN (${ACCOUNT_ID_TABLES.map((t) => `'${t}'`).join(',')})`
+  );
+  const tables = cols.map((c) => c.TABLE_NAME);
+  for (const dup of duplicates) {
+    for (const table of tables) {
+      await conn.query(`UPDATE \`${table}\` SET account_id = ? WHERE account_id = ?`, [canonical.id, dup.id]);
+    }
+    // Transfer counterpart references point at the other account's id.
+    await conn.query(
+      "UPDATE account_transactions SET reference_id = ? WHERE reference_type = 'transfer' AND reference_id = ?",
+      [canonical.id, dup.id]
+    );
+  }
+  await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [mergedBalance, canonical.id]);
+  for (const dup of duplicates) {
+    await conn.query(
+      `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+       VALUES (?, ?, ?, 'merge', 0, ?, 'cash_account_merge', ?, ?, NOW())`,
+      [canonical.id, userId || null, currentTerminalId(), mergedBalance, dup.id,
+       txnDesc(`Merged duplicate Cash in Hand account #${dup.id} (${dup.name}, balance ${r2(dup.current_balance).toFixed(2)}) into #${canonical.id}; references repointed, duplicate retained inactive at 0`)]
+    );
+    const notes = [dup.notes,
+      `Merged into Cash in Hand account #${canonical.id} (duplicate default cash account heal); balance ${r2(dup.current_balance).toFixed(2)} folded into the canonical account, history repointed there.`]
+      .filter((n) => n && String(n).trim() !== '').join('\n');
+    await conn.query(
+      'UPDATE accounts SET is_default = 0, is_active = 0, current_balance = 0, code = ?, notes = ? WHERE id = ?',
+      [`cash_drawer_merged_${dup.id}`, notes, dup.id]
+    );
+  }
+  if (canonical.code !== 'cash_drawer') {
+    await conn.query("UPDATE accounts SET code = 'cash_drawer' WHERE id = ?", [canonical.id]);
+    canonical.code = 'cash_drawer';
+  }
+  canonical.current_balance = mergedBalance;
+  return canonical;
 }
 
 // Ensure the default Cash in Hand (Drawer) account exists (AccountService::syncCashDrawerBalance).
+// Idempotent: heals duplicate defaults first, and a concurrent ensure
+// that loses the insert race (unique guard) re-reads the winner's row.
 async function syncCashDrawer(conn) {
-  const [rows] = await conn.query(
-    "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 LIMIT 1"
-  );
-  if (rows.length) {
-    const acc = rows[0];
-    if (Number(acc.opening_balance) !== 0) {
-      await conn.query('UPDATE accounts SET opening_balance = 0 WHERE id = ?', [acc.id]);
-      acc.opening_balance = '0.00';
-    }
-    return acc;
+  // Pool callers (e.g. reconciliation-check GET) get their own transaction
+  // so the duplicate heal is atomic; transaction callers join theirs.
+  if (conn && typeof conn.getConnection === 'function') {
+    return withTx((tx) => syncCashDrawer(tx));
   }
-  const [anyCash] = await conn.query("SELECT * FROM accounts WHERE type = 'cash' LIMIT 1");
+  const healed = await mergeDuplicateDefaultCashAccounts(conn);
+  if (healed) {
+    if (Number(healed.opening_balance) !== 0) {
+      await conn.query('UPDATE accounts SET opening_balance = 0 WHERE id = ?', [healed.id]);
+      healed.opening_balance = '0.00';
+    }
+    return healed;
+  }
+  const [anyCash] = await conn.query("SELECT * FROM accounts WHERE type = 'cash' ORDER BY id ASC LIMIT 1");
   if (anyCash.length) return anyCash[0];
-  const [ins] = await conn.query(
-    `INSERT INTO accounts (name, type, code, icon, color, opening_balance, current_balance, is_active, is_default, notes)
-     VALUES ('Cash in Hand (Drawer)', 'cash', 'cash_drawer', 'drawer', '#10b981', 0, 0, 1, 1, 'Primary cash counter / drawer balance')`
-  );
-  const [created] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [ins.insertId]);
-  return created[0];
+  try {
+    const [ins] = await conn.query(
+      `INSERT INTO accounts (name, type, code, icon, color, opening_balance, current_balance, is_active, is_default, notes)
+       VALUES ('Cash in Hand (Drawer)', 'cash', 'cash_drawer', 'drawer', '#10b981', 0, 0, 1, 1, 'Primary cash counter / drawer balance')`
+    );
+    const [created] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [ins.insertId]);
+    return created[0];
+  } catch (e) {
+    if (e && (e.code === 'ER_DUP_ENTRY' || e.errno === 1062 || /unique|constraint/i.test(String(e.message || '')))) {
+      const [rows] = await conn.query(
+        "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 ORDER BY id ASC LIMIT 1"
+      );
+      if (rows.length) return rows[0];
+    }
+    throw e;
+  }
 }
 
 async function getDefaultAccount(conn, method = 'cash') {
   const type = METHOD_TYPE_MAP[method] || 'cash';
   if (type === 'cash') await syncCashDrawer(conn);
   const [rows] = await conn.query(
-    'SELECT * FROM accounts WHERE is_active = 1 AND type = ? AND is_default = 1 LIMIT 1',
+    'SELECT * FROM accounts WHERE is_active = 1 AND type = ? AND is_default = 1 ORDER BY id ASC LIMIT 1',
     [type]
   );
   if (rows.length) return rows[0];
   const [any] = await conn.query(
-    'SELECT * FROM accounts WHERE is_active = 1 AND type = ? LIMIT 1',
+    'SELECT * FROM accounts WHERE is_active = 1 AND type = ? ORDER BY id ASC LIMIT 1',
     [type]
   );
   if (any.length) return any[0];
@@ -357,7 +450,7 @@ async function alignDrawerToCashInHand(conn, session, userId) {
 // read paths. Null when no cash account exists yet.
 async function getCashInHandAccount(conn) {
   const [rows] = await conn.query(
-    "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 LIMIT 1");
+    "SELECT * FROM accounts WHERE type = 'cash' AND is_default = 1 ORDER BY id ASC LIMIT 1");
   if (rows.length) return rows[0];
   const [anyCash] = await conn.query("SELECT * FROM accounts WHERE type = 'cash' ORDER BY id ASC LIMIT 1");
   return anyCash[0] || null;
@@ -600,6 +693,9 @@ const PRESET_SEED = [
 // GET /api/accounts — summary (Laravel returns AccountService::getSummary, not a paginator).
 router.get('/', requirePerm('account.view', 'sale-invoice.create', 'sale-invoice.update', 'barcode-pos.view', 'barcode-pos.create', 'purchase-invoice.create', 'purchase-invoice.update', 'payment.create', 'expense.create', 'expense.update'), async (req, res, next) => {
   try {
+    // Heal duplicate default Cash in Hand accounts on sight (the accounts
+    // screen is where the split balances show); no-op when there is one.
+    await withTx((conn) => mergeDuplicateDefaultCashAccounts(conn, req.user.id));
     const summary = await getSummary(pool);
     if (req.query.active_only === 'true' || req.query.active_only === '1') {
       summary.accounts = summary.accounts.filter((a) => a.is_active);
@@ -712,6 +808,15 @@ router.post('/', requirePerm('account.create'), async (req, res, next) => {
       bank_name: b.bank_name, account_number: b.account_number,
     })) return;
     const opening = Math.max(Math.round(Number(b.opening_balance || 0) * 100) / 100, 0);
+    // The cash_drawer code is the system Cash in Hand account: a second
+    // row carrying it (e.g. re-adding the preset) is how duplicate
+    // defaults were born. Refuse it and point at the existing account.
+    if (String(b.code || '').trim() === 'cash_drawer') {
+      const [[existingDrawer]] = await pool.query("SELECT id FROM accounts WHERE code = 'cash_drawer' ORDER BY id ASC LIMIT 1");
+      if (existingDrawer) {
+        return validationError(res, { code: ['Cash in Hand (Drawer) already exists as a system account; it cannot be added again.'] });
+      }
+    }
     let isDefault = !!(b.is_default === true || b.is_default === 'true' || b.is_default === 1 || b.is_default === '1');
     if (b.type === 'cash' && isDefault) {
       const [[existing]] = await pool.query("SELECT id FROM accounts WHERE type = 'cash' AND is_default = 1 LIMIT 1");
@@ -753,11 +858,20 @@ router.put('/:id', requirePerm('account.update'), async (req, res, next) => {
       name: b.name, code: b.code, icon: b.icon, color: b.color,
       bank_name: b.bank_name, account_number: b.account_number,
     })) return;
-    const isPrimaryCashDrawer = account.code === 'cash_drawer' || (account.type === 'cash' && !!account.is_default);
+    // Only the actual default cash account is primary. Treating any
+    // code='cash_drawer' row as primary (the old rule) forced
+    // is_default=1 onto a duplicate preset row, creating two defaults.
+    const isPrimaryCashDrawer = account.type === 'cash' && !!account.is_default;
     const targetType = isPrimaryCashDrawer ? 'cash' : b.type;
     const targetIsDefault = isPrimaryCashDrawer
       ? true
       : (targetType === 'cash' ? false : (b.is_default !== undefined ? !!b.is_default : !!account.is_default));
+    if (!isPrimaryCashDrawer && String(b.code || '').trim() === 'cash_drawer') {
+      const [[existingDrawer]] = await pool.query("SELECT id FROM accounts WHERE code = 'cash_drawer' AND id != ? ORDER BY id ASC LIMIT 1", [account.id]);
+      if (existingDrawer) {
+        return validationError(res, { code: ['Cash in Hand (Drawer) already exists as a system account; its code cannot be reused.'] });
+      }
+    }
     await pool.query(
       `UPDATE accounts SET name = ?, type = ?, code = ?, icon = ?, color = ?, bank_name = ?, account_number = ?, is_active = ?, is_default = ?, notes = ? WHERE id = ?`,
       [String(b.name).trim(), targetType,
@@ -924,6 +1038,7 @@ module.exports.withdraw = withdraw;
 module.exports.adjustAccount = adjustAccount;
 module.exports.transferAccounts = transferAccounts;
 module.exports.syncCashDrawer = syncCashDrawer;
+module.exports.mergeDuplicateDefaultCashAccounts = mergeDuplicateDefaultCashAccounts;
 module.exports.getCashInHandAccount = getCashInHandAccount;
 module.exports.alignDrawerToCashInHand = alignDrawerToCashInHand;
 module.exports.openDrawerSessions = openDrawerSessions;

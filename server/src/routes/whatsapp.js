@@ -48,6 +48,21 @@ const DOCUMENT_MIME = new Set([
   'text/plain', 'text/csv', 'application/zip',
 ]);
 const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
+// Extensions the sidecar can legitimately write (mime->ext map in
+// scripts/whatsapp-agent-lib.mjs, plus jpeg). A media_path ending in
+// anything else — .exe above all — is stripped at ingestion and never
+// served, even if paired with an allow-listed mime (spoofed metadata
+// must not smuggle an executable path into the stored row).
+const ALLOWED_MEDIA_EXT = new Set([
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', '3gp', 'ogg', 'mp3', 'm4a',
+  'aac', 'amr', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt',
+  'csv', 'zip',
+]);
+const MEDIA_PATH_RE = /^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.([A-Za-z0-9]+)$/;
+function isAllowedMediaPath(p) {
+  const m = MEDIA_PATH_RE.exec(String(p || ''));
+  return Boolean(m && ALLOWED_MEDIA_EXT.has(m[1].toLowerCase()));
+}
 const MESSAGE_TYPES = new Set([
   'text', 'image', 'video', 'gif', 'audio', 'document', 'sticker', 'contact',
   'location', 'liveLocation', 'reaction', 'pollCreation', 'pollUpdate', 'other',
@@ -236,14 +251,24 @@ function validateEvent(body) {
     if (body.media_path !== undefined && body.media_path !== null) {
       // Relative path only, inside the sidecar media dir — never absolute,
       // never `..`. The file itself is served only via /media/:id below.
-      if (!/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(str(body.media_path))) {
-        body.media_path = null; // strip, never lose the message over media metadata (2026-12-12)
+      if (!isAllowedMediaPath(str(body.media_path))) {
+        // Strip the whole media bundle, never lose the message over media
+        // metadata (2026-12-12). Companion fields go too: a traversal /
+        // executable path paired with a spoofed allow-listed mime must
+        // leave no media fields on the stored row. (A failed download
+        // sends media_path:null with a mime label — that path is absent,
+        // not invalid, so its mime survives below.)
+        body.media_path = null;
+        body.media_mime = null;
+        body.media_size = null;
+        body.media_name = null;
       }
     }
     // Profile photo: same discipline as media_path — a relative path the
     // sidecar downloaded into media/profiles/<phone>.<ext>, never a
     // WhatsApp CDN URL (those expire/rotate and would leak a token).
-    // Anything else is a 422; a missing photo is simply null, never an error.
+    // Anything else is stripped to null (strip-and-store, 2026-12-12);
+    // a missing photo is simply null, never an error.
     if (body.profile_photo_path !== undefined && body.profile_photo_path !== null) {
       if (!/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(str(body.profile_photo_path))) {
         body.profile_photo_path = null;
@@ -514,12 +539,16 @@ function validateHistorySync(body) {
     // backfills it in a follow-up batch — same validation as live media.
     // Strip bad media metadata instead of failing the WHOLE batch.
     let mediaPath = typeof m.media_path === 'string' ? m.media_path : null;
-    if (mediaPath && !/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(mediaPath)) mediaPath = null;
     let mediaMime = typeof m.media_mime === 'string' ? m.media_mime : null;
-    if (mediaMime && !ALLOWED_MEDIA_MIME.has(mediaMime)) { mediaMime = null; mediaPath = null; }
     let mediaSize = m.media_size === undefined || m.media_size === null ? null : Number(m.media_size);
-    if (mediaSize !== null && (!Number.isInteger(mediaSize) || mediaSize < 0 || mediaSize > MAX_MEDIA_BYTES)) mediaSize = null;
     let mediaName = typeof m.media_name === 'string' ? m.media_name.slice(0, 255) : null;
+    if (mediaPath && !isAllowedMediaPath(mediaPath)) {
+      // Traversal/executable path: strip the whole media bundle (same
+      // discipline as live events), keep the message row.
+      mediaPath = null; mediaMime = null; mediaSize = null; mediaName = null;
+    }
+    if (mediaMime && !ALLOWED_MEDIA_MIME.has(mediaMime)) { mediaMime = null; mediaPath = null; }
+    if (mediaSize !== null && (!Number.isInteger(mediaSize) || mediaSize < 0 || mediaSize > MAX_MEDIA_BYTES)) mediaSize = null;
     if (mediaName && (/[/\\]/.test(mediaName) || /[\u0000-\u001f\u007f]/.test(mediaName))) mediaName = null;
     const body = typeof m.body === 'string' ? m.body.slice(0, 65535) : null;
     const hasText = typeof body === 'string' && body.length > 0;
@@ -1142,6 +1171,10 @@ router.get('/media/:id', requirePerm('whatsapp.view'), async (req, res, next) =>
     );
     const row = rows?.[0];
     if (!row || !row.media_path) return res.status(404).json({ message: 'No media for this message' });
+    if (!isAllowedMediaPath(row.media_path)) {
+      // Legacy/spoofed row (traversal or executable extension): never served.
+      return res.status(403).json({ message: 'Invalid media path' });
+    }
     if (!ALLOWED_MEDIA_MIME.has(String(row.media_mime || ''))) {
       return res.status(403).json({ message: 'Stored media type is not servable' });
     }
@@ -1226,7 +1259,9 @@ router.get('/contacts/:phone/photo', requirePerm('whatsapp.view'), async (req, r
 // socket — to force re-fetch this contact's picture, then stores the
 // returned path on the contact row. A hidden/missing photo is
 // { ok:false, reason } (200), never an error: the frontend just keeps the
-// initials avatar. 422 only when the sidecar is not connected at all.
+// initials avatar. An unknown contact gets the same { ok:false }
+// contract (the frontend only checks data.ok and stays silent) — a 404
+// here surfaced as a failed request for a chat that simply has no photo.
 router.post('/contacts/:phone/refresh-photo', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
@@ -1235,7 +1270,7 @@ router.post('/contacts/:phone/refresh-photo', requirePerm('whatsapp.view'), asyn
       'SELECT id FROM whatsapp_contacts WHERE phone = ? LIMIT 1',
       [phone],
     );
-    if (!rows?.length) return res.status(404).json({ ok: false, message: 'Unknown contact.' });
+    if (!rows?.length) return res.json({ ok: false, phone, reason: 'no_profile_photo', message: 'Unknown contact.' });
     const result = await whatsappAgent.refreshProfilePhoto(phone);
     if (!result.ok) {
       return res.json({ ok: false, phone, reason: result.reason || result.message || 'refresh_failed' });

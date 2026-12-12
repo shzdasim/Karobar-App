@@ -601,7 +601,7 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                 {accounts.map((acc) => {
                   const isPositive = Number(acc.current_balance) >= 0;
-                  const isCash = acc.type === "cash";
+                  const isCash = acc.type === "cash" && acc.is_default;
 
                   return (
                     <div

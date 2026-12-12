@@ -90,6 +90,12 @@ const STATUS_PILL = {
       "bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800",
     dot: "bg-amber-500 motion-safe:animate-pulse",
   },
+  paused: {
+    label: "Paused",
+    classes:
+      "bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800",
+    dot: "bg-amber-500",
+  },
   offline: {
     label: "Offline",
     classes:
@@ -493,7 +499,7 @@ export default function LiveBilling() {
     );
   }
 
-  const pill = STATUS_PILL[status] || STATUS_PILL.offline;
+  const pill = paused ? STATUS_PILL.paused : STATUS_PILL[status] || STATUS_PILL.offline;
   const subtitle =
     serverMode === false
       ? "Live sales ticker (standalone)"

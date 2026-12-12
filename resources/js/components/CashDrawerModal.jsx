@@ -547,7 +547,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
 
         {/* Tab Navigation */}
         <div
-          className={`flex items-center gap-1 px-6 pt-2 border-b text-xs font-semibold overflow-x-auto ${
+          className={`flex flex-wrap items-center gap-1 px-4 sm:px-6 pt-2 border-b text-xs font-semibold ${
             isDark ? "border-slate-800 bg-slate-900" : "border-gray-100 bg-white"
           }`}
         >
@@ -720,7 +720,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
                 <p className={`text-xs font-semibold uppercase tracking-wider ${isDark ? "text-slate-400" : "text-gray-500"}`}>
                   Expected Cash in Drawer
                 </p>
-                <h3 className="text-3xl font-black mt-1 text-emerald-500">
+                <h3 className={`text-3xl font-black mt-1 ${Number(summary.expected_balance) < 0 ? "text-rose-500" : "text-emerald-500"}`}>
                   {formatCurrency(summary.expected_balance)}
                 </h3>
                 <p className={`text-xs mt-1 ${isDark ? "text-slate-400" : "text-gray-500"}`}>
@@ -1067,7 +1067,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
               >
                 <div className="flex justify-between items-center text-xs">
                   <span className="font-semibold text-gray-500 dark:text-slate-400">System Expected Cash:</span>
-                  <span className="font-bold text-base text-emerald-500">{formatCurrency(expectedClosing)}</span>
+                  <span className={`font-bold text-base ${Number(expectedClosing) < 0 ? "text-rose-500" : "text-emerald-500"}`}>{formatCurrency(expectedClosing)}</span>
                 </div>
               </div>
 

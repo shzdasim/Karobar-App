@@ -59,33 +59,43 @@ export default function NetProfitReport() {
 
   // SQ7-BUG-04: init from ?from=/?to= when present; the mount fetch below
   // already loads with these dates.
-  const [from, setFrom, to, setTo, hadUrlParams] = useReportDateParams(monthStart(), today());
-  const [loading, setLoading] = useState(true);
+  const [from, setFrom, to, setTo] = useReportDateParams(monthStart(), today());
+  const [loading, setLoading] = useState(false);
   const [report, setReport] = useState(null);
+  const [loadError, setLoadError] = useState(null);
 
   const fetchReport = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await axios.get("/api/reports/net-profit", {
         params: { from, to },
       });
+      if (!res.data?.kpis) throw new Error("The report response was empty.");
       setReport(res.data);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to load Profit & Loss report.");
+      const message = err?.response?.data?.message || err?.message || "Failed to load Profit & Loss report.";
+      setLoadError(message);
+      toast.error(message);
     } finally {
       setLoading(false);
     }
   }, [from, to]);
 
-  // SWEEP2-A4-BUG-01: the hub commit deleted the mount auto-fetch, so a
-  // dated deep link landed with dates but no data (zero API calls until
-  // the user clicked Load). Restore it, gated on URL params like the other
-  // report pages (CostOfSaleDetail etc.) — a plain visit still waits for
-  // the user, a shared link loads its data once permissions resolve.
+  // Lane A (2026-12-12): /reports/financial landed blank with exports
+  // disabled and no error — the mount fetch was gated on ?from=/?to=
+  // deep-link params, so a plain visit never called the API, `loading`
+  // stayed true forever (spinning refresh icon) and the body rendered
+  // nothing because every section is gated on `kpis`. The API itself is
+  // healthy (verified 200 with kpis). Always load once permissions
+  // resolve; failures now surface in the body with a retry.
+  const autoLoadedRef = useRef(false);
   useEffect(() => {
-    if (hadUrlParams && !permsLoading && canView) fetchReport();
+    if (permsLoading || !canView || autoLoadedRef.current) return;
+    autoLoadedRef.current = true;
+    fetchReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [permsLoading]);
+  }, [permsLoading, canView]);
 
   function setQuickRange(type) {
     const t = today();
@@ -257,11 +267,13 @@ export default function NetProfitReport() {
           <ModernDatePicker size="h38" value={to} onChange={setTo} />
           <button
             onClick={fetchReport}
-            className={`p-1.5 text-xs theme-btn-tertiary ${btnTertiary.className}`}
+            disabled={loading}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold theme-btn-tertiary ${btnTertiary.className} disabled:opacity-50`}
             style={btnTertiary.style}
-            title="Refresh"
+            title="Load report for the selected period"
           >
             <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <span>{loading ? "Loading…" : "Load Report"}</span>
           </button>
         </div>
 
@@ -306,6 +318,38 @@ export default function NetProfitReport() {
             Reporting Period: {report?.date_range.from} to {report?.date_range.to}
           </p>
         </div>
+
+        {/* Loading / error / empty states — never a silent blank body */}
+        {!kpis && loading && (
+          <div className="p-10 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-gray-100 dark:border-slate-800 text-center text-sm text-gray-500 dark:text-slate-400 no-print">
+            Loading Profit &amp; Loss report…
+          </div>
+        )}
+        {!kpis && !loading && loadError && (
+          <div className="p-10 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-center no-print">
+            <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">Could not load the Profit &amp; Loss report.</p>
+            <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">{loadError}</p>
+            <button
+              onClick={fetchReport}
+              className={`mt-4 px-4 py-2 text-xs font-semibold theme-btn-primary ${btnPrimary.className}`}
+              style={btnPrimary.style}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {!kpis && !loading && !loadError && (
+          <div className="p-10 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-gray-100 dark:border-slate-800 text-center no-print">
+            <p className="text-sm text-gray-500 dark:text-slate-400">No report loaded yet for this period.</p>
+            <button
+              onClick={fetchReport}
+              className={`mt-4 px-4 py-2 text-xs font-semibold theme-btn-primary ${btnPrimary.className}`}
+              style={btnPrimary.style}
+            >
+              Load Report
+            </button>
+          </div>
+        )}
 
         {/* Executive KPI Cards */}
         {kpis && (

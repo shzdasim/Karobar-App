@@ -1167,7 +1167,7 @@ export default function BarcodePos() {
                     Scanner Ready
                   </div>
                   <div className={`text-[11px] ${isDark ? "text-slate-500" : "text-slate-400"}`}>
-                    Aim barcode beam, search by name with ProductSearchInput (F3), or enter SKU (F2).
+                    Aim barcode beam, search by product name (F3), or enter SKU (F2).
                   </div>
                 </div>
               </div>
@@ -1176,7 +1176,7 @@ export default function BarcodePos() {
             {/* Product Search & Manual Barcode Input Controls */}
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0 w-full sm:w-auto">
               {/* ProductSearchInput Component Integration */}
-              <div className="w-full sm:w-64" title="Search product by name or SKU using ProductSearchInput (F3)">
+              <div className="w-full sm:w-64" title="Search product by name or SKU (F3)">
                 <ProductSearchInput
                   ref={productSearchRef}
                   value={null}
@@ -1559,11 +1559,11 @@ export default function BarcodePos() {
         {/* ====================================================== */}
         <div id="pos-tender-panel" className="lg:col-span-4 flex flex-col min-h-0">
           <div
-            className={`flex-1 rounded-2xl border p-4 flex flex-col justify-between overflow-y-auto shadow-xs transition-colors duration-150 ${
+            className={`flex-1 min-h-0 rounded-2xl border flex flex-col overflow-hidden shadow-xs transition-colors duration-150 ${
               isDark ? "bg-slate-900/90 border-slate-800" : "bg-white border-slate-200"
             }`}
           >
-            <div className="space-y-3.5">
+            <div className="space-y-3.5 flex-1 min-h-0 overflow-y-auto p-4 pb-3">
               {/* Customer Selector Using CustomerSearch Component */}
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
@@ -2022,7 +2022,7 @@ export default function BarcodePos() {
             </div>
 
             {/* Complete Sale Action Button */}
-            <div className={`space-y-2 pt-3 border-t mt-3 ${isDark ? "border-slate-800" : "border-slate-200"}`}>
+            <div className={`space-y-2 px-4 pt-3 pb-4 border-t shrink-0 ${isDark ? "border-slate-800 bg-slate-900/90" : "border-slate-200 bg-white"}`}>
               <button
                 type="button"
                 onClick={handleCompleteSale}
@@ -2049,8 +2049,9 @@ export default function BarcodePos() {
       {/* ======================================================== */}
       {/* MOBILE STICKY BOTTOM SUMMARY & CHECKOUT BAR              */}
       {/* ======================================================== */}
+      <div className="h-[76px] lg:hidden" aria-hidden="true" />
       <div
-        className={`lg:hidden sticky bottom-0 z-30 px-3 py-2.5 border-t flex items-center justify-between gap-2 shadow-lg ${
+        className={`lg:hidden fixed bottom-0 inset-x-0 z-30 px-3 py-2.5 border-t flex items-center justify-between gap-2 shadow-lg ${
           isDark ? "bg-slate-900/95 border-slate-800 text-white backdrop-blur-md" : "bg-white/95 border-slate-200 text-slate-900 backdrop-blur-md"
         }`}
       >

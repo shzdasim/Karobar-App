@@ -80,7 +80,20 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
   const salesTotal = sum(salesRows, 'value'), salesCredit = sum(salesRows, 'credit_value');
   const purchasesTotal = sum(purchaseRows, 'value'), purchasesCredit = sum(purchaseRows, 'credit_value');
   const saleReturnsTotal = sum(saleReturnRows, 'value'), purchaseReturnsTotal = sum(purchaseReturnRows, 'value');
-  const series = (rows) => rows.map((r) => ({ date: String(r.date).slice(0, 10), value: Number(r.value) }));
+  // Lane A (2026-12-12): DATE(...) comes back as a JS Date on MySQL
+  // (mysql2 default) but a 'YYYY-MM-DD' string on SQLite. The old
+  // String(r.date).slice(0, 10) turned a MySQL Date into "Sat Dec 12",
+  // which never matched the frontend's ISO scaffold keys — totals
+  // showed purchases while the chart plotted only the scaffold zeros.
+  // Always emit ISO YYYY-MM-DD (local calendar day for Date values).
+  const seriesDate = (d) => {
+    if (d instanceof Date) {
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }
+    return String(d).slice(0, 10);
+  };
+  const series = (rows) => rows.map((r) => ({ date: seriesDate(r.date), value: Number(r.value) }));
 
   return {
     totals: {

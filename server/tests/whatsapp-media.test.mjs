@@ -305,15 +305,33 @@ test('events: disallowed/parameterised media_mime strips media, message still st
 });
 
 test('events: receipt with empty remote_jid and message with unknown type still store (no dead-letter)', async () => {
+  // Seed the outbound row first, so this proves the equivalent of
+  // Malik's 1 dead receipt ('The given data was invalid.') now
+  // DELIVERS on Retry — accepted AND applied — not merely 200s
+  // against an unknown id.
+  const seed = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: mediaEvent({
+      provider_message_id: 'RECEIPT-NO-JID-1', direction: 'outbound',
+      body: 'seeded outbound', message_timestamp: 1699999900,
+    }),
+  });
+  assert.equal(seed.status, 200, JSON.stringify(seed.json));
+  assert.equal(seed.json.stored, true);
   const receipt = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
     body: {
       event_type: 'receipt', provider_message_id: 'RECEIPT-NO-JID-1',
-      remote_jid: '', phone: '', account_phone: '923000000001',
+      remote_jid: '', phone: '', account_phone: '+92 300 0000001',
       status: 'delivered', message_timestamp: 1700000000,
     },
   });
   assert.equal(receipt.status, 200, JSON.stringify(receipt.json));
+  assert.equal(receipt.json.updated, 1, 'empty-jid receipt must flip the seeded row');
+  const seededList = await api(`/api/whatsapp/messages?phone=${A}&per_page=100`, { token: bearer });
+  const seededRow = (seededList.json.data || []).find((m) => m.provider_message_id === 'RECEIPT-NO-JID-1');
+  assert.ok(seededRow);
+  assert.equal(seededRow.status, 'delivered');
   const ev = mediaEvent({ message_type: 'hologramMessage', body: 'future type', phone: `+${A}` });
   const res = await api('/api/whatsapp/agent/events', { method: 'POST', key: AGENT_KEY, body: ev });
   assert.equal(res.status, 200, JSON.stringify(res.json));

@@ -325,7 +325,7 @@ export default function SaleReturnsIndex() {
             </div>
             <div>
               <h1 className="text-xl font-extrabold tracking-wide text-white leading-none">Sale Returns</h1>
-              <p className="text-xs text-white/80 mt-1">{total} return(s) in records</p>
+              <p className="text-xs text-white/80 mt-1">{loading && returns.length === 0 ? "…" : total} return(s) in records</p>
             </div>
           </div>
 

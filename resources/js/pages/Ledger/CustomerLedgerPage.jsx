@@ -67,6 +67,7 @@ const [customers, setCustomers] = useState([]);
   const [customerId, setCustomerId] = useState("");
   const [customerSearchOpen, setCustomerSearchOpen] = useState(false);
   const [rows, setRows] = useState([]);
+  const [loadingLedger, setLoadingLedger] = useState(false);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [newestFirst, setNewestFirst] = useState(true);
@@ -246,6 +247,7 @@ const [customers, setCustomers] = useState([]);
     if (!customerId) return toast.error("Select a customer first");
     const effectiveFrom = typeof overrideFrom === "string" ? overrideFrom : fromDate;
     const effectiveTo = typeof overrideTo === "string" ? overrideTo : toDate;
+    setLoadingLedger(true);
     try {
       const { data } = await axios.get("/api/customer-ledger", {
         params: {
@@ -271,6 +273,8 @@ const [customers, setCustomers] = useState([]);
       );
     } catch (e) {
       toast.error(e?.response?.data?.message || "Failed to load ledger");
+    } finally {
+      setLoadingLedger(false);
     }
   };
 
@@ -883,14 +887,14 @@ return (
           <div className="relative px-5 pb-4">
             <div className={`grid grid-cols-2 ${fromDate || Number(summary.opening_balance) !== 0 ? "md:grid-cols-5" : "md:grid-cols-4"} gap-2`}>
               {(fromDate || Number(summary.opening_balance) !== 0) && (
-                <HeroStat label="Opening Balance (B/F)" value={fmt(summary.opening_balance)} />
+                <HeroStat label="Opening Balance (B/F)" value={loadingLedger ? "…" : fmt(summary.opening_balance)} />
               )}
-              <HeroStat label="Total Bills" value={fmt(summary.total_invoiced)} />
-              <HeroStat label="Received on Invoice" value={fmt(summary.received_on_invoice)} />
-              <HeroStat label="Payments" value={fmt(summary.payments_credited)} />
+              <HeroStat label="Total Bills" value={loadingLedger ? "…" : fmt(summary.total_invoiced)} />
+              <HeroStat label="Received on Invoice" value={loadingLedger ? "…" : fmt(summary.received_on_invoice)} />
+              <HeroStat label="Payments" value={loadingLedger ? "…" : fmt(summary.payments_credited)} />
               <HeroStat
                 label="Total Due"
-                value={fmt(summary.net_balance)}
+                value={loadingLedger ? "…" : fmt(summary.net_balance)}
                 tone={Number(summary.net_balance) > 0 ? "warn" : "ok"}
               />
             </div>
@@ -908,7 +912,7 @@ return (
             </div>
             <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">Ledger Entries</span>
             <span className="text-xs text-gray-400">
-              {rows.length} {rows.length === 1 ? "entry" : "entries"}
+              {loadingLedger && rows.length === 0 ? "…" : rows.length} {rows.length === 1 ? "entry" : "entries"}
             </span>
             {pendingCount > 0 && (
               <span className="inline-flex items-center rounded-full bg-amber-100 dark:bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
@@ -1232,7 +1236,10 @@ return (
                 </>
               )}
 
-              {customerId && rows.length === 0 && (
+              {customerId && loadingLedger && rows.length === 0 && (
+                <tr><td colSpan={11} className="px-2 py-14 text-center text-sm text-slate-400" role="status">Loading ledger…</td></tr>
+              )}
+              {customerId && !loadingLedger && rows.length === 0 && (
                 <tr>
                   <td colSpan={11} className={`px-2 py-14 text-center ${isDark ? "text-slate-400" : "text-gray-500"}`}>
                     <div className="flex flex-col items-center gap-2">

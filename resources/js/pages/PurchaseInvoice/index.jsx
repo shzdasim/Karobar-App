@@ -63,7 +63,7 @@ const formatDate = (dateStr) => {
 export default function PurchaseInvoicesIndex() {
   const { formatCurrency } = useCurrency();
   const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   // search filters
   const [qPosted, setQPosted] = useState("");
@@ -277,7 +277,8 @@ export default function PurchaseInvoicesIndex() {
 
   // Fetch on page or pageSize change
   useEffect(() => {
-    if (permsLoading || !can.view) return;
+    if (permsLoading) return;
+    if (!can.view) { setLoading(false); return; }
     const ctrl = new AbortController();
     controllerRef.current = ctrl;
     fetchInvoices(ctrl.signal);
@@ -382,7 +383,7 @@ export default function PurchaseInvoicesIndex() {
               <h1 className="products-title">Purchase Invoices</h1>
               <p className="products-subtitle">
                 <ClipboardDocumentListIcon className="w-3.5 h-3.5" />
-                {total} invoices
+                {loading && rows.length === 0 ? "…" : total} invoices
               </p>
             </div>
           </div>
@@ -699,7 +700,7 @@ export default function PurchaseInvoicesIndex() {
         {/* Compact Pagination */}
         <div className="products-pagination">
           <span className="text-gray-500 dark:text-gray-400">
-            Page {page} of {lastPage} ({total} total)
+            Page {page} of {lastPage} ({loading && rows.length === 0 ? "…" : total} total)
           </span>
           
           <div className="flex items-center gap-1">

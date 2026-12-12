@@ -852,7 +852,7 @@ function SessionLedger({
                 </div>
                 <div className="flex items-center justify-between font-bold text-sm text-slate-800 dark:text-white pt-1 border-t border-red-200/60 dark:border-slate-700">
                   <span>Expected Cash Left in Drawer:</span>
-                  <span className="font-mono text-blue-600 dark:text-blue-400">
+                  <span className={`font-mono ${Number(expectedBalance) < 0 ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`}>
                     {formatCurrency(expectedBalance)}
                   </span>
                 </div>
@@ -875,7 +875,7 @@ function SessionLedger({
                 Money Out: <strong>−{formatCurrency(totalCashOut)}</strong>
               </span>
               <span>=</span>
-              <span className="px-2.5 py-1 rounded-md bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 font-bold">
+              <span className={`px-2.5 py-1 rounded-md font-bold ${Number(expectedBalance) < 0 ? "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300" : "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"}`}>
                 Expected in Drawer: {formatCurrency(expectedBalance)}
               </span>
             </div>
@@ -1379,7 +1379,7 @@ function CloseDrawerModal({ expectedBalance, onClose, onSuccess, isDark, btnPrim
               Match Expected
             </button>
           </div>
-          <div className="text-3xl font-bold text-blue-600 dark:text-blue-400">{formatCurrency(expectedBalance)}</div>
+          <div className={`text-3xl font-bold ${Number(expectedBalance) < 0 ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`}>{formatCurrency(expectedBalance)}</div>
           <div className="text-xs text-slate-400 mt-1">Formula: Opening Float + Cash Inflows − Cash Outflows</div>
         </div>
 
@@ -1537,7 +1537,7 @@ function HistoryRow({ session, formatCurrency, isDark, selectStyles, onOpenZRepo
         <td className="px-4 py-3 text-right text-sm font-semibold text-red-600 dark:text-red-400">
           {formatCurrency(session.total_cash_out ?? 0)}
         </td>
-        <td className="px-4 py-3 text-right text-sm font-medium text-slate-700 dark:text-slate-200">
+        <td className={`px-4 py-3 text-right text-sm font-medium ${Number(session.closing_balance_expected ?? 0) < 0 ? "text-red-600 dark:text-red-400" : "text-slate-700 dark:text-slate-200"}`}>
           {formatCurrency(session.closing_balance_expected ?? 0)}
         </td>
         <td className="px-4 py-3 text-right text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -1899,7 +1899,7 @@ export default function CashDrawerPage() {
           </div>
           {isOpen && summary && (
             <div className="text-xs font-mono px-3 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-emerald-200 dark:border-emerald-800/60 text-slate-700 dark:text-slate-200">
-              {formatCurrency(session.opening_balance)} (Float) + <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(summary.total_cash_in ?? 0)}</span> (In) − <span className="text-red-600 dark:text-red-400">{formatCurrency(summary.total_cash_out ?? 0)}</span> (Out) = <strong className="text-blue-600 dark:text-blue-400">{formatCurrency(summary.expected_balance ?? 0)}</strong>
+              {formatCurrency(session.opening_balance)} (Float) + <span className="text-emerald-600 dark:text-emerald-400">{formatCurrency(summary.total_cash_in ?? 0)}</span> (In) − <span className="text-red-600 dark:text-red-400">{formatCurrency(summary.total_cash_out ?? 0)}</span> (Out) = <strong className={Number(summary.expected_balance ?? 0) < 0 ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}>{formatCurrency(summary.expected_balance ?? 0)}</strong>
             </div>
           )}
         </div>
@@ -1969,7 +1969,7 @@ export default function CashDrawerPage() {
             </div>
             <div className={`p-3 rounded-xl border ${isDark ? "border-slate-700 bg-slate-800/50" : "border-slate-200 bg-slate-50"}`}>
               <div className="text-[11px] uppercase text-slate-400 font-semibold">Expected Closing</div>
-              <div className="text-base font-bold text-blue-600 dark:text-blue-400 mt-0.5">{formatCurrency(lastClosedSession.closing_balance_expected ?? 0)}</div>
+              <div className={`text-base font-bold mt-0.5 ${Number(lastClosedSession.closing_balance_expected ?? 0) < 0 ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}`}>{formatCurrency(lastClosedSession.closing_balance_expected ?? 0)}</div>
             </div>
             <div className={`p-3 rounded-xl border ${isDark ? "border-slate-700 bg-slate-800/50" : "border-slate-200 bg-slate-50"}`}>
               <div className="text-[11px] uppercase text-slate-400 font-semibold">Actual Counted (Variance)</div>
@@ -2075,7 +2075,7 @@ export default function CashDrawerPage() {
             label="Expected Drawer Cash"
             value={formatCurrency(summary?.expected_balance ?? summary?.expected_closing_balance ?? (parseFloat(session.opening_balance) + (summary?.total_cash_in ?? 0) - (summary?.total_cash_out ?? 0)))}
             sub={isOpen ? "Opening Float + Cash In − Cash Out" : `Actual: ${formatCurrency(session.closing_balance_actual)}`}
-            color="text-blue-600 dark:text-blue-400"
+            color={Number(summary?.expected_balance ?? summary?.expected_closing_balance ?? (parseFloat(session.opening_balance) + (summary?.total_cash_in ?? 0) - (summary?.total_cash_out ?? 0))) < 0 ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"}
             icon={CurrencyDollarIcon}
           />
         </div>

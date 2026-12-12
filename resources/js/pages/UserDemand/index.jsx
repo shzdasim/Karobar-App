@@ -236,7 +236,7 @@ export default function UserDemandsIndex() {
                 <th className="px-3 py-2 font-semibold">Customer</th>
                 <th className="px-3 py-2 font-semibold">Notes</th>
                 <th className="px-3 py-2 font-semibold">Status</th>
-                <th className="px-3 py-2 font-semibold text-center">Actions</th>
+                <th className="px-3 py-2 font-semibold text-center sticky right-0 z-20 bg-white dark:bg-slate-800 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.25)]">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -298,7 +298,7 @@ export default function UserDemandsIndex() {
                         {st.label}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="px-3 py-2.5 sticky right-0 z-10 bg-white dark:bg-slate-800 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.25)]">
                       <div className="flex items-center justify-center gap-1.5">
                         {canUpdate && d.status === "pending" && (
                           <>

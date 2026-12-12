@@ -423,7 +423,11 @@ return (
               </div>
               <span className="font-medium text-sm">Category List</span>
             </div>
-            <span className="text-xs text-gray-400">{paged.length} items</span>
+            <span className="text-xs text-gray-400">
+              {paged.length < filtered.length
+                ? `Showing ${paged.length} of ${filtered.length} items`
+                : `${filtered.length} items`}
+            </span>
           </div>
 
           <div className="p-3">

@@ -287,19 +287,19 @@ const ProductFormFields = forwardRef(({
         </div>
         
         {/* Code / Barcode inline */}
-        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5 [&>*]:min-w-0">
+        <div className="flex-1 min-w-0 grid grid-cols-1 md:grid-cols-2 gap-2.5 [&>*]:min-w-0">
           <div>
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-product_code">Product Code</label>
             <GlassInput type="text" id="product-product_code" name="product_code" value={form.product_code || ""} disabled className="w-full bg-white/70 dark:bg-slate-700/70 text-sm h-8 dark:text-slate-200" />
           </div>
           <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-medium dark:text-slate-300" htmlFor="product-barcode">Barcode</label>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
+              <label className="block text-xs font-medium dark:text-slate-300 min-w-0" htmlFor="product-barcode">Barcode</label>
               {onGenerateBarcode && (
                 <button
                   type="button"
                   onClick={onGenerateBarcode}
-                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer"
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer shrink-0 whitespace-nowrap"
                   title="Generate a new internal barcode"
                 >
                   Auto-generate
@@ -328,15 +328,15 @@ const ProductFormFields = forwardRef(({
             />
           </div>
           <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-medium dark:text-slate-300" htmlFor="product-storage-location">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 mb-1">
+              <label className="block text-xs font-medium dark:text-slate-300 min-w-0" htmlFor="product-storage-location">
                 Default Location
               </label>
               {onOpenManageLocations && (
                 <button
                   type="button"
                   onClick={onOpenManageLocations}
-                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer"
+                  className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 cursor-pointer shrink-0 whitespace-nowrap"
                   title="Add or manage storage locations (Shop, Godown, Fridge)"
                 >
                   + Locations
@@ -393,7 +393,7 @@ const ProductFormFields = forwardRef(({
             />
           </div>
           {isPharmacy && (
-          <div className="sm:col-span-2 min-w-0">
+          <div className="md:col-span-2 min-w-0">
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-narcotic">Narcotic / Controlled</label>
             <Select
               inputId="product-narcotic"
@@ -415,9 +415,11 @@ const ProductFormFields = forwardRef(({
           </div>
           )}
         </div>
-        {/* Pharmacy Clinical Metadata (Drug Schedule, Default Dosage & Cold-Chain) */}
+      </div>
+
+      {/* Pharmacy Clinical Metadata (Drug Schedule, Default Dosage & Cold-Chain) — full-width row below image/code, never squeezed beside them */}
         {isPharmacy && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3 [&>*]:min-w-0">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 [&>*]:min-w-0">
           <div>
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-drug_schedule">Drug Schedule (Optional)</label>
             <Select
@@ -481,7 +483,6 @@ const ProductFormFields = forwardRef(({
           </div>
         </div>
         )}
-      </div>
 
       {/* Name / Formulation / Pack Size (Formulation only for pharmacy shops) */}
       <div className={`grid grid-cols-1 ${isPharmacy ? "md:grid-cols-3" : "md:grid-cols-2"} gap-3`}>

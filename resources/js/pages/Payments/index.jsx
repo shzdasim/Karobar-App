@@ -565,7 +565,7 @@ export default function PaymentsPage() {
       {/* ── Payments Table ──────────────────────────────────────────────── */}
       <GlassCard className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[880px] text-sm">
             <thead>
               <tr className={`border-b text-xs font-semibold uppercase tracking-wide ${isDark ? "border-slate-700 bg-slate-800/60 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"}`}>
                 <th className="py-3 px-4 text-left">Payment #</th>
@@ -577,7 +577,7 @@ export default function PaymentsPage() {
                 <th className="py-3 px-4 text-right">Allocated</th>
                 <th className="py-3 px-4 text-right">Unapplied</th>
                 <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-center">Actions</th>
+                <th className={`py-3 px-4 text-center sticky right-0 z-20 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.25)] ${isDark ? "bg-slate-800" : "bg-slate-50"}`}>Actions</th>
               </tr>
             </thead>
             <tbody className={`divide-y ${isDark ? "divide-slate-800" : "divide-slate-100"}`}>
@@ -774,7 +774,7 @@ export default function PaymentsPage() {
                       </td>
 
                       {/* Actions */}
-                      <td className="py-3 px-4">
+                      <td className={`py-3 px-4 sticky right-0 z-10 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.25)] ${isDark ? "bg-slate-900" : "bg-white"}`}>
                         <div className="flex items-center justify-center gap-1.5">
                           {/* Allocate Unapplied Credit */}
                           {!isReversed && parseFloat(payment.unapplied_amount || 0) > 0 && canCreatePayment && (

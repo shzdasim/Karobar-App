@@ -202,6 +202,10 @@ export default function DashboardLayout({ children }) {
     "/hr-payroll": "HR, Payroll & Sales Commissions",
     "/payments": "Payment Vouchers",
     "/cash-drawer": "Cash Drawer",
+    "/trade-schemes": "Trade Schemes",
+    "/trade-schemes/create": "Create Trade Scheme",
+    "/live-billing": "Live Billing",
+    "/party-credits": "Party Credits",
     "/expenses": "Operating Expenses",
     "/product-batches": "Product Batches",
     "/reports/net-profit": "Profit & Loss Statement",
@@ -236,6 +240,7 @@ export default function DashboardLayout({ children }) {
     if (/^\/purchase-returns\/\d+$/.test(cleanPath)) return "Purchase Return Details";
     if (/^\/purchase-orders\/\d+\/edit$/.test(cleanPath)) return "Edit Purchase Order";
     if (/^\/purchase-orders\/\d+$/.test(cleanPath)) return "Purchase Order Details";
+    if (/^\/trade-schemes\/\d+\/edit$/.test(cleanPath)) return "Edit Trade Scheme";
     if (/^\/users\/\d+\/edit$/.test(cleanPath)) return "Edit User";
     if (/^\/roles\/\d+\/edit$/.test(cleanPath)) return "Edit Role";
     return "Dashboard";
