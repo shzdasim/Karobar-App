@@ -1,0 +1,56 @@
+// WhatsApp Inbox/Settings tabs + old-messages sync UI (2026-12-12) —
+// source contracts, same no-DOM pattern as whatsappSyncCompleteness.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const readSrc = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+const page = readSrc('resources/js/pages/WhatsApp.jsx');
+const settingsTab = readSrc('resources/js/components/WhatsAppSettingsTab.jsx');
+const setting = readSrc('resources/js/components/settings/WhatsAppSetting.jsx');
+const docSharing = readSrc('resources/js/components/settings/DocumentSharingSetting.jsx');
+
+test('page: two tabs, Inbox and Settings, tab state in URL query', () => {
+  assert.match(page, /role="tablist"/);
+  assert.match(page, /label: "Inbox"/);
+  assert.match(page, /label: "Settings"/);
+  assert.match(page, /searchParams\.get\("tab"\) === "settings"/);
+  assert.match(page, /next\.set\("tab", "settings"\)/);
+  assert.match(page, /aria-selected=\{active\}/);
+});
+
+test('page: inbox unchanged, phone deep-link implies inbox, settings tab renders host', () => {
+  assert.match(page, /<WhatsAppInbox/);
+  assert.match(page, /initialPhone=\{requestedPhone\}/);
+  assert.match(page, /!requestedPhone/);
+  assert.match(page, /<WhatsAppSettingsTab \/>/);
+  // Connection settings button + banner switch tabs instead of leaving.
+  assert.match(page, /selectTab\("settings"\)/);
+  assert.doesNotMatch(page, /navigate\("\/settings/);
+});
+
+test('settings tab host: reuses WhatsAppSetting, loads + saves whatsapp_* subset only', () => {
+  assert.match(settingsTab, /import WhatsAppSetting from "@\/components\/settings\/WhatsAppSetting\.jsx"/);
+  assert.match(settingsTab, /axios\.get\("\/api\/settings"/);
+  assert.match(settingsTab, /axios\.post\("\/api\/settings", payload\)/);
+  assert.match(settingsTab, /WHATSAPP_FIELDS/);
+  assert.match(settingsTab, /setting\.view/);
+  assert.match(settingsTab, /setting\.update/);
+  assert.match(settingsTab, /Save WhatsApp Settings/);
+});
+
+test('old Settings location still renders the same component (no duplication)', () => {
+  assert.match(docSharing, /<WhatsAppSetting/);
+});
+
+test('phone sync panel: sync old messages action with progress, stop, honest limits', () => {
+  assert.match(setting, /Sync old messages & chats/);
+  assert.match(setting, /\/api\/whatsapp\/sync\/history/);
+  assert.match(setting, /\/api\/whatsapp\/sync\/history\/stop/);
+  assert.match(setting, /Stop sync/);
+  assert.match(setting, /chats_done/);
+  assert.match(setting, /messages_added/);
+  assert.match(setting, /only sends old chat history when the device first links/);
+  assert.match(setting, /only receives the history the phone hands over/);
+  assert.match(setting, /Keep the shop phone online/);
+});

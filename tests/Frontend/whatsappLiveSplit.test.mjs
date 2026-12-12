@@ -1,12 +1,16 @@
 // WhatsApp Live pill wiring + inbox/settings split — source-contract tests
 // (node:test, no DOM/React mount; same harness as whatsappPopup.test.mjs).
 //
-// These pin the wiring the 2026-12-08 fixes promise:
+// These pin the wiring the 2026-12-08 fixes promise, updated for
+// Malik's 2026-12-12 reversal ("bring whatsapp connection setting to
+// our sidebar whatsapp with two tabs one inbox other settings"):
 //   (1) the dropdown "Live" pill is derived from GET /api/whatsapp/status
 //       via resolveWhatsAppLivePill — never a hardcoded literal;
-//   (2) the /whatsapp page is INBOX ONLY (no connection panel);
-//   (3) the connection Control Center lives in Settings → Document
-//       Sharing → WhatsApp Integration again.
+//   (2) the /whatsapp page has Inbox + Settings tabs; the Inbox tab is
+//       the unchanged inbox, the Settings tab hosts the connection
+//       panel via WhatsAppSettingsTab (never a second copy of it);
+//   (3) the connection Control Center ALSO still lives in Settings →
+//       Document Sharing → WhatsApp Integration (same component).
 // Live behaviour is proven in the packaged-app verification (see
 // ~/workspace/karobar-whatsapp-crm/whatsapp-live-autostart-split/NOTES.md),
 // not here, because there is no DOM/React harness in this repo.
@@ -45,28 +49,27 @@ test('dropdown Live pill is derived from /api/whatsapp/status, not hardcoded', (
   assert.doesNotMatch(popup, /\{\s*label:\s*"(Live|Not linked|Agent stopped|Offline)"\s*,/);
 });
 
-// --- (2) /whatsapp is inbox-only --------------------------------------------
-test('inbox page is inbox-only: no connection panel, inbox + deep-link kept', () => {
+// --- (2) /whatsapp two tabs: Inbox + Settings -------------------------------
+test('whatsapp page: inbox tab unchanged, settings tab hosts the panel', () => {
   const page = readSrc('resources/js/pages/WhatsApp.jsx');
-  // No import and no render of the panel (the header comment may name
-  // the component path when explaining where it moved — that is not a
-  // render).
-  assert.doesNotMatch(page, /import WhatsAppSetting/, 'the connection panel must not be imported here');
-  assert.doesNotMatch(page, /<WhatsAppSetting/, 'the connection panel must not render here');
-  assert.doesNotMatch(page, /Connection & linking/, 'no connection panel heading');
-  assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state');
-  assert.doesNotMatch(page, /Save connection settings/, 'no connection save button');
+  // The page hosts the panel through WhatsAppSettingsTab — it never
+  // imports or renders WhatsAppSetting directly (no second copy).
+  assert.doesNotMatch(page, /import WhatsAppSetting from/, 'panel must come via the tab host');
+  assert.doesNotMatch(page, /<WhatsAppSetting[\s/>]/, 'panel must not render directly here');
+  assert.match(page, /<WhatsAppSettingsTab \/>/);
+  assert.match(page, /role="tablist"/);
+  assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state in the page');
   // The inbox itself is unchanged: shared component, ?phone= deep-link.
   // (2026-12-09: the render also passes historySync from the page's
   // /status poll so the inbox can show the link-time sync banner — the
   // component and the deep-link are the same.)
   assert.match(page, /<WhatsAppInbox[\s\S]*?initialPhone=\{requestedPhone\}[\s\S]*?historySync=\{agentStatus\?\.history_sync \?\? null\}[\s\S]*?\/>/);
   assert.match(page, /searchParams\.get\("phone"\)/);
-  // The header keeps a read-only status pill and points at Settings for
-  // linking instead of embedding the panel.
+  // The header keeps a read-only status pill; linking points at the
+  // Settings tab now, not away to the Settings page.
   assert.match(page, /Connection settings/);
-  assert.match(page, /navigate\("\/settings#whatsapp"\)/);
-  assert.match(page, /Settings → Document Sharing → WhatsApp Integration/);
+  assert.match(page, /selectTab\("settings"\)/);
+  assert.doesNotMatch(page, /navigate\("\/settings#whatsapp"\)/);
 });
 
 // --- (3) Connection panel is back in Settings --------------------------------

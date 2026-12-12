@@ -17,6 +17,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
+const { historySyncOrchestrator } = require('../services/whatsappHistorySync');
 
 const router = express.Router();
 
@@ -829,6 +830,32 @@ router.post('/sync/chat-states', requirePerm('whatsapp.manage'), async (req, res
   } catch (e) {
     next(e);
   }
+});
+
+// Old messages & chats sync (2026-12-12): history only arrives at link
+// time, so an already-linked session never backfills on its own. This
+// starts a paced server-side sweep that pages every known chat
+// backwards through the existing fetch-older pipeline (see
+// services/whatsappHistorySync.js for the full diagnosis + limits).
+// whatsapp.manage: this makes the linked device talk to the phone.
+router.post('/sync/history', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const result = await historySyncOrchestrator.start(req.body || {});
+    if (!result.ok) return res.status(result.status || 422).json({ ok: false, message: result.message, sync: result.sync });
+    return res.json({ ok: true, message: result.message, sync: result.sync });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Progress for the Settings tab poll. Read-only: whatsapp.view is enough.
+router.get('/sync/history', requirePerm('whatsapp.view'), async (req, res) => {
+  return res.json({ ok: true, sync: historySyncOrchestrator.snapshot() });
+});
+
+router.post('/sync/history/stop', requirePerm('whatsapp.manage'), async (req, res) => {
+  const result = historySyncOrchestrator.stop();
+  return res.json({ ok: true, message: result.message, sync: result.sync });
 });
 
 // Serve a stored media file — authed, content-type checked, never a direct

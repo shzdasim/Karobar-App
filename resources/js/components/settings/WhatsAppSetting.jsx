@@ -179,6 +179,10 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
   const [pairingPhone, setPairingPhone] = useState("");
   const [requestingPairCode, setRequestingPairCode] = useState(false);
   const [resyncingStates, setResyncingStates] = useState(false);
+  // Old messages & chats sync (2026-12-12): server-side paced sweep,
+  // progress polled from GET /api/whatsapp/sync/history while running.
+  const [historySync, setHistorySync] = useState(null);
+  const [startingHistorySync, setStartingHistorySync] = useState(false);
   const [showPairingInput, setShowPairingInput] = useState(false);
 
   const buttonStyle = theme?.button_style || "modern";
@@ -413,6 +417,65 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
       );
     } finally {
       setResyncingStates(false);
+    }
+  };
+
+  // Old messages & chats sync (2026-12-12): WhatsApp only sends chat
+  // history when the device first links, so an already-linked number
+  // never backfills on its own. This starts the server sweep that
+  // pages every known chat backwards from the phone (paced, deduped,
+  // never notifies) and polls its progress here.
+  const fetchHistorySync = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/whatsapp/sync/history", {
+        cache: false,
+      });
+      setHistorySync(data?.sync || null);
+      return data?.sync || null;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchHistorySync();
+  }, [fetchHistorySync]);
+
+  useEffect(() => {
+    if (!historySync?.running) return undefined;
+    const timer = setInterval(fetchHistorySync, 3000);
+    return () => clearInterval(timer);
+  }, [historySync?.running, fetchHistorySync]);
+
+  const handleStartHistorySync = async () => {
+    setStartingHistorySync(true);
+    try {
+      const { data } = await axios.post("/api/whatsapp/sync/history", {});
+      setHistorySync(data?.sync || null);
+      toast.success(
+        data?.message || "Syncing old messages and chats from the phone…"
+      );
+    } catch (err) {
+      if (err?.response?.data?.sync) setHistorySync(err.response.data.sync);
+      toast.error(
+        err?.response?.data?.message ||
+          "Could not start the old-messages sync."
+      );
+    } finally {
+      setStartingHistorySync(false);
+    }
+  };
+
+  const handleStopHistorySync = async () => {
+    try {
+      const { data } = await axios.post("/api/whatsapp/sync/history/stop", {});
+      setHistorySync(data?.sync || null);
+      toast.success(data?.message || "Stopping the sync…");
+      fetchHistorySync();
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message || "Could not stop the sync."
+      );
     }
   };
 
@@ -865,33 +928,112 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                 </div>
               )}
 
-              {/* Sync completeness (2026-12-11): what the sidecar pulls
-                  from the phone, like WhatsApp Web — history at link,
-                  offline catch-up, phone-sent messages, read/archive/
-                  pin/mute states, edits/deletes/reactions. Older
-                  messages per chat load from the thread itself. */}
-              <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
-                    Phone sync
+              {/* Sync completeness (2026-12-11) + old-history sweep
+                  (2026-12-12): what the sidecar pulls from the phone,
+                  like WhatsApp Web — history at link, offline catch-up,
+                  phone-sent messages, read/archive/pin/mute states,
+                  edits/deletes/reactions. History only arrives when the
+                  device first links, so the button below pages every
+                  known chat backwards from the phone on demand. */}
+              <div className="pt-3 border-t border-gray-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
+                      Phone sync
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-slate-400">
+                      Chats, contacts and recent messages sync from the phone when linked; messages received while this PC was off, messages you send from the phone, and read / archived / pinned / muted states keep syncing automatically. WhatsApp only sends old chat history when the device first links, so use the button below to pull older messages and chats from the phone into the inbox.
+                      {agentState.history_sync?.state === "done" &&
+                        ` Last history sync: ${agentState.history_sync.messages ?? 0} messages, ${agentState.history_sync.chats ?? 0} chats.`}
+                      {agentState.history_media?.downloaded > 0 &&
+                        ` ${agentState.history_media.downloaded} history photo/file(s) downloaded.`}
+                    </p>
                   </div>
-                  <p className="text-xs text-gray-500 dark:text-slate-400">
-                    Chats, contacts and recent messages sync from the phone when linked; messages received while this PC was off, messages you send from the phone, and read / archived / pinned / muted states keep syncing automatically. To pull older messages in a chat, open it and tap &ldquo;Load older messages from phone&rdquo;.
-                    {agentState.history_sync?.state === "done" &&
-                      ` Last history sync: ${agentState.history_sync.messages ?? 0} messages, ${agentState.history_sync.chats ?? 0} chats.`}
-                    {agentState.history_media?.downloaded > 0 &&
-                      ` ${agentState.history_media.downloaded} history photo/file(s) downloaded.`}
-                  </p>
+                  <GlassBtn
+                    type="button"
+                    disabled={resyncingStates || agentState.status !== "connected"}
+                    onClick={handleResyncChatStates}
+                    className={`h-9 px-3 text-xs font-semibold shrink-0 ${btnClasses.secondary.className}`}
+                    style={btnClasses.secondary.style}
+                  >
+                    {resyncingStates ? "Syncing…" : "Re-sync chat states"}
+                  </GlassBtn>
                 </div>
-                <GlassBtn
-                  type="button"
-                  disabled={resyncingStates || agentState.status !== "connected"}
-                  onClick={handleResyncChatStates}
-                  className={`h-9 px-3 text-xs font-semibold shrink-0 ${btnClasses.secondary.className}`}
-                  style={btnClasses.secondary.style}
-                >
-                  {resyncingStates ? "Syncing…" : "Re-sync chat states"}
-                </GlassBtn>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-gray-900 dark:text-slate-100">
+                      Old messages &amp; chats
+                    </div>
+                    <p className="text-xs text-gray-500 dark:text-slate-400">
+                      Pulls older messages for every chat already in the inbox, a page at a time, without notifying anyone. Keep the shop phone online with WhatsApp open while it runs — a linked device only receives the history the phone hands over, same as WhatsApp Web. Chats with no message in the inbox yet appear when their first message arrives, or after unlinking and re-linking the number.
+                    </p>
+                  </div>
+                  {historySync?.running ? (
+                    <GlassBtn
+                      type="button"
+                      onClick={handleStopHistorySync}
+                      className={`h-9 px-3 text-xs font-semibold shrink-0 ${btnClasses.secondary.className}`}
+                      style={btnClasses.secondary.style}
+                    >
+                      Stop sync
+                    </GlassBtn>
+                  ) : (
+                    <GlassBtn
+                      type="button"
+                      disabled={
+                        startingHistorySync ||
+                        agentState.status !== "connected"
+                      }
+                      onClick={handleStartHistorySync}
+                      className={`h-9 px-3 text-xs font-semibold shrink-0 ${btnClasses.secondary.className}`}
+                      style={btnClasses.secondary.style}
+                    >
+                      <ArrowPathIcon className="w-4 h-4" />
+                      {startingHistorySync
+                        ? "Starting…"
+                        : "Sync old messages & chats"}
+                    </GlassBtn>
+                  )}
+                </div>
+
+                {historySync && (historySync.running || historySync.finished_at) && (
+                  <div
+                    className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-xs text-emerald-900 dark:text-emerald-200"
+                    role="status"
+                  >
+                    {historySync.running ? (
+                      <>
+                        <div className="font-semibold">
+                          {historySync.phase === "discovering"
+                            ? "Discovering chats on the phone…"
+                            : `Syncing old messages… ${historySync.chats_done} of ${historySync.chats_total} chats checked, ${historySync.messages_added} older message(s) pulled so far.`}
+                          {historySync.current_chat
+                            ? ` Now: ${historySync.current_chat}.`
+                            : ""}
+                        </div>
+                        {historySync.chats_total > 0 && (
+                          <div className="mt-2 h-2 rounded-full bg-emerald-100 dark:bg-emerald-900/60 overflow-hidden">
+                            <div
+                              className="h-full bg-[#25D366] transition-all"
+                              style={{
+                                width: `${Math.min(100, Math.round((historySync.chats_done / historySync.chats_total) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                        <p className="mt-1 text-emerald-800/80 dark:text-emerald-300/80">
+                          This runs on the server — you can leave this page. Keep the phone online.
+                        </p>
+                      </>
+                    ) : (
+                      <div className="font-medium">
+                        {historySync.message ||
+                          "Old-messages sync finished."}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Media retention (Phase 1) */}
