@@ -450,3 +450,20 @@ test('diagnostics: ON_DEMAND history batches counted, empty answers visible', as
   assert.equal(after.on_demand_messages_stored, before.on_demand_messages_stored + 48);
   assert.ok(after.last_on_demand_at);
 });
+
+test('orchestrator: empty ON_DEMAND answer counts as answered/exhausted, not no-answer', async () => {
+  const { deps } = fakeWorld({
+    chats: [{ phone: '923000000009' }],
+    answers: { '923000000009': [0] },
+  });
+  let batches = 0;
+  const origFetch = deps.fetchOlder;
+  deps.fetchOlder = async (args) => { batches += 1; return origFetch(args); };
+  deps.historyBatches = () => ({ on_demand_batches: batches });
+  const orch = createHistorySyncOrchestrator(deps);
+  await orch.start({});
+  const done = await orch.whenIdle();
+  assert.equal(done.answers_seen, 1);
+  assert.equal(done.chats_exhausted, 1);
+  assert.equal(done.chats_no_answer, 0);
+});

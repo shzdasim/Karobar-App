@@ -307,6 +307,12 @@ const syncCounters = {
   revokes: 0,
   on_demand_requests: 0,
   on_demand_last_at: null,
+  on_demand_last_request_id: null,
+  on_demand_answers: 0,
+  on_demand_empty_answers: 0,
+  on_demand_last_answer_at: null,
+  on_demand_last_answer_session_id: null,
+  on_demand_last_answer_messages: null,
   app_state_resyncs: 0,
 };
 const historyMedia = { queued: 0, downloaded: 0, failed: 0, skipped_old: 0, skipped_cap: 0 };
@@ -589,7 +595,7 @@ async function runHistoryPhotoWorker() {
   }
 }
 
-function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, progress, syncType }) {
+function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, progress, syncType, peerDataRequestSessionId }) {
   const lidMap = buildLidPnMap(lidPnMappings);
   if (historySync.state !== "syncing") {
     // A new sync (e.g. after unlink + re-link) restarts the clock: the
@@ -598,6 +604,18 @@ function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, p
   }
   historySync.state = "syncing";
   historySync.sync_type = typeof syncType === "number" ? syncType : historySync.sync_type;
+  // ON_DEMAND answer accounting (2026-12-12): the phone answering with an
+  // EMPTY page is still an answer ("nothing older") — record it here,
+  // because an empty pending batch otherwise never reaches the server and
+  // the sweep misreads it as silence and waits the full timeout per chat.
+  if (syncType === 6) {
+    syncCounters.on_demand_answers += 1;
+    if (!(messages || []).length) syncCounters.on_demand_empty_answers += 1;
+    syncCounters.on_demand_last_answer_at = new Date().toISOString();
+    syncCounters.on_demand_last_answer_session_id = peerDataRequestSessionId || null;
+    syncCounters.on_demand_last_answer_messages = (messages || []).length;
+    console.log(`[WhatsApp Agent] On-demand history answer: ${(messages || []).length} message(s), ${(chats || []).length} chat(s), session=${peerDataRequestSessionId || "?"}`);
+  }
   historySync.progress = typeof progress === "number" ? progress : historySync.progress;
   historySync.completed_at = null;
 
@@ -902,7 +920,7 @@ async function downloadInboundMedia(wamessage, providerMessageId, { reupload = t
           .slice(0, 255) || null
       : null;
   if (!check.ok) {
-    return { media_path: null, media_mime: mime, media_size: null, media_name: null, media_error: check.reason };
+    return { media_path: null, media_mime: null, media_size: null, media_name: null, media_error: check.reason }; // raw mime (params/disallowed) would 422 the whole event server-side and lose the message
   }
   try {
     const effective = content === wamessage.message ? wamessage : { ...wamessage, message: content };
@@ -929,7 +947,7 @@ async function downloadInboundMedia(wamessage, providerMessageId, { reupload = t
     };
   } catch (err) {
     const code = err?.code === "MEDIA_TOO_LARGE" ? "media_too_large" : `media_download_failed:${err?.message || err}`.slice(0, 120);
-    return { media_path: null, media_mime: mime, media_size: null, media_name: null, media_error: code };
+    return { media_path: null, media_mime: check.ok ? check.mime : null, media_size: null, media_name: null, media_error: code };
   }
 }
 
@@ -1362,8 +1380,20 @@ async function initWhatsAppSocket() {
           isLatest: payload?.isLatest,
           progress: payload?.progress,
           syncType: payload?.syncType,
+          peerDataRequestSessionId: payload?.peerDataRequestSessionId,
         });
-        flushHistoryBatch().catch(() => {});
+        if (payload?.syncType === 6 && !(payload?.messages || []).length
+          && pendingHistory.messages.size === 0 && pendingHistory.chats.size === 0) {
+          // Empty ON_DEMAND answer: POST it explicitly so server
+          // diagnostics/sweep see "answered, nothing older" at once.
+          postHistoryBatch({
+            account_phone: connectedUser?.phone || null,
+            chats: [], contacts: [], messages: [],
+            sync_type: 6, progress: payload?.progress ?? null, is_latest: false,
+          }).catch(() => {});
+        } else {
+          flushHistoryBatch().catch(() => {});
+        }
       } catch (err) {
         historySync.error = `history_merge_failed:${err?.message || err}`.slice(0, 200);
         console.error(`[WhatsApp Agent] ${historySync.error}`);
@@ -1662,6 +1692,7 @@ const server = http.createServer(async (req, res) => {
       outbox_pending: outbox.pendingCount,
       outbox_dead: outbox.deadCount,
       outbox_last_error: outbox.lastError,
+      outbox_dead_reasons: outbox.deadSummary(),
       inbound_seen: inboundSeen,
       inbound_stored: inboundStored,
       skipped,
@@ -2039,16 +2070,19 @@ const server = http.createServer(async (req, res) => {
         const count = clampOnDemandCount(body.count);
         // Baileys passes this straight into oldestMsgTimestampMs.
         const tsMs = oldestTs > 1e12 ? Math.floor(oldestTs) : Math.floor(oldestTs * 1000);
-        await sock.fetchMessageHistory(count, {
+        const requestId = await sock.fetchMessageHistory(count, {
           remoteJid,
           id: oldestId,
           fromMe: Boolean(body.oldest_from_me),
         }, tsMs);
         syncCounters.on_demand_requests += 1;
         syncCounters.on_demand_last_at = new Date().toISOString();
+        syncCounters.on_demand_last_request_id = requestId || null;
+        console.log(`[WhatsApp Agent] On-demand history request sent: chat=${hashId(remoteJid)} count=${count} anchor_ts_ms=${tsMs} from_me=${Boolean(body.oldest_from_me)} request_id=${requestId || "?"}`);
         sendJson(res, 200, {
           ok: true,
           requested: count,
+          request_id: requestId || null,
           message: "Asked the phone for older messages. They appear here in a few seconds if the phone is online.",
         });
       } finally {
@@ -2059,6 +2093,14 @@ const server = http.createServer(async (req, res) => {
       fetchOlderInFlight = false;
       sendJson(res, 422, { ok: false, message: `Could not request older messages: ${err?.message || err}` });
     }
+    return;
+  }
+
+  // Revive dead-lettered outbox events (after a backend fix).
+  if (req.method === "POST" && pathname === "/outbox/revive-dead") {
+    const revived = outbox.reviveDead();
+    scheduleOutboxFlush();
+    sendJson(res, 200, { ok: true, revived });
     return;
   }
 

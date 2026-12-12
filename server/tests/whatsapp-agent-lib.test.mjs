@@ -269,7 +269,7 @@ test('outbox: after MAX_ATTEMPTS an event moves to dead — never silently dropp
   const box = new Outbox({
     filePath: file,
     maxAttempts: 3,
-    postEvent: async () => ({ ok: false, status: 422, error: 'unprocessable' }),
+    postEvent: async () => ({ ok: false, status: 500, error: 'unprocessable' }), // 5xx: retryable until MAX_ATTEMPTS (4xx dead-letters at once, tested below)
   });
   box.enqueue({ provider_message_id: 'D1', event_type: 'message' });
   for (let i = 0; i < 3; i += 1) {
@@ -669,4 +669,32 @@ test('buildMarkReadModification: newest key only, null when nothing valid', () =
   ]);
   assert.equal(noTs.length, 1);
   assert.equal(buildMarkReadModification(noTs), null);
+});
+
+test('outbox: 4xx validation dead-letters immediately with reason; revive restores', async (t) => {
+  const file = tmpOutboxFile(t);
+  const box = new Outbox({
+    filePath: file,
+    postEvent: async () => ({ ok: false, status: 422, error: 'media_mime is not in the allow-list.' }),
+  });
+  box.enqueue({ event_type: 'message', provider_message_id: 'BAD1' });
+  const r = await box.flush();
+  assert.equal(r.dead, 1);
+  assert.equal(box.pendingCount, 0);
+  assert.deepEqual(box.deadSummary(), [{ reason: 'message: media_mime is not in the allow-list.', count: 1 }]);
+  assert.equal(box.reviveDead(), 1);
+  assert.equal(box.pendingCount, 1);
+  assert.equal(box.deadCount, 0);
+});
+
+test('outbox: 429 still retries with backoff, not dead-letter', async (t) => {
+  const file = tmpOutboxFile(t);
+  const box = new Outbox({
+    filePath: file,
+    postEvent: async () => ({ ok: false, status: 429, error: 'slow down' }),
+  });
+  box.enqueue({ event_type: 'message', provider_message_id: 'RL1' });
+  const r = await box.flush();
+  assert.equal(r.dead, 0);
+  assert.equal(box.pendingCount, 1);
 });

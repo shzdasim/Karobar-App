@@ -166,6 +166,12 @@ export default function WhatsAppInbox({
   const pendingDocumentHandledRef = useRef(null);
   const selectedConv =
     conversations.find((c) => c.phone === selectedPhone) || null;
+  // Latest selection/conversations for callbacks that must not re-fire
+  // on every render (re-tap read marking in selectConversation).
+  const selectedPhoneRef = useRef(null);
+  selectedPhoneRef.current = selectedPhone;
+  const conversationsRef = useRef([]);
+  conversationsRef.current = conversations;
   // Compact (popup) narrow widths: the list and the thread stack — show
   // the list until a conversation is picked, then the thread with a Back
   // button. Desktop widths always show both side by side.
@@ -261,7 +267,7 @@ export default function WhatsAppInbox({
   const fetchConversations = useCallback(
     async ({ silent = false } = {}) => {
       try {
-        const { data } = await axios.get("/api/whatsapp/conversations");
+        const { data } = await axios.get("/api/whatsapp/conversations", { cache: false });
         const convs = data?.data || [];
         const inboundTotal = (convs || []).reduce(
           (n, c) => n + Number(c.inbound_count || 0),
@@ -505,6 +511,31 @@ export default function WhatsAppInbox({
 
   const selectConversation = useCallback(
     (phone, { openThread = true, explicit = true } = {}) => {
+      // Re-tap of the ALREADY-selected chat (2026-12-12, Malik still-New
+      // on 3.0.63): selectedPhone does not change, so the open-thread
+      // effect below never re-fires and no POST /read is sent — open a
+      // chat, Back to the list, tap the same chat again and its New
+      // pill could never clear. An explicit re-tap that opens the
+      // thread marks it read here, same as the effect does on change.
+      if (openThread && explicit && phone && phone === selectedPhoneRef.current) {
+        axios
+          .post(`/api/whatsapp/conversations/${encodeURIComponent(phone)}/read`)
+          .then(() => {
+            window.dispatchEvent(new CustomEvent("whatsapp-unread-changed"));
+          })
+          .catch(() => {});
+        setConversations((prev) =>
+          prev.map((c) => (c.phone === phone ? { ...c, unread_count: 0 } : c))
+        );
+        setNewIds((prev) =>
+          prev.filter(
+            (id) =>
+              !conversationsRef.current.some(
+                (c) => c.phone === phone && c.last_message_id === id
+              )
+          )
+        );
+      }
       setSelectedPhone(phone);
       setExplicitPhone(explicit ? phone : null);
       // A user tap opens the thread; the initial auto-select does NOT —

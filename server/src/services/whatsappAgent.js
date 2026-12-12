@@ -902,6 +902,13 @@ async function markChatRead({ phone, keys } = {}) {
   return { ok: false, reason: String(res.data?.reason || res.data?.message || res.error || `sidecar_http_${res.status}`) };
 }
 
+async function reviveDeadOutbox() {
+  const res = await callAgent('/outbox/revive-dead', { method: 'POST', body: {}, timeoutMs: 8000 });
+  if (res.ok && res.data?.ok) return { ok: true, revived: Number(res.data.revived || 0) };
+  if (res.status === 0) return { ok: false, status: 422, message: 'WhatsApp agent is not running. Start it in Settings first.' };
+  return { ok: false, status: res.status || 422, message: String(res.data?.message || res.error || `sidecar_http_${res.status}`) };
+}
+
 async function resyncChatStates() {
   const res = await callAgent('/resync-app-state', { method: 'POST', body: {}, timeoutMs: 30000 });
   if (res.ok && res.data?.ok) return { ok: true, message: res.data.message };
@@ -923,6 +930,7 @@ module.exports = {
   fetchOlderMessages,
   markChatRead,
   resyncChatStates,
+  reviveDeadOutbox,
   getAgentApiKey,
   getAgentStorageDir,
   getEventsUrl,

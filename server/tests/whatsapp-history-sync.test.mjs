@@ -365,7 +365,8 @@ test('history-sync requires the sidecar key and rejects bad payloads', async () 
   assert.equal(badKey.status, 401);
 
   // History media (2026-12-11): valid media fields are accepted and
-  // stored; a traversal media_path is a 422 and stores nothing.
+  // stored; a traversal media_path is stripped (2026-12-12) — the
+  // message stores, the batch never fails over media metadata.
   const withMedia = historyBatch();
   withMedia.messages = [
     { provider_message_id: 'HIST-MEDIA-1', remote_jid: `${A}@s.whatsapp.net`, phone: A, direction: 'inbound', message_type: 'image', body: null, message_timestamp: 1700004000, media_path: 'media/2026-12-09/x.jpg', media_mime: 'image/jpeg', media_size: 100 },
@@ -379,7 +380,9 @@ test('history-sync requires the sidecar key and rejects bad payloads', async () 
     { provider_message_id: 'HIST-MEDIA-2', remote_jid: `${A}@s.whatsapp.net`, phone: A, direction: 'inbound', message_type: 'image', body: null, message_timestamp: 1700004001, media_path: '../x.jpg', media_mime: 'image/jpeg' },
   ];
   const bad = await syncHistory(traversal);
-  assert.equal(bad.status, 422);
+  assert.equal(bad.status, 200, JSON.stringify(bad.json));
+  const rows2 = await threadMessages(A);
+  assert.equal(rows2.find((m) => m.provider_message_id === 'HIST-MEDIA-2')?.media_path ?? null, null);
 
   // Bad phone shape is a 422 too.
   const badPhone = historyBatch();

@@ -120,6 +120,7 @@ const ANCHOR_ORDER =
   "WHEN remote_jid LIKE '%@s.whatsapp.net' THEN 2 ELSE 3 END";
 const ANCHOR_WHERE =
   "provider_message_id IS NOT NULL AND provider_message_id NOT LIKE 'local-%' " +
+  "AND remote_jid IS NOT NULL AND remote_jid <> '' " +
   "AND (status IS NULL OR status <> 'failed')";
 
 async function pickAnchorFromDb(phone) {
@@ -132,7 +133,11 @@ async function pickAnchorFromDb(phone) {
   if (!oldest) return null;
   return {
     providerMessageId: oldest.provider_message_id,
-    remoteJid: oldest.remote_jid,
+    // Sidecar only accepts <digits>@lid|s.whatsapp.net; legacy rows may
+    // carry another shape — fall back to the PN jid for this phone.
+    remoteJid: /^\d+@(lid|s\.whatsapp\.net)$/.test(String(oldest.remote_jid || ''))
+      ? oldest.remote_jid
+      : `${phone}@s.whatsapp.net`,
     fromMe: oldest.direction === 'outbound',
     timestamp: Number(oldest.message_timestamp) || 0,
   };
@@ -210,6 +215,7 @@ function createHistorySyncOrchestrator(deps = {}) {
   const listCandidates = deps.listCandidates || listCandidatesFromDb;
   const chatStats = deps.chatStats || chatStatsFromDb;
   const globalStats = deps.globalStats || globalHistoryStatsFromDb;
+  const historyBatches = deps.historyBatches || (() => ({ ...historyBatchDiagnostics }));
   const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const now = deps.now || (() => Date.now());
 
@@ -254,7 +260,7 @@ function createHistorySyncOrchestrator(deps = {}) {
   // Returns { added, answered } — answered with added=0 means the
   // phone responded but gave this chat nothing new (exhausted), which
   // is a different outcome from silence and must never read as offline.
-  async function waitForAnswer(phone, before, beforeGlobal, waitMs) {
+  async function waitForAnswer(phone, before, beforeGlobal, waitMs, beforeBatches) {
     const deadline = now() + waitMs;
     while (now() < deadline) {
       if (stopRequested) return { added: 0, answered: false };
@@ -266,6 +272,13 @@ function createHistorySyncOrchestrator(deps = {}) {
       }
       const g = await globalStats().catch(() => null);
       if (g && (g.count > beforeGlobal.count || g.maxId > beforeGlobal.maxId)) {
+        return { added: 0, answered: true };
+      }
+      // Empty ON_DEMAND answer (phone: "nothing older") stores no rows —
+      // only the batch diagnostics see it. Without this the sweep waits
+      // the full timeout and misreports answered chats as no-answer.
+      const hb = historyBatches();
+      if (beforeBatches && hb.on_demand_batches > beforeBatches.on_demand_batches) {
         return { added: 0, answered: true };
       }
     }
@@ -329,6 +342,7 @@ function createHistorySyncOrchestrator(deps = {}) {
       state.current_chat = chat.display_name || `+${chat.phone}`;
       const before = await chatStats(chat.phone);
       const beforeGlobal = await globalStats().catch(() => ({ count: 0, maxId: 0 }));
+      const beforeBatches = historyBatches();
       if (!before.oldest) {
         chat.done = true;
         state.chats_done += 1;
@@ -360,7 +374,7 @@ function createHistorySyncOrchestrator(deps = {}) {
       // First request of the run gets a longer window: the phone may
       // need to wake and prepare the on-demand page.
       const waitMs = state.requests_sent === 1 ? cfg.firstAnswerWaitMs : cfg.answerWaitMs;
-      const { added, answered } = await waitForAnswer(chat.phone, before, beforeGlobal, waitMs);
+      const { added, answered } = await waitForAnswer(chat.phone, before, beforeGlobal, waitMs, beforeBatches);
       if (answered) {
         state.answers_seen += 1;
         state.last_answer_at = new Date(now()).toISOString();

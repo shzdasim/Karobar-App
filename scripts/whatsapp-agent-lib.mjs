@@ -1101,6 +1101,32 @@ export class Outbox {
     return this.dead.length;
   }
 
+  // Why events dead-lettered, grouped — surfaced in /status + Settings so
+  // "6 events could not be delivered" is never a mystery count.
+  deadSummary() {
+    const byReason = new Map();
+    for (const item of this.dead) {
+      const type = item?.event?.event_type || "message";
+      const reason = String(item?.last_error || "unknown").slice(0, 160);
+      const key = `${type}: ${reason}`;
+      byReason.set(key, (byReason.get(key) || 0) + 1);
+    }
+    return [...byReason.entries()].map(([reason, count]) => ({ reason, count }));
+  }
+
+  // Move dead events back to pending (attempts reset) — e.g. after a
+  // backend validation fix. Returns how many were revived.
+  reviveDead() {
+    const n = this.dead.length;
+    for (const item of this.dead) {
+      const { dead_at, ...rest } = item;
+      this.items.push({ ...rest, attempts: 0, next_retry_at: 0 });
+    }
+    this.dead = [];
+    try { this.save(); } catch (err) { this.lastError = `outbox_save_failed: ${err?.message || err}`; }
+    return n;
+  }
+
   enqueue(event) {
     const item = {
       id: event?.provider_message_id || `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1140,6 +1166,11 @@ export class Outbox {
         }
         item.attempts += 1;
         item.last_error = String(outcome?.error || outcome?.message || `http_${outcome?.status || "?"}`);
+        // A 4xx (except 429) is a payload the backend will never accept
+        // (validation) — retrying 10x only delays the dead-letter and
+        // hides the reason. Dead-letter immediately with the reason kept.
+        const status = Number(outcome?.status) || 0;
+        if (status >= 400 && status < 500 && status !== 429) item.attempts = this.maxAttempts;
         this.lastError = item.last_error;
         if (this.onError) { try { this.onError(item); } catch { /* ignore */ } }
         if (item.attempts >= this.maxAttempts) {

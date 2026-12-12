@@ -15,8 +15,9 @@
 //     read receipts via the sidecar (POST /read-messages), and every
 //     unread-raising path (live/offline events, chat-state, history
 //     sync) refuses to raise a chat for anything at/older than the
-//     watermark. Explicit mark-unread (-1) and read-on-phone (0) from
-//     chat-state always apply.
+//     watermark. Read-on-phone (0) always applies; mark-unread (-1) is
+//     watermark-guarded too (app-state replays it every sync — the
+//     still-New-on-3.0.63 bug).
 //
 // Boots the REAL server on a scratch SQLite DB (migrate + seed) with a
 // stub sidecar capturing /read-messages, exactly like
@@ -263,18 +264,56 @@ test('GET /unread sums per-chat unread; /read zeroes, stamps watermark, sends re
 });
 
 // 2. The resurrection sequence: stale phone counts must not re-badge.
-test('chat-state stale positive unread does not resurrect; -1 and 0 always apply', async () => {
+// -1 is watermark-guarded too (2026-12-12 still-New on 3.0.63):
+// Baileys replays markChatAsReadAction read=false as unreadCount -1 on
+// every app-state initial sync/resync, so an unconditional -1 brought
+// the New pill back after every read — exactly Malik's Hafiz Zahid /
+// LID / +0 chats, whose receipts cannot clear the phone state.
+test('chat-state stale positive AND stale -1 do not resurrect; 0 always applies', async () => {
   await chatState(P1, 3); // phone still thinks 3 unread (pre-fix bug)
   assert.equal(await convUnread(P1), 0, 'stale chat-state unread must stay cleared');
 
-  await chatState(P1, -1); // explicitly marked unread on the phone
-  assert.equal(await convUnread(P1), 1, 'mark-unread (-1) always applies');
+  await chatState(P1, -1); // app-state replay of marked-unread, pre-watermark
+  assert.equal(await convUnread(P1), 0, 'stale mark-unread (-1) must stay cleared');
 
   await chatState(P1, 0); // read on the phone
   assert.equal(await convUnread(P1), 0, 'read-on-phone (0) always applies');
 
   await chatState(P1, 2); // stale again — newest inbound is pre-watermark
   assert.equal(await convUnread(P1), 0);
+});
+
+test('mark-unread (-1) still applies when inbound is newer than the watermark', async () => {
+  const P5 = '923055555555';
+  await event(P5, 'UB-P5-1', future(3600), 'live'); // newer than any read below? no — read stamps now
+  await readChat(P5);
+  assert.equal(await convUnread(P5), 0);
+  // Newest inbound (future) is newer than the watermark (now): a -1
+  // replay for genuinely-unseen activity still badges.
+  await chatState(P5, -1);
+  assert.equal(await convUnread(P5), 1, '-1 with post-watermark inbound applies');
+  await readChat(P5);
+  assert.equal(await convUnread(P5), 0);
+});
+
+test('LID-digit and +0 system chats: read clears and stale sync cannot resurrect', async () => {
+  const LID = '28110661619765'; // Malik's phantom LID chat shape
+  const SYS = '0'; // WhatsApp Business welcome chat
+  for (const [phone, jid] of [[LID, `${LID}@lid`], [SYS, '0@s.whatsapp.net']]) {
+    await historyChat(phone, 1, OLD + 700, [
+      { provider_message_id: `UB-${phone}-1`, remote_jid: jid, phone, direction: 'inbound', message_type: 'text', body: 'old', message_timestamp: OLD + 700 },
+    ]);
+    assert.equal(await convUnread(phone), 1, `${phone} seeded unread`);
+    const r = await readChat(phone);
+    assert.equal(r.unread_count, 0);
+    assert.equal(await convUnread(phone), 0, `${phone} cleared by /read`);
+    await chatState(phone, -1); // app-state replay
+    assert.equal(await convUnread(phone), 0, `${phone} -1 replay must not resurrect`);
+    await chatState(phone, 1); // stale positive
+    assert.equal(await convUnread(phone), 0, `${phone} stale positive must not resurrect`);
+    await historyChat(phone, 1, OLD + 700); // sweep re-sync, stale
+    assert.equal(await convUnread(phone), 0, `${phone} history re-sync must not resurrect`);
+  }
 });
 
 test('history-sync stale unread does not resurrect; a newer chat still applies', async () => {
@@ -337,7 +376,7 @@ test('orphan inbound rows (no contact) do not inflate GET /unread', async () => 
 
 // 5. Receipt failure never fails the read; watermark still guards.
 test('receipt failure: /read still 200 + zeroed, receipt_sent false', async () => {
-  await chatState(P1, -1); // something to clear
+  await historyChat(P1, 1, future(3600)); // something to clear (inbound rows stay old)
   assert.equal(await convUnread(P1), 1);
   stub.failRead = true;
   try {

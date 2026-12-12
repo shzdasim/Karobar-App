@@ -160,7 +160,7 @@ function validateEvent(body) {
       // Relative path only, inside the sidecar media dir — never absolute,
       // never `..`. The file itself is served only via /media/:id below.
       if (!/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(str(body.media_path))) {
-        errors.media_path = ['media_path must be a media/<yyyy-mm-dd>/<file> relative path.'];
+        body.media_path = null; // strip, never lose the message over media metadata (2026-12-12)
       }
     }
     // Profile photo: same discipline as media_path — a relative path the
@@ -169,15 +169,19 @@ function validateEvent(body) {
     // Anything else is a 422; a missing photo is simply null, never an error.
     if (body.profile_photo_path !== undefined && body.profile_photo_path !== null) {
       if (!/^media\/profiles\/\d{1,32}\.(jpg|jpeg|png|webp)$/.test(str(body.profile_photo_path))) {
-        errors.profile_photo_path = ['profile_photo_path must be a media/profiles/<phone>.<ext> relative path.'];
+        body.profile_photo_path = null;
       }
     }
     if (body.media_mime !== undefined && body.media_mime !== null && !ALLOWED_MEDIA_MIME.has(str(body.media_mime))) {
-      errors.media_mime = ['media_mime is not in the allow-list.'];
+      // e.g. audio/ogg; codecs=opus or image/heic on a failed download:
+      // strip mime+path, keep the message. A 422 here dead-lettered
+      // inbound messages in the sidecar outbox — chats looked frozen.
+      body.media_mime = null;
+      body.media_path = null;
     }
     if (body.media_size !== undefined && body.media_size !== null) {
       const size = Number(body.media_size);
-      if (!Number.isInteger(size) || size < 0 || size > MAX_MEDIA_BYTES) errors.media_size = ['media_size is out of range.'];
+      if (!Number.isInteger(size) || size < 0 || size > MAX_MEDIA_BYTES) body.media_size = null;
     }
     if (body.media_name !== undefined && body.media_name !== null) {
       // The sender's original document filename: a bare name only — never
@@ -186,7 +190,7 @@ function validateEvent(body) {
       // defence in depth against a misbehaving sender.
       const name = str(body.media_name);
       if (!name || name.length > 255 || /[/\\]/.test(name) || /[\u0000-\u001f\u007f]/.test(name)) {
-        errors.media_name = ['media_name must be a bare filename (max 255 chars).'];
+        body.media_name = null;
       }
     }
   }
@@ -437,26 +441,15 @@ function validateHistorySync(body) {
     if (!MESSAGE_TYPES.has(messageType)) { errors[`messages[${i}].message_type`] = ['Unknown message_type.']; return; }
     // History media (2026-12-11): the sidecar downloads it paced and
     // backfills it in a follow-up batch — same validation as live media.
-    const mediaPath = typeof m.media_path === 'string' ? m.media_path : null;
-    if (mediaPath && !/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(mediaPath)) {
-      errors[`messages[${i}].media_path`] = ['media_path must be a media/<yyyy-mm-dd>/<file> relative path.'];
-      return;
-    }
-    const mediaMime = typeof m.media_mime === 'string' ? m.media_mime : null;
-    if (mediaMime && !ALLOWED_MEDIA_MIME.has(mediaMime)) {
-      errors[`messages[${i}].media_mime`] = ['media_mime is not in the allow-list.'];
-      return;
-    }
-    const mediaSize = m.media_size === undefined || m.media_size === null ? null : Number(m.media_size);
-    if (mediaSize !== null && (!Number.isInteger(mediaSize) || mediaSize < 0 || mediaSize > MAX_MEDIA_BYTES)) {
-      errors[`messages[${i}].media_size`] = ['media_size is out of range.'];
-      return;
-    }
-    const mediaName = typeof m.media_name === 'string' ? m.media_name.slice(0, 255) : null;
-    if (mediaName && (/[/\\]/.test(mediaName) || /[\u0000-\u001f\u007f]/.test(mediaName))) {
-      errors[`messages[${i}].media_name`] = ['media_name must be a bare filename (max 255 chars).'];
-      return;
-    }
+    // Strip bad media metadata instead of failing the WHOLE batch.
+    let mediaPath = typeof m.media_path === 'string' ? m.media_path : null;
+    if (mediaPath && !/^media\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(mediaPath)) mediaPath = null;
+    let mediaMime = typeof m.media_mime === 'string' ? m.media_mime : null;
+    if (mediaMime && !ALLOWED_MEDIA_MIME.has(mediaMime)) { mediaMime = null; mediaPath = null; }
+    let mediaSize = m.media_size === undefined || m.media_size === null ? null : Number(m.media_size);
+    if (mediaSize !== null && (!Number.isInteger(mediaSize) || mediaSize < 0 || mediaSize > MAX_MEDIA_BYTES)) mediaSize = null;
+    let mediaName = typeof m.media_name === 'string' ? m.media_name.slice(0, 255) : null;
+    if (mediaName && (/[/\\]/.test(mediaName) || /[\u0000-\u001f\u007f]/.test(mediaName))) mediaName = null;
     const body = typeof m.body === 'string' ? m.body.slice(0, 65535) : null;
     const hasText = typeof body === 'string' && body.length > 0;
     const hasTypeLabel = messageType !== 'text' && messageType !== 'other';
@@ -643,7 +636,8 @@ router.post('/agent/history-sync', async (req, res, next) => {
 // App-state chat sync — sidecar-key auth ONLY (same as /events above).
 // Read/archive/pin/mute actions from the phone (Baileys chats.update).
 // Only fields present are applied; unread_count -1 means "marked unread"
-// on the phone (stored as at least 1), 0 means read. Idempotent.
+// on the phone (stored as at least 1, watermark-guarded — see below),
+// 0 means read. Idempotent.
 // ---------------------------------------------------------------------------
 router.post('/agent/chat-state', async (req, res, next) => {
   try {
@@ -682,8 +676,19 @@ router.post('/agent/chat-state', async (req, res, next) => {
       // chat was never read here) — otherwise it is the phone's stale
       // count for a chat already read in the app and must not bring
       // the badge back. Split from the flags update above so a blocked
-      // unread never blocks archive/pin/mute. 0 (read on phone) and -1
-      // (explicitly marked unread) always apply.
+      // unread never blocks archive/pin/mute. 0 (read on phone) always
+      // applies. -1 (marked unread) is watermark-guarded like a positive
+      // count (2026-12-12, Malik still-New on 3.0.63): Baileys replays
+      // markChatAsReadAction read=false as unreadCount -1 on every
+      // app-state initial sync / resync, so an unconditional -1
+      // resurrects a chat the user just read in the app — forever, for
+      // chats whose read receipt cannot clear the phone state (LID,
+      // +0 system chat). A -1 for a chat with inbound newer than the
+      // watermark (or never read here) still applies; the trade-off is
+      // that marking an already-read-in-app chat unread ON THE PHONE
+      // does not re-badge it here until a new message arrives — the
+      // replay and the fresh mark are indistinguishable on the wire,
+      // and the replay is the one that happens constantly.
       if (c.unread_count !== undefined && c.unread_count !== null) {
         const n = Math.floor(Number(c.unread_count));
         if (Number.isFinite(n)) {
@@ -699,7 +704,7 @@ router.post('/agent/chat-state', async (req, res, next) => {
             );
           } else {
             await pool.query(
-              'UPDATE whatsapp_contacts SET unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+              'UPDATE whatsapp_contacts SET unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR (SELECT MAX(m.message_timestamp) FROM whatsapp_messages m WHERE m.phone = whatsapp_contacts.phone AND m.direction = \'inbound\') > last_read_at)',
               [phone],
             );
           }
@@ -971,6 +976,17 @@ router.post('/sync/chat-states', requirePerm('whatsapp.manage'), async (req, res
   } catch (e) {
     next(e);
   }
+});
+
+// Revive dead-lettered sidecar events (Settings button, 2026-12-12):
+// events the backend once rejected (e.g. media-mime validation) are
+// re-queued in the sidecar outbox and redelivered.
+router.post('/outbox/revive', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const result = await whatsappAgent.reviveDeadOutbox();
+    if (!result.ok) return res.status(result.status || 422).json({ ok: false, message: result.message });
+    return res.json({ ok: true, revived: result.revived, message: `${result.revived} stuck event(s) re-queued for delivery.` });
+  } catch (e) { next(e); }
 });
 
 // Old messages & chats sync (2026-12-12): history only arrives at link

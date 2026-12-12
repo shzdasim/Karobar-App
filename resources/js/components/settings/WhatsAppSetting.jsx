@@ -176,6 +176,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
     agent_url: "http://127.0.0.1:3001",
     outbox_pending: 0,
     outbox_dead: 0,
+    outbox_dead_reasons: [],
   });
   const [pairingPhone, setPairingPhone] = useState("");
   const [requestingPairCode, setRequestingPairCode] = useState(false);
@@ -226,6 +227,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
           agent_url: data.agent_url || "http://127.0.0.1:3001",
           outbox_pending: data.outbox_pending ?? prev.outbox_pending ?? 0,
           outbox_dead: data.outbox_dead ?? prev.outbox_dead ?? 0,
+          outbox_dead_reasons: data.outbox_dead_reasons ?? prev.outbox_dead_reasons ?? [],
           history_sync: data.history_sync ?? prev.history_sync ?? null,
           history_media: data.history_media ?? prev.history_media ?? null,
           sync_counters: data.sync_counters ?? prev.sync_counters ?? null,
@@ -413,6 +415,16 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
 
   // Manual chat-state re-sync (2026-12-11): read/archive/pin/mute from
   // the phone, same Syncd collections WhatsApp Web syncs at connect.
+  const handleReviveDead = async () => {
+    try {
+      const { data } = await axios.post("/api/whatsapp/outbox/revive");
+      toast.success(data?.message || "Stuck events re-queued.");
+      fetchLocalAgentStatus(true);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not re-queue stuck events.");
+    }
+  };
+
   const handleResyncChatStates = async () => {
     setResyncingStates(true);
     try {
@@ -946,7 +958,13 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                   )}
                   {agentState.outbox_dead > 0 && (
                     <span className="block mt-1 text-rose-700 dark:text-rose-300">
-                      {agentState.outbox_dead} event(s) could not be delivered after repeated retries and need attention — they are kept on disk, never deleted.
+{agentState.outbox_dead} event(s) could not be delivered and need attention — they are kept on disk, never deleted.
+                      {(agentState.outbox_dead_reasons || []).map((r) => (
+                        <span key={r.reason} className="block mt-0.5 font-normal">• {r.count}× {r.reason}</span>
+                      ))}
+                      <button type="button" onClick={handleReviveDead} className="mt-1.5 underline font-semibold">
+                        Retry delivering them
+                      </button>
                     </span>
                   )}
                 </div>

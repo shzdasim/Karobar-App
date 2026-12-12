@@ -221,7 +221,7 @@ test('events: /media/:id uses the real file size, not a wrong stored media_size'
   assert.equal(got.buf.toString(), 'hello');
 });
 
-test('events: a path-traversal media_name is a 422, and executables are still rejected', async () => {
+test('events: path-traversal media_name / executable mime are stripped, message stores, bad fields never stored', async () => {
   const mediaPath = writeMediaFile('evil.pdf', Buffer.from('%PDF-1.4 fake'));
   const bad = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
@@ -230,8 +230,8 @@ test('events: a path-traversal media_name is a 422, and executables are still re
       media_size: 13, media_name: '../evil.pdf',
     }),
   });
-  assert.equal(bad.status, 422, JSON.stringify(bad.json));
-  assert.ok(bad.json.errors?.media_name, 'media_name error must be reported');
+  assert.equal(bad.status, 200, JSON.stringify(bad.json));
+  assert.equal(bad.json.stored, true);
   const exe = await api('/api/whatsapp/agent/events', {
     method: 'POST', key: AGENT_KEY,
     body: mediaEvent({
@@ -239,8 +239,12 @@ test('events: a path-traversal media_name is a 422, and executables are still re
       media_mime: 'application/x-msdownload', media_size: 13,
     }),
   });
-  assert.equal(exe.status, 422, JSON.stringify(exe.json));
-  assert.ok(exe.json.errors?.media_mime, 'media_mime error must be reported');
+  assert.equal(exe.status, 200, JSON.stringify(exe.json));
+  assert.equal(exe.json.stored, true);
+  const list = await api(`/api/whatsapp/messages?phone=${A}`, { token: bearer });
+  const rows = list.json.data || [];
+  assert.ok(!rows.some((m) => m.media_name === '../evil.pdf'), 'traversal name never stored');
+  assert.ok(!rows.some((m) => m.media_mime === 'application/x-msdownload'), 'executable mime never stored');
 });
 
 test('events: /media/:id is 404 without media and 410 when the file is gone', async () => {
@@ -261,8 +265,8 @@ test('events: /media/:id is 404 without media and 410 when the file is gone', as
 
 // --- History sync media (2026-12-11, Lane B): downloaded paced by the
 // sidecar and backfilled — valid media fields are accepted now; a
-// path-shaped media_name is still a 422.
-test('history-sync: valid history media accepted; path media_name is a 422', async () => {
+// path-shaped media_name is stripped (2026-12-12), never stored.
+test('history-sync: valid history media accepted; path media_name stripped, batch stores', async () => {
   const batch = {
     account_phone: '923000000001',
     sync_type: 3,
@@ -281,6 +285,21 @@ test('history-sync: valid history media accepted; path media_name is a 422', asy
   batch.messages[0].provider_message_id = 'HIST-MEDIA-NAME-2';
   batch.messages[0].media_name = '../Price List.pdf';
   const bad = await api('/api/whatsapp/agent/history-sync', { method: 'POST', key: AGENT_KEY, body: batch });
-  assert.equal(bad.status, 422, JSON.stringify(bad.json));
-  assert.ok(JSON.stringify(bad.json).includes('media_name'), 'the error must name media_name');
+  assert.equal(bad.status, 200, JSON.stringify(bad.json));
+  const list = await api(`/api/whatsapp/messages?phone=${A}`, { token: bearer });
+  assert.ok(!(list.json.data || []).some((m) => m.media_name === '../Price List.pdf'), 'traversal name never stored');
+});
+
+test('events: disallowed/parameterised media_mime strips media, message still stores', async () => {
+  const ev = mediaEvent({
+    message_type: 'audio', body: null, media_path: null,
+    media_mime: 'audio/ogg; codecs=opus', media_size: null,
+  });
+  const res = await api('/api/whatsapp/agent/events', { method: 'POST', key: AGENT_KEY, body: ev });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.stored, true);
+  const list = await api(`/api/whatsapp/messages?phone=${A}`, { token: bearer });
+  const row = (list.json.data || []).find((m) => m.provider_message_id === ev.provider_message_id);
+  assert.ok(row, 'message must store despite bad mime');
+  assert.equal(row.media_mime ?? null, null);
 });
