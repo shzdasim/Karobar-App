@@ -1,7 +1,9 @@
 // WhatsApp old-messages sync + Settings tab backend (2026-12-12).
 //
 // Unit: the history-sync orchestrator with stubbed agent/DB — pacing,
-// round-robin paging, exhausted stop, phone-offline early stop, 429
+// round-robin paging, exhausted vs no-answer outcomes, NO false
+// phone-offline early stop (2026-12-12 shop-PC report), global answer
+// detection (LID-resolved landings), disconnect mid-run stop, 429
 // retry, agent-not-running / not-connected refusals, cooperative stop.
 // Integration: real server on scratch SQLite + stub sidecar whose
 // /fetch-older simulates the phone answering via /agent/history-sync;
@@ -19,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3699;
+const SERVER_PORT = 3899;
 const STUB_PORT = 3698;
 const AGENT_KEY = 'wa-histsync-test-key-0123456789abcdef';
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `wa-histsync-${process.pid}-`));
@@ -37,15 +39,18 @@ const FAST = {
   globalPaceMs: 1,
   perChatPaceMs: 1,
   answerWaitMs: 60,
+  firstAnswerWaitMs: 60,
   answerPollMs: 5,
-  silentChatsBeforeOfflineStop: 3,
 };
 
 let createHistorySyncOrchestrator;
 
-function fakeWorld({ chats, answers }) {
+function fakeWorld({ chats, answers, answersElsewhere = {} }) {
   // answers: phone -> array of "rows added per page" (0 = silence)
+  // answersElsewhere: phone -> pages that land under a different
+  // (LID-resolved) phone: global history grows, candidate count doesn't.
   const stats = new Map(chats.map((c) => [c.phone, { count: 10, ts: 1700000000 }]));
+  const global = { count: 100, maxId: 100 };
   const calls = [];
   const deps = {
     config: { ...FAST },
@@ -67,15 +72,24 @@ function fakeWorld({ chats, answers }) {
         },
       };
     },
+    globalStats: async () => ({ ...global }),
     fetchOlder: async (args) => {
       const phone = args.remoteJid.split('@')[0];
       calls.push({ phone, oldest: args.oldestMessageId });
+      const elsewhere = answersElsewhere[phone] || [];
+      if (elsewhere.length && elsewhere.shift() > 0) {
+        global.count += 7;
+        global.maxId += 7;
+        return { ok: true, requested: 50 };
+      }
       const pages = answers[phone] || [];
       const added = pages.length ? pages.shift() : 0;
       if (added > 0) {
         const s = stats.get(phone);
         s.count += added;
         s.ts -= added * 100;
+        global.count += added;
+        global.maxId += added;
       }
       return { ok: true, requested: 50 };
     },
@@ -123,15 +137,61 @@ test('orchestrator: page budget caps a chat even when the phone keeps answering'
   assert.equal(done.messages_added, 100);
 });
 
-test('orchestrator: silent first chats stop early as phone-offline, rest untouched', async () => {
+test('orchestrator: silent chats never read as phone-offline; every chat is checked', async () => {
+  // Regression (2026-12-12): Malik's phone was online with WhatsApp
+  // open, yet the sweep stopped after 5 silent chats claiming the
+  // phone did not answer. Silence can mean already-fully-stored.
   const chats = Array.from({ length: 8 }, (_, i) => ({ phone: `92300000000${i}` }));
   const { deps, calls } = fakeWorld({ chats, answers: {} });
   const orch = createHistorySyncOrchestrator(deps);
   await orch.start({});
   const done = await orch.whenIdle();
+  assert.equal(done.phase, 'done');
+  assert.equal(calls.length, 8); // all chats checked, no early stop
+  assert.equal(done.chats_no_answer, 8);
+  assert.equal(done.answers_seen, 0);
+  assert.equal(done.agent_connected, true);
+  assert.doesNotMatch(done.message, /make sure the shop phone is online/i);
+  assert.match(done.message, /not an offline phone/i);
+  assert.match(done.message, /answered 0 of 8/);
+});
+
+test('orchestrator: answer landing under another phone counts as answered, not silence', async () => {
+  const { deps } = fakeWorld({
+    chats: [{ phone: '923000000001' }, { phone: '923000000002' }],
+    answers: { '923000000002': [5, 0] },
+    answersElsewhere: { '923000000001': [1] },
+  });
+  const orch = createHistorySyncOrchestrator(deps);
+  await orch.start({});
+  const done = await orch.whenIdle();
+  assert.equal(done.phase, 'done');
+  assert.equal(done.chats_exhausted, 1); // chat 1: answered, landed elsewhere
+  assert.equal(done.chats_no_answer, 1); // chat 2 final page: silence
+  assert.equal(done.answers_seen, 2);
+  assert.ok(done.last_answer_at);
+  assert.equal(done.messages_added, 5);
+});
+
+test('orchestrator: agent disconnecting mid-run stops honestly, not as silence', async () => {
+  const chats = Array.from({ length: 4 }, (_, i) => ({ phone: `92300000000${i}` }));
+  const { deps } = fakeWorld({ chats, answers: {} });
+  let statusCalls = 0;
+  const orch = createHistorySyncOrchestrator({
+    ...deps,
+    getStatus: async () => {
+      statusCalls += 1;
+      // start() check passes; mid-run check sees the disconnect.
+      return statusCalls === 1
+        ? { running: true, connected: true, status: 'connected' }
+        : { running: true, connected: false, status: 'connecting' };
+    },
+  });
+  await orch.start({});
+  const done = await orch.whenIdle();
   assert.equal(done.phase, 'stopped');
-  assert.match(done.message, /phone did not answer/i);
-  assert.equal(calls.length, 3); // silentChatsBeforeOfflineStop, not all 8
+  assert.match(done.message, /disconnected during the sync/i);
+  assert.equal(done.agent_connected, false);
 });
 
 test('orchestrator: refuses when agent stopped or not connected; 409 while running', async () => {
@@ -351,4 +411,28 @@ test('integration: sweep pulls older history for known chats, stores source=hist
   assert.ok(old.every((m) => m.source === 'history'), 'older rows never toast (source=history)');
   const live = (await api(`/api/whatsapp/messages?phone=${PHONE_A}&per_page=500&source=live`, { token: bearer })).json.data;
   assert.equal(live.some((m) => m.provider_message_id.startsWith('HIST-A-OLD')), false);
+});
+
+test('anchor: inbound PN-jid row wins over older LID/failed/local rows', async () => {
+  const { pool } = (await import('../src/db.js')).default;
+  const { pickAnchorFromDb } = (await import('../src/services/whatsappHistorySync.js')).default;
+  const phone = '923005553333';
+  const rows = [
+    // [provider_id, remote_jid, direction, ts, status]
+    ['local-123', `${phone}@s.whatsapp.net`, 'outbound', 1600000000, 'sent'],
+    ['FAILED-1', `${phone}@s.whatsapp.net`, 'outbound', 1600000100, 'failed'],
+    ['LID-OLD', '123456789@lid', 'inbound', 1600000200, 'received'],
+    ['PN-INBOUND', `${phone}@s.whatsapp.net`, 'inbound', 1600000300, 'received'],
+    ['PN-NEWER', `${phone}@s.whatsapp.net`, 'inbound', 1600000400, 'received'],
+  ];
+  for (const [id, jid, dir, ts, status] of rows) {
+    await pool.query(
+      'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, jid, phone, dir, 'text', 'x', ts, status, 'live'],
+    );
+  }
+  const anchor = await pickAnchorFromDb(phone);
+  assert.equal(anchor.providerMessageId, 'PN-INBOUND');
+  assert.equal(anchor.remoteJid, `${phone}@s.whatsapp.net`);
+  assert.equal(anchor.fromMe, false);
 });

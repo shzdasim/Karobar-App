@@ -17,7 +17,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
-const { historySyncOrchestrator } = require('../services/whatsappHistorySync');
+const { historySyncOrchestrator, pickAnchorFromDb } = require('../services/whatsappHistorySync');
 
 const router = express.Router();
 
@@ -798,19 +798,17 @@ router.post('/conversations/:phone/fetch-older', requirePerm('whatsapp.manage'),
   try {
     const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
     if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
-    const [rows] = await pool.query(
-      'SELECT provider_message_id, remote_jid, direction, message_timestamp FROM whatsapp_messages WHERE phone = ? AND provider_message_id IS NOT NULL ORDER BY message_timestamp ASC, id ASC LIMIT 1',
-      [phone],
-    );
-    const oldest = rows?.[0];
+    // Same robust anchor as the sync sweep (inbound PN-jid preferred,
+    // failed/local rows never anchor) — see whatsappHistorySync.js.
+    const oldest = await pickAnchorFromDb(phone);
     if (!oldest) {
       return res.status(422).json({ ok: false, message: 'No stored message in this chat to page back from yet.' });
     }
     const result = await whatsappAgent.fetchOlderMessages({
-      remoteJid: oldest.remote_jid,
-      oldestMessageId: oldest.provider_message_id,
-      oldestTimestamp: oldest.message_timestamp,
-      oldestFromMe: oldest.direction === 'outbound',
+      remoteJid: oldest.remoteJid,
+      oldestMessageId: oldest.providerMessageId,
+      oldestTimestamp: oldest.timestamp,
+      oldestFromMe: oldest.fromMe,
       count: 50,
     });
     if (!result.ok) return res.status(result.status || 422).json({ ok: false, message: result.message || 'Could not request older messages.' });

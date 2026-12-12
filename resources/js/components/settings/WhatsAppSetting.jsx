@@ -1025,11 +1025,34 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                         <p className="mt-1 text-emerald-800/80 dark:text-emerald-300/80">
                           This runs on the server — you can leave this page. Keep the phone online.
                         </p>
+                        <p className="mt-1 text-emerald-800/80 dark:text-emerald-300/80">
+                          {`Requests sent: ${historySync.requests_sent ?? 0} · phone answered: ${historySync.answers_seen ?? 0}` +
+                            (historySync.chats_exhausted
+                              ? ` · ${historySync.chats_exhausted} chat(s) had nothing older`
+                              : "") +
+                            (historySync.chats_no_answer
+                              ? ` · ${historySync.chats_no_answer} chat(s) no answer yet`
+                              : "") +
+                            (historySync.last_answer_at
+                              ? ` · last answer ${new Date(historySync.last_answer_at).toLocaleTimeString()}`
+                              : "") +
+                            (historySync.agent_connected === false
+                              ? " · WhatsApp disconnected"
+                              : "")}
+                        </p>
                       </>
                     ) : (
                       <div className="font-medium">
                         {historySync.message ||
                           "Old-messages sync finished."}
+                        {(historySync.requests_sent ?? 0) > 0 && (
+                          <div className="mt-1 font-normal text-emerald-800/80 dark:text-emerald-300/80">
+                            {`Requests sent: ${historySync.requests_sent} · phone answered: ${historySync.answers_seen ?? 0}` +
+                              (historySync.last_answer_at
+                                ? ` · last answer ${new Date(historySync.last_answer_at).toLocaleTimeString()}`
+                                : "")}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
