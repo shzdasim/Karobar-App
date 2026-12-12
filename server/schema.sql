@@ -1826,6 +1826,8 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   display_name VARCHAR(255) NULL,
   profile_photo_path VARCHAR(255) NULL,
   unread_count INT NOT NULL DEFAULT 0,
+  last_read_at BIGINT NULL,
+  last_read_message_id BIGINT NULL,
   archived INT NOT NULL DEFAULT 0,
   pinned_at BIGINT NULL,
   mute_end_time BIGINT NULL,

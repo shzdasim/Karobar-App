@@ -30,8 +30,21 @@ export function displayNameForMessage(msg) {
   return (msg.display_name || '').trim() || (msg.phone ? `+${msg.phone}` : 'WhatsApp');
 }
 
-// Unread badge: total inbound minus the inbox's seen total, never negative
-// (a retention sweep can drop the total below the seen watermark).
+// Unread badge (2026-12-12): server truth — GET /api/whatsapp/unread
+// returns unread_total = SUM(per-chat unread_count), the same numbers
+// the inbox pills show. The old badge subtracted a localStorage
+// seen-total (summed over the LIMIT-500 conversations list) from the
+// all-inbound total; any inbound row outside that list (orphan phone,
+// >500 chats, null phone) stuck the badge at 99+ forever. This parses
+// the /unread payload defensively: anything malformed is 0, never NaN.
+export function unreadTotalFromResponse(data) {
+  const n = Number(data?.unread_total);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+// RETIRED for the badge (2026-12-12, see above) — kept only so older
+// imports/tests do not break. Do not use for display: two different
+// totals subtracted is exactly the stuck-badge bug.
 export function unreadCountFor(total, seen) {
   return Math.max(0, Number(total || 0) - Number(seen || 0));
 }

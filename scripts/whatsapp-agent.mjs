@@ -33,6 +33,7 @@
  *   POST /refresh-profile-photo -> Re-fetch a contact's profile picture { phone } (force, 200 + ok:false when hidden/missing)
  *   POST /fetch-older    -> Ask phone for older messages in one chat { remote_jid, oldest_message_id, oldest_timestamp, oldest_from_me, count } (rate-limited; answer arrives via messaging-history.set)
  *   POST /resync-app-state -> Re-pull read/archive/pin/mute chat states (rate-limited 1/min)
+ *   POST /read-messages  -> Send read receipts for one chat { phone, keys[] } (sock.readMessages + chatModify markRead, best-effort)
  *   POST /logout         -> Unlink current WhatsApp device & clear auth state
  *   POST /restart        -> Restart WhatsApp socket & refresh QR code
  *   POST /shutdown       -> Flush the outbox, close the socket, stop the agent
@@ -115,6 +116,8 @@ import {
   clampOnDemandCount,
   sourceForUpsertType,
   chatStateFromUpdate,
+  normalizeReadMessageKeys,
+  buildMarkReadModification,
   extractEditedText,
   isRevokeUpdate,
   MAX_HISTORY_MEDIA_PER_RUN,
@@ -2082,6 +2085,66 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, message: "Chat states (read, archived, pinned, muted) re-synced from WhatsApp." });
     } catch (err) {
       sendJson(res, 422, { ok: false, message: `Could not re-sync chat states: ${err?.message || err}` });
+    }
+    return;
+  }
+
+  // Read receipts (2026-12-12, unread badge fix): the app opened a
+  // thread and cleared its unread — tell the PHONE too, or the phone's
+  // stale unread count resurrects the badge on the next chats.update /
+  // history sync. sock.readMessages sends the blue-tick receipts for
+  // the given inbound keys; chatModify({ markRead: true, lastMessages })
+  // clears the chat's unread on the phone / other linked devices
+  // (app-state). Both best-effort and independent: either failing still
+  // reports what succeeded, never crashes, and the server's read
+  // watermark guards the badge even if this whole call is lost.
+  // Not connected -> 200 { ok:false, reason } (a plain soft failure the
+  // server records as receipt_sent:false), never an exception.
+  if (req.method === "POST" && pathname === "/read-messages") {
+    try {
+      const body = await parseJsonBody(req);
+      const phone = String(body.phone || "").replace(/\D+/g, "");
+      const keys = normalizeReadMessageKeys(body.keys);
+      if (!keys.length) {
+        sendJson(res, 200, { ok: false, phone, reason: "no_valid_keys", marked: 0 });
+        return;
+      }
+      if (!sock || connectionStatus !== "connected") {
+        sendJson(res, 200, { ok: false, phone, reason: "not_connected", marked: 0 });
+        return;
+      }
+      let receiptsSent = false;
+      let chatMarkedRead = false;
+      if (typeof sock.readMessages === "function") {
+        try {
+          await sock.readMessages(
+            keys.map((k) => ({ remoteJid: k.remoteJid, id: k.id, fromMe: false })),
+          );
+          receiptsSent = true;
+        } catch (err) {
+          console.warn(`[whatsapp-agent] readMessages failed: ${err?.message || err}`);
+        }
+      }
+      const markRead = buildMarkReadModification(keys);
+      if (markRead && typeof sock.chatModify === "function") {
+        try {
+          await sock.chatModify(markRead.modification, markRead.jid);
+          chatMarkedRead = true;
+        } catch (err) {
+          console.warn(`[whatsapp-agent] chatModify markRead failed: ${err?.message || err}`);
+        }
+      }
+      const ok = receiptsSent || chatMarkedRead;
+      sendJson(res, 200, {
+        ok,
+        phone,
+        marked: ok ? keys.length : 0,
+        receipts_sent: receiptsSent,
+        chat_marked_read: chatMarkedRead,
+        ...(ok ? {} : { reason: "read_receipt_failed" }),
+      });
+    } catch (err) {
+      sendJson(res, 200, { ok: false, reason: `read_receipt_failed: ${err?.message || err}`, marked: 0 });
     }
     return;
   }

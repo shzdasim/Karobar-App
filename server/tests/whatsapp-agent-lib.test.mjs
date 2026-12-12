@@ -21,6 +21,9 @@ import {
   profilePhotoPath,
   isValidProfilePhotoPath,
   downloadProfilePhoto,
+  normalizeReadMessageKeys,
+  buildMarkReadModification,
+  MAX_READ_RECEIPT_KEYS,
   PROFILE_PHOTO_MAX_BYTES,
   Outbox,
 } from '../../scripts/whatsapp-agent-lib.mjs';
@@ -614,4 +617,56 @@ test('registration diagnostics: shape, elapsed, no secret fields', () => {
   assert.doesNotMatch(serialized, /qr_data|api_key|password|pairing_code|noise|private/i);
   assert.equal(classifyConnectionClose(401, false), 'logged_out');
   assert.equal(classifyConnectionClose(428, true), 'post_qr_or_open_close');
+});
+
+// --- Read receipts (2026-12-12 unread badge fix) ---------------------------
+// Opening a thread must tell the phone it was read, or the phone's stale
+// unread resurrects the badge. The server sends stored inbound keys
+// (snake_case); the lib normalises them for sock.readMessages +
+// chatModify({ markRead: true, lastMessages }).
+test('normalizeReadMessageKeys: snake_case keys -> WAMessageKeys, malformed dropped', () => {
+  const keys = normalizeReadMessageKeys([
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: 'ABC', message_timestamp: 1700000000 },
+    { remoteJid: '28110661619765@lid', id: 'DEF', messageTimestamp: 1700000100000 }, // ms -> s
+    { remote_jid: '120363111111111@g.us', provider_message_id: 'GRP', message_timestamp: 1700000000 }, // group: dropped
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: '', message_timestamp: 1 }, // no id
+    { remote_jid: 'not-a-jid', provider_message_id: 'X', message_timestamp: 1 },
+    null, 'junk', {},
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: 'ABC', message_timestamp: 1700000000 }, // dupe
+  ]);
+  assert.deepEqual(keys, [
+    { remoteJid: '923001234567@s.whatsapp.net', id: 'ABC', fromMe: false, messageTimestamp: 1700000000 },
+    { remoteJid: '28110661619765@lid', id: 'DEF', fromMe: false, messageTimestamp: 1700000100 },
+  ]);
+  assert.deepEqual(normalizeReadMessageKeys(null), []);
+  assert.deepEqual(normalizeReadMessageKeys('nope'), []);
+  const many = Array.from({ length: 80 }, (_, i) => ({
+    remote_jid: '923001234567@s.whatsapp.net', provider_message_id: `M${i}`, message_timestamp: 1700000000 + i,
+  }));
+  assert.equal(normalizeReadMessageKeys(many).length, MAX_READ_RECEIPT_KEYS);
+});
+
+test('buildMarkReadModification: newest key only, null when nothing valid', () => {
+  const keys = normalizeReadMessageKeys([
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: 'NEW', message_timestamp: 1700000200 },
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: 'OLD', message_timestamp: 1700000100 },
+  ]);
+  assert.deepEqual(buildMarkReadModification(keys), {
+    jid: '923001234567@s.whatsapp.net',
+    modification: {
+      markRead: true,
+      lastMessages: [
+        { key: { remoteJid: '923001234567@s.whatsapp.net', id: 'NEW', fromMe: false }, messageTimestamp: 1700000200 },
+      ],
+    },
+  });
+  assert.equal(buildMarkReadModification([]), null);
+  assert.equal(buildMarkReadModification(null), null);
+  // A key without a timestamp can receipt (readMessages) but cannot
+  // anchor a markRead range (Baileys throws on missing timestamp).
+  const noTs = normalizeReadMessageKeys([
+    { remote_jid: '923001234567@s.whatsapp.net', provider_message_id: 'NOTS' },
+  ]);
+  assert.equal(noTs.length, 1);
+  assert.equal(buildMarkReadModification(noTs), null);
 });

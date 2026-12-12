@@ -322,7 +322,9 @@ test('unread set by sync, cleared by POST /conversations/:phone/read', async () 
   assert.equal(convs.find((c) => c.phone === A).unread_count, 3);
   const r = await api(`/api/whatsapp/conversations/${A}/read`, { method: 'POST', token: bearer });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json, { ok: true, phone: A, unread_count: 0 });
+  // receipt_sent:false — this stub sidecar has no /read-messages route
+  // (404), and a lost receipt must never fail the read (2026-12-12).
+  assert.deepEqual(r.json, { ok: true, phone: A, unread_count: 0, receipt_sent: false });
   const after = await conversations();
   assert.equal(after.find((c) => c.phone === A).unread_count, 0);
   // Idempotent: reading again is still 200 + 0.

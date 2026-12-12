@@ -841,6 +841,70 @@ export function chatStateFromUpdate(update, lidMap) {
   return state;
 }
 
+// Read receipts (2026-12-12, unread badge fix): opening a thread in the
+// app must tell the PHONE the chat was read — otherwise the phone keeps
+// its unread count and the next chats.update / history sync resurrects
+// the badge the user just cleared. The server sends the newest inbound
+// keys it stored ({ remote_jid, provider_message_id, message_timestamp },
+// snake_case; camelCase accepted too) and this normalises them into
+// Baileys WAMessageKeys for sock.readMessages plus the single newest
+// MinimalMessage for sock.chatModify({ markRead: true, lastMessages }).
+// Pure + defensive: anything malformed is dropped, never thrown — a bad
+// key must not crash the sidecar or block the read. Caps at 50 keys
+// (the server already sends at most 50, newest first).
+export const MAX_READ_RECEIPT_KEYS = 50;
+
+export function normalizeReadMessageKeys(input) {
+  const list = Array.isArray(input) ? input : [];
+  const seen = new Set();
+  const keys = [];
+  for (const raw of list) {
+    if (keys.length >= MAX_READ_RECEIPT_KEYS) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const remoteJid = String(raw.remote_jid ?? raw.remoteJid ?? '').trim();
+    const id = String(raw.provider_message_id ?? raw.id ?? '').trim();
+    if (!/^\d+@(lid|s\.whatsapp\.net)$/.test(remoteJid)) continue;
+    if (!id || id.length > 128) continue;
+    const dedupe = `${remoteJid}\n${id}`;
+    if (seen.has(dedupe)) continue;
+    seen.add(dedupe);
+    let ts = Number(raw.message_timestamp ?? raw.messageTimestamp ?? 0);
+    if (!Number.isFinite(ts) || ts <= 0) ts = 0;
+    else if (ts > 1e12) ts = Math.floor(ts / 1000); // ms -> unix seconds
+    else ts = Math.floor(ts);
+    keys.push({ remoteJid, id, fromMe: false, messageTimestamp: ts });
+  }
+  return keys;
+}
+
+// The chatModify markRead payload for the normalised keys: lastMessages
+// carries ONLY the newest key (Baileys' getMessageRange derives the
+// range from the list; a single newest message is unambiguous), or null
+// when there is nothing valid to mark. jid is that newest key's
+// remoteJid — the chat the phone should clear (LID chats keep their
+// @lid JID, exactly as the messages arrived).
+export function buildMarkReadModification(keys) {
+  const list = (Array.isArray(keys) ? keys : []).filter(
+    (k) => k && k.remoteJid && k.id && Number(k.messageTimestamp) > 0,
+  );
+  if (!list.length) return null;
+  const newest = list.reduce((a, b) =>
+    Number(b.messageTimestamp) > Number(a.messageTimestamp) ? b : a,
+  );
+  return {
+    jid: newest.remoteJid,
+    modification: {
+      markRead: true,
+      lastMessages: [
+        {
+          key: { remoteJid: newest.remoteJid, id: newest.id, fromMe: false },
+          messageTimestamp: Number(newest.messageTimestamp),
+        },
+      ],
+    },
+  };
+}
+
 // Edited-message text from a messages.update payload: Baileys surfaces
 // edits as update.message.editedMessage.message (a proto.IMessage) —
 // reuse the normal text extraction on that inner content.

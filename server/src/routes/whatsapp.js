@@ -88,6 +88,34 @@ async function mergeLidContact(conn, phone, remoteJid) {
   await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
   await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
 }
+// Read watermark columns (2026-12-12, unread badge fix):
+// whatsapp_contacts.last_read_at (unix seconds) + last_read_message_id.
+// The migration at install is primary (2026-12-12-whatsapp-unread-read-
+// watermark.sql, both dialects, + both schemas); this runtime ensure is
+// the same belt-and-braces pattern as services/terminals.js
+// (ensureServerModeColumn) for a DB restored from an older backup that
+// never re-ran migrate — without it every watermark query below would
+// 500 on the missing column. Cached promise, never throws: on a truly
+// unmigrated DB (no whatsapp_contacts at all) the ALTERs fail silently
+// and the callers' own queries fail exactly as they did before.
+let readWatermarkColsReady = null;
+function ensureReadWatermarkColumns() {
+  if (!readWatermarkColsReady) {
+    readWatermarkColsReady = (async () => {
+      try {
+        await pool.query('SELECT last_read_at, last_read_message_id FROM whatsapp_contacts LIMIT 1');
+        return;
+      } catch { /* missing column(s) or table — try to add them */ }
+      for (const col of ['last_read_at', 'last_read_message_id']) {
+        // BIGINT is translated to INTEGER by the SQLite shim's ALTER
+        // handling (db-sqlite.js), same as the MySQL migration file.
+        try { await pool.query(`ALTER TABLE whatsapp_contacts ADD COLUMN ${col} BIGINT NULL`); } catch { /* already exists / no table */ }
+      }
+    })().catch(() => { readWatermarkColsReady = null; });
+  }
+  return readWatermarkColsReady;
+}
+
 // ---------------------------------------------------------------------------
 // Sidecar events — sidecar-key auth ONLY (no web authMiddleware here).
 // ---------------------------------------------------------------------------
@@ -203,6 +231,7 @@ router.post('/agent/events', async (req, res, next) => {
     if (!isSidecarKey(req)) {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
+    await ensureReadWatermarkColumns();
     const { errors, data } = validateEvent(req.body);
     if (errors) return validationError(res, errors);
 
@@ -288,14 +317,21 @@ router.post('/agent/events', async (req, res, next) => {
           data.direction === 'outbound' ? 'sent' : 'received', data.source,
         ],
       );
-      // Per-chat unread (2026-12-09): a live inbound row raises the
-      // contact's unread_count by 1. Only on a real insert — a duplicate
-      // delivery (1062 below) must not double-count. Outbound rows never
-      // raise unread; opening the thread zeroes it (see /read below).
-      if (data.direction === 'inbound' && data.phone) {
+      // Per-chat unread (2026-12-09; watermark guard 2026-12-12): an
+      // inbound row raises the contact's unread_count by 1 ONLY when it
+      // is genuinely newer than the last time the user read the thread
+      // (message_timestamp > last_read_at, or never read) and it is not
+      // a history row (history unread comes from the chat payload, see
+      // /history-sync — counting it here too would double it). A
+      // late-delivered offline/live row older than the watermark was
+      // already seen in the thread; incrementing for it resurrects a
+      // cleared badge. Only on a real insert — a duplicate delivery
+      // (1062 below) must not double-count. Outbound rows never raise
+      // unread; opening the thread zeroes it (see /read below).
+      if (data.direction === 'inbound' && data.phone && data.source !== 'history') {
         await pool.query(
-          'UPDATE whatsapp_contacts SET unread_count = unread_count + 1, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
-          [data.phone],
+          'UPDATE whatsapp_contacts SET unread_count = unread_count + 1, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ? > last_read_at)',
+          [data.phone, data.messageTimestamp],
         ).catch(() => {});
       }
       return res.json({ ok: true, stored: true, duplicate: false, id: result?.insertId || null });
@@ -326,9 +362,12 @@ router.post('/agent/events', async (req, res, next) => {
 // UNIQUE provider_message_id): an overlap with live upserts — or a retried
 // batch — returns duplicate counts, never double-stores. History rows are
 // source='history', so the fresh-message fetches (source=live) can never
-// toast or desktop-notify for them, while the badge total still counts all
-// inbound. Contacts merge with the fill-empty rule; chat unread counts are
-// set from the sync payload; historical media arrives in paced
+// toast or desktop-notify for them, while the badge (SUM of per-chat
+// unread_count, GET /unread) still reflects synced unread. Contacts
+// merge with the fill-empty rule; chat unread counts are set from the
+// sync payload unless the chat was already read here after the chat's
+// conversation timestamp (read-watermark anti-resurrection, 2026-12-12);
+// historical media arrives in paced
 // follow-up batches and backfills rows stored without it.
 // ---------------------------------------------------------------------------
 function validateHistorySync(body) {
@@ -459,6 +498,7 @@ router.post('/agent/history-sync', async (req, res, next) => {
     if (!isSidecarKey(req)) {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
+    await ensureReadWatermarkColumns();
     const { errors, data } = validateHistorySync(req.body);
     if (errors) return validationError(res, errors);
 
@@ -511,9 +551,16 @@ router.post('/agent/history-sync', async (req, res, next) => {
       for (const c of chats) {
         touchedContacts.add(c.phone);
         await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.name]);
+        // Anti-resurrection (2026-12-12): the phone's unread count is
+        // applied only when the chat is newer than the user's read
+        // watermark (or was never read here). A re-sync carrying the
+        // phone's stale count for a chat already read in the app must
+        // not bring the badge back; the stored count (0 after a read)
+        // is left untouched. A genuinely newer chat still takes the
+        // phone's count, including 0 (read on the phone).
         await conn.query(
-          'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
-          [c.unreadCount, c.phone],
+          'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ? > last_read_at)',
+          [c.unreadCount, c.phone, c.conversationTimestamp],
         );
         if (c.archived !== undefined || c.pinnedAt !== undefined || c.muteEndTime !== undefined) {
           const sets = [];
@@ -603,6 +650,7 @@ router.post('/agent/chat-state', async (req, res, next) => {
     if (!isSidecarKey(req)) {
       return res.status(401).json({ ok: false, message: 'Unauthorized: invalid sidecar key.' });
     }
+    await ensureReadWatermarkColumns();
     const chats = Array.isArray(req.body?.chats) ? req.body.chats : null;
     if (!chats || chats.length > 1000) {
       return validationError(res, { chats: ['chats must be an array (max 1000).'] });
@@ -620,21 +668,45 @@ router.post('/agent/chat-state', async (req, res, next) => {
       if (typeof c.archived === 'boolean') { sets.push('archived = ?'); vals.push(c.archived ? 1 : 0); }
       if (c.pinned_at !== undefined) { sets.push('pinned_at = ?'); vals.push(Number(c.pinned_at) > 0 ? Math.floor(Number(c.pinned_at)) : null); }
       if (c.mute_end_time !== undefined) { sets.push('mute_end_time = ?'); vals.push(Number(c.mute_end_time) > 0 ? Math.floor(Number(c.mute_end_time)) : null); }
-      if (c.unread_count !== undefined && c.unread_count !== null) {
-        const n = Math.floor(Number(c.unread_count));
-        if (Number.isFinite(n)) {
-          if (n === 0) { sets.push('unread_count = ?'); vals.push(0); }
-          else if (n > 0) { sets.push('unread_count = ?'); vals.push(n); }
-          else { sets.push('unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END'); }
-        }
-      }
+      let touched = false;
       if (sets.length) {
         await pool.query(
           `UPDATE whatsapp_contacts SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE phone = ?`,
           [...vals, phone],
         );
-        applied += 1;
+        touched = true;
       }
+      // Unread is its OWN update (2026-12-12 anti-resurrection): a
+      // positive count from the phone applies only when the newest
+      // stored inbound is newer than the user's read watermark (or the
+      // chat was never read here) — otherwise it is the phone's stale
+      // count for a chat already read in the app and must not bring
+      // the badge back. Split from the flags update above so a blocked
+      // unread never blocks archive/pin/mute. 0 (read on phone) and -1
+      // (explicitly marked unread) always apply.
+      if (c.unread_count !== undefined && c.unread_count !== null) {
+        const n = Math.floor(Number(c.unread_count));
+        if (Number.isFinite(n)) {
+          if (n === 0) {
+            await pool.query(
+              'UPDATE whatsapp_contacts SET unread_count = 0, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+              [phone],
+            );
+          } else if (n > 0) {
+            await pool.query(
+              'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR (SELECT MAX(m.message_timestamp) FROM whatsapp_messages m WHERE m.phone = whatsapp_contacts.phone AND m.direction = \'inbound\') > last_read_at)',
+              [n, phone],
+            );
+          } else {
+            await pool.query(
+              'UPDATE whatsapp_contacts SET unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+              [phone],
+            );
+          }
+          touched = true;
+        }
+      }
+      if (touched) applied += 1;
     }
     return res.json({ ok: true, applied });
   } catch (e) {
@@ -665,6 +737,35 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
       // Unmigrated DB: counts stay zero, agent status still answers.
     }
     res.json({ ok: true, agent, counts });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Server-truth unread badge (2026-12-12): the Topbar badge is the SUM
+// of the per-chat unread_count the inbox pills show — ONE total, from
+// the same rows. The old badge subtracted a localStorage seen-total
+// (summed over the LIMIT-500 conversations list) from the all-inbound
+// message total; any inbound row not represented in that list (orphan
+// phone with no contact, >500 conversations, null phone) made the two
+// totals permanently disagree and the badge stuck at 99+. Orphan rows
+// have no contact row, so they can never inflate this sum.
+router.get('/unread', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    let unreadTotal = 0;
+    let unreadChats = 0;
+    try {
+      const [rows] = await pool.query(
+        'SELECT COALESCE(SUM(CASE WHEN unread_count > 0 THEN unread_count ELSE 0 END), 0) AS unread_total, ' +
+        'COALESCE(SUM(CASE WHEN unread_count > 0 THEN 1 ELSE 0 END), 0) AS unread_chats ' +
+        'FROM whatsapp_contacts',
+      );
+      unreadTotal = Number(rows?.[0]?.unread_total || 0);
+      unreadChats = Number(rows?.[0]?.unread_chats || 0);
+    } catch {
+      // Unmigrated DB: no contacts table yet — badge is honestly zero.
+    }
+    res.json({ ok: true, unread_total: unreadTotal, unread_chats: unreadChats });
   } catch (e) {
     next(e);
   }
@@ -777,20 +878,55 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
   }
 });
 
-// Mark a conversation read (2026-12-09): opening a thread zeroes its
-// per-chat unread_count. Called by the inbox when a thread is opened /
-// selected; best-effort on the client, idempotent here. whatsapp.view is
-// enough — this only clears the reader's own unread state, it changes no
-// message and sends nothing.
+// Mark a conversation read (2026-12-09; watermark + receipts
+// 2026-12-12): opening a thread zeroes its per-chat unread_count,
+// stamps the read watermark (last_read_at = now, last_read_message_id =
+// newest inbound row), and best-effort asks the sidecar to send read
+// receipts to the phone (sock.readMessages + chatModify markRead) so
+// the phone clears its own unread instead of resurrecting ours on the
+// next chat-state/history sync. The watermark guards the badge even
+// when the receipt cannot be sent (sidecar down / not linked):
+// receipt_sent reports which happened, the read itself never fails
+// because of it. Called by the inbox when a thread is opened /
+// selected; best-effort on the client, idempotent here. whatsapp.view
+// is enough — this only clears the reader's own unread state.
 router.post('/conversations/:phone/read', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
     const phone = String(req.params.phone || '').replace(/\D/g, '').slice(0, 32);
     if (!phone) return res.status(422).json({ ok: false, message: 'phone is required.' });
+    await ensureReadWatermarkColumns();
+    // Newest inbound keys (up to 50) for the receipt, newest first;
+    // the first row is also the watermark's last_read_message_id.
+    let keys = [];
+    let lastReadMessageId = null;
+    try {
+      const [rows] = await pool.query(
+        "SELECT id, remote_jid, provider_message_id, message_timestamp FROM whatsapp_messages WHERE phone = ? AND direction = 'inbound' ORDER BY message_timestamp DESC, id DESC LIMIT 50",
+        [phone],
+      );
+      const list = Array.isArray(rows) ? rows : [];
+      if (list.length) lastReadMessageId = Number(list[0].id) || null;
+      keys = list
+        .filter((r) => r.provider_message_id && r.remote_jid)
+        .map((r) => ({
+          remote_jid: String(r.remote_jid),
+          provider_message_id: String(r.provider_message_id),
+          message_timestamp: Number(r.message_timestamp) || 0,
+        }));
+    } catch { /* no messages table yet — nothing to receipt */ }
+    const nowSec = Math.floor(Date.now() / 1000);
     await pool.query(
-      'UPDATE whatsapp_contacts SET unread_count = 0, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
-      [phone],
+      'UPDATE whatsapp_contacts SET unread_count = 0, last_read_at = ?, last_read_message_id = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+      [nowSec, lastReadMessageId, phone],
     );
-    return res.json({ ok: true, phone, unread_count: 0 });
+    let receiptSent = false;
+    if (keys.length) {
+      try {
+        const result = await whatsappAgent.markChatRead({ phone, keys });
+        receiptSent = result?.ok === true;
+      } catch { /* best-effort: watermark already stamped */ }
+    }
+    return res.json({ ok: true, phone, unread_count: 0, receipt_sent: receiptSent });
   } catch (e) {
     next(e);
   }

@@ -2,12 +2,23 @@
 // and for detecting fresh inbound arrivals.
 //
 // The sidebar entry is gone (WhatsApp now lives in the Topbar), so the
-// Topbar owns this poll: every 10s it reads the cheap inbound total from
-// GET /api/whatsapp/messages?direction=inbound&per_page=1 and subtracts the
-// seen total the inbox maintains in localStorage
-// ("karobar_whatsapp_inbox_seen_total"). Opening the inbox marks everything
-// seen and dispatches "whatsapp-unread-changed", which re-runs the poll
-// immediately so the badge clears at once.
+// Topbar owns this poll: every 10s it reads the SERVER-TRUTH badge from
+// GET /api/whatsapp/unread (unread_total = SUM of per-chat unread_count,
+// the same numbers the inbox pills show) and, in parallel, the cheap
+// inbound total from GET /api/whatsapp/messages?direction=inbound
+// &per_page=1 for new-arrival (toast) detection only.
+//
+// Badge history (2026-12-12 fix): the badge used to be inbound-total
+// minus a localStorage seen-total summed over the LIMIT-500
+// conversations list. Any inbound row not represented in that list
+// (orphan phone with no contact, >500 conversations, null phone) made
+// the totals permanently disagree — badge stuck at 99+. The seen-total
+// key ("karobar_whatsapp_inbox_seen_total") is RETIRED for the badge;
+// the inbox still writes it (harmless) and this hook still reads it
+// ONLY to suppress a duplicate toast for arrivals the open inbox
+// already toasted. Opening the inbox / a thread dispatches
+// "whatsapp-unread-changed", which re-runs the poll immediately so the
+// badge reflects the server count at once.
 //
 // Why 10s, not 60s: the inbox page already polls every 10s, so the Topbar
 // was the laggard — a message could sit un-notified for up to a minute
@@ -37,7 +48,7 @@ import { usePermissions } from "@/api/usePermissions.js";
 import {
   MAX_FRESH_MESSAGES,
   selectFreshMessages,
-  unreadCountFor,
+  unreadTotalFromResponse,
 } from "@/utils/whatsappFresh.js";
 
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
@@ -86,20 +97,33 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
     }
     inFlightRef.current = true;
     try {
-      // The first poll fetches the total (unfiltered — the badge counts
-      // ALL inbound, so synced unread correctly raises it) plus, on
-      // baseline only, the newest LIVE rows to seed the watermark.
-      // Seeding from live rows only (source=live) means synced history
-      // rows can never enter the watermark; the growth fetch below is
-      // source=live too, so a history-sync batch landing mid-poll can
-      // never toast or desktop-notify.
+      // The first poll fetches the inbound total (toast growth
+      // detection) plus, on baseline only, the newest LIVE rows to seed
+      // the watermark. Seeding from live rows only (source=live) means
+      // synced history rows can never enter the watermark; the growth
+      // fetch below is source=live too, so a history-sync batch landing
+      // mid-poll can never toast or desktop-notify.
+      // The BADGE comes from GET /unread (server truth) fetched in
+      // parallel; each request fails independently — a failed /unread
+      // keeps the last badge, a failed total skips toast detection for
+      // this cycle, neither swallows the other.
       const isBaseline = watermarkRef.current === null;
-      const { data } = await axios.get("/api/whatsapp/messages", {
-        params: { direction: "inbound", per_page: 1 },
-      });
+      const [unreadRes, totalRes] = await Promise.all([
+        axios.get("/api/whatsapp/unread").catch(() => null),
+        axios
+          .get("/api/whatsapp/messages", {
+            params: { direction: "inbound", per_page: 1 },
+          })
+          .catch(() => null),
+      ]);
+      if (unreadRes) {
+        setUnreadCount(unreadTotalFromResponse(unreadRes.data));
+      }
+      if (!totalRes) return;
+      const data = totalRes.data;
       const total = Number(data?.total || 0);
+      // Seen-total: toast suppression only (see header) — never badge.
       const seen = readSeenTotal();
-      setUnreadCount(unreadCountFor(total, seen));
 
       // Baseline: the newest LIVE inbound rows seed the watermark —
       // everything at or below it is history, never notified. (A message
@@ -107,8 +131,8 @@ export function useWhatsAppUnread({ onNewInbound } = {}) {
       // poll is a benign one-toast edge — it arrived moments before the
       // app opened, not history.) History rows (source='history') never
       // notify: every row fetch feeding the watermark or a growth batch
-      // passes source=live, while the badge total stays unfiltered so
-      // synced unread still raises it.
+      // passes source=live; synced unread still raises the badge via
+      // the server's per-chat unread_count (/unread above).
       if (isBaseline) {
         prevTotalRef.current = total;
         try {

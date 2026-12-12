@@ -12,11 +12,13 @@
 // helpers, following the existing tests/Frontend pattern.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   MAX_FRESH_MESSAGES,
   MAX_NOTIFY_PER_CYCLE,
   displayNameForMessage,
   unreadCountFor,
+  unreadTotalFromResponse,
   whatsappDeepLink,
   shouldFireDesktop,
   selectFreshMessages,
@@ -104,8 +106,27 @@ test('refresh baseline: historical messages already known are never selected', (
   assert.deepEqual(withNew.fresh.map((m) => m.id), [504]);
 });
 
-// 6. Marking conversations as read — unread is total inbound minus seen,
-// never negative.
+// 6. Unread badge (2026-12-12): server truth from GET /unread, never
+// total-minus-seen (that subtraction stuck the badge at 99+ whenever an
+// inbound row sat outside the LIMIT-500 conversations list).
+test('badge: unreadTotalFromResponse parses the /unread payload defensively', () => {
+  assert.equal(unreadTotalFromResponse({ ok: true, unread_total: 7, unread_chats: 2 }), 7);
+  assert.equal(unreadTotalFromResponse({ unread_total: '3' }), 3); // MySQL SUM as string
+  assert.equal(unreadTotalFromResponse({ unread_total: 0 }), 0);
+  assert.equal(unreadTotalFromResponse({ unread_total: -2 }), 0);
+  assert.equal(unreadTotalFromResponse({}), 0);
+  assert.equal(unreadTotalFromResponse(null), 0);
+  assert.equal(unreadTotalFromResponse({ unread_total: 'junk' }), 0);
+});
+
+test('badge wiring: hook reads /unread for the badge, seen-total is toast-only', () => {
+  const hook = fs.readFileSync(new URL('../../resources/js/hooks/useWhatsAppUnread.js', import.meta.url), 'utf8');
+  assert.match(hook, /axios\.get\("\/api\/whatsapp\/unread"\)/);
+  assert.match(hook, /setUnreadCount\(unreadTotalFromResponse\(unreadRes\.data\)\)/);
+  assert.doesNotMatch(hook, /setUnreadCount\(unreadCountFor/);
+});
+
+// Retired helper kept for compat — pinned so nobody revives it silently.
 test('marking read: unread count is total minus seen, clamped at zero', () => {
   assert.equal(unreadCountFor(5, 2), 3);
   assert.equal(unreadCountFor(5, 5), 0);

@@ -43,11 +43,15 @@ test('inbox: seed + growth fresh-message fetches pass source=live', () => {
   assert.ok(!/source/.test(thread[0]), 'thread fetch must NOT filter by source (history rows show in threads)');
 });
 
-test('Topbar hook: baseline seed + growth fetches pass source=live; badge total stays unfiltered', () => {
-  // The badge total query (per_page: 1) must NOT filter by source — the
-  // badge counts ALL inbound, so synced unread correctly raises it.
-  const totalFetch = hook.match(/axios\.get\("\/api\/whatsapp\/messages", \{\s*params: \{ direction: "inbound", per_page: 1 \}/);
-  assert.ok(totalFetch, 'badge total query must stay unfiltered (counts all inbound)');
+test('Topbar hook: baseline seed + growth fetches pass source=live; badge is server truth', () => {
+  // Badge (2026-12-12): GET /unread (SUM of per-chat unread_count) —
+  // never inbound-total minus seen-total (the stuck-99+ bug). The
+  // per_page:1 total query remains ONLY for toast growth detection and
+  // stays unfiltered by source.
+  assert.ok(/axios\.get\("\/api\/whatsapp\/unread"\)/.test(hook), 'badge must read GET /unread');
+  assert.ok(/setUnreadCount\(unreadTotalFromResponse\(unreadRes\.data\)\)/.test(hook), 'badge value comes from /unread');
+  const totalFetch = hook.match(/params: \{ direction: "inbound", per_page: 1 \}/);
+  assert.ok(totalFetch, 'toast growth total query must stay unfiltered (counts all inbound)');
   // The seed-rows fetch and the growth fetch both pass source=live.
   const seedFetch = hook.match(/params: \{ direction: "inbound", source: "live", per_page: MAX_FRESH_MESSAGES \}/);
   assert.ok(seedFetch, 'baseline seed fetch must pass source=live');

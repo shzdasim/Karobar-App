@@ -69,6 +69,11 @@ import { notifyWhatsAppArrivalSound } from "@/utils/whatsappNotificationSound.js
 import WhatsAppDocumentSendConfirm from "./WhatsAppDocumentSendConfirm.jsx";
 import WhatsAppContactPicker from "./WhatsAppContactPicker.jsx";
 
+// RETIRED for the badge (2026-12-12): the Topbar badge is server truth
+// (GET /api/whatsapp/unread). markSeen still writes this key — harmless,
+// and the hook reads it only to suppress a duplicate toast for arrivals
+// this open inbox already toasted. Do not revive it as a badge input:
+// total-minus-seen is the stuck-99+ bug.
 export const WHATSAPP_SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 
 function snippetFor(conv) {
@@ -591,6 +596,11 @@ export default function WhatsAppInbox({
         .post(
           `/api/whatsapp/conversations/${encodeURIComponent(selectedPhone)}/read`
         )
+        .then(() => {
+          // Server unread changed — Topbar badge repolls at once
+          // instead of waiting for its 10s cycle.
+          window.dispatchEvent(new CustomEvent("whatsapp-unread-changed"));
+        })
         .catch(() => {});
       setConversations((prev) =>
         prev.map((c) =>

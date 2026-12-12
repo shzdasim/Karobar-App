@@ -881,6 +881,27 @@ async function fetchOlderMessages({ remoteJid, oldestMessageId, oldestTimestamp,
   return { ok: false, status: res.status || 422, message: String(res.data?.message || res.error || `sidecar_http_${res.status}`) };
 }
 
+// Read receipts (2026-12-12, unread badge fix): opening a thread clears
+// the unread on the server; this asks the sidecar to tell the PHONE too
+// (sock.readMessages + chatModify markRead), so the phone's stale unread
+// count cannot resurrect the badge on the next chat-state/history sync.
+// Best-effort by contract: never throws, a down/unlinked sidecar is just
+// { ok:false, reason } and the server's read watermark still guards.
+async function markChatRead({ phone, keys } = {}) {
+  const list = Array.isArray(keys) ? keys.slice(0, 50) : [];
+  if (!list.length) return { ok: false, reason: 'no_keys' };
+  const res = await callAgent('/read-messages', {
+    method: 'POST',
+    body: { phone: String(phone || ''), keys: list },
+    timeoutMs: 8000,
+  });
+  if (res.ok && res.data?.ok) {
+    return { ok: true, marked: Number(res.data.marked || list.length) };
+  }
+  if (res.status === 0) return { ok: false, reason: 'sidecar_unreachable' };
+  return { ok: false, reason: String(res.data?.reason || res.data?.message || res.error || `sidecar_http_${res.status}`) };
+}
+
 async function resyncChatStates() {
   const res = await callAgent('/resync-app-state', { method: 'POST', body: {}, timeoutMs: 30000 });
   if (res.ok && res.data?.ok) return { ok: true, message: res.data.message };
@@ -900,6 +921,7 @@ module.exports = {
   sendWhatsAppMessage,
   refreshProfilePhoto,
   fetchOlderMessages,
+  markChatRead,
   resyncChatStates,
   getAgentApiKey,
   getAgentStorageDir,
