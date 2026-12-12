@@ -43,6 +43,13 @@ import {
   currentWhatsAppToastEnabled,
   writeStoredWhatsAppToastToggle,
 } from "@/utils/whatsappToastRule.js";
+import {
+  currentWhatsAppSoundEnabled,
+  writeStoredWhatsAppSoundToggle,
+  installWhatsAppNotificationSoundUnlock,
+  notifyWhatsAppArrivalSound,
+  playWhatsAppNotificationSound,
+} from "@/utils/whatsappNotificationSound.js";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -700,6 +707,31 @@ export default function Topbar({
       return next;
     });
   }, []);
+  // Notification sound (Malik, 2026-12-12): a synthesized two-tone
+  // chime on live inbound arrivals, gated by the same toast rule plus
+  // this per-device sound toggle (default on). The unlock listeners
+  // satisfy the browser autoplay policy on the first user gesture.
+  const [whatsappSoundOn, setWhatsappSoundOn] = useState(() =>
+    currentWhatsAppSoundEnabled()
+  );
+  useEffect(() => {
+    installWhatsAppNotificationSoundUnlock(window);
+  }, []);
+  const toggleWhatsAppSound = useCallback(() => {
+    setWhatsappSoundOn((prev) => {
+      const next = !prev;
+      writeStoredWhatsAppSoundToggle(next);
+      toast.success(
+        next
+          ? "WhatsApp notification sound on for this PC."
+          : "WhatsApp notification sound off for this PC."
+      );
+      // Turning it on is a user gesture — preview the chime so the
+      // user hears exactly what arrivals will sound like.
+      if (next) playWhatsAppNotificationSound();
+      return next;
+    });
+  }, []);
   const handleNewWhatsApp = useCallback(
     (fresh) => {
       if (!fresh?.length) return;
@@ -708,6 +740,10 @@ export default function Topbar({
       if (!currentWhatsAppToastEnabled()) return;
       if (pathname === "/whatsapp") return;
       if (whatsappPopupOpen) return;
+      // One chime per arrival batch (deduped by message id against
+      // the in-inbox path, which handles the two cases returned
+      // above). Sound toggle + autoplay policy handled inside.
+      notifyWhatsAppArrivalSound(fresh);
       const showDesktop = (title, body, phone) => {
         try {
           if (typeof Notification === "undefined") return;
@@ -1288,6 +1324,17 @@ export default function Topbar({
                       className="workspace-user-menu-item"
                     >
                       WhatsApp alerts on this PC: {whatsappAlertsOn ? "On" : "Off"}
+                    </button>
+                  )}
+                  {canViewWhatsApp && (
+                    <button
+                      role="menuitem"
+                      aria-pressed={whatsappSoundOn}
+                      title="Chime when a new WhatsApp message arrives on this PC. Only plays while WhatsApp alerts are on for this PC."
+                      onClick={toggleWhatsAppSound}
+                      className="workspace-user-menu-item"
+                    >
+                      WhatsApp notification sound: {whatsappSoundOn ? "On" : "Off"}
                     </button>
                   )}
                   <button

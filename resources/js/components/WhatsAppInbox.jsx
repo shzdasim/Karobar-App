@@ -65,6 +65,7 @@ import {
   UNSUPPORTED_DOCUMENT_MESSAGE,
 } from "@/utils/whatsappDocumentSend.js";
 import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
+import { notifyWhatsAppArrivalSound } from "@/utils/whatsappNotificationSound.js";
 import WhatsAppDocumentSendConfirm from "./WhatsAppDocumentSendConfirm.jsx";
 import WhatsAppContactPicker from "./WhatsAppContactPicker.jsx";
 
@@ -325,6 +326,11 @@ export default function WhatsAppInbox({
             // OFF on a paired counter terminal; per-device toggle wins.
             // Watermarks above already advanced either way.
             if (toastOnArrival && currentWhatsAppToastEnabled()) {
+              // One chime per arrival batch; deduped by message id
+              // against the Topbar path and any second mounted inbox,
+              // so the same arrival never sounds twice. Sound toggle
+              // + autoplay policy handled inside.
+              notifyWhatsAppArrivalSound(fresh);
               for (const m of fresh) {
                 toast.success(
                   `New WhatsApp message from ${displayNameForMessage({
