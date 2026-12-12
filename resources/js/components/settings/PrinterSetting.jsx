@@ -2,6 +2,7 @@
 import { useState } from "react";
 import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
+import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 import {
   PrinterIcon,
   DocumentTextIcon,
@@ -238,7 +239,9 @@ export default function PrinterSetting({
   const handleTestPrint = () => {
     const type = isThermal ? "thermal" : "a4";
     const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
-    printUrlViaIframe(`/print/${type}-preview/${tpl}`);
+    fetchSignedPrintUrl(`/print/${type}-preview/${tpl}`)
+      .then((u) => { if (u) printUrlViaIframe(u); })
+      .catch(() => toast.error("Could not open the print preview."));
   };
 
   const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
@@ -286,8 +289,8 @@ export default function PrinterSetting({
 
             {/* Thumbnail */}
             <span className="settings-template-preview">
-              <iframe
-                src={`/print/${type}-preview/${template.id}`}
+              <SignedPrintPreviewFrame
+                path={`/print/${type}-preview/${template.id}`}
                 sandbox="allow-same-origin allow-scripts"
                 className="border-0 pointer-events-none"
                 title={`${template.name} Thumbnail`}
@@ -342,7 +345,9 @@ export default function PrinterSetting({
   const handleTestPrint = () => {
     const type = isThermal ? "thermal" : "a4";
     const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
-    printUrlViaIframe(`/print/${type}-preview/${tpl}`);
+    fetchSignedPrintUrl(`/print/${type}-preview/${tpl}`)
+      .then((u) => { if (u) printUrlViaIframe(u); })
+      .catch(() => toast.error("Could not open the print preview."));
   };
 
   const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
@@ -726,8 +731,8 @@ export default function PrinterSetting({
                   maxWidth: previewingTemplate.id === 'minimal' || previewingTemplate.id === 'compact' ? '300px' : '400px',
                 }}
               >
-                <iframe
-                  src={`/print/${previewingType}-preview/${previewingTemplate.id}`}
+                <SignedPrintPreviewFrame
+                  path={`/print/${previewingType}-preview/${previewingTemplate.id}`}
                   sandbox="allow-same-origin allow-scripts"
                   className="border-0"
                   style={{ minHeight: '400px', width: '100%' }}
@@ -739,9 +744,12 @@ export default function PrinterSetting({
             {/* Footer */}
             <div className="settings-modal-footer">
               <a
-                href={`/print/${previewingType}-preview/${previewingTemplate.id}`}
-                target="_blank"
-                rel="noopener noreferrer"
+                href="#"
+                onClick={async (e) => {
+                  e.preventDefault();
+                  const u = await fetchSignedPrintUrl(`/print/${previewingType}-preview/${previewingTemplate.id}`).catch(() => null);
+                  if (u) window.open(u, "_blank", "noopener,noreferrer");
+                }}
                 className="products-action theme-btn-secondary"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">

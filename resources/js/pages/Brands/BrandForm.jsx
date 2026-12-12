@@ -23,7 +23,7 @@ export default function BrandForm({
   });
 
   const [preview, setPreview] = useState(
-    initialData?.image ? `/storage/${initialData.image}` : null
+    initialData?.image ? (initialData.image_url || initialData.image) : null
   );
 
   const nameRef = useRef(null);
@@ -44,7 +44,7 @@ export default function BrandForm({
         expiry_return_days: initialData.expiry_return_days ?? 90,
         expiry_return_notes: initialData.expiry_return_notes || "",
       });
-      setPreview(initialData.image ? `/storage/${initialData.image}` : null);
+      setPreview(initialData.image ? (initialData.image_url || initialData.image) : null);
     }
   }, [initialData]);
 
@@ -82,7 +82,7 @@ export default function BrandForm({
       file
         ? URL.createObjectURL(file)
         : initialData?.image
-        ? `/storage/${initialData.image}`
+        ? (initialData.image_url || initialData.image)
         : null
     );
   };

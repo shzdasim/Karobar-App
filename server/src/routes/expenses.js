@@ -13,6 +13,7 @@ const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
 const { checkStringLengths } = require('../crud');
 const { linkExpenseToOpenDrawerTx } = require('../services/expenseHelper');
+const { currentTerminalId } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -28,10 +29,12 @@ function boolify(row, fields) {
   return row;
 }
 
+const { signedStorageUrl } = require('../services/signedUrls');
 function receiptUrl(path) {
   if (!path) return null;
-  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('/storage/')) return path;
-  return '/storage/' + path.replace(/^\/+/, '');
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  // Phase 0.4: /storage is authenticated; hand out a signed URL.
+  return signedStorageUrl(path);
 }
 
 // Next recurring date (Expense::getNextRecurringDate), no-overflow month/year.
@@ -126,9 +129,9 @@ async function createExpenseTx(conn, data, userId) {
   if (!account) account = await getDefaultAccount(conn, paymentMethod);
   const isRecurring = !!(data.is_recurring === true || data.is_recurring === 'true' || data.is_recurring === 1 || data.is_recurring === '1');
   const [ins] = await conn.query(
-    `INSERT INTO expenses (expense_number, expense_category_id, account_id, user_id, cash_drawer_session_id, amount, date, payment_method, reference_number, payee, description, receipt_path, is_recurring, recurring_frequency)
-     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [expenseNumber, category.id, account ? account.id : null, userId || null, amount, dateStr, paymentMethod,
+    `INSERT INTO expenses (expense_number, expense_category_id, account_id, user_id, terminal_id, cash_drawer_session_id, amount, date, payment_method, reference_number, payee, description, receipt_path, is_recurring, recurring_frequency)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [expenseNumber, category.id, account ? account.id : null, userId || null, currentTerminalId(), amount, dateStr, paymentMethod,
      data.reference_number || null, data.payee || null, data.description || null, data.receipt_path || null,
      isRecurring ? 1 : 0, isRecurring ? (data.recurring_frequency || null) : null]
   );

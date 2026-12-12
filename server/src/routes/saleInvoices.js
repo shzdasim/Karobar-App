@@ -13,6 +13,9 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
+// Phase 0.4 print scope: document type + id + paper/template params.
+const salePrintScope = (id, q) => `print:sale_invoice:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
 const {
   calculateAndValidateSale, canOverrideCredit, canOverrideExpired,
   resolveAuthorizingUser, vfail, fail, r2, isAdminUser, canUser,
@@ -26,6 +29,7 @@ const {
 const { applyPartyCredits } = require('../services/payments');
 const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSalePaymentAccount, resolveChequeAccount, isDefaultCashDrawerAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { checkStringLengths } = require('../crud');
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -138,7 +142,8 @@ function idemMismatchBody(row) {
 // bearer header is sent there, so this one route is intentionally public —
 // read-only rendering of a single invoice. Laravel signs its URL for 5 min;
 // this build serves the same page without a signature.) ----
-router.get('/:id/print', async (req, res, next) => {
+// Phase 0.4: signed-URL/Bearer only; unsigned/expired/tampered -> 403.
+router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.params.id, req.query)), async (req, res, next) => {
   try {
     const [invRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.id]);
     if (!invRows.length) return res.status(404).send('Invoice not found');
@@ -634,7 +639,8 @@ router.get('/:saleInvoice/print-url', requirePerm('sale-invoice.view', 'sale-inv
     const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
     const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
-    const url = `${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${qs}`;
+    const url = signedUrl(`${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${qs}`,
+      salePrintScope(req.params.saleInvoice, { type, template: tpl }));
     res.json({ url });
   } catch (e) { next(e); }
 });
@@ -806,14 +812,19 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const dueDate = await resolveDueDate(pool, data);
 
     const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
-    // SQ4-BUG-01: idempotency-key dedup (payments precedent). The key is
-    // scoped per user in the maps; the DB lookup below is by key alone
-    // (keys are client-generated UUID-style values). No key = no dedup:
-    // every POST creates, however identical or fast — a distinct sequential
-    // sale is a new sale. A sequential retry with the same key returns the
-    // original invoice (200 already_posted); a concurrent same-key submit
-    // waits for the in-flight create and is answered with its invoice.
-    const idemKey = data.idempotency_key ? `idem:${req.user.id}:${data.idempotency_key}` : null;
+    // SQ4-BUG-01: idempotency-key dedup (payments precedent). Phase 0.5:
+    // the key is scoped per user + terminal in the maps AND in the DB
+    // lookup below — one cashier's key must never replay another's sale
+    // (a cross-scope collision 409s without naming the other invoice; the
+    // unique index still prevents a second row carrying the key). No key
+    // = no dedup: every POST creates, however identical or fast — a
+    // distinct sequential sale is a new sale. A sequential retry with the
+    // same key returns the original invoice (200 already_posted); a
+    // concurrent same-key submit waits for the in-flight create and is
+    // answered with its invoice. Keys expire after 72h (cleanup in
+    // services/idempotency.js releases the column).
+    const idemScopeTerminal = currentTerminalId() || 0;
+    const idemKey = data.idempotency_key ? `idem:${req.user.id}:${idemScopeTerminal}:${data.idempotency_key}` : null;
     if (idemKey) {
       const done = completedIdemLookup(idemKey);
       if (done) {
@@ -873,11 +884,17 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // the in-memory maps) is answered with the original invoice.
       if (idemKey) {
         const [keyRows] = await conn.query(
-          'SELECT id, posted_number, status, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
+          'SELECT id, posted_number, status, user_id, terminal_id, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
           [data.idempotency_key]
         );
         if (keyRows.length) {
           const row = keyRows[0];
+          if (row.status !== 'reversed'
+            && (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal)) {
+            // Phase 0.5 scope: the key belongs to another cashier/terminal.
+            // Never replay their sale and never name it — 409, use a new key.
+            return { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
+          }
           if (row.status === 'reversed') {
             // SQ5-BUG-01: a reversed sale releases its key. The reverse
             // handler NULLs it; a row that still carries it predates the
@@ -929,18 +946,30 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       insCols.push('patient_name', 'prescription_no', 'patient_cnic', 'patient_address', 'pharmacist_name',
         'discount_percentage', 'discount_amount',
         'tax_percentage', 'tax_amount', 'item_discount', 'gross_amount', 'total', 'total_receive',
-        'payment_method', 'account_id', 'salesman_id', 'idempotency_key', 'idempotency_payload_hash');
+        'payment_method', 'account_id', 'salesman_id', 'idempotency_key', 'idempotency_payload_hash', 'terminal_id');
       insVals.push(data.patient_name ?? null, data.prescription_no ?? null,
         data.patient_cnic ?? null, data.patient_address ?? null, data.pharmacist_name ?? null,
         data.discount_percentage ?? 0, data.discount_amount ?? 0, data.tax_percentage ?? 0, data.tax_amount ?? 0,
         data.item_discount ?? 0, data.gross_amount, data.total, data.total_receive ?? 0,
         data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
         data.salesman_id ? Number(data.salesman_id) : null, data.idempotency_key ?? null,
-        data.idempotency_payload_hash ?? null);
+        data.idempotency_payload_hash ?? null, currentTerminalId());
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
         insVals);
       const invoiceId = ins.insertId;
+      if (req.body?.discount_override === true) {
+        await emitActorEvent(conn, {
+          action: 'discount_override', entityType: 'sale_invoice', entityId: invoiceId,
+          detail: { posted_number: posted, discount_amount: data.discount_amount ?? 0, item_discount: data.item_discount ?? 0, total: data.total },
+        });
+      }
+      if (data.credit_override === true || data.credit_override === 'true' || data.credit_override === 1) {
+        await emitActorEvent(conn, {
+          action: 'credit_override', entityType: 'sale_invoice', entityId: invoiceId,
+          detail: { posted_number: posted, customer_id: data.customer_id, total: data.total },
+        });
+      }
       const costs = await productCosts(conn, calc.items);
       for (const it of calc.items) {
         if (it.batch_number && !it.expiry && !it.expiry_date) {
@@ -1017,11 +1046,18 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
             if (idemKey && e.code === 'ER_DUP_ENTRY'
               && String(e.message || '').includes('sale_invoices_idempotency_key_unique')) {
               const [keyRows] = await pool.query(
-                'SELECT id, posted_number, status, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
+                'SELECT id, posted_number, status, user_id, terminal_id, idempotency_payload_hash FROM sale_invoices WHERE idempotency_key = ? LIMIT 1',
                 [data.idempotency_key]
               );
               if (keyRows.length) {
                 const row = keyRows[0];
+                if (row.status !== 'reversed'
+                  && (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal)) {
+                  // Phase 0.5 scope: another cashier/terminal's key — 409
+                  // without naming their invoice (see lookup above).
+                  result = { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
+                  break;
+                }
                 if (row.status === 'reversed') {
                   await pool.query('UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
                   if (attempt < 3) continue;
@@ -1265,6 +1301,12 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         data.payment_method || locked.payment_method || 'cash', storedSaleAccountId, id
       );
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
+      if (body.discount_override === true) {
+        await emitActorEvent(conn, {
+          action: 'discount_override', entityType: 'sale_invoice', entityId: id,
+          detail: { posted_number: locked.posted_number, discount_amount: data.discount_amount ?? 0, item_discount: data.item_discount ?? 0, total: data.total, via: 'update' },
+        });
+      }
 
       // Per-account delta: each account the invoice's money lives on (or
       // moves to) is settled independently — old money is returned to its
@@ -1408,6 +1450,10 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       await conn.query(
         "UPDATE sale_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ?, idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?",
         [now, req.user.id, reason, id]);
+      await emitActorEvent(conn, {
+        action: 'void', entityType: 'sale_invoice', entityId: id,
+        detail: { posted_number: locked.posted_number, total: locked.total, reason },
+      });
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: { message: 'Sale invoice reversed successfully.', invoice: serialize(fresh) } };
     });
@@ -1556,6 +1602,10 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
           }
         }
       }
+      await emitActorEvent(conn, {
+        action: 'cancel', entityType: 'sale_invoice', entityId: id,
+        detail: { posted_number: locked.posted_number, total: locked.total, mode },
+      });
       await conn.query('DELETE FROM sale_invoice_items WHERE sale_invoice_id = ?', [id]);
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
       return { status: 200, body: { message: 'Sale Invoice deleted' } };

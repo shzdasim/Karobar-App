@@ -1,6 +1,7 @@
 // Shared transactional helpers for operating expenses & cash drawer linking.
 const { todayStr } = require('../helpers');
 const { getDefaultAccount, withdraw, deposit, ensureShopDrawerSession } = require('../routes/accounts');
+const { currentTerminalId } = require('./actorContext');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -50,9 +51,9 @@ async function linkExpenseToOpenDrawerTx(conn, { expenseId, amount, paymentMetho
     const session = await ensureShopDrawerSession(conn);
     if (!session) return null;
     await conn.query(
-      `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
-       VALUES (?, ?, 'expense', ?, 'App\\Models\\Expense', ?, ?)`,
-      [session.id, userId || null, r2(amount), expenseId, String(notes || 'Expense').slice(0, 255)]
+      `INSERT INTO cash_drawer_transactions (session_id, user_id, terminal_id, type, amount, reference_type, reference_id, notes)
+       VALUES (?, ?, ?, 'expense', ?, 'App\\Models\\Expense', ?, ?)`,
+      [session.id, userId || null, currentTerminalId(), r2(amount), expenseId, String(notes || 'Expense').slice(0, 255)]
     );
     await conn.query('UPDATE expenses SET cash_drawer_session_id = ? WHERE id = ?', [session.id, expenseId]);
     return session;
@@ -90,9 +91,9 @@ async function createSystemExpenseTx(conn, {
     }
   }
   const [ins] = await conn.query(
-    `INSERT INTO expenses (expense_number, expense_category_id, account_id, user_id, cash_drawer_session_id, amount, date, payment_method, reference_number, payee, description, receipt_path, is_recurring, recurring_frequency)
-     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, 0, NULL)`,
-    [expenseNumber, category.id, account ? account.id : null, userId || null, amt, dateStr, paymentMethod,
+    `INSERT INTO expenses (expense_number, expense_category_id, account_id, user_id, terminal_id, cash_drawer_session_id, amount, date, payment_method, reference_number, payee, description, receipt_path, is_recurring, recurring_frequency)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, 0, NULL)`,
+    [expenseNumber, category.id, account ? account.id : null, userId || null, currentTerminalId(), amt, dateStr, paymentMethod,
      referenceNumber, payee, description]
   );
   if (account) {

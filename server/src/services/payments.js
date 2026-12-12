@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const { vfail, fail, r2 } = require('./invoiceCalc');
 const { toNum, todayStr, getAllocatedAmountForInvoice, detachInvoiceAllocations } = require('./stock');
 const { deposit, withdraw, resolveAccount, resolveChequeAccount, resolvePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
+const { currentTerminalId } = require('./actorContext');
 
 // SQ6-BUG-07 (fix run 6, mirrors SQ5-BUG-01 for sales): the idempotency
 // key alone is not an identity — the same key with a different amount /
@@ -176,6 +177,16 @@ async function recordPayment(conn, partyType, partyId, data, user) {
       'SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
     if (ex.length) {
       const row = ex[0];
+      if (row.status !== 'reversed' && user
+        && (Number(row.created_by_id || 0) !== Number(user.id)
+          || Number(row.terminal_id || 0) !== Number(currentTerminalId() || 0))) {
+        // Phase 0.5 scope: the key belongs to another cashier/terminal.
+        // Never replay their payment and never name it — 409, new key.
+        fail(409, {
+          message: 'Idempotency key already used by another cashier or terminal. Use a new key for this payment.',
+          already_posted: false, payload_mismatch: true,
+        });
+      }
       if (row.status === 'reversed') {
         // SQ6-BUG-07 (SQ5-BUG-01 second half): a reversed payment releases
         // its key — a retry after reversal must create a fresh payment,
@@ -257,15 +268,15 @@ async function recordPayment(conn, partyType, partyId, data, user) {
 
   const [ins] = await conn.query(
     `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
-       unapplied_amount, payment_method, reference, status, notes, idempotency_key, idempotency_payload_hash, created_by_id,
+       unapplied_amount, payment_method, reference, status, notes, idempotency_key, idempotency_payload_hash, created_by_id, terminal_id,
        cheque_number, bank_name, cheque_date, cheque_status, cleared_at, account_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [paymentNumber, partyType, partyId, data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr(),
      amount, totalAllocated, unapplied, payMethod,
      data.reference ?? (data.cheque_number ?? null), data.notes ?? null,
      data.idempotency_key ?? null,
      data.idempotency_key ? paymentPayloadHash(partyType, partyId, data) : null,
-     user ? user.id : null,
+     user ? user.id : null, currentTerminalId(),
      isCheque ? (data.cheque_number ?? data.reference ?? null) : null,
      isCheque ? (data.bank_name ?? null) : null,
      isCheque ? (chequeDate || (data.payment_date ? String(data.payment_date).slice(0, 10) : todayStr())) : null,

@@ -24,6 +24,8 @@ const path = require('path');
 const fs = require('fs');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
+const { signedUrl, signedStorageUrl, requireSignedOrBearer } = require('../services/signedUrls');
+const dosageScope = (id, q) => `print:dosage_labels:${id}:width_mm=${q.width_mm||''}:height_mm=${q.height_mm||''}:auto_print=${q.auto_print||''}:printer_mode=${q.printer_mode||''}`;
 const { checkStringLengths } = require('../crud');
 const { serialize } = require('../helpers');
 
@@ -93,7 +95,7 @@ async function loadClinicalInvoice(id) {
     } : null,
   }));
   inv.prescription_image_url = inv.prescription_image_path
-    ? '/storage/' + inv.prescription_image_path : null;
+    ? signedStorageUrl(inv.prescription_image_path) : null;
   return inv;
 }
 
@@ -165,7 +167,8 @@ function deleteStorageFile(relPath) {
 // ---- Printable dosage-labels page (public, read-only — same precedent as
 // saleInvoices.js GET /:id/print: no bearer token is sent to a print window,
 // so this one route is intentionally public). Defined BEFORE authMiddleware. ----
-router.get('/:saleInvoice/dosage-labels', async (req, res, next) => {
+// Phase 0.4: signed-URL/Bearer only; unsigned/expired/tampered -> 403.
+router.get('/:saleInvoice/dosage-labels', requireSignedOrBearer((req) => dosageScope(req.params.saleInvoice, req.query)), async (req, res, next) => {
   try {
     const invoice = await loadClinicalInvoice(req.params.saleInvoice);
     if (!invoice) return res.status(404).send('Sale invoice not found');
@@ -279,7 +282,7 @@ router.post('/:saleInvoice/prescription',
         ok: true,
         message: 'Prescription attached successfully.',
         prescription_image_path: relPath,
-        prescription_image_url: '/storage/' + relPath,
+        prescription_image_url: signedStorageUrl(relPath),
         prescription_no: fresh[0] ? fresh[0].prescription_no : null,
       });
     } catch (e) { next(e); }
@@ -326,7 +329,10 @@ router.get('/:saleInvoice/dosage-labels-url',
       const html = renderDosageLabelsHtml(invoice, invoice.items, config, storeName, {
         width_mm: req.query.width_mm, height_mm: req.query.height_mm, auto_print: true,
       });
-      res.json({ ok: true, url: `/sale-invoices/${id}/dosage-labels?${q.toString()}`, html });
+      // Phase 0.4: mint a signed API print URL (the old unsigned SPA path
+      // never rendered labels); html remains the primary print payload.
+      const scopeQ = { auto_print: '1', width_mm: req.query.width_mm || '', height_mm: req.query.height_mm || '', printer_mode: req.query.printer_mode || '' };
+      res.json({ ok: true, url: signedUrl(`/api/sale-invoices/${id}/dosage-labels?${q.toString()}`, dosageScope(id, scopeQ)), html });
     } catch (e) { next(e); }
   });
 

@@ -12,6 +12,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
+const { currentTerminalId } = require('../services/actorContext');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
 const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
@@ -364,8 +365,8 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
       // 1. StockAdjustment header (same as StockAdjustmentController store shape).
       const postedNumber = `STOCKTAKE-${session.reference_no}`;
       const [adjIns] = await conn.query(
-        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id) VALUES (?, ?, ?, 0, ?)',
-        [postedNumber, todayStr(), `Stocktake finalization for session ${session.reference_no}`, req.user.id]);
+        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id, terminal_id) VALUES (?, ?, ?, 0, ?, ?)',
+        [postedNumber, todayStr(), `Stocktake finalization for session ${session.reference_no}`, req.user.id, currentTerminalId()]);
       const newAdjId = adjIns.insertId;
       const [items] = await conn.query(
         'SELECT * FROM stocktake_items WHERE stocktake_session_id = ? ORDER BY id FOR UPDATE', [session.id]);

@@ -11,11 +11,15 @@ const {
   loadUserWithAccess,
   publicUser,
   authMiddleware,
+  resolveRequestTerminal,
+  isAdmin,
+  can,
   REMEMBER_ME_MINUTES,
   DEFAULT_MINUTES,
 } = require('../auth');
 const { serialize, validationError } = require('../helpers');
 const { sendMail } = require('../services/mailer');
+const loginThrottle = require('../services/loginThrottle');
 
 const router = express.Router();
 
@@ -48,19 +52,43 @@ router.post('/login', async (req, res, next) => {
         ...( !password ? { password: ['The password field is required.'] } : {}),
       });
     }
+    // Phase 0.4: per IP+email throttle with exponential backoff
+    // (loopback exempt — the server PC / shell must never lock out).
+    const throttle = loginThrottle.check(req.ip, email);
+    if (throttle.throttled) {
+      res.set('Retry-After', String(Math.ceil(throttle.retryAfterMs / 1000)));
+      return res.status(429).json({ message: 'Too many failed login attempts. Please wait and try again.' });
+    }
     const [rows] = await pool.query('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);
     const user = rows[0];
     if (!user || !(await bcrypt.compare(String(password), user.password))) {
+      const delayMs = loginThrottle.recordFailure(req.ip, email);
+      if (delayMs > 0) {
+        // Audit line on lockout onset/escalation. Never log the password.
+        console.warn(`[auth] login throttled ip=${req.ip} email=${String(email).toLowerCase()} backoff_ms=${delayMs}`);
+      }
       return res.status(401).json({ message: 'Invalid credentials' });
     }
+    loginThrottle.recordSuccess(req.ip, email);
     if ((user.status || 'active') !== 'active') {
       await deleteUserTokens(user.id);
       return res.status(403).json({ message: 'Your account has been deactivated. Please contact an administrator.' });
     }
     const minutes = remember ? REMEMBER_ME_MINUTES : DEFAULT_MINUTES;
     const expiresAt = new Date(Date.now() + minutes * 60 * 1000);
-    await deleteUserTokens(user.id);
-    const { plainText } = await createTokenForUser(user.id, minutes);
+    // Phase 0.2: login no longer kicks the user's other sessions — each
+    // login mints its own per-device token (same cashier on two counters
+    // stays logged in on both). Explicit "log out everywhere" below
+    // replaces the implicit kick. The terminal is recorded only from a
+    // validated terminal credential header (Phase 1 issues them); a
+    // device label may be presented by the shell for the sessions list.
+    const terminal = await resolveRequestTerminal(req);
+    const deviceLabel = req.body?.device_label || req.headers['x-device-label'] || null;
+    const { plainText } = await createTokenForUser(user.id, minutes, {
+      terminalId: terminal ? terminal.id : null,
+      deviceLabel,
+      lastIp: req.ip || null,
+    });
     await pool.query('UPDATE users SET remember_token_expires_at = ? WHERE id = ?', [expiresAt, user.id]);
     const full = await loadUserWithAccess(user.id);
     const done = await isSetupCompleted();
@@ -167,6 +195,67 @@ router.post('/logout', authMiddleware, async (req, res, next) => {
       await pool.query('DELETE FROM personal_access_tokens WHERE id = ?', [req.tokenRow.id]);
     }
     res.json({ message: 'Logged out' });
+  } catch (e) { next(e); }
+});
+
+// --- Active sessions + log out everywhere (Phase 0.2) ---
+// Login mints a token per device and never kicks other sessions, so the
+// explicit replacement is: list my sessions, and "log out everywhere"
+// (self, or an admin/server.manage holder for another user). Single
+// session logout (POST /api/logout above) is unchanged.
+function publicOwnSession(row, currentTokenId) {
+  return {
+    id: row.id,
+    name: row.name,
+    terminal_id: row.terminal_id ?? null,
+    device_label: row.device_label ?? null,
+    last_ip: row.last_ip ?? null,
+    last_used_at: row.last_used_at,
+    expires_at: row.expires_at,
+    created_at: row.created_at,
+    is_current: currentTokenId ? Number(row.id) === Number(currentTokenId) : false,
+  };
+}
+
+// GET /api/sessions — my active (unexpired) sessions.
+router.get('/sessions', authMiddleware, async (req, res, next) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id, name, terminal_id, device_label, last_ip, last_used_at, expires_at, created_at
+         FROM personal_access_tokens
+        WHERE tokenable_type IN (?, ?) AND tokenable_id = ? AND name != 'booker_device'
+          AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())
+        ORDER BY last_used_at DESC, id DESC`,
+      ['App\\Models\\User', 'AppModelsUser', req.user.id]);
+    const currentId = req.tokenRow ? req.tokenRow.id : null;
+    res.json({
+      sessions: serialize(rows.map((r) => publicOwnSession(r, currentId))),
+      total: rows.length,
+      current_session_id: currentId ? Number(currentId) : null,
+    });
+  } catch (e) { next(e); }
+});
+
+// POST /api/logout-everywhere — revoke ALL my sessions, including this one.
+router.post('/logout-everywhere', authMiddleware, async (req, res, next) => {
+  try {
+    await deleteUserTokens(req.user.id);
+    res.json({ message: 'Logged out everywhere. All sessions have been revoked.' });
+  } catch (e) { next(e); }
+});
+
+// POST /api/users/:id/logout-everywhere — admin (or server.manage) revokes
+// every session of another user (e.g. a lost counter / departed cashier).
+router.post('/users/:id/logout-everywhere', authMiddleware, async (req, res, next) => {
+  try {
+    if (!isAdmin(req.user) && !can(req.user, 'server.manage')) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    const targetId = Number(req.params.id);
+    const [rows] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [targetId]);
+    if (!rows.length) return res.status(404).json({ message: 'User not found' });
+    await deleteUserTokens(targetId);
+    res.json({ message: 'All sessions for this user have been revoked.', user_id: targetId });
   } catch (e) { next(e); }
 });
 

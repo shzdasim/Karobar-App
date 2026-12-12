@@ -8,6 +8,7 @@ const { validationError, serialize, todayStr } = require('../helpers');
 const { checkStringLengths } = require('../crud');
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -281,10 +282,10 @@ async function createJournalEntryTx(conn, data, userId) {
     }
   }
   const [ins] = await conn.query(
-    `INSERT INTO journal_entries (entry_number, entry_date, reference_type, reference_number, account_id, description, total_debit, total_credit, status, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?)`,
+    `INSERT INTO journal_entries (entry_number, entry_date, reference_type, reference_number, account_id, description, total_debit, total_credit, status, created_by, terminal_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'posted', ?, ?)`,
     [entryNumber, entryDate, data.reference_type || 'manual', data.reference_number || null,
-     treasuryAccountId, String(data.description || 'Manual Journal Entry').trim(), totalDebit, totalCredit, userId || null]
+     treasuryAccountId, String(data.description || 'Manual Journal Entry').trim(), totalDebit, totalCredit, userId || null, currentTerminalId()]
   );
   const entryId = ins.insertId;
   for (const l of normalized) {
@@ -338,6 +339,11 @@ async function reverseJournalEntryTx(conn, entry, reason, userId) {
     "UPDATE journal_entries SET status = 'reversed', reversed_by = ?, reversed_at = NOW(), reversal_reason = ? WHERE id = ?",
     [userId || null, reason.trim(), entry.id]
   );
+  await emitActorEvent(conn, {
+    userId: userId || null,
+    action: 'void', entityType: 'journal_entry', entityId: entry.id,
+    detail: { entry_number: entry.entry_number, reason: reason.trim() },
+  });
   return entry.id;
 }
 

@@ -7,6 +7,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { currentTerminalId } = require('../services/actorContext');
 const { checkStringLengths } = require('../crud');
 const { bulkUpdate, bulkInsert } = require('../services/stock');
 const { r2 } = require('../services/invoiceCalc');
@@ -179,8 +180,8 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
     }
     const result = await withTx(async (conn) => {
       const [ins] = await conn.query(
-        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id) VALUES (?, ?, ?, 0, ?)',
-        [data.posted_number, String(data.posted_date).slice(0, 10), data.note, req.user.id]);
+        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id, terminal_id) VALUES (?, ?, ?, 0, ?, ?)',
+        [data.posted_number, String(data.posted_date).slice(0, 10), data.note, req.user.id, currentTerminalId()]);
       const adjId = ins.insertId;
 
       // Load all products + the referenced batches once (FOR UPDATE).

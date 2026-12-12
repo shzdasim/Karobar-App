@@ -11,6 +11,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { signedStorageUrl } = require('../services/signedUrls');
 const { sendMail } = require('../services/mailer');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
@@ -810,7 +811,7 @@ function shareMetadata(type, params, ctx, wa = {}) {
     pdf_template_label: (templates.find((t) => t.id === design) || {}).name || design,
     show_logo: params.show_logo !== undefined ? Boolean(params.show_logo) : setting.share_show_logo !== 0 && setting.share_show_logo !== false,
     has_logo: Boolean(setting.logo_path),
-    logo_url: setting.logo_path ? `/storage/${String(setting.logo_path).replace(/^\/+/, '')}` : null,
+    logo_url: setting.logo_path ? signedStorageUrl(String(setting.logo_path).replace(/^\/+/, '')) : null,
     available_pdf_templates: templates,
     party_type: ctx.party_type,
     party_id: ctx.party_id,

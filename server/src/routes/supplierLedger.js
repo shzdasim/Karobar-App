@@ -8,6 +8,8 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
+const suppLedgerScope = (q) => `print:supplier_ledger:${Number(q.supplier_id)||0}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:from=${q.from||''}:to=${q.to||''}`;
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
 
@@ -114,7 +116,7 @@ function esc(s) {
 }
 
 // GET /api/supplier-ledger/print — public (unsigned URL, see print-url).
-router.get('/print', async (req, res, next) => {
+router.get('/print', requireSignedOrBearer((req) => suppLedgerScope(req.query)), async (req, res, next) => {
   try {
     const supplierId = Number(req.query.supplier_id);
     if (!supplierId) return res.status(404).json({ message: 'Supplier is required' });
@@ -187,7 +189,7 @@ router.get('/print-url', requirePerm('supplier-ledger.view'), async (req, res, n
     const params = new URLSearchParams();
     params.set('supplier_id', String(supplierId));
     for (const k of ['type', 'from', 'to']) if (req.query[k]) params.set(k, req.query[k]);
-    res.json({ url: `/api/supplier-ledger/print?${params.toString()}` });
+    res.json({ url: signedUrl(`/api/supplier-ledger/print?${params.toString()}`, suppLedgerScope(req.query)) });
   } catch (e) { next(e); }
 });
 

@@ -12,6 +12,7 @@ const { paginate, pageParams, validationError, serialize, isCalendarDate } = req
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, allocatePayment, applyPartyCredits, updateChequeStatus } = require('../services/payments');
+const { emitActorEvent } = require('../services/actorContext');
 const { getOpenInvoicesForCustomer, getOpenInvoicesForSupplier, getAvailableCreditsForParty } = require('../services/stock');
 
 const router = express.Router();
@@ -193,6 +194,11 @@ router.get('/:id', requirePerm('payment.view'), async (req, res, next) => {
 router.post('/', requirePerm('payment.create'), async (req, res, next) => {
   try {
     const data = req.body || {};
+    // Phase 0.5: accept the Idempotency-Key header as well as the body
+    // field (sale-invoice convention); body wins when both are sent.
+    if (!data.idempotency_key && req.headers['idempotency-key']) {
+      data.idempotency_key = String(req.headers['idempotency-key']).trim() || null;
+    }
     const errors = {};
     if (!['customer', 'supplier'].includes(data.party_type)) errors.party_type = ['The selected party type is invalid.'];
     if (!data.party_id) errors.party_id = ['The party id field is required.'];
@@ -275,6 +281,10 @@ router.post('/:id/reverse', requirePerm('payment.delete'), async (req, res, next
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
     const result = await withTx(async (conn) => {
       const reversed = await reversePayment(conn, rows[0], reason, req.user);
+      await emitActorEvent(conn, {
+        action: 'void', entityType: 'payment', entityId: reversed.id,
+        detail: { payment_number: rows[0].payment_number, amount: rows[0].amount, reason },
+      });
       const full = await loadPayment(conn, reversed.id);
       return { status: 200, body: { message: 'Payment reversed successfully', payment: serialize(full) } };
     });

@@ -9,6 +9,9 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
+const purchasePrintScope = (id, q) => `print:purchase_invoice:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { calculateAndValidatePurchase, vfail, fail, r2 } = require('../services/invoiceCalc');
 const {
   toNum, bulkInsert, applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands,
@@ -30,7 +33,8 @@ router.param('id', (req, res, next, val) => {
 // sale-invoice print page. Before this existed, Purchase Invoice Show fell
 // back to window.print() and printed the on-screen app page instead of the
 // Settings template.) ----
-router.get('/:id/print', async (req, res, next) => {
+// Phase 0.4: signed-URL/Bearer only; unsigned/expired/tampered -> 403.
+router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.params.id, req.query)), async (req, res, next) => {
   try {
     const inv = await loadInvoice(pool, Number(req.params.id));
     if (!inv) return res.status(404).send('Purchase invoice not found');
@@ -101,7 +105,8 @@ router.get('/:id/print-url', requirePerm('purchase-invoice.view'), async (req, r
     const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
     const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
-    const url = `${req.protocol}://${req.get('host')}/api/purchase-invoices/${req.params.id}/print${qs}`;
+    const url = signedUrl(`${req.protocol}://${req.get('host')}/api/purchase-invoices/${req.params.id}/print${qs}`,
+      purchasePrintScope(req.params.id, { type, template: tpl }));
     res.json({ url });
   } catch (e) { next(e); }
 });
@@ -672,11 +677,11 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       }
       const nextCode = 'PRINV-' + String(nextNum).padStart(4, '0');
       const [ins] = await conn.query(
-        `INSERT INTO purchase_invoices (supplier_id, invoice_type, payment_method, posted_number, posted_date, due_date,
+        `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
            total_amount, total_paid, purchase_order_id, receipt_key, account_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [data.supplier_id, invoiceType, data.payment_method || 'cash', nextCode,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.supplier_id, req.user?.id ?? null, currentTerminalId(), invoiceType, data.payment_method || 'cash', nextCode,
          String(data.posted_date).slice(0, 10), dueDate, data.remarks ?? null, data.invoice_number,
          data.invoice_amount, data.tax_percentage ?? 0, data.tax_amount ?? 0,
          data.discount_percentage ?? 0, data.discount_amount ?? 0, data.total_amount,
@@ -1109,6 +1114,10 @@ router.delete('/:id', requirePerm('purchase-invoice.delete'), async (req, res, n
         }
         await deleteSupplierInvoiceLedger(conn, Number(locked.supplier_id), id, locked.posted_number);
       }
+      await emitActorEvent(conn, {
+        action: 'cancel', entityType: 'purchase_invoice', entityId: id,
+        detail: { posted_number: locked.posted_number, total_amount: locked.total_amount },
+      });
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await conn.query('DELETE FROM purchase_invoices WHERE id = ?', [id]);
       if (locked.purchase_order_id) {
@@ -1195,6 +1204,10 @@ router.post('/:id/reverse', requirePerm('purchase-invoice.delete'), async (req, 
       await conn.query(
         "UPDATE purchase_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
         [now, req.user.id, reason, id]);
+      await emitActorEvent(conn, {
+        action: 'void', entityType: 'purchase_invoice', entityId: id,
+        detail: { posted_number: locked.posted_number, total_amount: locked.total_amount, reason },
+      });
       if (locked.purchase_order_id) {
         await syncPurchaseOrderStatus(conn, Number(locked.purchase_order_id), req.user?.id);
       }

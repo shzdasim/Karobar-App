@@ -32,6 +32,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -476,11 +477,11 @@ async function syncSaleReturnCreditPayment(conn, saleReturn, amount, mode, user)
     if (dup.length) paymentNumber = `${baseNo}-${saleReturn.id}`;
     const [ins] = await conn.query(
       `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
-         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id)
-       VALUES (?, 'customer', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?)`,
+         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id, terminal_id)
+       VALUES (?, 'customer', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?, ?)`,
       [paymentNumber, saleReturn.customer_id, entryDate, amount, amount,
        saleReturn.posted_number, `Credit Note from Sale Return #${saleReturn.posted_number}`,
-       idempotencyKey, user?.id ?? saleReturn.user_id ?? null]);
+       idempotencyKey, user?.id ?? saleReturn.user_id ?? null, currentTerminalId()]);
     [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [ins.insertId]);
   }
   let [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
@@ -567,11 +568,11 @@ async function syncPurchaseReturnCreditPayment(conn, purchaseReturn, amount, mod
     if (dup.length) paymentNumber = `${baseNo}-${purchaseReturn.id}`;
     const [ins] = await conn.query(
       `INSERT INTO payments (payment_number, party_type, party_id, payment_date, amount, allocated_amount,
-         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id)
-       VALUES (?, 'supplier', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?)`,
+         unapplied_amount, payment_method, reference, status, notes, idempotency_key, created_by_id, terminal_id)
+       VALUES (?, 'supplier', ?, ?, ?, 0, ?, 'credit_note', ?, 'posted', ?, ?, ?, ?)`,
       [paymentNumber, purchaseReturn.supplier_id, entryDate, amount, amount,
        purchaseReturn.posted_number, `Debit Note from Purchase Return #${purchaseReturn.posted_number}`,
-       idempotencyKey, user?.id ?? null]);
+       idempotencyKey, user?.id ?? null, currentTerminalId()]);
     [[payment]] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [ins.insertId]);
   }
   let [allocs] = await conn.query('SELECT * FROM payment_allocations WHERE payment_id = ? ORDER BY id DESC', [payment.id]);
@@ -1135,10 +1136,10 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
       await validateEntitlement(conn, 'sale', data, null);
       const posted = await nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]);
       const [ins] = await conn.query(
-        `INSERT INTO sale_returns (user_id, customer_id, sale_invoice_id, posted_number, date,
+        `INSERT INTO sale_returns (user_id, terminal_id, customer_id, sale_invoice_id, posted_number, date,
            gross_total, discount_percentage, discount_amount, tax_percentage, tax_amount, total, remarks)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [req.user?.id, data.customer_id, data.sale_invoice_id ?? null, posted,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [req.user?.id, currentTerminalId(), data.customer_id, data.sale_invoice_id ?? null, posted,
          String(data.date).slice(0, 10), calc.gross_total, calc.discount_percentage,
          calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
          data.remarks ?? null]);
@@ -1265,6 +1266,10 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
       }
       await revertSaleReturnSettlement(conn, sr);
       await revertSaleItems(conn, id);
+      await emitActorEvent(conn, {
+        action: 'cancel', entityType: 'sale_return', entityId: id,
+        detail: { posted_number: sr.posted_number, total: sr.total },
+      });
       await conn.query('DELETE FROM sale_return_items WHERE sale_return_id = ?', [id]);
       await conn.query('DELETE FROM sale_returns WHERE id = ?', [id]);
       return true;
@@ -1357,10 +1362,10 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
       await validateEntitlement(conn, 'purchase', data, null);
       const posted = await nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/]);
       const [ins] = await conn.query(
-        `INSERT INTO purchase_returns (supplier_id, posted_number, date, purchase_invoice_id, remarks,
+        `INSERT INTO purchase_returns (supplier_id, user_id, terminal_id, posted_number, date, purchase_invoice_id, remarks,
            gross_total, discount_percentage, tax_percentage, discount_amount, tax_amount, total)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [data.supplier_id, posted, String(data.date).slice(0, 10), data.purchase_invoice_id ?? null,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.supplier_id, req.user?.id ?? null, currentTerminalId(), posted, String(data.date).slice(0, 10), data.purchase_invoice_id ?? null,
          data.remarks ?? null, calc.gross_total, calc.discount_percentage, calc.tax_percentage,
          calc.discount_amount, calc.tax_amount, calc.total]);
       const pr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total };
@@ -1466,6 +1471,10 @@ router.delete('/purchase-returns/:id', requirePerm('purchase-return.delete'), as
       }
       await revertPurchaseReturnSettlement(conn, pr);
       await revertPurchaseItems(conn, id);
+      await emitActorEvent(conn, {
+        action: 'cancel', entityType: 'purchase_return', entityId: id,
+        detail: { posted_number: pr.posted_number, total: pr.total },
+      });
       await conn.query('DELETE FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
       await conn.query('DELETE FROM purchase_returns WHERE id = ?', [id]);
       return true;

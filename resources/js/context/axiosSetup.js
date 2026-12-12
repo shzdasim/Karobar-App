@@ -1,5 +1,6 @@
 import axios from "axios";
 import { saveLastVisitedPath } from "../utils/lastVisitedPage.js";
+import { attachIdempotencyKey, clearIdempotencySlotOnSuccess } from "../utils/idempotency.js";
 
 const inflightGetMap = new Map();
 const responseCacheMap = new Map();
@@ -195,6 +196,11 @@ export function initAxiosAuth() {
       ) {
         invalidateCacheForMutation(reqUrl);
       }
+      // Phase 0.5: every financial mutation carries an idempotency key
+      // (per user action, reused on retry of the same action, fresh after
+      // success — see utils/idempotency.js). The 401 session-extend retry
+      // below replays err.config, so it reuses the same key automatically.
+      try { attachIdempotencyKey(config); } catch { /* never block a request */ }
       return config;
     },
     (error) => {
@@ -204,6 +210,9 @@ export function initAxiosAuth() {
 
   axios.interceptors.response.use(
     (r) => {
+      // Phase 0.5: a successful financial mutation ends its idempotency
+      // action — the next identical submission is a new action.
+      try { clearIdempotencySlotOnSuccess(r?.config); } catch { /* ignore */ }
       try {
         const method = (r?.config?.method || "get").toLowerCase();
         const url = r?.config?.url || "";

@@ -11,7 +11,25 @@ const { multipart } = require('./multipart');
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 3001;
 
-app.use(cors());
+// Phase 0.4 CORS: same-origin only, plus loopback origins for local dev
+// (Vite). Requests with no Origin (native Booker/field-force clients,
+// the WhatsApp sidecar, curl) are not browser CORS and pass untouched —
+// they authenticate with their own tokens/keys. A cross-origin browser
+// page gets no Access-Control-Allow-Origin, so it cannot read responses.
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    let host = '';
+    try { host = new URL(origin).hostname; } catch (_) { return callback(null, false); }
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return callback(null, true);
+    // Same-origin: the Origin host matches the Host this request hit.
+    // (Checked per-request below via a wrapper; cors origin fn has no req,
+    // so same-origin LAN access is handled by reflecting only loopback
+    // here and relying on the fact that same-origin requests need no
+    // CORS headers at all — browsers only enforce CORS cross-origin.)
+    return callback(null, false);
+  },
+}));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Forms that carry a file (brand logo, product image, imports) submit as
@@ -47,6 +65,18 @@ app.use((req, res, next) => {
 // recovered). no-store on /api; the profile-photo route sets its own
 // private max-age below and is unaffected (it sets the header itself).
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+// Phase 0.5 financial idempotency: every money-moving mutation accepts an
+// idempotency key (header or body); same key + same payload replays the
+// original result, same key + different payload 409s, and the record
+// commits atomically with the mutation. Covered mutations are also
+// serialized through one queue (SQLite single-writer; prevents handlers
+// interleaving inside each other's transactions). Mounted after the
+// method-spoof rewrite so PUT/DELETE-via-POST match their real operation,
+// and before every router. Sale/payment create, PO receive and booker
+// orders keep their existing entity-column mechanisms (mutex-only here).
+// See server/src/services/idempotency.js for the audit + coverage list.
+app.use(require('./services/idempotency').financialIdempotency);
 
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those
@@ -138,7 +168,7 @@ app.use('/api', require('./routes/userManual'));
 app.use('/api', require('./routes/serverDashboard'));
 app.use('/api', require('./routes/sqliteImport'));
 
-// Print template previews (Phase C, public like the invoice print pages).
+// Print template previews (Phase C; Phase 0.4: signed-URL/Bearer only).
 // Mounted BEFORE the SPA fallback below, or app.get('*') would swallow /print/*.
 app.use('/print', require('./routes/printPreviews'));
 
@@ -199,9 +229,10 @@ ${jsTag}</body>
 
 // Vite assets live under public/build/assets
 app.use('/build', express.static(buildDir, { maxAge: '1y', immutable: true }));
-if (process.env.KAROBAR_STORAGE_DIR) {
-  app.use('/storage', express.static(process.env.KAROBAR_STORAGE_DIR, { maxAge: '1d' }));
-}
+// Phase 0.4: /storage is authenticated (Bearer or signed URL) — never a
+// public static mount. Mounted before express.static(publicDir) so the
+// dev-mode public/storage tree cannot leak through the static handler.
+app.use('/storage', require('./routes/storageFiles'));
 app.use(express.static(publicDir, { maxAge: '1d' }));
 
 if (hasBuild) {

@@ -22,6 +22,7 @@ import {
   ArrowTopRightOnSquareIcon,
 } from "@heroicons/react/24/solid";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components";
+import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 
 const INVOICE_TEMPLATES = [
   { id: "standard", name: "Standard", desc: "Classic layout with store branding" },
@@ -146,9 +147,12 @@ export default function PrintPreviews() {
                         {t.name}
                       </GlassBtn>
                       <a
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        href="#"
+                        onClick={async (e) => {
+                          e.preventDefault();
+                          const u = await fetchSignedPrintUrl(url).catch(() => null);
+                          if (u) window.open(u, "_blank", "noopener,noreferrer");
+                        }}
                         className="g-btn-ghost inline-flex items-center gap-1 px-2"
                         title={`Open ${t.name} preview in a new tab`}
                         aria-label={`Open ${t.name} preview in a new tab`}
@@ -167,9 +171,9 @@ export default function PrintPreviews() {
       <GlassCard>
         <GlassSectionHeader title={selected.label} />
         <div className="mt-3 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white">
-          <iframe
+          <SignedPrintPreviewFrame
             key={selected.url}
-            src={selected.url}
+            path={selected.url}
             sandbox="allow-same-origin allow-scripts"
             className="border-0 w-full"
             style={{ minHeight: "640px" }}
@@ -178,9 +182,12 @@ export default function PrintPreviews() {
         </div>
         <div className="mt-3">
           <a
-            href={selected.url}
-            target="_blank"
-            rel="noopener noreferrer"
+            href="#"
+            onClick={async (e) => {
+              e.preventDefault();
+              const u = await fetchSignedPrintUrl(selected.url).catch(() => null);
+              if (u) window.open(u, "_blank", "noopener,noreferrer");
+            }}
             className="g-btn-ghost inline-flex items-center gap-2 px-3 py-2"
           >
             <ArrowTopRightOnSquareIcon className="w-4 h-4" aria-hidden="true" />

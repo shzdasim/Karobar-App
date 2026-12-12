@@ -6,6 +6,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -342,9 +343,9 @@ async function alignDrawerToCashInHand(conn, session, userId) {
   const diff = Math.round((Number(cashAccount.current_balance) - expected) * 100) / 100;
   if (Math.abs(diff) < 0.01) return 0;
   await conn.query(
-    `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
-     VALUES (?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
-    [session.id, userId || null, diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
+    `INSERT INTO cash_drawer_transactions (session_id, user_id, terminal_id, type, amount, reference_type, reference_id, notes)
+     VALUES (?, ?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
+    [session.id, userId || null, currentTerminalId(), diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
   const newExpected = Math.round((expected + diff) * 100) / 100;
   await conn.query('UPDATE cash_drawer_sessions SET closing_balance_expected = ? WHERE id = ?',
     [newExpected, session.id]);
@@ -379,16 +380,16 @@ async function mirrorDrawerMovement(conn, { accountRow, direction, amount, refTy
     const diff = Math.round((Number(balanceBefore) - expected) * 100) / 100;
     if (Math.abs(diff) >= 0.01) {
       await conn.query(
-        `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
-         VALUES (?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
-        [session.id, userId || null, diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
+        `INSERT INTO cash_drawer_transactions (session_id, user_id, terminal_id, type, amount, reference_type, reference_id, notes)
+         VALUES (?, ?, ?, ?, ?, 'cash_drawer_sync', NULL, 'Synchronised with Cash in Hand')`,
+        [session.id, userId || null, currentTerminalId(), diff > 0 ? 'cash_in' : 'cash_out', Math.abs(diff)]);
     }
   }
   const isManual = String(refType || '') === 'cash_drawer_manual';
   const [ins] = await conn.query(
-    `INSERT INTO cash_drawer_transactions (session_id, user_id, type, amount, reference_type, reference_id, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [session.id, userId || null, drawerTypeFor(direction, refType), amount,
+    `INSERT INTO cash_drawer_transactions (session_id, user_id, terminal_id, type, amount, reference_type, reference_id, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [session.id, userId || null, currentTerminalId(), drawerTypeFor(direction, refType), amount,
      drawerRefType !== undefined ? drawerRefType : (isManual ? 'manual' : (refType || null)),
      drawerRefId !== undefined ? drawerRefId : (isManual ? null : (refId || null)),
      txnDesc(description || '') || null]);
@@ -408,9 +409,9 @@ async function deposit(conn, account, amount, refType, refId, description, userI
   const newBalance = Math.round((balanceBefore + amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [newBalance, row.id]);
   const [ins] = await conn.query(
-    `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-     VALUES (?, ?, 'deposit', ?, ?, ?, ?, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Deposit to ${row.name}`)]
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'deposit', ?, ?, ?, ?, ?, NOW())`,
+    [row.id, userId || null, currentTerminalId(), amt, newBalance, refType, refId || null, txnDesc(description || `Deposit to ${row.name}`)]
   );
   await mirrorDrawerMovement(conn, {
     accountRow: row, direction: 'in', amount: amt, refType, refId,
@@ -442,9 +443,9 @@ async function withdraw(conn, account, amount, refType, refId, description, user
   const newBalance = Math.round((currentBal - amt) * 100) / 100;
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [newBalance, row.id]);
   const [ins] = await conn.query(
-    `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-     VALUES (?, ?, 'withdrawal', ?, ?, ?, ?, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, refType, refId || null, txnDesc(description || `Withdrawal from ${row.name}`)]
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'withdrawal', ?, ?, ?, ?, ?, NOW())`,
+    [row.id, userId || null, currentTerminalId(), amt, newBalance, refType, refId || null, txnDesc(description || `Withdrawal from ${row.name}`)]
   );
   await mirrorDrawerMovement(conn, {
     accountRow: row, direction: 'out', amount: amt, refType, refId,
@@ -475,9 +476,9 @@ async function adjustAccount(conn, account, type, amount, reason, userId) {
     ? `Manual deposit / adjustment: ${reason}`
     : `Manual expense / withdrawal: ${reason}`;
   const [ins] = await conn.query(
-    `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-     VALUES (?, ?, 'adjustment', ?, ?, 'manual', NULL, ?, NOW())`,
-    [row.id, userId || null, amt, newBalance, txnDesc(desc)]
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'adjustment', ?, ?, 'manual', NULL, ?, NOW())`,
+    [row.id, userId || null, currentTerminalId(), amt, newBalance, txnDesc(desc)]
   );
   await mirrorDrawerMovement(conn, {
     accountRow: row, direction: type === 'deposit' ? 'in' : 'out', amount: amt,
@@ -514,14 +515,14 @@ async function transferAccounts(conn, fromAccount, toAccount, amount, notes, use
   await conn.query('UPDATE accounts SET current_balance = ? WHERE id = ?', [toAfter, toLocked.id]);
   const desc = notes ? ` - ${notes}` : '';
   const [outIns] = await conn.query(
-    `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-     VALUES (?, ?, 'transfer_out', ?, ?, 'transfer', ?, ?, NOW())`,
-    [fromLocked.id, userId || null, amt, fromAfter, toLocked.id, txnDesc(`Transfer to ${toLocked.name}${desc}`)]
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'transfer_out', ?, ?, 'transfer', ?, ?, NOW())`,
+    [fromLocked.id, userId || null, currentTerminalId(), amt, fromAfter, toLocked.id, txnDesc(`Transfer to ${toLocked.name}${desc}`)]
   );
   const [inIns] = await conn.query(
-    `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-     VALUES (?, ?, 'transfer_in', ?, ?, 'transfer', ?, ?, NOW())`,
-    [toLocked.id, userId || null, amt, toAfter, fromLocked.id, txnDesc(`Transfer from ${fromLocked.name}${desc}`)]
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'transfer_in', ?, ?, 'transfer', ?, ?, NOW())`,
+    [toLocked.id, userId || null, currentTerminalId(), amt, toAfter, fromLocked.id, txnDesc(`Transfer from ${fromLocked.name}${desc}`)]
   );
   const [[outTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [outIns.insertId]);
   const [[inTxn]] = await conn.query('SELECT * FROM account_transactions WHERE id = ? LIMIT 1', [inIns.insertId]);
@@ -726,9 +727,9 @@ router.post('/', requirePerm('account.create'), async (req, res, next) => {
       const [[row]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [ins.insertId]);
       if (opening > 0) {
         await conn.query(
-          `INSERT INTO account_transactions (account_id, user_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
-           VALUES (?, ?, 'opening_balance', ?, ?, 'opening_balance', ?, ?, NOW())`,
-          [row.id, req.user.id, opening, opening, row.id, `Initial opening balance for ${row.name}`]
+          `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+           VALUES (?, ?, ?, 'opening_balance', ?, ?, 'opening_balance', ?, ?, NOW())`,
+          [row.id, req.user.id, currentTerminalId(), opening, opening, row.id, `Initial opening balance for ${row.name}`]
         );
       }
       return row;
@@ -852,7 +853,14 @@ router.post('/:id/adjust', requirePerm('account.adjust', 'account.update'), asyn
     }
     if (!b.reason || !String(b.reason).trim()) errors.reason = ['The reason field is required.'];
     if (Object.keys(errors).length) return validationError(res, errors);
-    const txn = await withTx(async (conn) => adjustAccount(conn, account, b.type, Number(b.amount), String(b.reason).trim(), req.user.id));
+    const txn = await withTx(async (conn) => {
+      const t = await adjustAccount(conn, account, b.type, Number(b.amount), String(b.reason).trim(), req.user.id);
+      await emitActorEvent(conn, {
+        action: 'account_adjustment', entityType: 'account', entityId: account.id,
+        detail: { type: b.type, amount: Number(b.amount), reason: String(b.reason).trim(), transaction_id: t.id },
+      });
+      return t;
+    });
     const [[fresh]] = await pool.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [req.params.id]);
     res.json({ message: 'Account adjusted successfully.', transaction: serialize(txn), account: serializeAccount(fresh) });
   } catch (e) {

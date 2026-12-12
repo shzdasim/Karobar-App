@@ -13,6 +13,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const { currentTerminalId } = require('../services/actorContext');
 const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { bulkInsert, bulkUpdate } = require('../services/stock');
@@ -337,8 +338,8 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
         : `[Quarantine Hold ${disposalNumber} - ${causeLabel}]`;
       // 1. Linked stock adjustment header (movement reports reflect the deduction).
       const [adjIns] = await conn.query(
-        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id) VALUES (?, ?, ?, ?, ?)',
-        [disposalNumber, disposalDate, `${adjNotePrefix}${data.notes ? ' ' + data.notes : ''}`.trim(), r2(totalCostValue), req.user.id]);
+        'INSERT INTO stock_adjustments (posted_number, posted_date, note, total_worth, user_id, terminal_id) VALUES (?, ?, ?, ?, ?, ?)',
+        [disposalNumber, disposalDate, `${adjNotePrefix}${data.notes ? ' ' + data.notes : ''}`.trim(), r2(totalCostValue), req.user.id, currentTerminalId()]);
       const adjId = adjIns.insertId;
       // 2. Disposal header.
       const [dIns] = await conn.query(

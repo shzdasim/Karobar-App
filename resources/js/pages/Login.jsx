@@ -61,10 +61,12 @@ export default function Login() {
     setLoading(true);
 
     try {
-      const { data } = await axios.post("/api/login", { 
-        email, 
+      const { data } = await axios.post("/api/login", {
+        email,
         password,
-        remember: rememberMe
+        remember: rememberMe,
+        // Per-device session label for the active-sessions list (Phase 0.2).
+        device_label: (navigator.userAgentData?.platform || navigator.platform || "Web browser").slice(0, 255),
       });
 
       // Handle remember me

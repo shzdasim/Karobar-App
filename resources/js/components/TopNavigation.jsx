@@ -55,7 +55,7 @@ export default function TopNavigation() {
   const buttonRefs = useRef({});
   const dropdownRef = useRef(null);
   const brandName = "Karobar App";
-  const logoCandidates = ["/storage/logos/logo.png", "/logo.png"];
+  const logoCandidates = ["/logo.png"];
 
   // Get theme colors with defaults
   const themeColors = useMemo(() => ({

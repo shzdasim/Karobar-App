@@ -1265,6 +1265,26 @@ export default function Topbar({
                   >
                     Logout
                   </button>
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false);
+                      if (!window.confirm("Log out everywhere? Every device/counter signed in as you will be logged out immediately.")) return;
+                      fetch("/api/logout-everywhere", {
+                        method: "POST",
+                        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+                      }).then((r) => {
+                        if (!r.ok) throw new Error("revoke failed");
+                        logout();
+                        navigate("/");
+                      }).catch(() => {
+                        toast.error("Could not log out everywhere — your other sessions are still active. Check the connection and try again.");
+                      });
+                    }}
+                    className="workspace-user-menu-item"
+                  >
+                    Log out everywhere
+                  </button>
                 </div>
               )}
             </div>

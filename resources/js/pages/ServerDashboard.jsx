@@ -114,6 +114,17 @@ export default function ServerDashboard() {
     }
   };
 
+  const logoutEverywhere = async (userId, label) => {
+    if (!window.confirm(`Log out "${label}" everywhere? Every device/counter signed in as this user will be logged out immediately.`)) return;
+    try {
+      await axios.post(`/api/server/users/${userId}/logout-everywhere`);
+      toast.success("All sessions for this user revoked.");
+      await loadAll();
+    } catch (e) {
+      toast.error(e?.response?.data?.message || "Failed to log out everywhere.");
+    }
+  };
+
   const exportDatabase = async () => {
     setExporting(true);
     try {
@@ -311,7 +322,7 @@ export default function ServerDashboard() {
                   <thead>
                     <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
                       <th className="py-2 pr-3 font-semibold">User</th>
-                      <th className="py-2 pr-3 font-semibold">Token</th>
+                      <th className="py-2 pr-3 font-semibold">Device</th>
                       <th className="py-2 pr-3 font-semibold">Token Preview</th>
                       <th className="py-2 pr-3 font-semibold">Last Used</th>
                       <th className="py-2 pr-3 font-semibold">Expires</th>
@@ -326,7 +337,12 @@ export default function ServerDashboard() {
                           <div className="font-semibold text-gray-900 dark:text-white">{s.user?.name || "—"}</div>
                           <div className="text-gray-500 dark:text-slate-400">{s.user?.email || ""}</div>
                         </td>
-                        <td className="py-2 pr-3">{s.name}</td>
+                        <td className="py-2 pr-3">
+                          <div>{s.device_label || s.name}</div>
+                          <div className="text-gray-500 dark:text-slate-400">
+                            {s.last_ip || ""}{s.terminal_id ? ` • Terminal #${s.terminal_id}` : ""}
+                          </div>
+                        </td>
                         <td className="py-2 pr-3 font-mono">{s.token_preview || "—"}</td>
                         <td className="py-2 pr-3">{formatDateTime(s.last_used_at)}</td>
                         <td className="py-2 pr-3">{formatDateTime(s.expires_at)}</td>
@@ -341,11 +357,16 @@ export default function ServerDashboard() {
                         </td>
                         <td className="py-2 text-right">
                           {can.manage && !s.is_current && (
-                            <GlassBtn variant="ghost" onClick={() => revokeSession(s.id, `${s.user?.name || "User"} — ${s.name}`)} className="inline-flex items-center gap-1 text-rose-600">
+                            <GlassBtn variant="ghost" onClick={() => revokeSession(s.id, `${s.user?.name || "User"} — ${s.device_label || s.name}`)} className="inline-flex items-center gap-1 text-rose-600">
                               <TrashIcon className="w-3.5 h-3.5" /> Revoke
                             </GlassBtn>
                           )}
-                          {s.is_current && <span className="text-gray-400">—</span>}
+                          {can.manage && s.user?.id && (
+                            <GlassBtn variant="ghost" onClick={() => logoutEverywhere(s.user.id, s.user?.name || "User")} className="inline-flex items-center gap-1 text-rose-600">
+                              Log out everywhere
+                            </GlassBtn>
+                          )}
+                          {!can.manage && <span className="text-gray-400">—</span>}
                         </td>
                       </tr>
                     ))}

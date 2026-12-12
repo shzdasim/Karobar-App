@@ -15,6 +15,7 @@ import {
   PrinterIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard } from "@/components/Glass.jsx";
+import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import SmtpSetting from "./SmtpSetting.jsx";
 import WhatsAppSetting from "./WhatsAppSetting.jsx";
@@ -1455,8 +1456,8 @@ export default function DocumentSharingSetting({
               </div>
             </div>
             <div className="flex-1 bg-gray-100 dark:bg-slate-900 p-2 sm:p-4 min-h-0">
-              <iframe
-                src={`/print/share-preview/${activePaperSize}/${previewTemplate}?show_logo=${
+              <SignedPrintPreviewFrame
+                path={`/print/share-preview/${activePaperSize}/${previewTemplate}?show_logo=${
                   showLogo ? 1 : 0
                 }&note=${encodeURIComponent(form.note ?? "")}`}
                 sandbox="allow-same-origin allow-scripts"

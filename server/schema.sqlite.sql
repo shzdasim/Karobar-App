@@ -39,12 +39,16 @@ CREATE TABLE IF NOT EXISTS personal_access_tokens (
   last_used_at TEXT NULL,
   expires_at TEXT NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL,
+  device_label VARCHAR(255) NULL,
+  last_ip VARCHAR(45) NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS personal_access_tokens_token_unique ON personal_access_tokens ("token");
 CREATE INDEX IF NOT EXISTS personal_access_tokens_tokenable_type_tokenable_id_index ON personal_access_tokens ("tokenable_type", "tokenable_id");
 CREATE INDEX IF NOT EXISTS personal_access_tokens_expires_at_index ON personal_access_tokens ("expires_at");
 CREATE INDEX IF NOT EXISTS idx_pat_created_at ON personal_access_tokens ("created_at");
+CREATE INDEX IF NOT EXISTS idx_pat_terminal_id ON personal_access_tokens ("terminal_id");
 CREATE TRIGGER IF NOT EXISTS trg_personal_access_tokens_updated_at AFTER UPDATE ON personal_access_tokens FOR EACH ROW BEGIN
   UPDATE personal_access_tokens SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
 END;
@@ -509,8 +513,10 @@ CREATE TABLE IF NOT EXISTS stock_adjustments (
   user_id INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL,
   CONSTRAINT stock_adjustments_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_stock_adjustments_terminal_id ON stock_adjustments ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS stock_adjustments_posted_number_unique ON stock_adjustments ("posted_number");
 CREATE INDEX IF NOT EXISTS idx_sa_posted_date ON stock_adjustments ("posted_date");
 CREATE INDEX IF NOT EXISTS idx_sa_user_id ON stock_adjustments ("user_id");
@@ -633,11 +639,13 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   salesman_id INTEGER NULL,
   idempotency_key VARCHAR(100) NULL,
   idempotency_payload_hash VARCHAR(64) NULL,
+  terminal_id INTEGER NULL,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_reversed_by_id_fk FOREIGN KEY (reversed_by_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_sale_invoices_terminal_id ON sale_invoices ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS sale_invoices_posted_number_unique ON sale_invoices ("posted_number");
 CREATE UNIQUE INDEX IF NOT EXISTS sale_invoices_idempotency_key_unique ON sale_invoices ("idempotency_key");
 CREATE INDEX IF NOT EXISTS sale_invoices_status_index ON sale_invoices ("status");
@@ -719,10 +727,15 @@ CREATE TABLE IF NOT EXISTS purchase_invoices (
   payment_method VARCHAR(255) NOT NULL DEFAULT 'cash',
   due_date TEXT NULL,
   account_id INTEGER NULL,
+  terminal_id INTEGER NULL,
+  user_id INTEGER NULL,
+  CONSTRAINT purchase_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT purchase_invoices_purchase_order_id_fk FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders (id) ON DELETE RESTRICT,
   CONSTRAINT purchase_invoices_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
   CONSTRAINT purchase_invoices_reversed_by_id_fk FOREIGN KEY (reversed_by_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_purchase_invoices_terminal_id ON purchase_invoices ("terminal_id");
+CREATE INDEX IF NOT EXISTS idx_purchase_invoices_user_id ON purchase_invoices ("user_id");
 CREATE UNIQUE INDEX IF NOT EXISTS purchase_invoices_receipt_key_unique ON purchase_invoices ("receipt_key");
 CREATE INDEX IF NOT EXISTS purchase_invoices_purchase_order_id_index ON purchase_invoices ("purchase_order_id");
 CREATE INDEX IF NOT EXISTS purchase_invoices_status_index ON purchase_invoices ("status");
@@ -801,10 +814,12 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   payment_method VARCHAR(255) NOT NULL DEFAULT 'cash',
   credited_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   remarks TEXT NULL,
+  terminal_id INTEGER NULL,
   CONSTRAINT sale_returns_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_sale_returns_terminal_id ON sale_returns ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS sale_returns_posted_number_unique ON sale_returns ("posted_number");
 CREATE INDEX IF NOT EXISTS sale_returns_account_id_index ON sale_returns ("account_id");
 CREATE INDEX IF NOT EXISTS idx_sr_sale_invoice_id ON sale_returns ("sale_invoice_id");
@@ -860,9 +875,14 @@ CREATE TABLE IF NOT EXISTS purchase_returns (
   settlement_mode VARCHAR(255) NOT NULL DEFAULT 'cash_refund',
   payment_method VARCHAR(255) NOT NULL DEFAULT 'cash',
   credited_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  terminal_id INTEGER NULL,
+  user_id INTEGER NULL,
+  CONSTRAINT purchase_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT purchase_returns_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
   CONSTRAINT purchase_returns_purchase_invoice_id_fk FOREIGN KEY (purchase_invoice_id) REFERENCES purchase_invoices (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_purchase_returns_terminal_id ON purchase_returns ("terminal_id");
+CREATE INDEX IF NOT EXISTS idx_purchase_returns_user_id ON purchase_returns ("user_id");
 CREATE UNIQUE INDEX IF NOT EXISTS purchase_returns_posted_number_unique ON purchase_returns ("posted_number");
 CREATE INDEX IF NOT EXISTS purchase_returns_account_id_index ON purchase_returns ("account_id");
 CREATE INDEX IF NOT EXISTS idx_pr_supplier_id ON purchase_returns ("supplier_id");
@@ -928,8 +948,10 @@ CREATE TABLE IF NOT EXISTS payments (
   cheque_status VARCHAR(30) NULL,
   cleared_at TEXT NULL,
   bounced_at TEXT NULL,
-  account_id INTEGER NULL
+  account_id INTEGER NULL,
+  terminal_id INTEGER NULL
 );
+CREATE INDEX IF NOT EXISTS idx_payments_terminal_id ON payments ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS payments_payment_number_unique ON payments ("payment_number");
 CREATE UNIQUE INDEX IF NOT EXISTS payments_idempotency_key_unique ON payments ("idempotency_key");
 CREATE INDEX IF NOT EXISTS payments_party_type_index ON payments ("party_type");
@@ -1157,9 +1179,11 @@ CREATE TABLE IF NOT EXISTS account_transactions (
   transaction_date TEXT NOT NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL,
   CONSTRAINT account_transactions_account_id_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE,
   CONSTRAINT account_transactions_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_account_transactions_terminal_id ON account_transactions ("terminal_id");
 CREATE INDEX IF NOT EXISTS account_transactions_type_index ON account_transactions ("type");
 CREATE INDEX IF NOT EXISTS account_transactions_reference_id_index ON account_transactions ("reference_id");
 CREATE INDEX IF NOT EXISTS account_transactions_transaction_date_index ON account_transactions ("transaction_date");
@@ -1210,8 +1234,10 @@ CREATE TABLE IF NOT EXISTS journal_entries (
   reversed_at TEXT NULL,
   reversal_reason VARCHAR(500) NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL
 );
+CREATE INDEX IF NOT EXISTS idx_journal_entries_terminal_id ON journal_entries ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS journal_entries_entry_number_unique ON journal_entries ("entry_number");
 CREATE INDEX IF NOT EXISTS journal_entries_entry_date_index ON journal_entries ("entry_date");
 CREATE INDEX IF NOT EXISTS journal_entries_reference_type_index ON journal_entries ("reference_type");
@@ -1295,10 +1321,12 @@ CREATE TABLE IF NOT EXISTS expenses (
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   deleted_at TEXT NULL,
+  terminal_id INTEGER NULL,
   CONSTRAINT expenses_expense_category_id_fk FOREIGN KEY (expense_category_id) REFERENCES expense_categories (id) ON DELETE CASCADE,
   CONSTRAINT expenses_account_id_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE SET NULL,
   CONSTRAINT expenses_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_expenses_terminal_id ON expenses ("terminal_id");
 CREATE UNIQUE INDEX IF NOT EXISTS expenses_expense_number_unique ON expenses ("expense_number");
 CREATE INDEX IF NOT EXISTS expenses_expense_number_index ON expenses ("expense_number");
 CREATE INDEX IF NOT EXISTS expenses_date_index ON expenses ("date");
@@ -1579,8 +1607,10 @@ CREATE TABLE IF NOT EXISTS cash_drawer_sessions (
   notes TEXT NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL,
   CONSTRAINT fk_cash_drawer_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_cash_drawer_sessions_terminal_id ON cash_drawer_sessions ("terminal_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_sessions_user_id ON cash_drawer_sessions ("user_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_sessions_opened_at ON cash_drawer_sessions ("opened_at");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_sessions_closed_at ON cash_drawer_sessions ("closed_at");
@@ -1601,9 +1631,11 @@ CREATE TABLE IF NOT EXISTS cash_drawer_transactions (
   notes VARCHAR(255) NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  terminal_id INTEGER NULL,
   CONSTRAINT fk_cash_drawer_txns_session FOREIGN KEY (session_id) REFERENCES cash_drawer_sessions (id) ON DELETE CASCADE,
   CONSTRAINT fk_cash_drawer_txns_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_cash_drawer_transactions_terminal_id ON cash_drawer_transactions ("terminal_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_session_id ON cash_drawer_transactions ("session_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_user_id ON cash_drawer_transactions ("user_id");
 CREATE INDEX IF NOT EXISTS idx_cash_drawer_txns_type ON cash_drawer_transactions ("type");
@@ -2247,3 +2279,48 @@ CREATE TABLE IF NOT EXISTS whatsapp_pending_selections (
 );
 CREATE INDEX IF NOT EXISTS whatsapp_pending_selections_expires_idx ON whatsapp_pending_selections ("expires_at");
 CREATE INDEX IF NOT EXISTS whatsapp_pending_selections_status_idx ON whatsapp_pending_selections ("status");
+
+-- ---------- actor_events (multi-terminal Phase 0.3 audit log) ----------
+-- Void/cancel, discount/credit override and drawer actions with the
+-- acting user + terminal (terminal_id NULL = server/standalone; plain
+-- integer, no FK — Phase 1 registry adopts it, history never cascades).
+CREATE TABLE IF NOT EXISTS actor_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  user_id INTEGER NULL,
+  terminal_id INTEGER NULL,
+  action VARCHAR(60) NOT NULL,
+  entity_type VARCHAR(120) NULL,
+  entity_id INTEGER NULL,
+  detail TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT actor_events_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_actor_events_user_id ON actor_events ("user_id");
+CREATE INDEX IF NOT EXISTS idx_actor_events_terminal_id ON actor_events ("terminal_id");
+CREATE INDEX IF NOT EXISTS idx_actor_events_entity ON actor_events ("entity_type", "entity_id");
+CREATE INDEX IF NOT EXISTS idx_actor_events_action ON actor_events ("action");
+CREATE INDEX IF NOT EXISTS idx_actor_events_created_at ON actor_events ("created_at");
+CREATE TRIGGER IF NOT EXISTS trg_actor_events_updated_at AFTER UPDATE ON actor_events FOR EACH ROW BEGIN
+  UPDATE actor_events SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
+END;
+
+-- ---------- idempotency_records (multi-terminal Phase 0.5) ----------
+-- Completed keyed financial mutations, scoped (user, terminal, operation,
+-- key); terminal_id 0 = server/standalone. Inserted atomically with the
+-- mutation; 72h expiry (epoch ms) with opportunistic cleanup. Sale/payment
+-- create, PO receive and booker orders keep entity-column mechanisms.
+CREATE TABLE IF NOT EXISTS idempotency_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  terminal_id INTEGER NOT NULL DEFAULT 0,
+  operation VARCHAR(160) NOT NULL,
+  idempotency_key VARCHAR(191) NOT NULL,
+  payload_hash VARCHAR(64) NOT NULL,
+  response_status INTEGER NOT NULL,
+  response_body TEXT NULL,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  UNIQUE (user_id, terminal_id, operation, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idempotency_records_expires_idx ON idempotency_records (expires_at);

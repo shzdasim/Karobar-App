@@ -385,7 +385,7 @@ export default function BrandsIndex() {
                         <div className="flex items-center gap-3">
                           {b.image ? (
                             <img
-                              src={`/storage/${b.image}`}
+                              src={b.image_url || b.image}
                               alt={b.name}
                               className="w-10 h-10 rounded-xl object-contain ring-1 ring-gray-200/70 bg-white/70 shrink-0"
                             />

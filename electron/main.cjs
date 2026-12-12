@@ -1121,7 +1121,7 @@ async function printActiveTabSmart() {
     docUrl = await wc.executeJavaScript('window.__karobarPrintUrl || null');
   } catch (_) {}
   if (typeof docUrl === 'string' && docUrl.trim()) {
-    console.log('[print] Ctrl+P: printing document URL', docUrl);
+    console.log('[print] Ctrl+P: printing document URL (signed, redacted)');
     return silentPrintUrl(docUrl).catch(() => false);
   }
   console.log('[print] Ctrl+P: no document URL, printing active tab');
@@ -1156,10 +1156,13 @@ function silentPrintUrl(url) {
   let targetUrl = String(url);
   try {
     const u = new URL(targetUrl);
-    if (!u.searchParams.has('type')) {
+    // Phase 0.4: a signed print URL binds type/template in its signature —
+    // injecting params would invalidate it. Only unsigned URLs (legacy
+    // callers) get the printer defaults injected.
+    if (!u.searchParams.has('sig') && !u.searchParams.has('type')) {
       u.searchParams.set('type', settings.printer_type);
     }
-    if (!u.searchParams.has('template')) {
+    if (!u.searchParams.has('sig') && !u.searchParams.has('template')) {
       u.searchParams.set(
         'template',
         settings.printer_type === 'thermal' ? settings.thermal_template : settings.a4_template

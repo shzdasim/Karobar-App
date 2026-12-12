@@ -8,6 +8,7 @@ const { checkStringLengths } = require('../crud');
 const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
 const whatsappAgent = require('../services/whatsappAgent');
+const { signedStorageUrl } = require('../services/signedUrls');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -314,7 +315,7 @@ router.get('/sale-system', async (req, res, next) => {
       : !!(s.store_name && s.store_name !== 'Karobar App');
     res.json({
       store_name: s.store_name || 'Karobar App',
-      logo_url: s.logo_path ? `/storage/${s.logo_path}` : null,
+      logo_url: s.logo_path ? signedStorageUrl(s.logo_path) : null,
       sale_system: s.sale_system || 'retail_wholesale',
       shop_type: s.shop_type || 'pharmacy',
       currency_code: s.currency_code || 'PKR',

@@ -151,7 +151,7 @@ function DetailPane({ detail, loading, error, onOpen }) {
           <div className="w-16 h-16 rounded-xl overflow-hidden bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 shadow-xs flex items-center justify-center">
             {detail.image ? (
               <img
-                src={detail.image.startsWith("http") ? detail.image : `/storage/${detail.image}`}
+                src={detail.image_url || detail.image}
                 alt={detail.name}
                 className="w-full h-full object-cover"
               />

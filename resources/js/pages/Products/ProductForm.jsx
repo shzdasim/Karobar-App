@@ -1267,7 +1267,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
         await fetchNewCodes();
       } else {
         if (initialData?.image) {
-          const imageUrl = `${window.location.origin}/storage/${initialData.image}`;
+          const imageUrl = initialData.image_url ? new URL(initialData.image_url, window.location.origin).href : initialData.image;
           setFiles([{ source: imageUrl, options: { type: "remote" } }]);
         }
         await fetchBatches();

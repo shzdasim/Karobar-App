@@ -165,7 +165,7 @@ export default function ClassicSidebar({
   // drift. The sidebar entry below is just the link to the full page.
   const brandName = appName && appName !== "ERP" ? appName : "Karobar App";
   const logoCandidates = [
-    ...new Set([logoUrl, "/storage/logos/logo.png", "/logo.png"].filter(Boolean)),
+    ...new Set([logoUrl, "/logo.png"].filter(Boolean)),
   ];
 
   // Cleanly grouped, domain-sorted menu definition:

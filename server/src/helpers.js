@@ -10,11 +10,25 @@ function toISO(v) {
 }
 
 // Deep-convert datetime strings in an object/array (leaves YYYY-MM-DD dates alone).
+// Phase 0.4: stored-file references gain a short-lived signed URL sibling
+// (image -> image_url, logo_path -> logo_url, prescription_image_path ->
+// prescription_image_url) because /storage is no longer public and <img>
+// tags cannot send a Bearer header. The raw path fields are unchanged.
+const { signedStorageUrl } = require('./services/signedUrls');
 function serialize(value) {
   if (Array.isArray(value)) return value.map(serialize);
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) out[k] = serialize(v);
+    if (typeof value.image === 'string' && value.image && !out.image_url) {
+      out.image_url = signedStorageUrl(value.image);
+    }
+    if (typeof value.logo_path === 'string' && value.logo_path && !out.logo_url) {
+      out.logo_url = signedStorageUrl(value.logo_path);
+    }
+    if (typeof value.prescription_image_path === 'string' && value.prescription_image_path) {
+      out.prescription_image_url = signedStorageUrl(value.prescription_image_path);
+    }
     return out;
   }
   return toISO(value);

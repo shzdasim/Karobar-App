@@ -22,6 +22,7 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { deposit, withdraw, getCashInHandAccount, alignDrawerToCashInHand, ensureShopDrawerSession } = require('./accounts');
+const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -375,9 +376,13 @@ router.post('/cash-drawer/open', requirePerm('cash-drawer.open'), async (req, re
       const opening = r2(Number(data.opening_balance));
       const [ins] = await conn.query(
         `INSERT INTO cash_drawer_sessions
-           (user_id, opened_at, status, opening_balance, closing_balance_expected, closing_balance_actual, difference, notes)
-         VALUES (?, NOW(), 'open', ?, ?, NULL, 0, ?)`,
-        [req.user.id, opening, opening, data.notes ?? null]);
+           (user_id, terminal_id, opened_at, status, opening_balance, closing_balance_expected, closing_balance_actual, difference, notes)
+         VALUES (?, ?, NOW(), 'open', ?, ?, NULL, 0, ?)`,
+        [req.user.id, currentTerminalId(), opening, opening, data.notes ?? null]);
+      await emitActorEvent(conn, {
+        action: 'drawer_open', entityType: 'cash_drawer_session', entityId: ins.insertId,
+        detail: { opening_balance: opening },
+      });
       // Counted float is the physical truth at open: align Cash in Hand to
       // it (cash introduced/removed, audited).
       await alignCashInHandTo(conn, opening, 'cash_drawer_open',
@@ -448,6 +453,11 @@ router.post('/cash-drawer/transaction', requirePerm('cash-drawer.transaction'), 
         await withdraw(conn, account, amount, 'cash_drawer_manual', null, data.notes, req.user.id, { allowNegative: true });
       }
       await recalcExpected(conn, locked[0]);
+      await emitActorEvent(conn, {
+        action: data.type === 'cash_in' ? 'drawer_deposit' : 'drawer_payout',
+        entityType: 'cash_drawer_session', entityId: session.id,
+        detail: { amount, notes: data.notes },
+      });
       const [tRows] = await conn.query(
         'SELECT * FROM cash_drawer_transactions WHERE session_id = ? ORDER BY id DESC LIMIT 1', [session.id]);
       const [fresh] = await conn.query('SELECT * FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [session.id]);
@@ -525,6 +535,10 @@ router.post('/cash-drawer/close', requirePerm('cash-drawer.close'), async (req, 
       // session, so alignment always applies.
       await alignCashInHandTo(conn, actual, 'cash_drawer_close',
         'Cash drawer closed — Cash in Hand aligned to counted cash', req.user.id);
+      await emitActorEvent(conn, {
+        action: 'drawer_close', entityType: 'cash_drawer_session', entityId: session.id,
+        detail: { expected, actual, difference },
+      });
       return session.id;
     });
     const session = await loadSessionWithTxns(pool, result);

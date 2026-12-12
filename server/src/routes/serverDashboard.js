@@ -35,7 +35,7 @@ const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
 const { pool } = require('../db');
-const { authMiddleware, requirePerm } = require('../auth');
+const { authMiddleware, requirePerm, deleteUserTokens } = require('../auth');
 const { serialize, validationError } = require('../helpers');
 
 // SQ2-BUG-05: the dashboard labelled the database "MySQL" even on SQLite
@@ -81,6 +81,9 @@ function publicSession(row, currentTokenId) {
     token_preview: tokenPreview(row.token),
     abilities: (() => { try { return JSON.parse(row.abilities || '[]'); } catch { return []; } })(),
     user: row.tokenable_id ? { id: row.tokenable_id, name: row.user_name || null, email: row.user_email || null } : null,
+    terminal_id: row.terminal_id ?? null,
+    device_label: row.device_label ?? null,
+    last_ip: row.last_ip ?? null,
     last_used_at: row.last_used_at,
     expires_at: row.expires_at,
     created_at: row.created_at,
@@ -307,6 +310,19 @@ router.post('/server/sessions/:id/revoke', requirePerm('server.manage'), async (
     if (!rows.length) return res.status(404).json({ message: 'Session not found' });
     await pool.query('DELETE FROM personal_access_tokens WHERE id = ?', [id]);
     res.json({ message: 'Session revoked successfully.', id });
+  } catch (e) { next(e); }
+});
+
+// POST /api/server/users/:id/logout-everywhere — admin revokes every
+// session of a user (Phase 0.2: login no longer kicks, so this explicit
+// action is how a lost counter / departed cashier is cut off everywhere).
+router.post('/server/users/:id/logout-everywhere', requirePerm('server.manage'), async (req, res, next) => {
+  try {
+    const targetId = Number(req.params.id);
+    const [rows] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [targetId]);
+    if (!rows.length) return res.status(404).json({ message: 'User not found' });
+    await deleteUserTokens(targetId);
+    res.json({ message: 'All sessions for this user have been revoked.', user_id: targetId });
   } catch (e) { next(e); }
 });
 

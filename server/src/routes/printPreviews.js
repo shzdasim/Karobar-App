@@ -34,6 +34,17 @@
 const express = require('express');
 const { pool } = require('../db');
 const { getPrintCalibration } = require('../services/printCalibration');
+const { signedUrl, signedStorageUrl, requireSignedOrBearer } = require('../services/signedUrls');
+const { authMiddleware } = require('../auth');
+// Phase 0.4 preview scope: the preview path + its render query params
+// (exp/sig excluded), so a signed thumbnail URL cannot be retargeted.
+function previewScope(pathname, query) {
+  const parts = Object.keys(query || {})
+    .filter((k) => k !== 'exp' && k !== 'sig')
+    .sort().map((k) => `${k}=${query[k]}`);
+  return `print-preview:${pathname}${parts.length ? '?' + parts.join('&') : ''}`;
+}
+const previewGuard = requireSignedOrBearer((req) => previewScope(req.path, req.query));
 
 const router = express.Router();
 
@@ -231,7 +242,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
 
   const storeName = setting.store_name || 'Karobar App';
   const logoHtml = cal.showLogo && setting.logo_path
-    ? `<div style="margin-bottom:4px;"><img src="/storage/${esc(String(setting.logo_path).replace(/^\/+/, ''))}" alt="" style="max-height:${paper === 'thermal' ? '36px' : '54px'};max-width:100%;object-fit:contain;" /></div>`
+    ? `<div style="margin-bottom:4px;"><img src="${esc(signedStorageUrl(String(setting.logo_path).replace(/^\/+/, '')) || '')}" alt="" style="max-height:${paper === 'thermal' ? '36px' : '54px'};max-width:100%;object-fit:contain;" /></div>`
     : '';
   const headerInner = `
     ${logoHtml}
@@ -388,7 +399,7 @@ ${footerNote ? `<div style="font-size:${fs(9)}px;color:#555;text-align:center;ma
 // ---- Routes (paths mirror .NET exactly) ----
 
 // GET /print/thermal-preview/:template
-router.get('/thermal-preview/:template', async (req, res, next) => {
+router.get('/thermal-preview/:template', previewGuard, async (req, res, next) => {
   try {
     const template = norm(req.params.template);
     if (!INVOICE_TEMPLATES.includes(template)) return res.status(404).send('Template not found');
@@ -400,7 +411,7 @@ router.get('/thermal-preview/:template', async (req, res, next) => {
 });
 
 // GET /print/a4-preview/:template
-router.get('/a4-preview/:template', async (req, res, next) => {
+router.get('/a4-preview/:template', previewGuard, async (req, res, next) => {
   try {
     const template = norm(req.params.template);
     if (!INVOICE_TEMPLATES.includes(template)) return res.status(404).send('Template not found');
@@ -412,7 +423,7 @@ router.get('/a4-preview/:template', async (req, res, next) => {
 });
 
 // GET /print/sticker-preview/:template?  (default: classic)
-router.get('/sticker-preview/:template?', async (req, res, next) => {
+router.get('/sticker-preview/:template?', previewGuard, async (req, res, next) => {
   try {
     const template = norm(req.params.template || 'classic');
     if (!STICKER_TEMPLATES.includes(template)) return res.status(404).send('Template not found');
@@ -422,7 +433,7 @@ router.get('/sticker-preview/:template?', async (req, res, next) => {
 });
 
 // GET /print/share-preview/:size/:template
-router.get('/share-preview/:size/:template', async (req, res, next) => {
+router.get('/share-preview/:size/:template', previewGuard, async (req, res, next) => {
   try {
     const size = norm(req.params.size);
     const template = norm(req.params.template);
@@ -440,6 +451,25 @@ router.get('/share-preview/:size/:template', async (req, res, next) => {
     }
     res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: size, colorMode: true }));
   } catch (e) { next(e); }
+});
+
+// GET /print/preview-url?path=/print/thermal-preview/standard&... —
+// authenticated mint for the signed preview URLs the Settings iframes
+// load (they cannot send a Bearer header). Only preview paths mint.
+router.get('/preview-url', authMiddleware, (req, res) => {
+  const raw = String(req.query.path || '');
+  let u;
+  try { u = new URL(raw, 'http://localhost'); } catch (_) { return res.status(422).json({ message: 'Invalid preview path' }); }
+  if (!/^\/print\/(thermal-preview|a4-preview|sticker-preview|share-preview)(\/|$)/.test(u.pathname)) {
+    return res.status(422).json({ message: 'Invalid preview path' });
+  }
+  const query = {};
+  for (const [k, v] of u.searchParams) if (k !== 'exp' && k !== 'sig') query[k] = v;
+  const qs = new URLSearchParams(query).toString();
+  const target = u.pathname + (qs ? `?${qs}` : '');
+  // Scope path is router-relative (req.path inside this router).
+  const scope = previewScope(u.pathname.replace(/^\/print/, ''), query);
+  res.json({ url: signedUrl(target, scope) });
 });
 
 router.renderInvoiceHtml = renderInvoiceHtml;

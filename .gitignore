@@ -63,3 +63,6 @@ server/*.sqlite-shm
 /release/
 /keys/
 *.pem
+
+# Phase 0.4 per-install HMAC signing secret (never commit)
+**/.signing-secret

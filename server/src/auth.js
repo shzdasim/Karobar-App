@@ -4,6 +4,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { pool } = require('./db');
+const { runWithActor } = require('./services/actorContext');
 
 const REMEMBER_ME_MINUTES = 1440; // 24h
 const DEFAULT_MINUTES = 20;
@@ -12,15 +13,23 @@ function newPlainToken() {
   return crypto.randomBytes(32).toString('hex'); // 64 hex chars
 }
 
-async function createTokenForUser(userId, minutes) {
+// Phase 0.2: each login mints its OWN token row (per-device session) —
+// login no longer revokes the user's other sessions. terminalId is set
+// only when a validated terminal credential was presented at login
+// (Phase 1 issues credentials; until then it stays null). deviceLabel /
+// lastIp are display metadata for the active-sessions list.
+async function createTokenForUser(userId, minutes, { terminalId = null, deviceLabel = null, lastIp = null } = {}) {
   const plain = newPlainToken();
   const hashed = crypto.createHash('sha256').update(plain).digest('hex');
   const expiresAt = new Date(Date.now() + minutes * 60 * 1000);
   const [res] = await pool.query(
     `INSERT INTO personal_access_tokens
-       (tokenable_type, tokenable_id, name, token, abilities, expires_at)
-     VALUES (?, ?, 'api_token', ?, '["*"]', ?)`,
-    ['App\\Models\\User', userId, hashed, expiresAt]
+       (tokenable_type, tokenable_id, name, token, abilities, expires_at, terminal_id, device_label, last_ip)
+     VALUES (?, ?, 'api_token', ?, '["*"]', ?, ?, ?, ?)`,
+    ['App\\Models\\User', userId, hashed, expiresAt,
+     terminalId ? Number(terminalId) : null,
+     deviceLabel ? String(deviceLabel).slice(0, 255) : null,
+     lastIp ? String(lastIp).slice(0, 45) : null]
   );
   const tokenId = res.insertId;
   return { plainText: `${tokenId}|${plain}`, expiresAt, tokenId };
@@ -123,16 +132,66 @@ function can(user, ...names) {
 // it without bound.
 const LAST_USED_TOUCH_MS = 15 * 60 * 1000;
 const lastUsedTouch = new Map(); // token id -> epoch ms of the last touch
-function touchLastUsedAt(row) {
+function touchLastUsedAt(row, ip) {
   const now = Date.now();
   const prev = lastUsedTouch.get(row.id);
   if (prev !== undefined && now - prev < LAST_USED_TOUCH_MS) return;
   if (lastUsedTouch.size > 1000) lastUsedTouch.clear();
   lastUsedTouch.set(row.id, now);
-  pool.query('UPDATE personal_access_tokens SET last_used_at = NOW() WHERE id = ?', [row.id]).catch(() => {});
+  if (ip) {
+    pool.query('UPDATE personal_access_tokens SET last_used_at = NOW(), last_ip = ? WHERE id = ?',
+      [String(ip).slice(0, 45), row.id]).catch(() => {});
+  } else {
+    pool.query('UPDATE personal_access_tokens SET last_used_at = NOW() WHERE id = ?', [row.id]).catch(() => {});
+  }
 }
 
-// Express middleware: require a valid, unexpired token. Sets req.user + req.tokenRow.
+// --- Terminal credential resolution (Phase 0.3 plumbing) ---
+// A terminal proves itself with the X-Terminal-Credential header:
+// "<terminalId>|<secret>", where sha256(secret) must match
+// terminals.credential_hash and the terminal must be active. Phase 1
+// creates the terminals registry and issues credentials, so today no
+// valid credential exists: an absent header, a malformed/forged one, or
+// a missing registry table all resolve to null and the request proceeds
+// as server/standalone. A client-supplied terminal_id (body, query, or
+// any other header) is NEVER trusted — this function is the only way a
+// request acquires a terminal identity (no terminal impersonation).
+const TERMINAL_CREDENTIAL_HEADER = 'x-terminal-credential';
+
+async function resolveTerminalCredential(headerValue) {
+  if (!headerValue || typeof headerValue !== 'string' || !headerValue.includes('|')) return null;
+  const [idPart, secret] = headerValue.split('|', 2);
+  const terminalId = Number(idPart);
+  if (!Number.isInteger(terminalId) || terminalId <= 0 || !secret) return null;
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, credential_hash, status FROM terminals WHERE id = ? LIMIT 1',
+      [terminalId]
+    );
+    if (!rows.length) return null;
+    const row = rows[0];
+    if (row.status && row.status !== 'active') return null;
+    if (!row.credential_hash) return null;
+    const hashed = crypto.createHash('sha256').update(secret).digest('hex');
+    const storedBuf = Buffer.from(String(row.credential_hash));
+    const hashedBuf = Buffer.from(hashed);
+    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return null;
+    return { id: Number(row.id) };
+  } catch {
+    // Registry table does not exist yet (pre-Phase-1) or lookup failed:
+    // no terminal identity, never fail the request over an optional header.
+    return null;
+  }
+}
+
+async function resolveRequestTerminal(req) {
+  return resolveTerminalCredential(req.headers[TERMINAL_CREDENTIAL_HEADER]);
+}
+
+// Express middleware: require a valid, unexpired token. Sets req.user +
+// req.tokenRow + req.terminal (null unless a valid terminal credential
+// header was presented), and runs the rest of the request inside the
+// actor context so money choke points can stamp user + terminal.
 async function authMiddleware(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -154,10 +213,14 @@ async function authMiddleware(req, res, next) {
       return res.status(403).json({ message: 'Your account has been deactivated.' });
     }
     // Touch last_used_at (fire and forget, throttled — see touchLastUsedAt).
-    touchLastUsedAt(row);
+    touchLastUsedAt(row, req.ip);
     req.user = user;
     req.tokenRow = row;
-    next();
+    req.terminal = await resolveRequestTerminal(req);
+    runWithActor(
+      { userId: user.id, terminalId: req.terminal ? req.terminal.id : null },
+      () => next()
+    );
   } catch (e) {
     next(e);
   }
@@ -196,6 +259,9 @@ module.exports = {
   isAdmin,
   can,
   authMiddleware,
+  resolveTerminalCredential,
+  resolveRequestTerminal,
+  TERMINAL_CREDENTIAL_HEADER,
   tokenExpiryMiddleware,
   requirePerm,
   publicUser,

@@ -21,6 +21,9 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
+const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
+const poPrintScope = (id, q) => `print:purchase_order:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
+const { currentTerminalId } = require('../services/actorContext');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
 const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
@@ -33,7 +36,8 @@ router.param('id', (req, res, next, val) => {
   }
   next();
 });
-router.get('/:id/print', async (req, res, next) => {
+// Phase 0.4: signed-URL/Bearer only; unsigned/expired/tampered -> 403.
+router.get('/:id/print', requireSignedOrBearer((req) => poPrintScope(req.params.id, req.query)), async (req, res, next) => {
   try {
     const order = await loadOrderWithItems(pool, Number(req.params.id));
     if (!order) return res.status(404).send('Purchase Order not found');
@@ -90,7 +94,8 @@ router.get('/:id/print-url', requirePerm('purchase-order.view'), async (req, res
     const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
     const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
     const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
-    res.json({ url: `${req.protocol}://${req.get('host')}/api/purchase-orders/${id}/print${qs}` });
+    res.json({ url: signedUrl(`${req.protocol}://${req.get('host')}/api/purchase-orders/${id}/print${qs}`,
+      poPrintScope(id, { type, template: tpl })) });
   } catch (e) { next(e); }
 });
 
@@ -783,11 +788,11 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       const receiptKey = clientKey || crypto.randomUUID();
       const paymentMethod = body.payment_method || 'cash';
       const [ins] = await conn.query(
-        `INSERT INTO purchase_invoices (supplier_id, invoice_type, payment_method, posted_number, posted_date, due_date,
+        `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
            total_amount, total_paid, purchase_order_id, receipt_key, account_id)
-         VALUES (?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [order.supplier_id, paymentMethod, nextCode, postedDate, postedDate,
+         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [order.supplier_id, req.user?.id ?? null, currentTerminalId(), paymentMethod, nextCode, postedDate, postedDate,
          order.notes ?? null, body.invoice_number ?? nextCode,
          calc.invoice_amount, calc.tax_percentage ?? 0, calc.tax_amount ?? 0,
          calc.discount_percentage ?? 0, calc.discount_amount ?? 0, calc.total_amount,

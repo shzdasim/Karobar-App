@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const { validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm, isAdmin } = require('../auth');
+const { INTERNAL_HEADER, INTERNAL_MARKER } = require('../services/idempotency');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -348,6 +349,16 @@ router.post('/:id/post', requirePerm('sale-invoice.view', 'purchase-invoice.view
         headers: {
           'Content-Type': 'application/json',
           Authorization: req.headers.authorization || '',
+          // Phase 0.3: forward the terminal credential so the posted
+          // invoice is attributed to the counter that posted the draft.
+          ...(req.headers['x-terminal-credential']
+            ? { 'X-Terminal-Credential': req.headers['x-terminal-credential'] }
+            : {}),
+          // Phase 0.5: this request already holds the financial-mutation
+          // queue + outer transaction (draft-post is a covered operation);
+          // the inner create must not re-acquire the queue (deadlock) or
+          // double-record. Per-boot marker — external clients cannot forge.
+          [INTERNAL_HEADER]: INTERNAL_MARKER,
         },
         body: JSON.stringify(payload),
       });
