@@ -379,3 +379,57 @@ test('dropdown opens on the list: auto-select does not flip to the thread', () =
   // A notification phone still opens its thread (toast/desktop clicks).
   assert.match(inbox, /selectConversation\(match\.phone\)/);
 });
+
+// --- Chat-open scroll (Malik, 2026-12-11: share a document, open the
+// chat, it goes to top) -------------------------------------------------
+// The jump to the last message was armed only on selectedPhone change
+// and consumed while the compact thread pane was display:none, so
+// tapping the auto-selected first conversation (exactly the chat a
+// just-shared document went to) opened at the top. Load-older also
+// yanked to the bottom because the open-thread effect depended on
+// fetchThread, whose identity changes with threadLimit. The real-input
+// proof lives in karobar-test-report/e2e/repro-chat-scroll.cjs (12/12);
+// these contracts pin the wiring so it cannot silently regress.
+test('opening a chat arms the last-message jump on the tap itself', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(src, /if \(openThread\) justOpenedRef\.current = true;/,
+    'selectConversation must arm the jump even when the chat is already selected');
+});
+
+test('open jump is never consumed while the thread pane is hidden', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(src, /el\.offsetParent === null \|\| el\.clientHeight === 0/,
+    'scroll effect must stay armed while the pane is display:none');
+  assert.match(src, /\[thread\.length, threadLoading, selectedPhone, mobileThread, scrollThreadToBottom\]/,
+    'scroll effect must re-run when the pane becomes visible');
+});
+
+test('open-thread effect does not depend on fetchThread identity', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.ok(!src.includes('}, [selectedPhone, fetchThread]);'),
+    'depending on fetchThread re-arms the jump on every load-older (threadLimit change)');
+  assert.match(src, /fetchThreadRef\.current\(selectedPhone, 50\)/,
+    'fresh chat fetches the latest 50 explicitly');
+});
+
+test('thread scroll container carries the harness testid', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  assert.match(src, /data-testid="whatsapp-thread-scroll"/);
+});
+
+test('load-older compensation waits for the prepend to render', () => {
+  const src = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  // A rAF after awaiting the fetch raced React's render (and the 10s
+  // poll superseding the fetch): delta measured 0, scrollTop stayed 0,
+  // anchor pushed a page down (scenario 5, parent re-run 2026-12-11).
+  // Compensation must happen in a layout effect keyed on the previous
+  // first message moving below index 0.
+  assert.match(src, /pendingOlderAnchorRef\.current = \{/,
+    'load-older must record a pending anchor before fetching');
+  assert.match(src, /useLayoutEffect\(\(\) => \{\s*\n\s*const pending = pendingOlderAnchorRef\.current;/,
+    'compensation must run in a layout effect after the prepend commits');
+  assert.match(src, /thread\.findIndex\(\(m\) => m\.id === pending\.prevFirstId\)/,
+    'a true prepend is recognised by the old first message moving down');
+  assert.ok(!/await fetchThread\(selectedPhone, next\);\s*\n\s*requestAnimationFrame/.test(src),
+    'no rAF compensation straight after the awaited fetch');
+});

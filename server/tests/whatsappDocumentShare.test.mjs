@@ -388,3 +388,57 @@ test('purchase_order, sale_return, purchase_return and ledgers render real docum
     assert.match(ledgerText, /Closing balance/);
   }
 });
+
+// ---- Purchase invoice share (Malik, 2026-12-11): products must show.
+// Thermal = ONLY product name, quantity (pack), pack price, subtotal.
+// A4 = full info (pack + unit, batch/expiry/code). This type had NO
+// share test before, which is how a total-only document could ship.
+test('purchase_invoice share PDF shows products: pack columns on thermal, full info on A4', async () => {
+  execFileSync('sqlite3', [SQLITE_PATH], {
+    input: [
+      `INSERT OR IGNORE INTO suppliers (id, name, phone) VALUES (9001, 'Share Test Supplier', '03007654321');`,
+      `INSERT INTO products (id, product_code, name, pack_size, category_id, brand_id, barcode) VALUES (9001, 'SKU-PI-9001', 'Purchase Pack Medicine 100S', 100, 1, 1, 'SKU-PI-9001');`,
+      `INSERT INTO purchase_invoices (id, supplier_id, posted_number, posted_date, invoice_number, invoice_amount, tax_amount, discount_amount, total_amount, total_paid, invoice_type, payment_method)
+       VALUES (9001, 9001, 'PRINV-SHARE-9001', '2026-12-11', 'SUP-BILL-77', 2669.58, 0, 0, 2669.58, 0, 'credit', 'cash');`,
+      // Real-shaped line: pack qty/size/price + unit qty/price + batch.
+      `INSERT INTO purchase_invoice_items (purchase_invoice_id, product_id, batch, expiry, pack_quantity, pack_size, unit_quantity, pack_purchase_price, unit_purchase_price, pack_sale_price, unit_sale_price, pack_bonus, unit_bonus, item_discount_percentage, margin, sub_total, avg_price, quantity)
+       VALUES (9001, 9001, 'B-123', '2028-05-01', 2, 100, 200, 959.79, 9.60, 1200, 12, 0, 0, 0, 0, 1919.58, 9.60, 200);`,
+      // Fallback-shaped line: pack fields only, unit fields/sub_total 0
+      // (rows written by other paths must still render their product).
+      `INSERT INTO purchase_invoice_items (purchase_invoice_id, product_id, batch, expiry, pack_quantity, pack_size, unit_quantity, pack_purchase_price, unit_purchase_price, pack_sale_price, unit_sale_price, pack_bonus, unit_bonus, item_discount_percentage, margin, sub_total, avg_price, quantity)
+       VALUES (9001, 9001, '', NULL, 3, 10, 0, 250, 0, 300, 30, 0, 0, 0, 0, 0, 0, 0);`,
+    ].join('\n'),
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+
+  const thermal = await sharePdf({ type: 'purchase_invoice', id: 9001, size: 'thermal', template: 'standard' });
+  assert.equal(thermal.status, 200);
+  assert.equal(thermal.buf.subarray(0, 5).toString(), '%PDF-');
+  const tText = pdfText(thermal.buf);
+  if (tText !== null) {
+    assert.match(tText, /PURCHASE INVOICE/);
+    assert.match(tText, /Purchase Pack\s+Medicine/, 'thermal must show product names, not only total');
+    assert.match(tText, /959\.79/, 'thermal shows pack price');
+    assert.match(tText, /1,919\.58/, 'thermal shows line subtotal');
+    assert.match(tText, /750\.00/, 'fallback line subtotal computed from pack qty x pack price');
+    assert.ok(!tText.includes('9.60'), 'thermal must not show unit price (pack columns only)');
+    assert.ok(!tText.includes('B-123'), 'thermal must not show batch (pack columns only)');
+    assert.match(tText, /Total/);
+    assert.ok(!tText.toLowerCase().includes('supplier id'), 'no raw dump');
+  }
+
+  const a4 = await sharePdf({ type: 'purchase_invoice', id: 9001, size: 'a4', template: 'standard' });
+  assert.equal(a4.status, 200);
+  assert.equal(a4.buf.subarray(0, 5).toString(), '%PDF-');
+  const aText = pdfText(a4.buf);
+  if (aText !== null) {
+    assert.match(aText, /Purchase Pack\s+Medicine/, 'A4 must show product names');
+    assert.match(aText, /Pack/, 'A4 shows pack columns');
+    assert.match(aText, /Unit Qty/, 'A4 shows unit quantity (full info)');
+    assert.match(aText, /200/, 'A4 shows unit quantity value');
+    assert.match(aText, /Batch: B-123/, 'A4 shows batch (full info)');
+    assert.match(aText, /959\.79/, 'A4 shows pack price');
+    assert.match(aText, /1,919\.58/, 'A4 shows line amount');
+    assert.ok(!aText.toLowerCase().includes('supplier id'), 'no raw dump');
+  }
+});

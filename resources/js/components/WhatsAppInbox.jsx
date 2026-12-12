@@ -34,7 +34,7 @@
 // via an axios blob fetch — a plain media tag cannot carry the Bearer
 // token. History-sync rows never carry media (body + type only, by
 // design), so they still render their type label.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -180,6 +180,18 @@ export default function WhatsAppInbox({
   const nearBottomRef = useRef(true);
   const justOpenedRef = useRef(false);
   const prevThreadLengthRef = useRef(0);
+  // Load-older anchor: geometry captured when "Show older messages" is
+  // tapped, applied by the layout effect below once the prepended rows
+  // have actually rendered. Compensating in a rAF after awaiting the
+  // fetch raced React's render (and the 10s poll superseding the fetch
+  // via the sequence guard): the delta measured 0, scrollTop stayed 0,
+  // and the anchor message was pushed a full page down (parent re-run
+  // 2026-12-11, scenario 5: anchor 58px -> 1900px).
+  const pendingOlderAnchorRef = useRef(null);
+  // Latest fetchThread request wins: a slow fetch for a chat the user
+  // already left (or an older poll) must never replace the thread on
+  // screen or consume the open-scroll jump.
+  const threadFetchSeqRef = useRef(0);
   const onSelectPhoneRef = useRef(onSelectPhone);
   onSelectPhoneRef.current = onSelectPhone;
 
@@ -362,23 +374,32 @@ export default function WhatsAppInbox({
   const fetchThread = useCallback(
     async (phone, limit = threadLimit) => {
       if (!phone) return;
+      const seq = ++threadFetchSeqRef.current;
       setThreadLoading(true);
       try {
         const { data } = await axios.get("/api/whatsapp/messages", {
           params: { phone, per_page: Math.min(limit, 500) },
         });
+        if (seq !== threadFetchSeqRef.current) return; // superseded
         const rows = (data?.data || []).slice().reverse(); // oldest first
         for (const m of rows) knownIdsRef.current.add(m.id);
         setThread(rows);
         setThreadTotal(Number(data?.total ?? data?.meta?.total ?? rows.length) || rows.length);
       } catch (err) {
+        if (seq !== threadFetchSeqRef.current) return; // superseded
         if (err?.response?.status === 403) setForbidden(true);
       } finally {
-        setThreadLoading(false);
+        if (seq === threadFetchSeqRef.current) setThreadLoading(false);
       }
     },
     [threadLimit]
   );
+  // Latest fetchThread for effects that must NOT re-run when its
+  // identity changes (threadLimit is in its deps): the open-thread
+  // effect below re-arming on a limit change is what yanked
+  // load-older back to the bottom (Malik, 2026-12-11).
+  const fetchThreadRef = useRef(fetchThread);
+  fetchThreadRef.current = fetchThread;
 
   // Reset pagination when switching chats.
   useEffect(() => {
@@ -391,6 +412,22 @@ export default function WhatsAppInbox({
     if (!selectedPhone || loadingOlder) return;
     if (hasOlderStored) {
       const next = Math.min(threadLimit + 100, 500);
+      // Prepending older messages must keep the reading position: note
+      // the geometry + current first message now; the layout effect
+      // below shifts scrollTop by the prepended height once those rows
+      // are in the DOM. (A rAF after the awaited fetch raced the
+      // render — and a poll fetch superseding this one — and measured
+      // a zero delta, leaving scrollTop at 0 under the prepend.)
+      const el = threadScrollRef.current;
+      if (el && el.scrollHeight > 0 && thread.length > 0) {
+        pendingOlderAnchorRef.current = {
+          phone: selectedPhone,
+          prevScrollHeight: el.scrollHeight,
+          prevScrollTop: el.scrollTop,
+          prevFirstId: thread[0].id,
+          at: Date.now(),
+        };
+      }
       setThreadLimit(next);
       await fetchThread(selectedPhone, next);
       return;
@@ -419,7 +456,35 @@ export default function WhatsAppInbox({
     } finally {
       setLoadingOlder(false);
     }
-  }, [selectedPhone, loadingOlder, hasOlderStored, threadLimit, fetchThread]);
+  }, [selectedPhone, loadingOlder, hasOlderStored, threadLimit, fetchThread, thread]);
+
+  // Apply the load-older anchor compensation in a layout effect: this
+  // runs synchronously after the prepended rows commit to the DOM and
+  // before paint, so scrollHeight already includes them and the reader
+  // never sees a jump. A true prepend is recognised by the previous
+  // first message now sitting below index 0 — an append (new arrival)
+  // leaves it at index 0 and must not trigger compensation, and a
+  // superseded fetch simply leaves the anchor pending until whichever
+  // fetch (poll included) delivers the prepend.
+  useLayoutEffect(() => {
+    const pending = pendingOlderAnchorRef.current;
+    if (!pending) return;
+    if (pending.phone !== selectedPhone || Date.now() - pending.at > 15000) {
+      pendingOlderAnchorRef.current = null;
+      return;
+    }
+    if (thread.length === 0) return;
+    const anchorIndex = thread.findIndex((m) => m.id === pending.prevFirstId);
+    if (anchorIndex === 0) return; // prepend not rendered yet
+    pendingOlderAnchorRef.current = null;
+    if (anchorIndex < 0) return; // old first message gone — give up
+    const el = threadScrollRef.current;
+    if (!el || pending.prevScrollHeight <= 0) return;
+    el.scrollTop =
+      pending.prevScrollTop + (el.scrollHeight - pending.prevScrollHeight);
+    nearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, [thread, selectedPhone]);
 
   const selectConversation = useCallback(
     (phone, { openThread = true, explicit = true } = {}) => {
@@ -430,6 +495,14 @@ export default function WhatsAppInbox({
       // only a tap (or a notification click, which passes a phone)
       // flips to the thread.
       if (compact && openThread) setMobileThread(true);
+      // Opening a chat ALWAYS lands on the last message — arm the jump
+      // here, on the tap itself. Arming only on selectedPhone change
+      // missed the common case: the auto-selected first conversation
+      // (which is exactly the chat a just-shared document went to) is
+      // already selected, so tapping it changed nothing and the thread
+      // showed at the top (Malik, 2026-12-11: share a document, open
+      // the chat, it goes to top).
+      if (openThread) justOpenedRef.current = true;
       onSelectPhoneRef.current?.(phone);
     },
     [compact]
@@ -483,14 +556,20 @@ export default function WhatsAppInbox({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedPhone, conversations]);
 
-  // Open the selected thread.
+  // Open the selected thread. Depends ONLY on selectedPhone: depending
+  // on fetchThread (whose identity changes with threadLimit) re-ran
+  // this on every load-older, re-arming the open jump and yanking the
+  // reader back to the bottom (Malik, 2026-12-11).
   useEffect(() => {
     if (selectedPhone) {
       // A newly opened thread jumps straight to the latest message (see
       // the scroll effect below) — set the flag BEFORE the async fetch,
       // so it is armed when the messages land.
       justOpenedRef.current = true;
-      fetchThread(selectedPhone);
+      // Fresh chat, fresh page size (pagination reset runs alongside):
+      // fetch the latest 50 explicitly so a raised limit from the
+      // previous chat can never leak into this one.
+      fetchThreadRef.current(selectedPhone, 50);
       // Opening a thread zeroes its per-chat unread on the server
       // (POST /conversations/:phone/read) and clears the local "New"
       // state at once; the next conversations poll confirms it from the
@@ -518,7 +597,7 @@ export default function WhatsAppInbox({
       setThread([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPhone, fetchThread]);
+  }, [selectedPhone]);
 
   // Poll while open: new arrivals appear within ~10s, no refresh needed.
   // The full page's Refresh button also re-runs a fetch at once via the
@@ -615,9 +694,17 @@ export default function WhatsAppInbox({
       return;
     }
     if (justOpenedRef.current) {
+      // Never consume the jump while the thread pane is hidden
+      // (compact popup showing the list: the pane is display:none, so
+      // scrollHeight is 0 and the "jump" lands nowhere — the chat then
+      // opens at the top when tapped, Malik 2026-12-11). Stay armed;
+      // the mobileThread dep re-runs this the moment the pane shows.
+      const el = threadScrollRef.current;
+      if (!el || el.offsetParent === null || el.clientHeight === 0) return;
       // Instant jump (no slow smooth scroll from the top). Re-assert
       // after layout settles: fonts and late media change the height.
       justOpenedRef.current = false;
+      nearBottomRef.current = true;
       scrollThreadToBottom("auto");
       const raf = requestAnimationFrame(() => scrollThreadToBottom("auto"));
       const timer = setTimeout(() => scrollThreadToBottom("auto"), 350);
@@ -631,7 +718,7 @@ export default function WhatsAppInbox({
       scrollThreadToBottom("smooth");
     }
     prevThreadLengthRef.current = thread.length;
-  }, [thread.length, threadLoading, selectedPhone, scrollThreadToBottom]);
+  }, [thread.length, threadLoading, selectedPhone, mobileThread, scrollThreadToBottom]);
 
   // Drag-and-drop document sharing — the WHOLE visible inbox is the
   // drop zone. This matters in the compact popup: hover-opening it shows
@@ -761,7 +848,13 @@ export default function WhatsAppInbox({
       );
     } finally {
       setSending(false);
-      fetchThread(selectedPhone);
+      // Own message sent: land on it (last message), like WhatsApp —
+      // the length-growth rule alone misses it when the user had
+      // scrolled up to read older messages before replying.
+      await fetchThread(selectedPhone);
+      nearBottomRef.current = true;
+      scrollThreadToBottom("auto");
+      requestAnimationFrame(() => scrollThreadToBottom("auto"));
       fetchConversations({ silent: true });
     }
   };
@@ -1119,6 +1212,7 @@ export default function WhatsAppInbox({
 
             <div
               ref={threadScrollRef}
+              data-testid="whatsapp-thread-scroll"
               onScroll={handleThreadScroll}
               className={`flex-1 overflow-y-auto min-h-0 overscroll-contain p-4 space-y-2 ${
                 compact ? "max-h-none" : "max-h-[420px] md:max-h-[460px]"
@@ -1127,6 +1221,10 @@ export default function WhatsAppInbox({
                 backgroundImage:
                   "radial-gradient(rgba(11, 20, 26, 0.045) 1px, transparent 0)",
                 backgroundSize: "18px 18px",
+                // Load-older position keeping is done manually in
+                // handleLoadOlder; browser scroll anchoring would
+                // double-adjust the prepend shift.
+                overflowAnchor: "none",
               }}
             >
               {thread.length > 0 && (
@@ -1303,10 +1401,26 @@ export default function WhatsAppInbox({
             // appears in the thread at once (the modal itself stays open
             // on its success state until Done is tapped). List first: a
             // manually entered number only becomes a conversation once
-            // the server records the sent message + contact.
+            // the server records the sent message + contact. Then land
+            // on the sent document: it is the last message, and the
+            // length-growth rule alone misses it when the thread was
+            // sitting at the top (nearBottom false) — share a document,
+            // open the chat, it must show the document (Malik,
+            // 2026-12-11).
             (async () => {
               await fetchConversations({ silent: true });
-              fetchThread(confirmTarget.recipient.phone);
+              await fetchThread(confirmTarget.recipient.phone);
+              const el = threadScrollRef.current;
+              if (el && el.offsetParent !== null && el.clientHeight > 0) {
+                nearBottomRef.current = true;
+                scrollThreadToBottom("auto");
+                requestAnimationFrame(() => scrollThreadToBottom("auto"));
+                setTimeout(() => scrollThreadToBottom("auto"), 350);
+              } else {
+                // Thread not on screen yet — arm the jump for when it
+                // is opened.
+                justOpenedRef.current = true;
+              }
             })();
           }}
         />

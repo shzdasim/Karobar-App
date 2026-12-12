@@ -256,27 +256,76 @@ function buildSharePdfBuffer(meta, ctx) {
       const items = printDoc.items || [];
       if (items.length) {
         doc.moveDown(0.2);
-        const headers = ['#', 'Item'];
-        const widths = [0.5, isThermal ? 4.2 : 4.6];
-        const aligns = ['left', 'left'];
-        if (isDetailed && !isThermal) { headers.push('Code'); widths.push(1.2); aligns.push('left'); }
-        headers.push('Qty', 'Price', 'Amount');
-        widths.push(0.8, 1.3, 1.4);
-        aligns.push('right', 'right', 'right');
-        if (isBarcode && !isThermal) { headers.push('Barcode'); widths.push(1.6); aligns.push('right'); }
-        const rows = items.map((it, i) => {
-          const detail = [];
-          if (it.batch) detail.push(`Batch: ${it.batch}`);
-          if (it.expiry) detail.push(`Exp: ${it.expiry}`);
-          if (isDetailed && it.dosage) detail.push(String(it.dosage));
-          if (it.detail) detail.push(String(it.detail));
-          const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
-          const row = [String(i + 1), name];
-          if (isDetailed && !isThermal) row.push(it.code || '');
-          row.push(String(it.qty ?? ''), money(sym, it.price), money(sym, it.sub));
-          if (isBarcode && !isThermal) row.push(it.barcode || it.code || '');
-          return row;
-        });
+        // Thermal numeric cells drop the currency symbol (totals keep
+        // it): "Rs. 1,033.56" cannot fit a thermal column and wrapped
+        // into unreadable fragments.
+        const cellMoney = (n) => (isThermal
+          ? Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          : money(sym, n));
+        const isPurchase = printDoc.itemsKind === 'purchase';
+        let headers; let widths; let aligns; let rows;
+        if (isPurchase && isThermal) {
+          // Malik's thermal purchase spec (2026-12-11): ONLY product
+          // name, quantity (pack), pack price, subtotal.
+          headers = ['#', 'Item', 'Pack Qty', 'Pack Price', 'Subtotal'];
+          widths = [0.4, 2.7, 1.2, 1.75, 1.95];
+          aligns = ['left', 'left', 'right', 'right', 'right'];
+          rows = items.map((it, i) => [
+            String(i + 1),
+            `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}`,
+            String(it.packQty ?? it.qty ?? ''),
+            cellMoney(it.packPrice ?? it.price),
+            cellMoney(it.sub),
+          ]);
+        } else if (isPurchase) {
+          // A4 purchase: full info — pack + unit quantities/prices,
+          // batch/expiry/code/discount on the detail line.
+          headers = ['#', 'Item', 'Pack Qty', 'Pack Size', 'Unit Qty', 'Pack Price', 'Amount'];
+          widths = [0.4, 3.4, 0.95, 0.95, 0.85, 1.25, 1.35];
+          aligns = ['left', 'left', 'right', 'right', 'right', 'right', 'right'];
+          if (isBarcode) { headers.push('Barcode'); widths.push(1.5); aligns.push('right'); }
+          rows = items.map((it, i) => {
+            const detail = [];
+            if (it.batch) detail.push(`Batch: ${it.batch}`);
+            if (it.expiry) detail.push(`Exp: ${it.expiry}`);
+            if (it.code) detail.push(`Code: ${it.code}`);
+            if (it.unitPrice) detail.push(`Unit price: ${money(sym, it.unitPrice)}`);
+            if (it.discPct) detail.push(`Disc: ${it.discPct}%`);
+            const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
+            const row = [
+              String(i + 1), name,
+              String(it.packQty ?? it.qty ?? ''),
+              it.packSize ? String(it.packSize) : '',
+              String(it.unitQty ?? ''),
+              cellMoney(it.packPrice ?? it.price),
+              cellMoney(it.sub),
+            ];
+            if (isBarcode) row.push(it.barcode || it.code || '');
+            return row;
+          });
+        } else {
+          headers = ['#', 'Item'];
+          widths = isThermal ? [0.4, 3.1] : [0.5, 4.6];
+          aligns = ['left', 'left'];
+          if (isDetailed && !isThermal) { headers.push('Code'); widths.push(1.2); aligns.push('left'); }
+          headers.push('Qty', 'Price', 'Amount');
+          widths.push(...(isThermal ? [1.0, 1.6, 1.9] : [0.8, 1.3, 1.4]));
+          aligns.push('right', 'right', 'right');
+          if (isBarcode && !isThermal) { headers.push('Barcode'); widths.push(1.6); aligns.push('right'); }
+          rows = items.map((it, i) => {
+            const detail = [];
+            if (it.batch) detail.push(`Batch: ${it.batch}`);
+            if (it.expiry) detail.push(`Exp: ${it.expiry}`);
+            if (isDetailed && it.dosage) detail.push(String(it.dosage));
+            if (it.detail) detail.push(String(it.detail));
+            const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
+            const row = [String(i + 1), name];
+            if (isDetailed && !isThermal) row.push(it.code || '');
+            row.push(String(it.qty ?? ''), cellMoney(it.price), cellMoney(it.sub));
+            if (isBarcode && !isThermal) row.push(it.barcode || it.code || '');
+            return row;
+          });
+        }
         drawTable({ headers, rows, aligns, widths });
       }
 

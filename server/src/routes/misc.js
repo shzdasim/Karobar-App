@@ -283,16 +283,37 @@ async function resolveShareContext(type, params) {
         ctx.recipient_name = inv.s_name || '';
         ctx.recipient_phone = inv.s_phone || '';
         ctx.recipient_email = inv.s_email || '';
-        const items = await productItems('purchase_invoice_items', 'purchase_invoice_id', id, (it) => ({
-          name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
-          qty: it.unit_quantity ?? it.quantity ?? 0, bonus: it.unit_bonus || 0,
-          price: it.unit_purchase_price ?? 0, sub: it.sub_total ?? 0,
-          batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
-        }));
+        // Purchase lines are pack-based (Malik, 2026-12-11): thermal
+        // shows product name, quantity (pack), pack price, subtotal;
+        // A4 shows full info. Carry every pack/unit field with
+        // fallbacks so a row written by any path (direct entry, PO
+        // conversion, import) still renders its products — never a
+        // total-only document.
+        const items = await productItems('purchase_invoice_items', 'purchase_invoice_id', id, (it) => {
+          const packSize = num(it.pack_size) || 0;
+          const unitQty = num(it.unit_quantity ?? it.quantity);
+          const packQty = num(it.pack_quantity) || (packSize > 0 && unitQty ? Math.round((unitQty / packSize) * 100) / 100 : unitQty);
+          const unitPrice = num(it.unit_purchase_price);
+          const packPrice = num(it.pack_purchase_price) || (packSize > 0 ? Math.round(unitPrice * packSize * 100) / 100 : unitPrice);
+          const discPct = num(it.item_discount_percentage);
+          let sub = num(it.sub_total);
+          if (!sub && packQty && packPrice) {
+            sub = Math.round(packQty * packPrice * (1 - discPct / 100) * 100) / 100;
+          }
+          return {
+            name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+            qty: packQty, bonus: num(it.pack_bonus) || 0,
+            price: packPrice, sub,
+            packQty, packSize, packPrice, unitQty, unitPrice,
+            unitBonus: num(it.unit_bonus) || 0, discPct,
+            batch: it.batch || '', expiry: dateOnly(it.expiry), dosage: '',
+          };
+        });
         const total = num(inv.total_amount);
         const paid = num(inv.total_paid);
         ctx.printDoc = {
           title: 'PURCHASE INVOICE', docNo: inv.posted_number || String(id),
+          itemsKind: 'purchase',
           partyLabel: 'Supplier', partyName: ctx.recipient_name,
           partyPhone: ctx.recipient_phone, partyAddress: inv.s_address || '',
           statusText: inv.status === 'reversed' ? 'REVERSED' : '',
@@ -304,7 +325,11 @@ async function resolveShareContext(type, params) {
           ],
           items,
           totals: [
-            ['Gross', fmtMoney(sym, total + num(inv.discount_amount))],
+            // Gross = items sum (total_amount already includes tax and
+            // bill discount: total = gross + tax - discount).
+            ['Gross', fmtMoney(sym, items.length
+              ? items.reduce((a, it) => a + num(it.sub), 0)
+              : total - num(inv.tax_amount) + num(inv.discount_amount))],
             ...(num(inv.discount_amount) ? [['Bill discount', `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
             ...(num(inv.tax_amount) ? [['Tax', fmtMoney(sym, inv.tax_amount)]] : []),
             ['Total', fmtMoney(sym, total), true],
@@ -846,8 +871,13 @@ router.get('/share/pdf', async (req, res, next) => {
     if (String(req.query.format || '').toLowerCase() === 'html') {
       // Same normalized print document as the PDF — never a raw row dump.
       const pd = ctx.printDoc || {};
-      const itemRows = (pd.items || []).map((it, i) =>
-        `<tr><td>${i + 1}</td><td>${esc(it.name)}</td><td style="text-align:right">${esc(it.qty ?? '')}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.price))}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.sub))}</td></tr>`).join('');
+      const isPurchase = pd.itemsKind === 'purchase';
+      const itemRows = (pd.items || []).map((it, i) => isPurchase
+        ? `<tr><td>${i + 1}</td><td>${esc(it.name)}${it.batch ? `<br><small>Batch: ${esc(it.batch)}${it.expiry ? ` | Exp: ${esc(it.expiry)}` : ''}</small>` : ''}</td><td style="text-align:right">${esc(it.packQty ?? it.qty ?? '')}</td><td style="text-align:right">${esc(it.packSize || '')}</td><td style="text-align:right">${esc(it.unitQty ?? '')}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.packPrice ?? it.price))}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.sub))}</td></tr>`
+        : `<tr><td>${i + 1}</td><td>${esc(it.name)}</td><td style="text-align:right">${esc(it.qty ?? '')}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.price))}</td><td style="text-align:right">${esc(fmtMoney(ctx.currency_symbol, it.sub))}</td></tr>`).join('');
+      const itemHead = isPurchase
+        ? '<tr><th>#</th><th>Item</th><th style="text-align:right">Pack Qty</th><th style="text-align:right">Pack Size</th><th style="text-align:right">Unit Qty</th><th style="text-align:right">Pack Price</th><th style="text-align:right">Amount</th></tr>'
+        : '<tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>';
       const metaRows = (pd.meta || []).filter(([, v]) => v !== '' && v != null)
         .map(([k, v]) => `<div><span style="color:#555">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('');
       const sectionHtml = (pd.sections || []).map((sec) => `
@@ -866,7 +896,7 @@ th{background:#f2f2f2}.meta{color:#555;font-size:13px}</style></head><body>
 ${pd.partyName ? `<p><strong>${esc(pd.partyName)}</strong>${pd.partyLabel ? ` (${esc(pd.partyLabel)})` : ''}${pd.partyPhone ? ` &middot; ${esc(pd.partyPhone)}` : ''}</p>` : ''}
 ${metaRows}
 ${pd.message ? `<p>${esc(pd.message)}</p>` : ''}
-${itemRows ? `<table><thead><tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead><tbody>${itemRows}</tbody></table>` : ''}
+${itemRows ? `<table><thead>${itemHead}</thead><tbody>${itemRows}</tbody></table>` : ''}
 ${sectionHtml}
 ${totalsRows ? `<table style="width:320px;margin-left:auto">${totalsRows}</table>` : ''}
 ${pd.remarks ? `<p style="color:#555">Remarks: ${esc(pd.remarks)}</p>` : ''}
