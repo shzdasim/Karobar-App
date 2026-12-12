@@ -1995,6 +1995,16 @@ router.post(
           headers: {
             'Content-Type': 'application/json',
             Authorization: req.headers.authorization || '',
+            // Correction 1: convert is NOT internal-marker exempt. The
+            // desk caller's terminal credential forwards to the inner
+            // sale create, so in server mode conversion requires an
+            // authorized terminal at the desk (server shell or counter)
+            // exactly like ringing the sale there, and the invoice
+            // stamps that terminal. Standalone: header absent, sale
+            // proceeds unattributed as before.
+            ...(req.headers['x-terminal-credential']
+              ? { 'X-Terminal-Credential': req.headers['x-terminal-credential'] }
+              : {}),
           },
           body: JSON.stringify(saleBody),
           signal: AbortSignal.timeout(60000),

@@ -35,6 +35,9 @@ test('covered financial mutations are recognised, others are not', () => {
     ['post', '/api/supplier-ledger/settle-invoice'],
     ['post', '/api/hr/payroll-runs/1/pay-all'],
     ['post', '/api/invoice-drafts/9/post'],
+    // Phase 1A: PO receive carries a header key too (server-mode
+    // mandatory idempotency); receipt_key mechanism unchanged.
+    ['post', '/api/purchase-orders/3/receive'],
   ]) {
     assert.equal(isFinancialMutation({ method, url, data: {} }), true, `${method} ${url}`);
   }
@@ -46,7 +49,6 @@ test('covered financial mutations are recognised, others are not', () => {
     ['post', '/api/whatsapp/send'],
     ['post', '/api/settings'],
     ['post', '/api/purchase-orders'],
-    ['post', '/api/purchase-orders/3/receive'],
   ]) {
     assert.equal(isFinancialMutation({ method, url, data: {} }), false, `${method} ${url}`);
   }

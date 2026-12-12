@@ -15,8 +15,8 @@
 //     export = POST /api/backups {type:'database'} then stream
 //     GET /api/backups/:id/download; import = POST /api/backups/upload then
 //     POST /api/backups/upload/restore (password-verified, auth-preserving).
-//   - GET /api/terminals returns this web server as the single "terminal"
-//     (no LAN discovery).
+//   - GET /api/terminals + registry/seats/server-mode live in
+//     routes/terminals.js (multi-terminal Phase 1A real registry).
 //
 // Permissions (NEW — coordinator must add them to the PERMISSIONS array in
 // server/src/seed.js; Admin bypasses via isAdmin, so admin works today):
@@ -102,34 +102,6 @@ async function callBackups(req, method, url, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return res;
-}
-
-async function storeName() {
-  try {
-    const [rows] = await pool.query('SELECT store_name FROM settings ORDER BY id ASC LIMIT 1');
-    return rows.length && rows[0].store_name ? rows[0].store_name : 'Karobar App';
-  } catch { return 'Karobar App'; }
-}
-
-async function todaySales() {
-  try {
-    const [rows] = await pool.query(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(total), 0) AS tot
-         FROM sale_invoices
-        WHERE DATE(date) = CURDATE() AND (status IS NULL OR status != 'reversed')`);
-    return { count: Number(rows[0].cnt || 0), total: Number(rows[0].tot || 0) };
-  } catch { return { count: 0, total: 0 }; }
-}
-
-async function openDrawerFor(userId) {
-  try {
-    // One shop-wide session (Malik, 2026-12-12): the open drawer is the
-    // shop's, whoever opened it — not the requesting user's own.
-    const [rows] = await pool.query(
-      `SELECT id, opening_balance, closing_balance_expected AS expected_balance, opened_at
-         FROM cash_drawer_sessions WHERE status = 'open' ORDER BY opened_at ASC, id ASC LIMIT 1`);
-    return rows.length ? serialize(rows[0]) : null;
-  } catch { return null; }
 }
 
 // GET /api/server/diagnostics — mirrors the .NET Diagnostics() checks, but
@@ -326,54 +298,8 @@ router.post('/server/users/:id/logout-everywhere', requirePerm('server.manage'),
   } catch (e) { next(e); }
 });
 
-// GET /api/terminals — web-adapted: this server IS the single terminal.
-// Mirrors the .NET Index() response shape ({server, current_terminal,
-// terminals}) with one entry, no LAN discovery.
-router.get('/terminals', requirePerm('server.view'), async (req, res, next) => {
-  try {
-    const hostname = os.hostname();
-    const nowIso = new Date().toISOString();
-    const today = await todaySales();
-    const drawer = req.user ? await openDrawerFor(req.user.id) : null;
-    const terminal = {
-      id: 1,
-      terminal_uid: 'WEB-SERVER',
-      name: `${hostname} (Web Server)`,
-      hostname,
-      ip_address: '127.0.0.1',
-      os_platform: `${os.platform()} ${os.arch()}`,
-      app_version: `Node ${process.version}`,
-      mode: 'server',
-      is_authorized: true,
-      is_online: true,
-      last_seen_at: nowIso,
-      last_seen_human: 'Online now',
-      current_user: req.user ? { id: req.user.id, name: req.user.name, email: req.user.email } : null,
-      open_drawer: drawer,
-      today_invoices_count: today.count,
-      today_sales_total: Math.round(today.total * 100) / 100,
-    };
-    res.json(serialize({
-      server: {
-        hostname,
-        os_family: os.platform(),
-        os_release: os.release(),
-        node_version: process.version,
-        db_driver: DB_DRIVER,
-        db_name: DB_NAME,
-        port: PORT,
-        store_name: await storeName(),
-        recommended_url: `http://127.0.0.1:${PORT}`,
-        online_terminals_count: 1,
-        total_terminals_count: 1,
-        authorized_count: 1,
-        services: { database: true, cache: true },
-      },
-      current_terminal: terminal,
-      terminals: [terminal],
-    }));
-  } catch (e) { next(e); }
-});
+// GET /api/terminals lives in routes/terminals.js (Phase 1A real registry;
+// the old hardcoded fake single-terminal response is gone).
 
 // GET|POST /api/server/export-database — delegates to the backups module:
 // create a 'database' backup, then stream its file back as a download.

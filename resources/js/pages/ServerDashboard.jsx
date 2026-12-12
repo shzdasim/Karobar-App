@@ -1,12 +1,13 @@
 // resources/js/pages/ServerDashboard.jsx
-// Web-adapted Server Dashboard — mirrors the .NET ServerDashboard page
-// layout (header, diagnostics cards, sessions table, export/import) minus
-// the multi-terminal machine list: this web server is the single terminal.
-// Backend: server/src/routes/serverDashboard.js
-// (GET /api/server/diagnostics, GET /api/server/sessions,
-//  POST /api/server/sessions/:id/revoke, GET /api/terminals,
-//  GET|POST /api/server/export-database, POST /api/server/import-database).
-// Route + sidebar wiring is done by the coordinator (NOT in this file).
+// Server Dashboard — diagnostics, sessions, terminal registry + seats +
+// server mode (multi-terminal Phase 1A), export/import.
+// Backend: server/src/routes/serverDashboard.js (diagnostics, sessions,
+// export/import) + server/src/routes/terminals.js (GET/POST /api/terminals,
+// authorize/block/unblock/revoke, rotate-credential, POST /api/server-mode).
+// Pairing/discovery arrive in Phase 1B; pending terminals are created
+// here by an admin until then. Pending terminals hold NO credential —
+// authorization generates it and shows it exactly once (correction 3);
+// the server row's own credential is issued/rotated here too.
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -66,6 +67,9 @@ export default function ServerDashboard() {
   const [importFile, setImportFile] = useState(null);
   const [showSqliteStudio, setShowSqliteStudio] = useState(false);
   const [sqliteModalFile, setSqliteModalFile] = useState(null);
+  const [newTerminalName, setNewTerminalName] = useState("");
+  const [issuedCredential, setIssuedCredential] = useState(null);
+  const [registryBusy, setRegistryBusy] = useState(false);
   const fileInputRef = useRef(null);
 
   const isMigrationFile = (file) =>
@@ -191,7 +195,69 @@ export default function ServerDashboard() {
   };
 
   const checks = diagnostics?.checks || [];
-  const currentTerminal = terminal?.terminals?.[0] || terminal?.current_terminal || null;
+  const currentTerminal = terminal?.current_terminal || terminal?.terminals?.[0] || null;
+  const registry = Array.isArray(terminal?.terminals) ? terminal.terminals : [];
+  const seats = terminal?.seats || { used: 0, allowed: null, unlimited: false };
+  const serverMode = Boolean(terminal?.server_mode);
+
+  const registryAction = async (fn, successMsg) => {
+    setRegistryBusy(true);
+    try {
+      const res = await fn();
+      if (res?.data?.credential) setIssuedCredential(res.data.credential);
+      toast.success(res?.data?.message || successMsg);
+      await loadAll();
+    } catch (e) {
+      toast.error(e?.response?.data?.message || "Terminal action failed.");
+    } finally {
+      setRegistryBusy(false);
+    }
+  };
+
+  const toggleServerMode = () => {
+    const enabling = !serverMode;
+    if (enabling && !window.confirm(
+      "Turn on server mode? This PC becomes the shop server and other counters connect to it. "
+      + "It must stay on during shop hours. Requires a Platinum license."
+    )) return;
+    if (!enabling && !window.confirm(
+      "Turn off server mode? Counters will stop connecting; this PC becomes standalone. "
+      + "Terminal pairings are kept for when you turn it back on."
+    )) return;
+    registryAction(
+      () => axios.post("/api/server-mode", { enabled: enabling }),
+      enabling ? "Server mode is on." : "Server mode is off."
+    );
+  };
+
+  const createTerminal = () => {
+    const name = newTerminalName.trim();
+    if (!name) { toast.error("Enter a counter name first (e.g. Counter 2)."); return; }
+    registryAction(async () => {
+      const res = await axios.post("/api/terminals", { name });
+      setNewTerminalName("");
+      return res;
+    }, "Terminal created as pending.");
+  };
+
+  const terminalTransition = (t, action) => {
+    const prompts = {
+      authorize: `Authorize "${t.name}"? It will take a seat, be able to sell, and its credential will be shown once — store it on the counter.`,
+      block: `Block "${t.name}"? It keeps its seat but cannot move money until unblocked.`,
+      unblock: `Unblock "${t.name}"? It can sell again with its existing credential.`,
+      revoke: `Revoke "${t.name}"? Its credential is permanently invalidated, its seat is released, and it must pair again to return.`,
+    };
+    if (!window.confirm(prompts[action])) return;
+    registryAction(() => axios.post(`/api/terminals/${t.id}/${action}`), "Done.");
+  };
+
+  const rotateCredential = (t) => {
+    const prompt = t.has_credential
+      ? `Rotate the credential for "${t.name}"? The old credential stops working immediately and the new one is shown once.`
+      : `Issue a credential for "${t.name}"? It will be shown once — store it ${t.is_server ? "in the shop server shell" : "on the counter"}.`;
+    if (!window.confirm(prompt)) return;
+    registryAction(() => axios.post(`/api/terminals/${t.id}/rotate-credential`), "Credential issued.");
+  };
 
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
@@ -245,10 +311,10 @@ export default function ServerDashboard() {
         </GlassCard>
       ) : (
         <>
-          {/* This server as the single terminal */}
+          {/* This server PC */}
           {currentTerminal && (
             <GlassCard className="p-4 sm:p-5">
-              <GlassSectionHeader title="This Server (Single Terminal)" />
+              <GlassSectionHeader title={serverMode ? "This PC — Shop Server" : "This PC — Standalone"} />
               <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
                 <div><div className="text-gray-500 dark:text-slate-400">Server</div><div className="font-semibold text-gray-900 dark:text-white truncate" title={currentTerminal.hostname}>{currentTerminal.hostname}</div></div>
                 <div><div className="text-gray-500 dark:text-slate-400">Platform</div><div className="font-semibold text-gray-900 dark:text-white">{currentTerminal.os_platform}</div></div>
@@ -266,6 +332,146 @@ export default function ServerDashboard() {
               )}
             </GlassCard>
           )}
+
+          {/* Terminal registry + seats + server mode (Phase 1A) */}
+          <GlassCard className="p-4 sm:p-5">
+            <GlassSectionHeader
+              title="Terminals & Server Mode"
+              right={
+                <span className="text-xs text-gray-500 dark:text-slate-400">
+                  Seats used: <span className="font-semibold text-gray-900 dark:text-white">{seats.used}</span>
+                  {" / "}
+                  {seats.unlimited ? "Unlimited (legacy Platinum)" : (seats.allowed ?? "—")}
+                </span>
+              }
+            />
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
+              <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${serverMode
+                ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 border-emerald-200 dark:border-emerald-800"
+                : "bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-700"}`}>
+                Server mode {serverMode ? "ON — counters connect to this PC" : "OFF — standalone"}
+              </span>
+              {can.manage && (
+                <GlassBtn variant={serverMode ? "ghost" : "primary"} onClick={toggleServerMode} disabled={registryBusy}>
+                  {serverMode ? "Turn server mode off" : "Turn server mode on"}
+                </GlassBtn>
+              )}
+              <span className="text-gray-500 dark:text-slate-400">
+                Platinum includes 3 terminals (server + 2 counters). Pending terminals use no seat;
+                blocked terminals keep theirs until revoked.
+              </span>
+            </div>
+            {issuedCredential && (
+              <div className="mt-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs">
+                <div className="font-semibold text-amber-700 dark:text-amber-300">
+                  Terminal credential — shown once. Store it on the counter (or in the server shell) now; it cannot be shown again.
+                </div>
+                <div className="mt-1 font-mono break-all text-gray-900 dark:text-white">{issuedCredential}</div>
+                <button type="button" className="mt-2 font-semibold text-blue-600" onClick={() => setIssuedCredential(null)}>
+                  I have stored it — hide
+                </button>
+              </div>
+            )}
+            {registry.length === 0 ? (
+              <p className="mt-3 text-sm text-gray-500 dark:text-slate-400">
+                No terminals registered yet. Turn server mode on, then add counters.
+              </p>
+            ) : (
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
+                      <th className="py-2 pr-3 font-semibold">Terminal</th>
+                      <th className="py-2 pr-3 font-semibold">Status</th>
+                      <th className="py-2 pr-3 font-semibold">Seat</th>
+                      <th className="py-2 pr-3 font-semibold">Last Seen</th>
+                      <th className="py-2 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {registry.map((t) => (
+                      <tr key={t.id} className="border-b border-gray-100 dark:border-slate-800 text-gray-700 dark:text-slate-200">
+                        <td className="py-2 pr-3">
+                          <div className="font-semibold text-gray-900 dark:text-white">
+                            {t.name}{t.is_server ? " (this PC)" : ""}
+                          </div>
+                          <div className="text-gray-500 dark:text-slate-400">
+                            {t.hostname || ""}{t.last_ip ? ` • ${t.last_ip}` : ""}{t.shell_version ? ` • ${t.shell_version}` : ""}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-3">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold border ${
+                            t.status === "authorized"
+                              ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 border-emerald-200 dark:border-emerald-800"
+                              : t.status === "pending"
+                                ? "bg-amber-50 dark:bg-amber-950/40 text-amber-600 border-amber-200 dark:border-amber-800"
+                                : t.status === "blocked"
+                                  ? "bg-rose-50 dark:bg-rose-950/40 text-rose-600 border-rose-200 dark:border-rose-800"
+                                  : "bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-700"}`}>
+                            {t.status}{t.is_online && t.status === "authorized" ? " • online" : ""}
+                          </span>
+                          {t.status === "pending" && (
+                            <div className="mt-1 text-gray-500 dark:text-slate-400">No credential yet</div>
+                          )}
+                        </td>
+                        <td className="py-2 pr-3">{["authorized", "blocked"].includes(t.status) ? "1 seat" : "—"}</td>
+                        <td className="py-2 pr-3">{t.is_server ? "Online now" : formatDateTime(t.last_seen_at)}</td>
+                        <td className="py-2 text-right">
+                          {can.manage && !t.is_server && t.status === "pending" && (
+                            <>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "authorize")} className="text-emerald-600">Authorize</GlassBtn>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "revoke")} className="text-rose-600">Revoke</GlassBtn>
+                            </>
+                          )}
+                          {can.manage && !t.is_server && t.status === "authorized" && (
+                            <>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => rotateCredential(t)} className="text-blue-600">Rotate credential</GlassBtn>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "block")} className="text-amber-600">Block</GlassBtn>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "revoke")} className="text-rose-600">Revoke</GlassBtn>
+                            </>
+                          )}
+                          {can.manage && !t.is_server && t.status === "blocked" && (
+                            <>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "unblock")} className="text-emerald-600">Unblock</GlassBtn>
+                              <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => terminalTransition(t, "revoke")} className="text-rose-600">Revoke</GlassBtn>
+                            </>
+                          )}
+                          {t.is_server && (
+                            <>
+                              <span className="text-gray-400">Server — protected</span>
+                              {can.manage && (
+                                <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => rotateCredential(t)} className="text-blue-600">
+                                  {t.has_credential ? "Rotate server credential" : "Issue server credential"}
+                                </GlassBtn>
+                              )}
+                            </>
+                          )}
+                          {!can.manage && !t.is_server && <span className="text-gray-400">—</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {can.manage && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newTerminalName}
+                  onChange={(e) => setNewTerminalName(e.target.value)}
+                  placeholder="New counter name (e.g. Counter 2)"
+                  className="px-3 py-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-gray-900 dark:text-white"
+                />
+                <GlassBtn variant="primary" onClick={createTerminal} disabled={registryBusy}>
+                  Add pending terminal
+                </GlassBtn>
+                <span className="text-xs text-gray-500 dark:text-slate-400">
+                  Pending terminals have no credential and cannot sell. Pairing by code arrives in the next phase; for now, authorize to issue the credential (shown once).
+                </span>
+              </div>
+            )}
+          </GlassCard>
 
           {/* Diagnostics cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

@@ -162,6 +162,46 @@ async function globalHistoryStatsFromDb() {
   return { count: Number(rows?.[0]?.n) || 0, maxId: Number(rows?.[0]?.max_id) || 0 };
 }
 
+// History-batch diagnostics (2026-12-12, Malik: manual load-older showed
+// "Syncing chats… 0 chats · 0 messages · 100%" and nothing arrived).
+// That banner is the SIDECAR's pending-batch size, so it cannot tell
+// "phone answered empty" from "answer filtered/deduped". These counters
+// record every history batch the server actually receives, by sync_type
+// (ON_DEMAND answers to fetch-older), so the Settings tab can show
+// requests vs answers vs stored. In-memory since boot; no bodies.
+const historyBatchDiagnostics = {
+  batches: 0,
+  last_batch_at: null,
+  last_sync_type: null,
+  last_progress: null,
+  last_chats: 0,
+  last_messages_received: 0,
+  last_messages_stored: 0,
+  on_demand_batches: 0,
+  on_demand_messages_received: 0,
+  on_demand_messages_stored: 0,
+  on_demand_empty_batches: 0,
+  last_on_demand_at: null,
+};
+const HISTORY_SYNC_TYPE_ON_DEMAND = 6; // proto.HistorySync.HistorySyncType.ON_DEMAND
+function recordHistoryBatch({ syncType, progress, chats, messagesReceived, messagesStored }) {
+  historyBatchDiagnostics.batches += 1;
+  historyBatchDiagnostics.last_batch_at = new Date().toISOString();
+  historyBatchDiagnostics.last_sync_type = syncType ?? null;
+  historyBatchDiagnostics.last_progress = progress ?? null;
+  historyBatchDiagnostics.last_chats = Number(chats) || 0;
+  historyBatchDiagnostics.last_messages_received = Number(messagesReceived) || 0;
+  historyBatchDiagnostics.last_messages_stored = Number(messagesStored) || 0;
+  if (Number(syncType) === HISTORY_SYNC_TYPE_ON_DEMAND) {
+    historyBatchDiagnostics.on_demand_batches += 1;
+    historyBatchDiagnostics.on_demand_messages_received += Number(messagesReceived) || 0;
+    historyBatchDiagnostics.on_demand_messages_stored += Number(messagesStored) || 0;
+    if (!messagesReceived) historyBatchDiagnostics.on_demand_empty_batches += 1;
+    historyBatchDiagnostics.last_on_demand_at = historyBatchDiagnostics.last_batch_at;
+  }
+  return { ...historyBatchDiagnostics };
+}
+
 function createHistorySyncOrchestrator(deps = {}) {
   const cfg = { ...DEFAULTS, ...(deps.config || {}) };
   const getStatus = deps.getStatus || (() => whatsappAgent.getStatus());
@@ -202,7 +242,7 @@ function createHistorySyncOrchestrator(deps = {}) {
   }
 
   function snapshot() {
-    return { ...state };
+    return { ...state, history_batches: { ...historyBatchDiagnostics } };
   }
 
   // Wait for the phone's async answer. Detection is deliberately
@@ -439,5 +479,7 @@ module.exports = {
   createHistorySyncOrchestrator,
   historySyncOrchestrator,
   pickAnchorFromDb,
+  recordHistoryBatch,
+  historyBatchDiagnostics,
   DEFAULTS,
 };

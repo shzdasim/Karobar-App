@@ -418,7 +418,8 @@ CREATE TABLE IF NOT EXISTS settings (
   fbr_scenario_id VARCHAR(255) NOT NULL DEFAULT 'SN001',
   fbr_pos_fee_enabled INTEGER NOT NULL DEFAULT 0,
   fbr_pos_fee_amount NUMERIC(15,2) NOT NULL DEFAULT 1,
-  fbr_auto_sync INTEGER NOT NULL DEFAULT 1
+  fbr_auto_sync INTEGER NOT NULL DEFAULT 1,
+  server_mode INTEGER NOT NULL DEFAULT 0
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
   UPDATE settings SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -2319,8 +2320,42 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
   payload_hash VARCHAR(64) NOT NULL,
   response_status INTEGER NOT NULL,
   response_body TEXT NULL,
+  result_entity_type VARCHAR(160) NULL,
+  result_entity_id INTEGER NULL,
+  tombstoned_at BIGINT NULL,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
   UNIQUE (user_id, terminal_id, operation, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idempotency_records_expires_idx ON idempotency_records (expires_at);
+
+-- ---------- terminals (multi-terminal Phase 1A registry) ----------
+-- Canonical statuses: pending / authorized / blocked / revoked.
+-- kind='server' + server_key='server' is the shop server PC's own row
+-- (seat 1, never blockable/revocable). credential_hash = sha256(secret).
+CREATE TABLE IF NOT EXISTS terminals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  uuid VARCHAR(64) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  kind VARCHAR(16) NOT NULL DEFAULT 'counter',
+  server_key VARCHAR(16) NULL,
+  credential_hash VARCHAR(64) NULL,
+  credential_version INTEGER NOT NULL DEFAULT 1,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  hostname VARCHAR(255) NULL,
+  shell_version VARCHAR(64) NULL,
+  device_info TEXT NULL,
+  printer_config TEXT NULL,
+  whatsapp_toast INTEGER NOT NULL DEFAULT 0,
+  fbr_pos_id VARCHAR(255) NULL,
+  last_seen_at TEXT NULL,
+  last_ip VARCHAR(45) NULL,
+  authorized_at TEXT NULL,
+  blocked_at TEXT NULL,
+  revoked_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS terminals_uuid_unique ON terminals (uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS terminals_server_key_unique ON terminals (server_key);
+CREATE INDEX IF NOT EXISTS idx_terminals_status ON terminals (status);

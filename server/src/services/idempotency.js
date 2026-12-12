@@ -6,10 +6,12 @@
 //     canonical payload hash (SQ4/SQ5-BUG-01). Same key + same payload ->
 //     200 already_posted with the original invoice; same key + different
 //     payload -> 409. In-flight/completed in-memory maps scoped per user;
-//     the DB lookup was by key alone. A reversed sale releases its key.
+//     the DB lookup was by key alone. (Then: a reversed sale released its
+//     key — SUPERSEDED by correction 2, see below.)
 //   - POST /api/payments: body `idempotency_key` only, stored on
 //     payments.idempotency_key (unique) + payload hash (SQ6-BUG-07), same
-//     replay/409 semantics, reversed payment releases its key. Record
+//     replay/409 semantics (reversed payment then released its key —
+//     SUPERSEDED by correction 2). Record
 //     Payment modal generates a fresh key per payment.
 //   - Booker order-requests: required phone UUID + payload hash, scoped
 //     per booker user; convert-to-invoice reuses the order key as the sale
@@ -25,7 +27,7 @@
 //
 // This module EXTENDS that mechanism; it does not replace the entity-column
 // paths above (their canonical hashes deliberately ignore remarks/batch
-// re-picks, and reversal releasing the key is load-bearing). Those four
+// re-picks). Those four
 // endpoints are "mutex-only" here: serialized with every other financial
 // mutation (see below) but recorded by their own mechanism.
 //
@@ -61,13 +63,69 @@
 //      also makes concurrent same-key submissions exactly-once: the
 //      second waits, then replays the first's record. GETs and reports
 //      are not serialized.
-//   5. Expires keys after 72h with opportunistic cleanup (throttled),
-//      including releasing sale/payment entity-column keys older than
-//      72h (internal return-credit keys are never expired).
+//   5. Expires the stored RESPONSE BODY after 72h, but keeps a permanent
+//      compact tombstone (Phase 1A): scope + key + payload fingerprint +
+//      result entity reference stay forever, so a replay after body
+//      expiry returns already_posted with the entity reference and never
+//      re-executes; same key + different payload still 409s. Cleanup
+//      converts expired rows to tombstones instead of deleting them.
+//      Sale/payment entity-column keys are retained permanently on the
+//      entity row itself (key + payload hash are already compact; the
+//      entity row IS the tombstone). Correction 2 (ChatGPT Phase 1A
+//      review): reversal NEVER releases the original key — a delayed
+//      retry after reversal returns the original entity with its
+//      reversed status visible, never recreates it; same key +
+//      different payload 409s forever. The reversal is a separate
+//      covered operation with its own key. A hard-deleted sale writes
+//      a permanent tombstone row here before the entity row goes
+//      (recordEntityTombstone), so its key is never reusable either.
+//      They are no longer expired by cleanup.
+//   6. Server mode (Phase 1A): when settings.server_mode is on, a covered
+//      financial mutation WITHOUT an idempotency key is rejected 422 —
+//      the server enforces the protection instead of trusting every
+//      caller to participate. Entity-column endpoints keep their own
+//      mechanism/scope/reversal rules, but the key must be present
+//      (sale/payment: header or body key; PO receive: receipt_key).
+//      With server mode off, no-key each-POST-creates is preserved
+//      exactly (standalone behaviour unchanged).
+//   7. Terminal identity (Phase 1A + correction 1): a credential that
+//      matches a blocked/revoked registry row is REFUSED for financial
+//      mutations (403 terminal_identity_refused), never silently
+//      downgraded to unattributed — a blocked counter must not keep
+//      selling as "the server". In SERVER MODE a covered financial
+//      mutation additionally REQUIRES an authorized terminal identity:
+//      missing credential -> 401 terminal_identity_missing, unknown /
+//      malformed / wrong-secret -> 401 terminal_identity_invalid. The
+//      server PC is not an exception: it presents its own server-row
+//      credential (issued/rotated by an admin, held by the 1C shell in
+//      safeStorage). Standalone mode: missing/invalid identity proceeds
+//      exactly as before; only known-refused is rejected. Back-office
+//      and read endpoints are not in OPERATIONS and are never gated by
+//      terminal identity. The internal loopback marker (draft-post
+//      inner create) bypasses this middleware entirely because the
+//      OUTER draft-post request already passed the identity + key
+//      gates and holds the queue; the inner call forwards the same
+//      terminal credential so attribution stamps the posting counter.
+//      Booker convert-to-invoice is NOT marker-exempt: it forwards the
+//      desk caller's terminal credential to the inner sale create, so
+//      in server mode conversion requires an authorized terminal at
+//      the desk, exactly like ringing the sale there.
 //
-// Requests WITHOUT a key keep today's documented behaviour: each one
-// creates (raw API clients must send a key for dedup). The frontend now
-// always sends a key for covered operations (see
+// Replay contract (tombstone / already_posted responses): the body
+// carries already_posted: true, idempotent_replay: true, the result
+// entity id (id + result_entity_id) and result_entity_type (the
+// operation name). The client must treat this as "the original
+// operation already completed" — never as a new transaction — and
+// fetch the original entity by id for display: sale invoice
+// GET /api/sale-invoices/:id, payment GET /api/payments/:id, purchase
+// invoice GET /api/purchase-invoices/:id (other operations: the
+// entity's own GET by id). Entity-column replays (sale/payment
+// create) return the original entity directly, including its current
+// status — a reversed original replays with status 'reversed'.
+//
+// Requests WITHOUT a key keep today's documented behaviour in standalone
+// mode: each one creates (raw API clients must send a key for dedup).
+// The frontend now always sends a key for covered operations (see
 // resources/js/utils/idempotency.js + axiosSetup interceptor).
 //
 // Nested internal calls: invoice-draft posting delegates over loopback
@@ -77,7 +135,8 @@
 // draft-post record covers the whole operation atomically.
 const crypto = require('crypto');
 const { pool } = require('../db');
-const { findTokenRow, tokenExpired, resolveRequestTerminal } = require('../auth');
+const { findTokenRow, tokenExpired, resolveTerminalCredential, TERMINAL_CREDENTIAL_HEADER } = require('../auth');
+const { isServerModeOn } = require('./terminals');
 
 const KEY_TTL_MS = 72 * 60 * 60 * 1000; // 72h — beyond any realistic retry window
 const MAX_KEY_LENGTH = 191;
@@ -248,6 +307,9 @@ function ensureTable() {
              payload_hash VARCHAR(64) NOT NULL,
              response_status INTEGER NOT NULL,
              response_body TEXT NULL,
+             result_entity_type VARCHAR(160) NULL,
+             result_entity_id INTEGER NULL,
+             tombstoned_at BIGINT NULL,
              created_at BIGINT NOT NULL,
              expires_at BIGINT NOT NULL,
              UNIQUE (user_id, terminal_id, operation, idempotency_key)
@@ -261,6 +323,9 @@ function ensureTable() {
              payload_hash VARCHAR(64) NOT NULL,
              response_status INT NOT NULL,
              response_body MEDIUMTEXT NULL,
+             result_entity_type VARCHAR(160) NULL,
+             result_entity_id BIGINT UNSIGNED NULL,
+             tombstoned_at BIGINT NULL,
              created_at BIGINT NOT NULL,
              expires_at BIGINT NOT NULL,
              PRIMARY KEY (id),
@@ -268,6 +333,17 @@ function ensureTable() {
              KEY idempotency_records_expires_idx (expires_at)
            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`;
       await pool.query(ddl);
+      // Phase 1A tombstone columns on pre-existing tables (live DB is
+      // not migrated at boot). Duplicate-column errors are expected on
+      // already-upgraded DBs and ignored.
+      const extraCols = isSqlite
+        ? [['result_entity_type', 'VARCHAR(160) NULL'], ['result_entity_id', 'INTEGER NULL'], ['tombstoned_at', 'BIGINT NULL']]
+        : [['result_entity_type', 'VARCHAR(160) NULL'], ['result_entity_id', 'BIGINT UNSIGNED NULL'], ['tombstoned_at', 'BIGINT NULL']];
+      for (const [col, def] of extraCols) {
+        // NOTE: the SQLite shim can throw synchronously, so .catch on
+        // the returned promise is not enough — wrap in try/catch.
+        try { await pool.query(`ALTER TABLE idempotency_records ADD COLUMN ${col} ${def}`); } catch { /* already exists */ }
+      }
       if (isSqlite) {
         await pool.query('CREATE INDEX IF NOT EXISTS idempotency_records_expires_idx ON idempotency_records (expires_at)')
           .catch(() => {});
@@ -277,34 +353,59 @@ function ensureTable() {
   return tableReady;
 }
 
-// Opportunistic expiry cleanup, at most once an hour per process. Also
-// releases sale/payment entity-column keys past the TTL so those
-// mechanisms expire on the same window; internal return-credit keys
-// (sale_return:<id> / purchase_return:<id>) are permanent by design.
+// Opportunistic expiry cleanup, at most once an hour per process.
+// Phase 1A tombstones: expired rows are NOT deleted — the response
+// body is dropped and the compact tombstone (scope, key, payload
+// fingerprint, result entity reference) is kept permanently, so a
+// late replay still returns already_posted and a late payload
+// mismatch still 409s, forever. Sale/payment entity-column keys are
+// likewise retained permanently on the entity row (reversal releases
+// them, as before); cleanup no longer expires them.
 let lastCleanupAt = 0;
 async function cleanupExpired(force = false) {
   const now = Date.now();
   if (!force && now - lastCleanupAt < 60 * 60 * 1000) return;
   lastCleanupAt = now;
   await ensureTable();
-  await pool.query('DELETE FROM idempotency_records WHERE expires_at < ?', [now]);
-  const cutoffExpr = isSqlite ? "datetime('now', '-72 hours')" : 'NOW() - INTERVAL 72 HOUR';
   await pool.query(
-    `UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL
-     WHERE idempotency_key IS NOT NULL AND created_at < ${cutoffExpr}`
-  ).catch(() => {});
-  await pool.query(
-    `UPDATE payments SET idempotency_key = NULL, idempotency_payload_hash = NULL
-     WHERE idempotency_key IS NOT NULL AND created_at < ${cutoffExpr}
-       AND idempotency_key NOT LIKE 'sale_return:%'
-       AND idempotency_key NOT LIKE 'purchase_return:%'`
-  ).catch(() => {});
+    `UPDATE idempotency_records
+     SET response_body = NULL, tombstoned_at = ?
+     WHERE expires_at < ? AND tombstoned_at IS NULL`,
+    [now, now]
+  );
 }
 
 function extractKey(req) {
   const raw = req.headers['idempotency-key'] ?? (req.body && req.body.idempotency_key);
   if (raw === undefined || raw === null || String(raw).trim() === '') return null;
   return String(raw).trim();
+}
+
+// Key presence for the server-mode mandatory check, including the
+// entity-column endpoints' own key fields (PO receive: receipt_key).
+function hasAnyKey(req, op) {
+  if (extractKey(req)) return true;
+  if (op && op.name === 'POST /api/purchase-orders/:id/receive') {
+    const rk = req.body && req.body.receipt_key;
+    return typeof rk === 'string' && rk.trim() !== '';
+  }
+  return false;
+}
+
+// Compact result reference kept on the tombstone after the response
+// body expires: which entity the original operation produced.
+function resultEntityRef(op, body) {
+  let id = null;
+  if (body && typeof body === 'object') {
+    if (body.id !== undefined && body.id !== null) id = Number(body.id);
+    else if (body.payment && body.payment.id !== undefined) id = Number(body.payment.id);
+    else if (body.expense && body.expense.id !== undefined) id = Number(body.expense.id);
+    else if (body.invoice && body.invoice.id !== undefined) id = Number(body.invoice.id);
+  }
+  return {
+    type: op ? op.name : null,
+    id: Number.isInteger(id) && id > 0 ? id : null,
+  };
 }
 
 function storedBody(body) {
@@ -340,8 +441,53 @@ async function financialIdempotency(req, res, next) {
     const tokenRow = await findTokenRow(bearer).catch(() => null);
     if (!tokenRow || tokenExpired(tokenRow) || tokenRow.name === 'booker_device') return next();
     const userId = Number(tokenRow.tokenable_id);
-    const terminal = await resolveRequestTerminal(req).catch(() => null);
-    const terminalId = terminal ? Number(terminal.id) : 0;
+    const terminal = await resolveTerminalCredential(req.headers[TERMINAL_CREDENTIAL_HEADER])
+      .catch(() => ({ invalid: true, reason: 'invalid' }));
+    // Phase 1A: a credential matching a blocked/revoked terminal is
+    // refused for money movement — never silently downgraded to
+    // unattributed (a blocked counter must not keep selling as "the
+    // server"). Reads are unaffected (authMiddleware). Pending rows
+    // hold no credential (correction 3), so they resolve invalid, not
+    // refused; the pending arm remains for any pre-fix row whose hash
+    // somehow survived.
+    if (terminal && terminal.refused) {
+      const statusText = {
+        pending: 'has not been authorized yet',
+        blocked: 'is blocked by the shop admin',
+        revoked: 'was revoked and must pair again',
+      }[terminal.status] || `is ${terminal.status}`;
+      return res.status(403).json({
+        message: `This terminal ${statusText}. Financial operations are refused until an admin authorizes it on the shop server.`,
+        code: 'terminal_identity_refused',
+        terminal_status: terminal.status,
+      });
+    }
+    const authorizedTerminal = terminal && terminal.status === 'authorized' && !terminal.invalid
+      ? terminal : null;
+    // Correction 1: server-mode identity enforcement. A covered
+    // financial mutation in server mode requires an AUTHORIZED
+    // terminal identity — missing/invalid is rejected, never
+    // downgraded to unattributed (terminal_id NULL). No server-PC
+    // exception: the server presents its own credential. Standalone
+    // mode is byte-for-byte unchanged (missing/invalid proceeds).
+    let serverMode = null;
+    const serverModeOn = async () => {
+      if (serverMode === null) serverMode = await isServerModeOn();
+      return serverMode;
+    };
+    if (!authorizedTerminal && await serverModeOn()) {
+      const missing = !terminal || terminal.reason === 'missing';
+      return res.status(401).json({
+        message: missing
+          ? 'Server mode is on: financial operations require an authorized terminal identity. '
+            + 'This request presented no terminal credential, so it cannot move money. '
+            + 'Use a paired counter (or the shop server shell) and try again.'
+          : 'Server mode is on: the terminal credential presented is not a recognized authorized terminal, '
+            + 'so this financial operation is refused. Re-pair this counter on the shop server if it was revoked or rotated.',
+        code: missing ? 'terminal_identity_missing' : 'terminal_identity_invalid',
+      });
+    }
+    const terminalId = authorizedTerminal ? Number(authorizedTerminal.id) : 0;
 
     const key = op.record === false ? null : extractKey(req);
     if (key && key.length > MAX_KEY_LENGTH) {
@@ -351,9 +497,23 @@ async function financialIdempotency(req, res, next) {
       });
     }
 
+    // Phase 1A mandatory idempotency in server mode: every covered
+    // financial mutation must carry a key, entity-column endpoints
+    // included (their own mechanism still records/replays; presence is
+    // what is enforced here). Standalone mode: unchanged.
+    if (!hasAnyKey(req, op) && await serverModeOn()) {
+      return res.status(422).json({
+        message: 'Server mode is on: financial operations must carry an idempotency key '
+          + '(Idempotency-Key header) so a lost response can never double-post money. '
+          + 'Retry this operation with a unique key for this action.',
+        errors: { idempotency_key: ['An idempotency key is required in server mode.'] },
+      });
+    }
+
     const release = await acquireQueue();
     let released = false;
     const releaseOnce = () => { if (!released) { released = true; release(); } };
+    req.__idempotencyRelease = releaseOnce;
 
     if (!key) {
       // No key (or own-mechanism endpoint): serialize only, preserve the
@@ -365,7 +525,7 @@ async function financialIdempotency(req, res, next) {
 
     const hash = fingerprint(req);
     await ensureTable();
-    await cleanupExpired().catch(() => {});
+    try { await cleanupExpired(); } catch { /* cleanup is opportunistic */ }
     const [rows] = await pool.query(
       `SELECT * FROM idempotency_records
        WHERE user_id = ? AND terminal_id = ? AND operation = ? AND idempotency_key = ? LIMIT 1`,
@@ -373,19 +533,24 @@ async function financialIdempotency(req, res, next) {
     );
     if (rows.length) {
       const row = rows[0];
-      if (Number(row.expires_at) > Date.now()) {
-        releaseOnce();
-        if (row.payload_hash !== hash) {
-          let original = {};
-          try { original = JSON.parse(row.response_body || '{}') || {}; } catch { /* ignore */ }
-          return res.status(409).json({
-            message: 'Idempotency key already used with a different payload. The original operation already completed — start a new operation instead of retrying this one with different details.',
-            ...(original.id !== undefined ? { id: original.id } : {}),
-            ...(original.posted_number !== undefined ? { posted_number: original.posted_number } : {}),
-            already_posted: true,
-            payload_mismatch: true,
-          });
-        }
+      releaseOnce();
+      // Payload mismatch 409s forever — tombstone or not, this key
+      // already completed a different operation.
+      if (row.payload_hash !== hash) {
+        let original = {};
+        try { original = JSON.parse(row.response_body || '{}') || {}; } catch { /* ignore */ }
+        const refId = row.result_entity_id !== null && row.result_entity_id !== undefined
+          ? Number(row.result_entity_id) : original.id;
+        return res.status(409).json({
+          message: 'Idempotency key already used with a different payload. The original operation already completed — start a new operation instead of retrying this one with different details.',
+          ...(refId !== undefined && refId !== null ? { id: refId } : {}),
+          ...(original.posted_number !== undefined ? { posted_number: original.posted_number } : {}),
+          already_posted: true,
+          payload_mismatch: true,
+        });
+      }
+      const bodyExpired = Number(row.expires_at) <= Date.now() || row.tombstoned_at !== null && row.tombstoned_at !== undefined;
+      if (!bodyExpired && row.response_body) {
         let body = null;
         try { body = JSON.parse(row.response_body || 'null'); } catch { /* ignore */ }
         res.set('Idempotency-Replayed', 'true');
@@ -394,8 +559,29 @@ async function financialIdempotency(req, res, next) {
         }
         return res.status(Number(row.response_status)).json(body);
       }
-      // Expired: the key is free again.
-      await pool.query('DELETE FROM idempotency_records WHERE id = ?', [row.id]);
+      // Tombstone replay (Phase 1A): the response body has expired but
+      // the operation is permanently recorded. Return already_posted
+      // with the result entity reference — NEVER re-execute.
+      if (!row.tombstoned_at) {
+        try {
+          await pool.query(
+            'UPDATE idempotency_records SET response_body = NULL, tombstoned_at = ? WHERE id = ?',
+            [Date.now(), row.id]
+          );
+        } catch { /* tombstone conversion retried by cleanup */ }
+      }
+      res.set('Idempotency-Replayed', 'true');
+      return res.status(200).json({
+        message: 'Operation already completed',
+        already_posted: true,
+        idempotent_replay: true,
+        tombstone: true,
+        ...(row.result_entity_id !== null && row.result_entity_id !== undefined
+          ? { id: Number(row.result_entity_id) } : {}),
+        result_entity_type: row.result_entity_type || op.name,
+        result_entity_id: row.result_entity_id !== null && row.result_entity_id !== undefined
+          ? Number(row.result_entity_id) : null,
+      });
     }
 
     // Outer transaction: handler transactions nest as savepoints on
@@ -429,12 +615,15 @@ async function financialIdempotency(req, res, next) {
       try {
         if (status >= 200 && status < 300) {
           const now = Date.now();
+          const ref = resultEntityRef(op, body);
           await conn.query(
             `INSERT INTO idempotency_records
                (user_id, terminal_id, operation, idempotency_key, payload_hash,
-                response_status, response_body, created_at, expires_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [userId, terminalId, op.name, key, hash, status, storedBody(body), now, now + KEY_TTL_MS]
+                response_status, response_body, result_entity_type, result_entity_id,
+                created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [userId, terminalId, op.name, key, hash, status, storedBody(body),
+             ref.type, ref.id, now, now + KEY_TTL_MS]
           );
           if (isSqlite) await conn.commit();
         } else if (isSqlite) {
@@ -479,11 +668,69 @@ async function financialIdempotency(req, res, next) {
     // is exactly the exactly-once guarantee.
     return next();
   } catch (e) {
+    // Never leave the financial queue held by a failed setup path —
+    // every later money mutation would hang behind it.
+    if (req.__idempotencyRelease) req.__idempotencyRelease();
     return next(e);
   }
 }
 
+// Permanent tombstone for an entity-column operation whose entity row
+// is about to be hard-deleted (sale-invoice delete, correction 2): the
+// original key + entity payload fingerprint + entity reference are
+// preserved in idempotency_records under the ORIGINAL scope
+// (user/terminal from the entity row), so a delayed retry of the
+// original create is answered from the tombstone and can never
+// recreate the deleted entity. Written inside the delete transaction
+// on `conn` — tombstone and delete commit or roll back together.
+// INSERT IGNORE: a tombstone for this scope+key already existing is
+// the same history, keep it.
+async function recordEntityTombstone(conn, {
+  userId, terminalId, operation, key, payloadHash, entityType, entityId, postedNumber,
+}) {
+  if (!key) return;
+  await ensureTable();
+  const now = Date.now();
+  const body = JSON.stringify({
+    message: 'Operation already completed',
+    id: entityId !== undefined && entityId !== null ? Number(entityId) : null,
+    ...(postedNumber ? { posted_number: postedNumber } : {}),
+    status: 'deleted',
+    already_posted: true,
+  });
+  await conn.query(
+    `INSERT IGNORE INTO idempotency_records
+       (user_id, terminal_id, operation, idempotency_key, payload_hash,
+        response_status, response_body, result_entity_type, result_entity_id,
+        tombstoned_at, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, 200, ?, ?, ?, ?, ?, ?)`,
+    [Number(userId || 0), Number(terminalId || 0), operation, String(key),
+     payloadHash || '', body, entityType || operation,
+     entityId !== undefined && entityId !== null ? Number(entityId) : null,
+     now, now, now]
+  );
+}
+
+// Look up an entity-operation tombstone by key (any scope: entity keys
+// are globally unique on the entity table, so a tombstone under a
+// different scope is a cross-scope collision, exactly like a live
+// entity row). Returns the row or null. Caller compares scope +
+// payload fingerprint and answers replay/409 — never re-executes.
+async function findEntityTombstone(conn, operation, key) {
+  if (!key) return null;
+  await ensureTable();
+  const [rows] = await conn.query(
+    `SELECT * FROM idempotency_records
+     WHERE operation = ? AND idempotency_key = ? AND tombstoned_at IS NOT NULL
+     ORDER BY id ASC LIMIT 1`,
+    [operation, String(key)]
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
+  recordEntityTombstone,
+  findEntityTombstone,
   financialIdempotency,
   matchOperation,
   OPERATIONS,

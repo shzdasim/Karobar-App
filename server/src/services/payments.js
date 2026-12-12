@@ -177,24 +177,24 @@ async function recordPayment(conn, partyType, partyId, data, user) {
       'SELECT * FROM payments WHERE idempotency_key = ? LIMIT 1', [data.idempotency_key]);
     if (ex.length) {
       const row = ex[0];
-      if (row.status !== 'reversed' && user
+      if (user
         && (Number(row.created_by_id || 0) !== Number(user.id)
           || Number(row.terminal_id || 0) !== Number(currentTerminalId() || 0))) {
         // Phase 0.5 scope: the key belongs to another cashier/terminal.
         // Never replay their payment and never name it — 409, new key.
+        // Applies to reversed originals too (correction 2).
         fail(409, {
           message: 'Idempotency key already used by another cashier or terminal. Use a new key for this payment.',
           already_posted: false, payload_mismatch: true,
         });
       }
-      if (row.status === 'reversed') {
-        // SQ6-BUG-07 (SQ5-BUG-01 second half): a reversed payment releases
-        // its key — a retry after reversal must create a fresh payment,
-        // not return the reversed one. Free the key in-transaction and
-        // fall through to create below.
-        await conn.query(
-          'UPDATE payments SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
-      } else {
+      {
+        // Correction 2: reversal NEVER releases the original key. A
+        // delayed retry after reversal returns the original payment
+        // with its reversed status visible (the route serializes the
+        // full row), never a fresh payment. A corrected payment after
+        // reversal is a NEW payment with a NEW key (RecordPaymentModal
+        // mints per payment).
         // SQ6-BUG-07: same key + different payload is a key collision,
         // not a retry — 409. A pre-fix row carries no stored hash: fall
         // back to the old key-only answer for those.
@@ -386,10 +386,10 @@ async function reversePayment(conn, payment, reason, user) {
     }
   }
   const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  // Correction 2: idempotency_key + hash stay on the reversed row
+  // permanently — the row is the tombstone.
   await conn.query(
-    // SQ6-BUG-07 (SQ5-BUG-01 second half): a reversed payment releases its
-    // idempotency key so a retry creates a fresh payment.
-    "UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ?, idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?",
+    "UPDATE payments SET status = ?, reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
     ['reversed', now, user ? user.id : null, reason, payment.id]);
   const [rows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [payment.id]);
   const reversed = { ...rows[0], allocations: allocs };

@@ -945,6 +945,8 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                       Chats, contacts and recent messages sync from the phone when linked; messages received while this PC was off, messages you send from the phone, and read / archived / pinned / muted states keep syncing automatically. WhatsApp only sends old chat history when the device first links, so use the button below to pull older messages and chats from the phone into the inbox.
                       {agentState.history_sync?.state === "done" &&
                         ` Last history sync: ${agentState.history_sync.messages ?? 0} messages, ${agentState.history_sync.chats ?? 0} chats.`}
+                      {(agentState.history_sync?.chunks_received ?? 0) > 0 &&
+                        ` Phone history received since agent start: ${agentState.history_sync.chunks_received} chunk(s), ${agentState.history_sync.messages_merged_total ?? 0} message(s), ${agentState.history_sync.chats_merged_total ?? 0} chat(s).`}
                       {agentState.history_media?.downloaded > 0 &&
                         ` ${agentState.history_media.downloaded} history photo/file(s) downloaded.`}
                     </p>
@@ -1050,6 +1052,16 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                             {`Requests sent: ${historySync.requests_sent} · phone answered: ${historySync.answers_seen ?? 0}` +
                               (historySync.last_answer_at
                                 ? ` · last answer ${new Date(historySync.last_answer_at).toLocaleTimeString()}`
+                                : "")}
+                          </div>
+                        )}
+                        {historySync.history_batches?.on_demand_batches > 0 && (
+                          <div className="mt-1 font-normal text-emerald-800/80 dark:text-emerald-300/80">
+                            {`Phone history answers received: ${historySync.history_batches.on_demand_batches}` +
+                              ` · messages in answers: ${historySync.history_batches.on_demand_messages_received}` +
+                              ` · stored: ${historySync.history_batches.on_demand_messages_stored}` +
+                              (historySync.history_batches.on_demand_empty_batches
+                                ? ` · ${historySync.history_batches.on_demand_empty_batches} answer(s) came back empty`
                                 : "")}
                           </div>
                         )}

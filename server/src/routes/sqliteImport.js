@@ -47,12 +47,18 @@ const PERM = 'sqlite-import.manage';
 // admin user before the seed change lands.
 
 // Tables that must never be previewed or imported (mirrors .NET ProtectedTables).
+// Phase 1A: terminals (registry + credential hashes — an import must
+// never overwrite or resurrect terminal identities; the registry
+// survives reinstall because the DB itself is adopted/preserved, D4),
+// idempotency_records (permanent tombstones) and actor_events (audit
+// trail) are local accountability state, protected the same way.
 const PROTECTED_TABLES = new Set([
   'users', 'licenses', 'roles', 'permissions', 'model_has_roles',
   'model_has_permissions', 'role_has_permissions', 'sessions',
   'personal_access_tokens', 'password_reset_tokens', 'migrations',
   'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs',
   'backup_logs', 'backup_schedules', 'cube_provider_usages',
+  'terminals', 'idempotency_records', 'actor_events',
 ]);
 
 // Import order: masters first, then dependents (mirrors .NET DependencyStages).

@@ -436,3 +436,17 @@ test('anchor: inbound PN-jid row wins over older LID/failed/local rows', async (
   assert.equal(anchor.remoteJid, `${phone}@s.whatsapp.net`);
   assert.equal(anchor.fromMe, false);
 });
+
+test('diagnostics: ON_DEMAND history batches counted, empty answers visible', async () => {
+  const { recordHistoryBatch, historySyncOrchestrator } = (await import('../src/services/whatsappHistorySync.js')).default;
+  const before = historySyncOrchestrator.snapshot().history_batches;
+  recordHistoryBatch({ syncType: 6, progress: 100, chats: 0, messagesReceived: 0, messagesStored: 0 });
+  recordHistoryBatch({ syncType: 6, progress: 100, chats: 1, messagesReceived: 50, messagesStored: 48 });
+  recordHistoryBatch({ syncType: 3, progress: 100, chats: 10, messagesReceived: 200, messagesStored: 200 });
+  const after = historySyncOrchestrator.snapshot().history_batches;
+  assert.equal(after.on_demand_batches, before.on_demand_batches + 2);
+  assert.equal(after.on_demand_empty_batches, before.on_demand_empty_batches + 1);
+  assert.equal(after.on_demand_messages_received, before.on_demand_messages_received + 50);
+  assert.equal(after.on_demand_messages_stored, before.on_demand_messages_stored + 48);
+  assert.ok(after.last_on_demand_at);
+});

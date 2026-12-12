@@ -12,7 +12,8 @@
 //   failed operation         -> not recorded, same key may retry
 //   no key                   -> each POST creates (documented behaviour)
 //   key scope                -> per user + terminal + operation
-//   expiry                   -> 72h, cleanup releases generic + entity keys
+//   expiry/tombstone (1A)    -> body expires at 72h, permanent tombstone
+//                               replays already_posted, mismatch still 409
 //   atomicity                -> record-insert failure rolls the mutation
 //                               back; SIGKILL mid-mutation + restart +
 //                               retry = exactly once, never partial
@@ -133,8 +134,8 @@ before(async () => {
   dbq("UPDATE accounts SET current_balance = 100000, opening_balance = 100000 WHERE type='cash' AND is_default=1;");
   // Terminal registry contract (Phase 1 shape), disposable DB only.
   const hash = crypto.createHash('sha256').update(TERMINAL_SECRET).digest('hex');
-  dbq(`CREATE TABLE terminals (id INTEGER PRIMARY KEY, name TEXT, credential_hash TEXT, status TEXT);
-       INSERT INTO terminals (id, name, credential_hash, status) VALUES (${TERMINAL_ID}, 'TEST Counter 1', '${hash}', 'active');`);
+  // Real Phase 1A registry table (created by migrate.js).
+  dbq(`INSERT INTO terminals (id, uuid, name, kind, credential_hash, status) VALUES (${TERMINAL_ID}, 'idem-counter-1', 'TEST Counter 1', 'counter', '${hash}', 'authorized');`);
   // Second cashier with the admin role (copy of admin credentials/role).
   const adminId = Number(dbq("SELECT id FROM users WHERE email='admin@example.com';"));
   const adminHash = dbq(`SELECT password FROM users WHERE id=${adminId};`);
@@ -413,28 +414,41 @@ test('atomicity: idempotency-record insert failure rolls the mutation back', asy
   assert.equal(cashBalance(), cash0 - 33);
 });
 
-test('expiry: expired generic key executes again; cleanup releases records + entity keys', async () => {
+test('expiry/tombstone (1A): body expires, tombstone replays already_posted and never re-executes; cleanup tombstones, entity keys permanent', async () => {
   const headers = { 'Idempotency-Key': 'idem-expire-1' };
   const body = expenseBody(11, { description: 'TEST IDEM EXPIRE' });
   const first = await api(adminToken, '/api/expenses', { method: 'POST', body, headers });
   assert.equal(first.status, 201);
+  const cashAfterFirst = cashBalance();
+  // Force body expiry: replay must NOT execute again (Phase 1A
+  // tombstone), it returns already_posted with the entity reference.
   dbq(`UPDATE idempotency_records SET expires_at = ${Date.now() - 1000} WHERE idempotency_key='idem-expire-1';`);
   const second = await api(adminToken, '/api/expenses', { method: 'POST', body, headers });
-  assert.equal(second.status, 201);
-  assert.notEqual(second.json.expense.id, first.json.expense.id, 'expired key is free again');
-  assert.equal(second.json.idempotent_replay, undefined);
+  assert.equal(second.status, 200, JSON.stringify(second.json));
+  assert.equal(second.json.already_posted, true);
+  assert.equal(second.json.tombstone, true);
+  assert.equal(second.json.result_entity_id, first.json.expense.id, 'tombstone carries the original entity reference');
+  assert.equal(dbq("SELECT COUNT(*) FROM expenses WHERE description='TEST IDEM EXPIRE';"), '1', 'no second expense');
+  assert.equal(cashBalance(), cashAfterFirst, 'money moved once');
+  // Same key + different payload after expiry still 409s.
+  const mismatch = await api(adminToken, '/api/expenses', {
+    method: 'POST', headers, body: expenseBody(12, { description: 'TEST IDEM EXPIRE' }),
+  });
+  assert.equal(mismatch.status, 409, JSON.stringify(mismatch.json));
+  assert.equal(dbq("SELECT COUNT(*) FROM expenses WHERE description='TEST IDEM EXPIRE';"), '1');
 
-  // Cleanup: expired generic records deleted; sale/payment entity keys
-  // older than 72h released; internal return-credit keys never expired.
+  // Cleanup converts expired rows to tombstones (body dropped, row
+  // kept); sale/payment entity-column keys are permanent on the entity
+  // row (reversal releases them, cleanup never does).
   const { cleanupExpired } = await import('../src/services/idempotency.js');
-  dbq(`UPDATE idempotency_records SET expires_at = ${Date.now() - 1000} WHERE idempotency_key='idem-expire-1';`);
   dbq("UPDATE sale_invoices SET created_at = datetime('now', '-80 hours') WHERE idempotency_key='idem-sale-1';");
   const retPayKey = dbq("SELECT idempotency_key FROM payments WHERE idempotency_key LIKE 'sale_return:%' LIMIT 1;");
   if (retPayKey) dbq(`UPDATE payments SET created_at = datetime('now', '-80 hours') WHERE idempotency_key='${retPayKey}';`);
   await cleanupExpired(true);
-  assert.equal(dbq("SELECT COUNT(*) FROM idempotency_records WHERE idempotency_key='idem-expire-1';"), '0');
-  assert.equal(dbq("SELECT COUNT(*) FROM sale_invoices WHERE idempotency_key='idem-sale-1';"), '0',
-    'entity key released after 72h');
+  assert.equal(dbq("SELECT COUNT(*) FROM idempotency_records WHERE idempotency_key='idem-expire-1' AND response_body IS NULL AND tombstoned_at IS NOT NULL;"), '1',
+    'expired record tombstoned, not deleted');
+  assert.equal(dbq("SELECT COUNT(*) FROM sale_invoices WHERE idempotency_key='idem-sale-1';"), '1',
+    'entity key retained permanently (entity row is the tombstone)');
   if (retPayKey) {
     assert.equal(dbq(`SELECT COUNT(*) FROM payments WHERE idempotency_key='${retPayKey}';`), '1',
       'internal return-credit key is permanent');

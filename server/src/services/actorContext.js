@@ -1,4 +1,5 @@
-// Actor context + actor-events audit log (multi-terminal Phase 0.3).
+// Actor context + actor-events audit log (multi-terminal Phase 0.3,
+// hardened in Phase 1A).
 //
 // authMiddleware resolves the acting user and — ONLY from a validated
 // terminal credential header, never from a client-supplied terminal_id —
@@ -10,14 +11,47 @@
 // terminal_id = null (= server / standalone / legacy), which is exactly the
 // pre-multi-terminal behaviour.
 //
-// actor_events is a light audit log for the actions the live billing window
+// actor_events is the audit log for the actions the live billing window
 // and per-terminal reporting care about: void/cancel (reversals, deletes),
 // discount/credit overrides, drawer open/close/payout/deposit, account
-// adjustments. Emitting must NEVER block or roll back the money action it
-// describes, so failures are swallowed (e.g. an unmigrated database).
+// adjustments, terminal registry changes.
+//
+// Phase 1A atomicity rule (ChatGPT Phase 0 review condition): CRITICAL
+// events — void, cancel, discount_override, credit_override,
+// drawer_payout, drawer_deposit, drawer_open, drawer_close (open/close
+// align Cash in Hand, so they move money too), account_adjustment —
+// commit in the SAME transaction as the money action they describe.
+// Every call site already passes its transaction connection; if the
+// audit insert fails, emitActorEvent THROWS and the caller's
+// transaction rolls the money action back. A drawer payout or invoice
+// void without a durable audit record is an accountability hole, not a
+// logging inconvenience. Non-critical/telemetry events stay
+// best-effort: failures are swallowed and never block the action.
+//
+// The live shop DB is not migrated at boot, so the table self-creates
+// at runtime (same pattern as idempotency_records) — otherwise the
+// atomic rule would break every void/payout on an unmigrated DB
+// instead of protecting it.
 const { AsyncLocalStorage } = require('async_hooks');
+const { pool } = require('../db');
 
 const storage = new AsyncLocalStorage();
+
+const CRITICAL_ACTIONS = new Set([
+  'void',
+  'cancel',
+  'discount_override',
+  'credit_override',
+  'drawer_payout',
+  'drawer_deposit',
+  'drawer_open',
+  'drawer_close',
+  'account_adjustment',
+]);
+
+function isCriticalAction(action) {
+  return CRITICAL_ACTIONS.has(String(action || ''));
+}
 
 function runWithActor(actor, fn) {
   return storage.run(actor || {}, fn);
@@ -39,10 +73,56 @@ function terminalIdOf(req) {
   return req && req.terminal && req.terminal.id ? Number(req.terminal.id) : null;
 }
 
+const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
+let tableReady = null;
+function ensureActorEventsTable() {
+  if (!tableReady) {
+    tableReady = (async () => {
+      const ddl = isSqlite
+        ? `CREATE TABLE IF NOT EXISTS actor_events (
+             id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+             user_id INTEGER NULL,
+             terminal_id INTEGER NULL,
+             action VARCHAR(60) NOT NULL,
+             entity_type VARCHAR(120) NULL,
+             entity_id INTEGER NULL,
+             detail TEXT NULL,
+             created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+             updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+             CONSTRAINT actor_events_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+           )`
+        : `CREATE TABLE IF NOT EXISTS actor_events (
+             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+             user_id BIGINT UNSIGNED NULL,
+             terminal_id BIGINT UNSIGNED NULL,
+             action VARCHAR(60) NOT NULL,
+             entity_type VARCHAR(120) NULL,
+             entity_id BIGINT UNSIGNED NULL,
+             detail JSON NULL,
+             created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+             updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+             PRIMARY KEY (id),
+             KEY idx_actor_events_user_id (user_id),
+             KEY idx_actor_events_terminal_id (terminal_id),
+             KEY idx_actor_events_entity (entity_type, entity_id),
+             KEY idx_actor_events_action (action),
+             KEY idx_actor_events_created_at (created_at),
+             CONSTRAINT fk_actor_events_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
+           ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
+      await pool.query(ddl);
+    })().catch((e) => { tableReady = null; throw e; });
+  }
+  return tableReady;
+}
+
 // Insert one actor_events row. `conn` may be a transaction connection or
 // the pool. userId/terminalId default to the request actor context.
+// Critical actions throw on failure (rolling back the caller's money
+// transaction); telemetry actions never throw.
 async function emitActorEvent(conn, { userId, terminalId, action, entityType, entityId, detail } = {}) {
+  const critical = isCriticalAction(action);
   try {
+    await ensureActorEventsTable();
     const actor = currentActor();
     await conn.query(
       `INSERT INTO actor_events (user_id, terminal_id, action, entity_type, entity_id, detail)
@@ -58,9 +138,25 @@ async function emitActorEvent(conn, { userId, terminalId, action, entityType, en
           : JSON.stringify(detail).slice(0, 2000),
       ]
     );
-  } catch {
-    // Audit must never break the money action (see header).
+  } catch (e) {
+    if (critical) {
+      // If the table self-create landed inside a transaction that is
+      // about to roll back, forget the cached ensure so the next
+      // attempt re-creates it instead of failing forever.
+      tableReady = null;
+      throw e;
+    }
+    // Telemetry audit must never break the action it describes.
   }
 }
 
-module.exports = { runWithActor, currentActor, currentTerminalId, terminalIdOf, emitActorEvent };
+module.exports = {
+  runWithActor,
+  currentActor,
+  currentTerminalId,
+  terminalIdOf,
+  emitActorEvent,
+  ensureActorEventsTable,
+  isCriticalAction,
+  CRITICAL_ACTIONS,
+};

@@ -102,13 +102,13 @@ before(async () => {
        VALUES ('PHASE0-A','TEST PHASE0 PRODUCT',10,100000,100,150,10,15,${catId},${brandId},'998');`);
   productId = Number(dbq("SELECT id FROM products WHERE product_code='PHASE0-A';"));
   dbq("UPDATE accounts SET current_balance = 1000, opening_balance = 1000 WHERE type='cash' AND is_default=1;");
-  // Phase-1 registry contract, created only in this disposable DB: the
+  // Registry rows in the real Phase 1A terminals table (created by
+  // migrate.js): terminal 7 authorized, terminal 8 blocked. The
   // resolver must validate sha256(secret) against credential_hash and
-  // require status='active'. Terminal 8 is inactive.
+  // stamp only for status='authorized'.
   const hash = crypto.createHash('sha256').update(TERMINAL_SECRET).digest('hex');
-  dbq(`CREATE TABLE terminals (id INTEGER PRIMARY KEY, name TEXT, credential_hash TEXT, status TEXT);
-       INSERT INTO terminals (id, name, credential_hash, status) VALUES (${TERMINAL_ID}, 'TEST Counter 1', '${hash}', 'active');
-       INSERT INTO terminals (id, name, credential_hash, status) VALUES (8, 'TEST Counter 2', '${hash}', 'inactive');`);
+  dbq(`INSERT INTO terminals (id, uuid, name, kind, credential_hash, status) VALUES (${TERMINAL_ID}, 'phase0-counter-1', 'TEST Counter 1', 'counter', '${hash}', 'authorized');
+       INSERT INTO terminals (id, uuid, name, kind, credential_hash, status) VALUES (8, 'phase0-counter-2', 'TEST Counter 2', 'counter', '${hash}', 'blocked');`);
 });
 
 after(async () => {
@@ -228,11 +228,10 @@ test('0.3: a valid terminal credential stamps sale, payment, purchase, return an
     `${TERMINAL_ID}|${adminId}`, 'sale return stamped user+terminal');
 });
 
-test('0.3: bad, inactive and malformed credentials stamp NULL (no impersonation)', async () => {
+test('0.3/1A: bad and malformed credentials stamp NULL; a blocked terminal credential is refused for money', async () => {
   const { token } = await login('admin@example.com', adminPassword);
   for (const [label, header] of [
     ['wrong secret', `${TERMINAL_ID}|wrong-secret`],
-    ['inactive terminal', `8|${TERMINAL_SECRET}`],
     ['unknown terminal', `999|${TERMINAL_SECRET}`],
     ['malformed', 'not-a-credential'],
     ['bare id', String(TERMINAL_ID)],
@@ -246,6 +245,14 @@ test('0.3: bad, inactive and malformed credentials stamp NULL (no impersonation)
     assert.equal(dbq(`SELECT COALESCE(terminal_id,'NULL') FROM payments WHERE id=${payId};`), 'NULL',
       `${label}: terminal NULL`);
   }
+  // Phase 1A: a credential matching a BLOCKED terminal is refused for
+  // financial mutations (403), never silently downgraded to NULL.
+  const blocked = await api(token, '/api/payments', {
+    method: 'POST', headers: { 'X-Terminal-Credential': `8|${TERMINAL_SECRET}` },
+    body: { party_type: 'customer', party_id: customerId, amount: 5, payment_date: '2026-12-12', payment_method: 'cash' },
+  });
+  assert.equal(blocked.status, 403, `blocked terminal refused: ${JSON.stringify(blocked.json)}`);
+  assert.equal(blocked.json.terminal_status, 'blocked');
 });
 
 test('0.3: actor events for discount override, void and drawer close carry user+terminal', async () => {

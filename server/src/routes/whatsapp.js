@@ -17,7 +17,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const whatsappAgent = require('../services/whatsappAgent');
-const { historySyncOrchestrator, pickAnchorFromDb } = require('../services/whatsappHistorySync');
+const { historySyncOrchestrator, pickAnchorFromDb, recordHistoryBatch } = require('../services/whatsappHistorySync');
 
 const router = express.Router();
 
@@ -561,6 +561,13 @@ router.post('/agent/history-sync', async (req, res, next) => {
         await mergeLidContact(conn, phone, remoteJid);
       }
       await conn.commit();
+      recordHistoryBatch({
+        syncType: data.syncType,
+        progress: data.progress,
+        chats: chats.length,
+        messagesReceived: messages.length,
+        messagesStored: storedMessages,
+      });
       return res.json({
         ok: true,
         stored: {

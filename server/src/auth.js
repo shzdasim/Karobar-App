@@ -63,7 +63,7 @@ async function findTokenRow(bearer) {
     const hashed = crypto.createHash('sha256').update(part).digest('hex');
     const storedBuf = Buffer.from(String(row.token || ''));
     const hashedBuf = Buffer.from(hashed);
-    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return null;
+    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return { invalid: true, reason: 'invalid' };
     return row;
   }
   const hashed = crypto.createHash('sha256').update(bearer).digest('hex');
@@ -146,46 +146,95 @@ function touchLastUsedAt(row, ip) {
   }
 }
 
-// --- Terminal credential resolution (Phase 0.3 plumbing) ---
+// --- Terminal credential resolution (Phase 0.3 plumbing, Phase 1A registry) ---
 // A terminal proves itself with the X-Terminal-Credential header:
 // "<terminalId>|<secret>", where sha256(secret) must match
-// terminals.credential_hash and the terminal must be active. Phase 1
-// creates the terminals registry and issues credentials, so today no
-// valid credential exists: an absent header, a malformed/forged one, or
-// a missing registry table all resolve to null and the request proceeds
-// as server/standalone. A client-supplied terminal_id (body, query, or
-// any other header) is NEVER trusted — this function is the only way a
-// request acquires a terminal identity (no terminal impersonation).
+// terminals.credential_hash. Canonical statuses (Phase 1A):
+// pending / authorized / blocked / revoked. ONLY an authorized
+// terminal acquires a terminal identity (attribution stamping).
+// A credential that MATCHES a pending/blocked/revoked terminal is a
+// REFUSED identity ({ refused: true, status }): it stamps nothing, and
+// financial mutations presenting it are rejected by the idempotency
+// middleware — never silently downgraded to unattributed, so a blocked
+// counter cannot keep selling as "the server". Absent header resolves
+// to { invalid: true, reason: 'missing' }; a wrong secret, unknown id,
+// malformed header, credential-less (pending) row, or missing registry
+// table resolves to { invalid: true, reason: 'invalid' } — the two are
+// distinguished for the server-mode identity gate in
+// services/idempotency.js (ChatGPT Phase 1A correction 1): in server
+// mode a covered financial mutation with a missing/invalid identity is
+// REJECTED, never downgraded to unattributed. In standalone mode both
+// proceed exactly as before (no identity claimed). Unknown-id and
+// wrong-secret deliberately share one external category so the gate is
+// not an oracle for which terminal ids exist. A
+// client-supplied terminal_id (body, query, or any other header) is
+// NEVER trusted — this function is the only way a request acquires a
+// terminal identity (no terminal impersonation).
 const TERMINAL_CREDENTIAL_HEADER = 'x-terminal-credential';
 
 async function resolveTerminalCredential(headerValue) {
-  if (!headerValue || typeof headerValue !== 'string' || !headerValue.includes('|')) return null;
+  if (headerValue === undefined || headerValue === null || headerValue === '') {
+    return { invalid: true, reason: 'missing' };
+  }
+  if (typeof headerValue !== 'string' || !headerValue.includes('|')) {
+    return { invalid: true, reason: 'invalid' };
+  }
   const [idPart, secret] = headerValue.split('|', 2);
   const terminalId = Number(idPart);
-  if (!Number.isInteger(terminalId) || terminalId <= 0 || !secret) return null;
+  if (!Number.isInteger(terminalId) || terminalId <= 0 || !secret) {
+    return { invalid: true, reason: 'invalid' };
+  }
   try {
     const [rows] = await pool.query(
-      'SELECT id, credential_hash, status FROM terminals WHERE id = ? LIMIT 1',
+      'SELECT id, credential_hash, status, kind FROM terminals WHERE id = ? LIMIT 1',
       [terminalId]
     );
-    if (!rows.length) return null;
+    if (!rows.length) return { invalid: true, reason: 'invalid' };
     const row = rows[0];
-    if (row.status && row.status !== 'active') return null;
-    if (!row.credential_hash) return null;
+    // Pending terminals hold NO permanent credential (correction 3), so
+    // any presented secret for a credential-less row is invalid — it can
+    // never authenticate, and it is not a known-refused identity either
+    // (nothing was ever issued to refuse).
+    if (!row.credential_hash) return { invalid: true, reason: 'invalid' };
+    // A pending row that still carries a hash predates correction 3;
+    // that secret was never legitimately issued and is invalid even
+    // before the ensure/migration sweep nulls the hash.
+    if (row.status === 'pending') return { invalid: true, reason: 'invalid' };
     const hashed = crypto.createHash('sha256').update(secret).digest('hex');
     const storedBuf = Buffer.from(String(row.credential_hash));
     const hashedBuf = Buffer.from(hashed);
-    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return null;
-    return { id: Number(row.id) };
+    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return { invalid: true, reason: 'invalid' };
+    if (row.status !== 'authorized') {
+      return { id: Number(row.id), status: row.status, kind: row.kind || 'counter', refused: true };
+    }
+    return { id: Number(row.id), status: 'authorized', kind: row.kind || 'counter' };
   } catch {
-    // Registry table does not exist yet (pre-Phase-1) or lookup failed:
-    // no terminal identity, never fail the request over an optional header.
-    return null;
+    // Registry table does not exist yet or lookup failed: identity
+    // cannot be verified. Standalone proceeds as before; the
+    // server-mode gate rejects (fail closed where identity matters).
+    return { invalid: true, reason: 'invalid' };
   }
 }
 
+// Authorized identity only (login token stamping, attribution).
 async function resolveRequestTerminal(req) {
-  return resolveTerminalCredential(req.headers[TERMINAL_CREDENTIAL_HEADER]);
+  const terminal = await resolveTerminalCredential(req.headers[TERMINAL_CREDENTIAL_HEADER]);
+  return terminal && terminal.status === 'authorized' && !terminal.refused && !terminal.invalid
+    ? terminal : null;
+}
+
+// Throttled last-seen touch for authorized terminals (display/diagnostics
+// metadata only, same reasoning as touchLastUsedAt).
+const terminalSeenTouch = new Map();
+function touchTerminalSeen(terminal, ip) {
+  if (!terminal || terminal.refused) return;
+  const now = Date.now();
+  const prev = terminalSeenTouch.get(terminal.id);
+  if (prev !== undefined && now - prev < LAST_USED_TOUCH_MS) return;
+  if (terminalSeenTouch.size > 1000) terminalSeenTouch.clear();
+  terminalSeenTouch.set(terminal.id, now);
+  pool.query('UPDATE terminals SET last_seen_at = NOW(), last_ip = ? WHERE id = ?',
+    [ip ? String(ip).slice(0, 45) : null, terminal.id]).catch(() => {});
 }
 
 // Express middleware: require a valid, unexpired token. Sets req.user +
@@ -216,7 +265,19 @@ async function authMiddleware(req, res, next) {
     touchLastUsedAt(row, req.ip);
     req.user = user;
     req.tokenRow = row;
-    req.terminal = await resolveRequestTerminal(req);
+    const terminal = await resolveTerminalCredential(req.headers[TERMINAL_CREDENTIAL_HEADER]);
+    req.terminal = terminal && terminal.status === 'authorized' && !terminal.refused && !terminal.invalid
+      ? terminal : null;
+    // Full resolution result (authorized / refused / invalid+reason) for
+    // diagnostics; the server-mode money gate re-resolves in the
+    // idempotency middleware, which runs before this middleware.
+    req.terminalIdentity = terminal;
+    // A matching-but-not-authorized credential (pending/blocked/revoked):
+    // no identity is stamped, and financial mutations are refused by the
+    // idempotency middleware. Reads proceed (the cashier can still see
+    // why), money does not move.
+    req.terminalRefused = terminal && terminal.refused ? terminal : null;
+    touchTerminalSeen(req.terminal, req.ip);
     runWithActor(
       { userId: user.id, terminalId: req.terminal ? req.terminal.id : null },
       () => next()

@@ -36,6 +36,9 @@ export const FINANCIAL_MUTATION_PATTERNS = [
   { method: "POST", pattern: new RegExp(`^/api/purchase-invoices/${ID}/reverse$`) },
   { method: "POST", pattern: new RegExp(`^/api/purchase-invoices/${ID}/cheque-status$`) },
   { method: "POST", pattern: /^\/api\/payments$/ },
+  // PO receive keeps its receipt_key entity mechanism; the header key
+  // satisfies server-mode mandatory idempotency (Phase 1A).
+  { method: "POST", pattern: new RegExp(`^/api/purchase-orders/${ID}/receive$`) },
   { method: "POST", pattern: /^\/api\/payments\/apply-credits$/ },
   { method: "POST", pattern: new RegExp(`^/api/payments/${ID}/reverse$`) },
   { method: "POST", pattern: new RegExp(`^/api/payments/${ID}/allocate$`) },

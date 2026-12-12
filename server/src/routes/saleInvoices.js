@@ -30,6 +30,7 @@ const { applyPartyCredits } = require('../services/payments');
 const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSalePaymentAccount, resolveChequeAccount, isDefaultCashDrawerAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { checkStringLengths } = require('../crud');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
+const { recordEntityTombstone, findEntityTombstone, ensureTable: ensureIdempotencyTable } = require('../services/idempotency');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -115,11 +116,17 @@ function idempotencyPayloadHash(d, items) {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-// SQ5-BUG-01: a reversed sale releases its key (the reverse handler NULLs
-// the key+hash on the row), so the in-memory maps must forget it too —
-// otherwise a retry within the 10-min TTL would still be answered with
-// the reversed sale from memory. The maps are keyed `idem:<userId>:<key>`;
-// evict by raw-key suffix so a reversal by any user/admin clears it.
+// Correction 2 (ChatGPT Phase 1A review): reversal NEVER releases the
+// original key — key+hash stay on the reversed row permanently (the row
+// is the tombstone), so a delayed retry returns the original reversed
+// sale and can never recreate it. The in-memory completed map must
+// still forget it on reversal, otherwise a retry within the 10-min TTL
+// would be answered from memory WITHOUT the reversed status; evicting
+// forces the authoritative DB lookup, which answers with status
+// visible. The maps are keyed `idem:<userId>:<terminalId>:<key>`; evict
+// by raw-key suffix so a reversal by any user/admin clears it. A
+// corrected sale after reversal is a NEW sale with a NEW key (the POS
+// and forms mint a fresh key per invoice/cart).
 function evictIdemKey(rawKey) {
   if (!rawKey) return;
   const suffix = `:${String(rawKey)}`;
@@ -859,6 +866,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       idemEntry = { promise: idemPromise, resolve: idemResolve, hash: data.idempotency_payload_hash };
       inFlightIdemKeys.set(idemKey, idemEntry);
     }
+    // Tombstone lookup inside the tx needs the table to exist on a
+    // live DB that was never migrated (self-create outside the tx so a
+    // rollback cannot strand the cached ensure).
+    if (idemKey) await ensureIdempotencyTable().catch(() => {});
     let lockConn = null;
     let result;
     try {
@@ -889,26 +900,57 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         );
         if (keyRows.length) {
           const row = keyRows[0];
-          if (row.status !== 'reversed'
-            && (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal)) {
+          if (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal) {
             // Phase 0.5 scope: the key belongs to another cashier/terminal.
             // Never replay their sale and never name it — 409, use a new key.
+            // Applies to reversed originals too (correction 2): scope is
+            // checked before status, forever.
             return { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
           }
-          if (row.status === 'reversed') {
-            // SQ5-BUG-01: a reversed sale releases its key. The reverse
-            // handler NULLs it; a row that still carries it predates the
-            // fix (or the clear raced) — free the key in-transaction and
-            // create a fresh sale below.
-            await conn.query('UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
-          } else if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
-            // Same key, different payload: a key collision, not a retry.
+          if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+            // Same key, different payload: a key collision, not a retry —
+            // 409 forever, including after reversal (correction 2).
             return { status: 409, body: idemMismatchBody(row) };
-          } else {
-            // Same key + same payload (or a pre-fix row with no stored
-            // hash): the original invoice.
-            return { status: 200, body: { message: 'Sale Invoice already created', id: row.id, posted_number: row.posted_number, already_posted: true } };
           }
+          // Same key + same payload (or a pre-fix row with no stored
+          // hash): the original invoice — INCLUDING when it has since
+          // been reversed (correction 2: reversal never releases the
+          // key, so this delayed retry returns the reversed original
+          // with its status visible and never recreates the sale).
+          return { status: 200, body: {
+            message: row.status === 'reversed'
+              ? 'Sale Invoice already created and later reversed'
+              : 'Sale Invoice already created',
+            id: row.id, posted_number: row.posted_number,
+            status: row.status || null, reversed: row.status === 'reversed',
+            already_posted: true, idempotent_replay: true,
+          } };
+        }
+        // No live row carries the key: a hard-deleted original left a
+        // permanent tombstone (correction 2). Answer from it — never
+        // recreate a deleted sale on a delayed retry.
+        const tomb = await findEntityTombstone(conn, 'POST /api/sale-invoices', data.idempotency_key);
+        if (tomb) {
+          if (Number(tomb.user_id) !== Number(req.user.id) || Number(tomb.terminal_id || 0) !== idemScopeTerminal) {
+            return { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
+          }
+          if (tomb.payload_hash && tomb.payload_hash !== data.idempotency_payload_hash) {
+            let original = {};
+            try { original = JSON.parse(tomb.response_body || '{}') || {}; } catch { /* ignore */ }
+            return { status: 409, body: idemMismatchBody({
+              id: tomb.result_entity_id, posted_number: original.posted_number || null,
+            }) };
+          }
+          let original = {};
+          try { original = JSON.parse(tomb.response_body || '{}') || {}; } catch { /* ignore */ }
+          return { status: 200, body: {
+            message: 'Sale Invoice already created and later deleted',
+            id: tomb.result_entity_id !== null && tomb.result_entity_id !== undefined
+              ? Number(tomb.result_entity_id) : (original.id ?? null),
+            posted_number: original.posted_number || null,
+            status: 'deleted', reversed: false,
+            already_posted: true, idempotent_replay: true, tombstone: true,
+          } };
         }
       }
       await validateSaleAvailability(conn, calc.items, null, {
@@ -1041,8 +1083,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
             // SQ4-BUG-01: same-key race — two requests with the same key
             // both passed the lookup and the second hit the unique index on
             // insert. SQ5-BUG-01: that is a dedup ONLY when the payloads
-            // match — a different payload is a 409, and a reversed original
-            // frees the key (clear it and retry the create).
+            // match — a different payload is a 409. Correction 2: a
+            // reversed original does NOT free the key; it replays as the
+            // reversed original, exactly like the lookup path.
             if (idemKey && e.code === 'ER_DUP_ENTRY'
               && String(e.message || '').includes('sale_invoices_idempotency_key_unique')) {
               const [keyRows] = await pool.query(
@@ -1051,23 +1094,25 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
               );
               if (keyRows.length) {
                 const row = keyRows[0];
-                if (row.status !== 'reversed'
-                  && (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal)) {
+                if (Number(row.user_id) !== Number(req.user.id) || Number(row.terminal_id || 0) !== idemScopeTerminal) {
                   // Phase 0.5 scope: another cashier/terminal's key — 409
                   // without naming their invoice (see lookup above).
                   result = { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
                   break;
                 }
-                if (row.status === 'reversed') {
-                  await pool.query('UPDATE sale_invoices SET idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?', [row.id]);
-                  if (attempt < 3) continue;
-                } else if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+                if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
                   result = { status: 409, body: idemMismatchBody(row) };
                   break;
-                } else {
-                  result = { status: 200, body: { message: 'Sale Invoice already created', id: row.id, posted_number: row.posted_number, already_posted: true } };
-                  break;
                 }
+                result = { status: 200, body: {
+                  message: row.status === 'reversed'
+                    ? 'Sale Invoice already created and later reversed'
+                    : 'Sale Invoice already created',
+                  id: row.id, posted_number: row.posted_number,
+                  status: row.status || null, reversed: row.status === 'reversed',
+                  already_posted: true, idempotent_replay: true,
+                } };
+                break;
               }
             }
             throw e;
@@ -1447,8 +1492,11 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
       }
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      // Correction 2: idempotency_key + hash stay on the reversed row
+      // permanently — the row is the tombstone. A delayed retry of the
+      // original create returns this reversed invoice, never a new sale.
       await conn.query(
-        "UPDATE sale_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ?, idempotency_key = NULL, idempotency_payload_hash = NULL WHERE id = ?",
+        "UPDATE sale_invoices SET status = 'reversed', reversed_at = ?, reversed_by_id = ?, reversal_reason = ? WHERE id = ?",
         [now, req.user.id, reason, id]);
       await emitActorEvent(conn, {
         action: 'void', entityType: 'sale_invoice', entityId: id,
@@ -1458,8 +1506,9 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       return { status: 200, body: { message: 'Sale invoice reversed successfully.', invoice: serialize(fresh) } };
     });
     if (result) {
-      // SQ5-BUG-01: a reversed sale releases its idempotency key — forget
-      // the in-memory dedup entries so a retry creates a fresh sale.
+      // Correction 2: forget the in-memory dedup entries so a retry is
+      // answered by the authoritative DB lookup WITH the reversed
+      // status — the key itself is never released.
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }
@@ -1551,6 +1600,7 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     }
     const mode = ['none', 'credit', 'refund'].includes(String(req.query.mode || req.body?.mode || 'none').toLowerCase())
       ? String(req.query.mode || req.body?.mode || 'none').toLowerCase() : 'none';
+    if (invoice.idempotency_key) await ensureIdempotencyTable().catch(() => {});
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1606,13 +1656,32 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         action: 'cancel', entityType: 'sale_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total: locked.total, mode },
       });
+      // Correction 2: hard delete must not release the original
+      // create's idempotency identity. Write the permanent tombstone
+      // (original scope + key + payload fingerprint + entity ref)
+      // inside this transaction, before the row goes — a delayed
+      // retry of the original create is answered from the tombstone
+      // and can never recreate the deleted sale.
+      if (locked.idempotency_key) {
+        await recordEntityTombstone(conn, {
+          userId: locked.user_id,
+          terminalId: locked.terminal_id || 0,
+          operation: 'POST /api/sale-invoices',
+          key: locked.idempotency_key,
+          payloadHash: locked.idempotency_payload_hash,
+          entityType: 'sale_invoice',
+          entityId: id,
+          postedNumber: locked.posted_number,
+        });
+      }
       await conn.query('DELETE FROM sale_invoice_items WHERE sale_invoice_id = ?', [id]);
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
       return { status: 200, body: { message: 'Sale Invoice deleted' } };
     });
     if (result) {
-      // SQ5-BUG-01: the deleted row takes its key with it — forget the
-      // in-memory dedup entries so the key can be reused cleanly.
+      // Correction 2: the tombstone written in the delete tx keeps the
+      // key permanently claimed; forget the in-memory dedup entries so
+      // a retry is answered from the tombstone, never from memory.
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }

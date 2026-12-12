@@ -166,6 +166,8 @@ app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));
 app.use('/api', require('./routes/userManual'));
 app.use('/api', require('./routes/serverDashboard'));
+// Terminal registry + seats + server mode (multi-terminal Phase 1A).
+app.use('/api', require('./routes/terminals'));
 app.use('/api', require('./routes/sqliteImport'));
 
 // Print template previews (Phase C; Phase 0.4: signed-URL/Bearer only).

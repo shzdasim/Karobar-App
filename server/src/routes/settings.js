@@ -52,6 +52,10 @@ const SETTING_DEFAULTS = {
   fbr_seller_province: 'Punjab', fbr_default_hs_code: '3004.9099',
   fbr_scenario_id: 'SN001', fbr_pos_fee_enabled: 0, fbr_pos_fee_amount: 1,
   fbr_auto_sync: 1,
+  // Multi-terminal Phase 1A: server mode default off. Toggled ONLY via
+  // POST /api/server-mode (licence + driver gated) — deliberately not
+  // in the POST /api/settings allowed list below.
+  server_mode: 0,
   print_paper_width_mm: 0,
   print_margin_left_mm: 0,
   print_margin_right_mm: 0,
@@ -93,6 +97,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['fbr_pos_fee_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['fbr_pos_fee_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
   ['fbr_auto_sync', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  // Multi-terminal Phase 1A server-mode flag (see SETTING_DEFAULTS).
+  ['server_mode', 'TINYINT(1) NOT NULL DEFAULT 0'],
   // WhatsApp CRM Phase 1: media retention (days) for customer media on the
   // shop PC. 0 = keep forever. Also added by the Phase 1 migration; this is
   // the runtime backstop for DBs the migrator has not touched yet.

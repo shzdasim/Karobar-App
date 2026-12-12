@@ -358,7 +358,8 @@ CREATE TABLE IF NOT EXISTS settings (
   fbr_scenario_id VARCHAR(255) NOT NULL DEFAULT 'SN001',
   fbr_pos_fee_enabled TINYINT(1) NOT NULL DEFAULT 0,
   fbr_pos_fee_amount DECIMAL(15,2) NOT NULL DEFAULT 1,
-  fbr_auto_sync TINYINT(1) NOT NULL DEFAULT 1
+  fbr_auto_sync TINYINT(1) NOT NULL DEFAULT 1,
+  server_mode TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (
@@ -2053,9 +2054,46 @@ CREATE TABLE IF NOT EXISTS idempotency_records (
   payload_hash VARCHAR(64) NOT NULL,
   response_status INT NOT NULL,
   response_body MEDIUMTEXT NULL,
+  result_entity_type VARCHAR(160) NULL,
+  result_entity_id BIGINT UNSIGNED NULL,
+  tombstoned_at BIGINT NULL,
   created_at BIGINT NOT NULL,
   expires_at BIGINT NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY idempotency_records_scope_unique (user_id, terminal_id, operation, idempotency_key),
   KEY idempotency_records_expires_idx (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- Terminals (multi-terminal Phase 1A registry) ----------
+-- Canonical statuses: pending / authorized / blocked / revoked.
+-- kind='server' + server_key='server' is the shop server PC's own row
+-- (seat 1, never blockable/revocable). credential_hash = sha256(secret).
+-- Server mode is refused on MySQL until independently tested; schema
+-- lands now so no catch-up migration is needed later.
+CREATE TABLE IF NOT EXISTS terminals (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid VARCHAR(64) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  kind VARCHAR(16) NOT NULL DEFAULT 'counter',
+  server_key VARCHAR(16) NULL,
+  credential_hash VARCHAR(64) NULL,
+  credential_version INT NOT NULL DEFAULT 1,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  hostname VARCHAR(255) NULL,
+  shell_version VARCHAR(64) NULL,
+  device_info TEXT NULL,
+  printer_config TEXT NULL,
+  whatsapp_toast TINYINT(1) NOT NULL DEFAULT 0,
+  fbr_pos_id VARCHAR(255) NULL,
+  last_seen_at DATETIME NULL,
+  last_ip VARCHAR(45) NULL,
+  authorized_at DATETIME NULL,
+  blocked_at DATETIME NULL,
+  revoked_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY terminals_uuid_unique (uuid),
+  UNIQUE KEY terminals_server_key_unique (server_key),
+  KEY idx_terminals_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

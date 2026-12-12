@@ -225,6 +225,13 @@ const historySync = {
   started_at: null,
   completed_at: null,
   error: null,
+  // Cumulative since sidecar start (2026-12-12): chats/messages above
+  // are pending-batch sizes that reset on flush; these totals are what
+  // actually arrived, so "no chunks" vs "empty chunks" vs "merged but
+  // deduped" is readable from /status and the Settings panel.
+  chunks_received: 0,
+  messages_merged_total: 0,
+  chats_merged_total: 0,
 };
 // Pending batch, accumulated across chunks and cleared only on a successful
 // POST (a failed POST keeps everything for the retry timer). Keyed so
@@ -548,6 +555,9 @@ function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, p
   historySync.chats = pendingHistory.chats.size;
   historySync.contacts = pendingHistory.contacts.size;
   historySync.messages = pendingHistory.messages.size;
+  historySync.chunks_received += 1;
+  historySync.messages_merged_total += (messages || []).length;
+  historySync.chats_merged_total += (chats || []).length;
 }
 
 function handleHistoryStatus({ syncType, status }) {
@@ -1120,15 +1130,20 @@ async function initWhatsAppSocket() {
       auth: state,
       logger,
       printQRInTerminal: false,
-      browser: Browsers.macOS("Chrome"),
+      // CRITICAL (2026-12-12): "Desktop", not "Chrome". Baileys
+      // getWebInfo() only sets webSubPlatform=DARWIN (desktop-class,
+      // full history) when browser[1] === 'Desktop'; 'Chrome' registers
+      // as WEB_BROWSER, and WhatsApp serves browser-class linked
+      // devices only a shallow recent window — link-time sync brought
+      // nothing older and on-demand fetch-older answered empty across
+      // two re-links on the shop PC. requireFullSync alone does not
+      // override the browser class. Takes effect at next registration
+      // (re-link); login payload carries the same webInfo meanwhile.
+      browser: Browsers.macOS("Desktop"),
       // Sync completeness (2026-12-11): ask the phone for full history
       // at (re-)link time. requireFullSync is part of the REGISTRATION
       // payload only, so flipping this does not touch the existing
       // linked session — it takes effect if the shop ever re-links.
-      // The browser identity is deliberately unchanged (macOS Chrome):
-      // Baileys' docs pair full history with the macOS *Desktop* preset,
-      // but changing the device identity presented on every login of a
-      // precious live session is not a risk worth taking for it.
       syncFullHistory: true,
       // Baileys' DEFAULT shouldSyncHistoryMessage drops FULL chunks
       // (lib/Defaults: syncType !== FULL). Accept every sync type —

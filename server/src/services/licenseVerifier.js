@@ -189,6 +189,92 @@ function verifySignedKey(licenseKey, currentMachineId = getMachineId()) {
   };
 }
 
+// ---- Terminal seat entitlement (multi-terminal Phase 1A) ----
+//
+// Seat policy (Malik-approved decisions 2026-12-12, ChatGPT Phase 0
+// review conditions folded in):
+//   * Multi-terminal is Platinum-only (server_terminals module).
+//   * New Platinum licences declare `seats` in the signed payload: the
+//     TOTAL number of terminals allowed, server included. Platinum
+//     includes 3 (server + 2 counters); extra seats are sold as a new
+//     signed payload with a higher `seats` number.
+//   * LEGACY GRANDFATHERING: Platinum licences issued before seat
+//     enforcement carry `seats` unset or 0, which has always read as
+//     UNLIMITED (TIERS.platinum.default_seats = 0). Those licences keep
+//     unlimited terminals. Enforcement applies ONLY when the payload
+//     declares a finite positive seat count. Never silently reinterpret
+//     an existing customer's entitlement — moving a legacy shop to a
+//     finite count is a deliberate commercial migration (new signed
+//     payload), not a code change.
+//   * Seat counting (registry side): pending 0, authorized 1, blocked 1
+//     (until revoked), revoked 0, server row 1. Enforcement happens at
+//     authorize/pair time only — never per-request, never mid-sale.
+//   * Verification is fully local (signed payload, no internet). The
+//     seat count itself never depends on the wall clock. Licence
+//     expiry/nbf behaviour is unchanged from verifySignedKey/statusOf:
+//     an expired licence cannot enable server mode or authorize NEW
+//     terminals, but already-authorized terminals are not locked out
+//     mid-shift by expiry alone. Clock rollback can only extend the
+//     existing expiry check exactly as it already could — Phase 1A
+//     does not weaken or strengthen that.
+function resolveSeatEntitlement(payload, valid) {
+  if (!valid || !payload) {
+    return {
+      allowed: false, unlimited: false, seats: 0, source: 'none',
+      reason: 'No valid license installed. Multi-terminal requires a Platinum license.',
+    };
+  }
+  const tier = resolveTier(payload);
+  const modules = resolveModules(payload);
+  if (!modules.includes('server_terminals')) {
+    return {
+      allowed: false, unlimited: false, seats: 0, source: 'none', tier,
+      reason: 'Multi-terminal (server mode) requires the Platinum license (Server & Multi-PC Terminals).',
+    };
+  }
+  if (Number.isInteger(payload.seats) && payload.seats > 0) {
+    return {
+      allowed: true, unlimited: false, seats: payload.seats, source: 'license-payload', tier,
+      reason: null,
+    };
+  }
+  // seats unset / 0 / non-integer on a Platinum licence = legacy
+  // unlimited entitlement, grandfathered (see policy above).
+  return {
+    allowed: true, unlimited: true, seats: null, source: 'legacy-grandfathered', tier,
+    reason: null,
+  };
+}
+
+// Stored-license-row status, mirroring routes/license.js statusOf():
+// a row is valid only as a verified signed key (or stored status
+// 'valid') that has not expired. Kept pure here so the terminal
+// registry service and tests share one definition.
+function licenseRecordStatus(rec, nowMs = Date.now()) {
+  if (!rec) return 'none';
+  if (rec.status && ['valid', 'pending', 'invalid', 'expired'].includes(rec.status)) {
+    if (rec.status === 'valid' && rec.expires_at && new Date(rec.expires_at).getTime() < nowMs) return 'expired';
+    return rec.status;
+  }
+  if (Number(rec.valid) === 1 && String(rec.license_key || '').startsWith('KRBL.') && isSignedKeyFormat(rec.license_key)) {
+    if (rec.expires_at && new Date(rec.expires_at).getTime() < nowMs) return 'expired';
+    return 'valid';
+  }
+  if (Number(rec.valid) === 1) return 'pending';
+  return 'invalid';
+}
+
+function seatEntitlementForRecord(rec, nowMs = Date.now()) {
+  const status = licenseRecordStatus(rec, nowMs);
+  let payload = null;
+  try { payload = rec?.payload ? JSON.parse(rec.payload) : null; } catch (_) { payload = null; }
+  if (payload && payload._seal) { const { _seal, ...rest } = payload; payload = rest; }
+  // Payload exp is authoritative even if the stored expires_at drifted.
+  let valid = status === 'valid';
+  if (valid && payload?.exp && Number(payload.exp) > 0 && nowMs > Number(payload.exp) * 1000) valid = false;
+  return { status: valid ? 'valid' : status, valid, payload, ...resolveSeatEntitlement(payload, valid) };
+}
+
 module.exports = {
   MODULES,
   TIERS,
@@ -200,4 +286,7 @@ module.exports = {
   payloadExpiryISO,
   verifySignedKey,
   getPublicKeys,
+  resolveSeatEntitlement,
+  licenseRecordStatus,
+  seatEntitlementForRecord,
 };
