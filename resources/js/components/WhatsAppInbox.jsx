@@ -209,23 +209,17 @@ export default function WhatsAppInbox({
   const onSelectPhoneRef = useRef(onSelectPhone);
   onSelectPhoneRef.current = onSelectPhone;
 
-  // Per-row "New": EITHER the server's per-chat unread_count (set by a
-  // history sync, raised by live inbound) OR the session-only known-ids
-  // rule below. One pill, two sources — never two competing pills.
-  // Opening the thread zeroes unread_count (server) and drops the id from
-  // newIds, so both sources clear together.
-  const isConversationNew = useCallback(
-    (c) => {
-      if (!c) return false;
-      if (Number(c.unread_count || 0) > 0) return true;
-      return (
-        c.last_direction === "inbound" &&
-        Boolean(c.last_message_id) &&
-        newIds.includes(c.last_message_id)
-      );
-    },
-    [newIds]
-  );
+  // Per-row "New": the server's per-chat unread_count ONLY (2026-12-12
+  // resurrects-again audit). The old second source — session newIds,
+  // seeded from last_message_id changes — re-badged read chats after a
+  // reload whenever delivery changed a chat's latest message id (e.g.
+  // revived stuck events landing), even with unread_count 0 and the
+  // read watermark stamped. One pill, one source: server truth, same
+  // rows as the Topbar badge. newIds still drives toasts/sound only.
+  const isConversationNew = useCallback((c) => {
+    if (!c) return false;
+    return Number(c.unread_count || 0) > 0;
+  }, []);
 
   // "Synced N chats, M messages" shows briefly after a sync finishes,
   // then clears on its own (10s). Keyed on completed_at so a second sync

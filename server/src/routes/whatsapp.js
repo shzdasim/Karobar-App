@@ -85,6 +85,29 @@ async function mergeLidContact(conn, phone, remoteJid) {
   if (!phone || !String(remoteJid || '').endsWith('@lid')) return;
   const lidDigits = String(remoteJid).split('@')[0].replace(/\D/g, '');
   if (!lidDigits || lidDigits === phone) return;
+  // Carry the read watermark across the merge (2026-12-12, resurrects-
+  // again audit): if the chat was read while it lived under the LID
+  // digits, deleting that contact row deleted the watermark with it —
+  // the unified phone row had last_read_at NULL and the next stale
+  // sync replay re-badged it. Propagate the newer watermark (and zero
+  // unread when the phone row had never been read: same conversation).
+  try {
+    const [lidRows] = await conn.query(
+      'SELECT last_read_at, last_read_message_id FROM whatsapp_contacts WHERE phone = ?', [lidDigits]);
+    const lidWm = Number(lidRows?.[0]?.last_read_at) || 0;
+    if (lidWm > 0) {
+      await conn.query(CONTACT_UPSERT_SQL, [phone, null]).catch(() => {});
+      const [phoneRows] = await conn.query(
+        'SELECT unread_count, last_read_at FROM whatsapp_contacts WHERE phone = ?', [phone]);
+      const phoneWm = Number(phoneRows?.[0]?.last_read_at) || 0;
+      if (lidWm > phoneWm) {
+        await conn.query(
+          'UPDATE whatsapp_contacts SET last_read_at = ?, last_read_message_id = ?, unread_count = ? WHERE phone = ?',
+          [lidWm, lidRows[0].last_read_message_id ?? null,
+           phoneWm === 0 ? 0 : Number(phoneRows?.[0]?.unread_count) || 0, phone]);
+      }
+    }
+  } catch { /* watermark columns may not exist on an unmigrated DB */ }
   await conn.query('UPDATE whatsapp_messages SET phone = ? WHERE phone = ?', [phone, lidDigits]).catch(() => {});
   await conn.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [lidDigits]).catch(() => {});
 }
@@ -128,6 +151,39 @@ function ensureReadWatermarkColumns() {
     })().catch(() => { readWatermarkColsReady = null; return false; });
   }
   return readWatermarkColsReady;
+}
+
+// Newest inbound timestamp, ms-normalized (2026-12-12, resurrects-again
+// audit): rows stored BEFORE ingestion normalization can carry
+// millisecond message_timestamp values; a raw MAX() of those is ~1000x
+// the watermark (seconds) and defeats every chat-state/history guard
+// forever. Normalize inside the comparison, both dialects.
+const MAX_INBOUND_TS_SQL =
+  "(SELECT MAX(CASE WHEN m.message_timestamp > 1000000000000 THEN m.message_timestamp / 1000 ELSE m.message_timestamp END) " +
+  "FROM whatsapp_messages m WHERE m.phone = whatsapp_contacts.phone AND m.direction = 'inbound')";
+
+// Resurrection diagnostics (2026-12-12): every unread RAISE is logged
+// with source + watermark + comparison timestamps, so the next
+// still-New report is diagnosable from the server log alone instead of
+// guesswork. Read-only selects; never throws.
+async function logUnreadRaise(queryable, phone, source, detail, run) {
+  let before = null;
+  try {
+    const [rows] = await queryable.query(
+      'SELECT unread_count, last_read_at FROM whatsapp_contacts WHERE phone = ?', [phone]);
+    before = rows?.[0] || null;
+  } catch { /* unmigrated */ }
+  await run();
+  try {
+    const [rows] = await queryable.query(
+      'SELECT unread_count, last_read_at FROM whatsapp_contacts WHERE phone = ?', [phone]);
+    const after = rows?.[0] || null;
+    const oldN = Number(before?.unread_count) || 0;
+    const newN = Number(after?.unread_count) || 0;
+    if (newN > oldN) {
+      console.log(`[whatsapp] unread raised phone=${phone} ${oldN}->${newN} source=${source} last_read_at=${after?.last_read_at ?? 'null'} ${detail || ''}`.trim());
+    }
+  } catch { /* diagnostics only */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -347,10 +403,11 @@ router.post('/agent/events', async (req, res, next) => {
       // (1062 below) must not double-count. Outbound rows never raise
       // unread; opening the thread zeroes it (see /read below).
       if (data.direction === 'inbound' && data.phone && data.source !== 'history') {
-        await pool.query(
+        await logUnreadRaise(pool, data.phone, `event-${data.source}`,
+          `message_timestamp=${data.messageTimestamp}`, () => pool.query(
           'UPDATE whatsapp_contacts SET unread_count = unread_count + 1, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ? > last_read_at)',
           [data.phone, data.messageTimestamp],
-        ).catch(() => {});
+        )).catch(() => {});
       }
       return res.json({ ok: true, stored: true, duplicate: false, id: result?.insertId || null });
     } catch (err) {
@@ -555,20 +612,17 @@ router.post('/agent/history-sync', async (req, res, next) => {
         }
       }
       let chatsStored = 0;
+      const pendingUnread = [];
       for (const c of chats) {
         touchedContacts.add(c.phone);
         await conn.query(CONTACT_UPSERT_SQL, [c.phone, c.name]);
-        // Anti-resurrection (2026-12-12): the phone's unread count is
-        // applied only when the chat is newer than the user's read
-        // watermark (or was never read here). A re-sync carrying the
-        // phone's stale count for a chat already read in the app must
-        // not bring the badge back; the stored count (0 after a read)
-        // is left untouched. A genuinely newer chat still takes the
-        // phone's count, including 0 (read on the phone).
-        await conn.query(
-          'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ? > last_read_at)',
-          [c.unreadCount, c.phone, c.conversationTimestamp],
-        );
+        // Unread deferred until after this batch's messages are stored
+        // (see below): the guard must judge by stored inbound activity,
+        // never by the payload conversationTimestamp alone — app-state
+        // replays can carry a fresh/sync-time conversationTimestamp for
+        // a chat whose newest message is days old, and trusting it
+        // resurrected read chats (2026-12-12 resurrects-again audit).
+        pendingUnread.push(c);
         if (c.archived !== undefined || c.pinnedAt !== undefined || c.muteEndTime !== undefined) {
           const sets = [];
           const vals = [];
@@ -613,6 +667,20 @@ router.post('/agent/history-sync', async (req, res, next) => {
       }
       for (const [remoteJid, phone] of lidRemotes) {
         await mergeLidContact(conn, phone, remoteJid);
+      }
+      // Anti-resurrection (2026-12-12): the phone's unread count applies
+      // only when the chat was never read here OR its newest stored
+      // inbound (ms-normalized, including this batch) is newer than the
+      // read watermark. A re-sync carrying the phone's stale count —
+      // whatever conversationTimestamp it claims — cannot re-badge a
+      // chat already read in the app. 0 (read on phone) is guarded the
+      // same way here; chat-state 0 always applies.
+      for (const c of pendingUnread) {
+        await logUnreadRaise(conn, c.phone, 'history-sync',
+          `payload_unread=${c.unreadCount} conversation_timestamp=${c.conversationTimestamp}`, () => conn.query(
+          `UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ${MAX_INBOUND_TS_SQL} > last_read_at)`,
+          [c.unreadCount, c.phone],
+        ));
       }
       await conn.commit();
       recordHistoryBatch({
@@ -712,15 +780,15 @@ router.post('/agent/chat-state', async (req, res, next) => {
               [phone],
             );
           } else if (n > 0) {
-            await pool.query(
-              'UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR (SELECT MAX(m.message_timestamp) FROM whatsapp_messages m WHERE m.phone = whatsapp_contacts.phone AND m.direction = \'inbound\') > last_read_at)',
+            await logUnreadRaise(pool, phone, 'chat-state', `payload_unread=${n}`, () => pool.query(
+              `UPDATE whatsapp_contacts SET unread_count = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ${MAX_INBOUND_TS_SQL} > last_read_at)`,
               [n, phone],
-            );
+            ));
           } else {
-            await pool.query(
-              'UPDATE whatsapp_contacts SET unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR (SELECT MAX(m.message_timestamp) FROM whatsapp_messages m WHERE m.phone = whatsapp_contacts.phone AND m.direction = \'inbound\') > last_read_at)',
+            await logUnreadRaise(pool, phone, 'chat-state-marked-unread', 'payload_unread=-1', () => pool.query(
+              `UPDATE whatsapp_contacts SET unread_count = CASE WHEN unread_count < 1 THEN 1 ELSE unread_count END, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ${MAX_INBOUND_TS_SQL} > last_read_at)`,
               [phone],
-            );
+            ));
           }
           touched = true;
         }

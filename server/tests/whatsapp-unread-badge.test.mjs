@@ -320,8 +320,12 @@ test('history-sync stale unread does not resurrect; a newer chat still applies',
   await historyChat(P1, 3, OLD + 300); // re-sync with the phone's stale count
   assert.equal(await convUnread(P1), 0, 'stale history unread must stay cleared');
 
-  await historyChat(P1, 2, future(7200)); // chat genuinely newer than the read
-  assert.equal(await convUnread(P1), 2, 'newer-than-watermark history unread applies');
+  await historyChat(P1, 2, future(7200)); // fresh payload ts, but newest inbound still old
+  assert.equal(await convUnread(P1), 0, 'fresh conversationTimestamp alone must not resurrect (resurrects-again)');
+  await historyChat(P1, 2, future(7200), [
+    { provider_message_id: 'UB-P1-NEWER', remote_jid: `${P1}@s.whatsapp.net`, phone: P1, direction: 'inbound', message_type: 'text', body: 'newer', message_timestamp: future(7100) },
+  ]);
+  assert.equal(await convUnread(P1), 2, 'history unread with post-watermark inbound applies');
 
   const r = await readChat(P1);
   assert.equal(r.receipt_sent, true);
@@ -376,19 +380,22 @@ test('orphan inbound rows (no contact) do not inflate GET /unread', async () => 
 
 // 5. Receipt failure never fails the read; watermark still guards.
 test('receipt failure: /read still 200 + zeroed, receipt_sent false', async () => {
-  await historyChat(P1, 1, future(3600)); // something to clear (inbound rows stay old)
-  assert.equal(await convUnread(P1), 1);
+  const P8 = '923099999998'; // isolated: P1 carries future inbound rows
+  await historyChat(P8, 1, OLD + 100, [
+    { provider_message_id: 'UB-P8-1', remote_jid: `${P8}@s.whatsapp.net`, phone: P8, direction: 'inbound', message_type: 'text', body: 'receipt', message_timestamp: OLD + 100 },
+  ]);
+  assert.equal(await convUnread(P8), 1);
   stub.failRead = true;
   try {
-    const r = await readChat(P1);
+    const r = await readChat(P8);
     assert.equal(r.receipt_sent, false);
     assert.equal(r.unread_count, 0);
   } finally {
     stub.failRead = false;
   }
-  assert.equal(await convUnread(P1), 0);
-  await chatState(P1, 3); // phone never got the receipt — stale count
-  assert.equal(await convUnread(P1), 0, 'watermark guards even when the receipt was lost');
+  assert.equal(await convUnread(P8), 0);
+  await chatState(P8, 3); // phone never got the receipt — stale count
+  assert.equal(await convUnread(P8), 0, 'watermark guards even when the receipt was lost');
 });
 
 // 6. Never-read chats: phone counts apply exactly as before.
@@ -430,10 +437,68 @@ test('/read returns last_read_at and persists even with no contact row', async (
 // 9. Millisecond timestamps from a sidecar/phone variant must not
 // defeat the watermark guards (ms >> last_read_at in seconds).
 test('ms timestamps are normalized and cannot resurrect', async () => {
-  await readChat(P1);
-  assert.equal(await convUnread(P1), 0);
-  await historyChat(P1, 5, (OLD + 800) * 1000); // conversation ts in ms
-  assert.equal(await convUnread(P1), 0, 'ms conversationTimestamp normalized to seconds');
-  await event(P1, 'UB-P1-MS', (OLD + 900) * 1000, 'live'); // old message, ms ts
-  assert.equal(await convUnread(P1), 0, 'ms message_timestamp normalized, no increment');
+  const P9 = '923099999997'; // isolated: P1 carries future inbound rows
+  await historyChat(P9, 1, OLD + 100, [
+    { provider_message_id: 'UB-P9-1', remote_jid: `${P9}@s.whatsapp.net`, phone: P9, direction: 'inbound', message_type: 'text', body: 'ms', message_timestamp: OLD + 100 },
+  ]);
+  await readChat(P9);
+  assert.equal(await convUnread(P9), 0);
+  await historyChat(P9, 5, (OLD + 800) * 1000); // conversation ts in ms
+  assert.equal(await convUnread(P9), 0, 'ms conversationTimestamp normalized to seconds');
+  await event(P9, 'UB-P9-MS', (OLD + 900) * 1000, 'live'); // old message, ms ts
+  assert.equal(await convUnread(P9), 0, 'ms message_timestamp normalized, no increment');
+});
+
+// 10. Resurrects-again audit (2026-12-12, after 3.0.65): assume the
+// read persisted — replay must still not re-apply. Covers legacy
+// millisecond rows already in the DB (pre-normalization), history
+// payloads claiming a fresh conversationTimestamp, offline append of
+// an old message, and LID-merge watermark carry.
+test('legacy ms rows + fresh-ts history + offline append cannot resurrect', async () => {
+  const P7 = '923077777777';
+  await historyChat(P7, 1, OLD + 100, [
+    { provider_message_id: 'UB-P7-1', remote_jid: `${P7}@s.whatsapp.net`, phone: P7, direction: 'inbound', message_type: 'text', body: 'old', message_timestamp: OLD + 100 },
+  ]);
+  // Simulate a pre-normalization row: stored timestamp in milliseconds.
+  const db = new DatabaseSync(SQLITE_PATH);
+  try {
+    db.prepare('UPDATE whatsapp_messages SET message_timestamp = ? WHERE provider_message_id = ?')
+      .run((OLD + 100) * 1000, 'UB-P7-1');
+  } finally { db.close(); }
+  await readChat(P7);
+  assert.equal(await convUnread(P7), 0);
+  await chatState(P7, -1); // replay with conversationTimestamp=now semantics
+  assert.equal(await convUnread(P7), 0, 'legacy ms row must not defeat the -1 guard');
+  await chatState(P7, 4);
+  assert.equal(await convUnread(P7), 0, 'legacy ms row must not defeat the positive guard');
+  await historyChat(P7, 4, Math.floor(Date.now() / 1000)); // fresh sync ts, old chat
+  assert.equal(await convUnread(P7), 0, 'history fresh conversationTimestamp must not resurrect');
+  await event(P7, 'UB-P7-OFFLINE-OLD', OLD + 200, 'offline'); // offline append, old
+  assert.equal(await convUnread(P7), 0, 'offline append of old message must not increment');
+});
+
+test('LID merge carries the read watermark to the unified phone row', async () => {
+  const LID = '28119998887776';
+  const REAL = '923088888888';
+  await historyChat(LID, 1, OLD + 100, [
+    { provider_message_id: 'UB-LIDMERGE-1', remote_jid: `${LID}@lid`, phone: LID, direction: 'inbound', message_type: 'text', body: 'lid', message_timestamp: OLD + 100 },
+  ]);
+  await readChat(LID);
+  assert.equal(await convUnread(LID), 0);
+  // Later the sidecar resolves the LID to the real phone: merge re-keys
+  // messages and deletes the LID contact — watermark must survive.
+  const r = await api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: 'UB-LIDMERGE-2',
+      remote_jid: `${LID}@lid`, phone: REAL, message_timestamp: OLD + 200,
+      message_type: 'text', body: 'resolved', source: 'offline',
+    },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const row = contactRow(REAL);
+  assert.ok(Number(row.last_read_at) > 0, 'watermark carried across LID merge');
+  assert.equal(Number(row.unread_count), 0, 'unified row stays read');
+  await chatState(REAL, -1);
+  assert.equal(Number(contactRow(REAL).unread_count), 0, 'stale -1 cannot resurrect after merge');
 });

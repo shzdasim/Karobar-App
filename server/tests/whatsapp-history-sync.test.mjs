@@ -324,7 +324,9 @@ test('unread set by sync, cleared by POST /conversations/:phone/read', async () 
   assert.equal(r.status, 200);
   // receipt_sent:false — this stub sidecar has no /read-messages route
   // (404), and a lost receipt must never fail the read (2026-12-12).
-  assert.deepEqual(r.json, { ok: true, phone: A, unread_count: 0, receipt_sent: false });
+  assert.equal(r.json.ok, true); assert.equal(r.json.phone, A);
+  assert.equal(r.json.unread_count, 0); assert.equal(r.json.receipt_sent, false);
+  assert.ok(Number(r.json.last_read_at) > 0, 'verified-read watermark returned (3.0.65)');
   const after = await conversations();
   assert.equal(after.find((c) => c.phone === A).unread_count, 0);
   // Idempotent: reading again is still 200 + 0.
