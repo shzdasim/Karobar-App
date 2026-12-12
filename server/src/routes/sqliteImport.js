@@ -52,6 +52,11 @@ const PERM = 'sqlite-import.manage';
 // survives reinstall because the DB itself is adopted/preserved, D4),
 // idempotency_records (permanent tombstones) and actor_events (audit
 // trail) are local accountability state, protected the same way.
+// Phase 1B: pairing codes/requests likewise — an import must never
+// resurrect pairing state. The server TLS identity is not in the DB
+// at all (0600 files next to it), so no import/restore can carry or
+// overwrite it; a restored DB on a new PC mints a new identity and
+// counters refuse it until a human confirms (new trust event).
 const PROTECTED_TABLES = new Set([
   'users', 'licenses', 'roles', 'permissions', 'model_has_roles',
   'model_has_permissions', 'role_has_permissions', 'sessions',
@@ -59,6 +64,7 @@ const PROTECTED_TABLES = new Set([
   'cache', 'cache_locks', 'jobs', 'job_batches', 'failed_jobs',
   'backup_logs', 'backup_schedules', 'cube_provider_usages',
   'terminals', 'idempotency_records', 'actor_events',
+  'terminal_pairing_codes', 'terminal_pairing_requests',
 ]);
 
 // Import order: masters first, then dependents (mirrors .NET DependencyStages).

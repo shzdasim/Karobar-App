@@ -221,6 +221,10 @@ router.post('/server-mode', requirePerm('server.manage'), async (req, res, next)
   try {
     const enabled = req.body && (req.body.enabled === true || req.body.enabled === 1 || req.body.enabled === '1');
     const result = await terminals.setServerMode(enabled);
+    // Phase 1B: TLS listener + discovery follow the flag immediately.
+    await require('../services/lanTransport').syncLanTransport().catch((e) => {
+      console.error('[lan-transport] sync after server-mode toggle failed:', e.message);
+    });
     await emitActorEvent(pool, {
       action: enabled ? 'server_mode_enabled' : 'server_mode_disabled',
       entityType: 'terminal',

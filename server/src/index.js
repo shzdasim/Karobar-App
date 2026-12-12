@@ -119,6 +119,13 @@ app.use('/api/field-force', require('./routes/fieldForce'));
 // themselves, after the events route.
 app.use('/api/whatsapp', require('./routes/whatsapp'));
 
+// Pairing + server identity (multi-terminal Phase 1B) — same reason as
+// booker/whatsapp: counter-facing join/claim are unauthenticated by
+// design (code + approval + pairing secret, TLS/loopback only) and
+// must never reach the web authMiddleware. Admin routes inside carry
+// their own auth + permissions.
+app.use('/api', require('./routes/pairing'));
+
 app.use('/api', require('./routes/auth'));
 // App Update (Phase C): mounted immediately after auth and BEFORE the
 // Phase 3 routers — those apply global authMiddleware, which would 401 the
@@ -264,6 +271,12 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   require('./services/bookerWatcher').startBookerWatcher().catch((e) => {
     console.error('[booker] watcher failed to start:', e.message);
   });
+  // Multi-terminal Phase 1B: TLS listener + mDNS discovery follow the
+  // server-mode flag (on => both up, off => standalone, nothing extra
+  // listening). Non-fatal on failure; status shows in Server Dashboard.
+  require('./services/lanTransport').syncLanTransport(app).catch((e) => {
+    console.error('[lan-transport] failed to start:', e.message);
+  });
 });
 
 require('./services/fieldForceWs').attachFieldForceWs(server);
@@ -284,6 +297,8 @@ function gracefulShutdown(signal) {
   if (shuttingDownServer) return;
   shuttingDownServer = true;
   console.log(`[server] ${signal} received — shutting down`);
+  require('./services/discovery').stopDiscovery().catch(() => {});
+  require('./services/serverIdentity').stopTlsListener().catch(() => {});
   whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();

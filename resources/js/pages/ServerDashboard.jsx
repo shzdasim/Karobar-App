@@ -4,8 +4,9 @@
 // Backend: server/src/routes/serverDashboard.js (diagnostics, sessions,
 // export/import) + server/src/routes/terminals.js (GET/POST /api/terminals,
 // authorize/block/unblock/revoke, rotate-credential, POST /api/server-mode).
-// Pairing/discovery arrive in Phase 1B; pending terminals are created
-// here by an admin until then. Pending terminals hold NO credential —
+// Phase 1B: pairing code + approval, server TLS identity fingerprint,
+// discovery/TLS diagnostics (routes/pairing.js). Pending terminals
+// hold NO credential —
 // authorization generates it and shows it exactly once (correction 3);
 // the server row's own credential is issued/rotated here too.
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
@@ -70,6 +71,9 @@ export default function ServerDashboard() {
   const [newTerminalName, setNewTerminalName] = useState("");
   const [issuedCredential, setIssuedCredential] = useState(null);
   const [registryBusy, setRegistryBusy] = useState(false);
+  const [identity, setIdentity] = useState(null);
+  const [pairingRequests, setPairingRequests] = useState([]);
+  const [pairingCode, setPairingCode] = useState(null);
   const fileInputRef = useRef(null);
 
   const isMigrationFile = (file) =>
@@ -85,6 +89,15 @@ export default function ServerDashboard() {
       setDiagnostics(diagRes.data);
       setSessions(Array.isArray(sessRes.data.sessions) ? sessRes.data.sessions : []);
       setTerminal(termRes.data);
+      // Phase 1B diagnostics — best-effort, never break the dashboard.
+      try {
+        const [idRes, reqRes] = await Promise.all([
+          axios.get("/api/server-identity", { cache: false }),
+          axios.get("/api/pairing/requests", { cache: false }),
+        ]);
+        setIdentity(idRes.data);
+        setPairingRequests(Array.isArray(reqRes.data.requests) ? reqRes.data.requests : []);
+      } catch { /* identity section simply stays hidden */ }
     } catch (e) {
       toast.error(e?.response?.data?.message || "Failed to load server dashboard.");
     }
@@ -249,6 +262,39 @@ export default function ServerDashboard() {
     };
     if (!window.confirm(prompts[action])) return;
     registryAction(() => axios.post(`/api/terminals/${t.id}/${action}`), "Done.");
+  };
+
+  const openPairing = async () => {
+    setRegistryBusy(true);
+    try {
+      const res = await axios.post("/api/pairing/code");
+      setPairingCode(res.data);
+      toast.success(res.data?.message || "Pairing is open.");
+      await loadAll();
+    } catch (e) {
+      toast.error(e?.response?.data?.message || "Could not open pairing.");
+    } finally {
+      setRegistryBusy(false);
+    }
+  };
+
+  const pairingDecision = (r, decision) => {
+    const prompt = decision === "approve"
+      ? `Approve "${r.name}"? It will take a seat and be able to sell. Its credential is delivered to the counter over the secure connection.`
+      : `Reject "${r.name}"? It will not be able to connect.`;
+    if (!window.confirm(prompt)) return;
+    registryAction(
+      () => axios.post(`/api/pairing/requests/${r.id}/${decision}`),
+      decision === "approve" ? "Counter approved." : "Pairing rejected."
+    );
+  };
+
+  const rotateIdentity = () => {
+    if (!window.confirm(
+      "Rotate the server identity certificate? Counters will refuse the new certificate "
+      + "until you confirm the new fingerprint on each counter or re-pair it."
+    )) return;
+    registryAction(() => axios.post("/api/server-identity/rotate"), "Server identity rotated.");
   };
 
   const rotateCredential = (t) => {
@@ -467,10 +513,98 @@ export default function ServerDashboard() {
                   Add pending terminal
                 </GlassBtn>
                 <span className="text-xs text-gray-500 dark:text-slate-400">
-                  Pending terminals have no credential and cannot sell. Pairing by code arrives in the next phase; for now, authorize to issue the credential (shown once).
+                  Pending terminals have no credential and cannot sell. Prefer pairing by code below — the credential then goes straight to the counter and is never shown here.
                 </span>
               </div>
             )}
+
+            {/* Pairing + server identity (Phase 1B) */}
+            <div className="mt-4 border-t border-gray-100 dark:border-slate-800 pt-3 space-y-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-gray-900 dark:text-white">Pair a counter</span>
+                {can.manage && (
+                  <GlassBtn variant="primary" onClick={openPairing} disabled={registryBusy || !serverMode}>
+                    Open pairing (5-minute code)
+                  </GlassBtn>
+                )}
+                {!serverMode && (
+                  <span className="text-gray-500 dark:text-slate-400">Turn server mode on first.</span>
+                )}
+                {identity && (
+                  <span className="text-gray-500 dark:text-slate-400">
+                    Secure connection (TLS):{" "}
+                    <span className="font-semibold text-gray-900 dark:text-white">
+                      {identity.tls?.listening ? `listening on port ${identity.tls.port}` : "not listening"}
+                    </span>
+                    {" • "}Discovery:{" "}
+                    <span className="font-semibold text-gray-900 dark:text-white">
+                      {identity.discovery?.advertising ? "advertising on this network" : "off"}
+                    </span>
+                    {identity.tls?.error ? ` • TLS error: ${identity.tls.error}` : ""}
+                    {identity.discovery?.error ? ` • Discovery: ${identity.discovery.error}` : ""}
+                  </span>
+                )}
+              </div>
+              {pairingCode?.code && (
+                <div className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs">
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                    Enter this code on the counter — valid 5 minutes, single use:
+                  </div>
+                  <div className="mt-1 text-3xl font-extrabold tracking-[0.3em] text-gray-900 dark:text-white">
+                    {pairingCode.code}
+                  </div>
+                  <button type="button" className="mt-2 font-semibold text-blue-600" onClick={() => setPairingCode(null)}>
+                    Hide code
+                  </button>
+                </div>
+              )}
+              {pairingRequests.filter((r) => r.status === "pending").length > 0 && (
+                <div className="space-y-2">
+                  {pairingRequests.filter((r) => r.status === "pending").map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs">
+                      <span className="font-semibold text-gray-900 dark:text-white">
+                        “{r.name}” wants to join
+                      </span>
+                      <span className="text-gray-500 dark:text-slate-400">
+                        {r.hostname || ""}{r.ip ? ` • ${r.ip}` : ""}{r.shell_version ? ` • ${r.shell_version}` : ""}
+                      </span>
+                      {r.previously_revoked && (
+                        <span className="font-semibold text-rose-600">
+                          This device was revoked before — approve only if you recognise it.
+                        </span>
+                      )}
+                      {can.manage && (
+                        <>
+                          <GlassBtn variant="primary" disabled={registryBusy} onClick={() => pairingDecision(r, "approve")}>Approve</GlassBtn>
+                          <GlassBtn variant="ghost" disabled={registryBusy} onClick={() => pairingDecision(r, "reject")} className="text-rose-600">Reject</GlassBtn>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {identity?.identity?.fingerprint && (
+                <div className="text-xs text-gray-500 dark:text-slate-400">
+                  <div>
+                    Server identity fingerprint (compare with the counter screen when pairing):{" "}
+                    <span className="font-mono font-semibold break-all text-gray-900 dark:text-white">
+                      {identity.identity.fingerprint}
+                    </span>
+                  </div>
+                  {identity.identity.previous_fingerprint && (
+                    <div className="mt-1">
+                      Previous fingerprint (rotated {formatDateTime(identity.identity.rotated_at)}):{" "}
+                      <span className="font-mono break-all">{identity.identity.previous_fingerprint}</span>
+                    </div>
+                  )}
+                  {can.manage && (
+                    <button type="button" className="mt-1 font-semibold text-blue-600" onClick={rotateIdentity} disabled={registryBusy}>
+                      Rotate server identity…
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </GlassCard>
 
           {/* Diagnostics cards */}

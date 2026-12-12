@@ -186,7 +186,7 @@ async function resolveTerminalCredential(headerValue) {
   }
   try {
     const [rows] = await pool.query(
-      'SELECT id, credential_hash, status, kind FROM terminals WHERE id = ? LIMIT 1',
+      'SELECT id, credential_hash, pending_credential_hash, pending_credential_expires_at, status, kind FROM terminals WHERE id = ? LIMIT 1',
       [terminalId]
     );
     if (!rows.length) return { invalid: true, reason: 'invalid' };
@@ -195,19 +195,38 @@ async function resolveTerminalCredential(headerValue) {
     // any presented secret for a credential-less row is invalid — it can
     // never authenticate, and it is not a known-refused identity either
     // (nothing was ever issued to refuse).
-    if (!row.credential_hash) return { invalid: true, reason: 'invalid' };
+    if (!row.credential_hash && !row.pending_credential_hash) return { invalid: true, reason: 'invalid' };
     // A pending row that still carries a hash predates correction 3;
     // that secret was never legitimately issued and is invalid even
     // before the ensure/migration sweep nulls the hash.
     if (row.status === 'pending') return { invalid: true, reason: 'invalid' };
     const hashed = crypto.createHash('sha256').update(secret).digest('hex');
-    const storedBuf = Buffer.from(String(row.credential_hash));
     const hashedBuf = Buffer.from(hashed);
-    if (storedBuf.length !== hashedBuf.length || !crypto.timingSafeEqual(storedBuf, hashedBuf)) return { invalid: true, reason: 'invalid' };
+    const matches = (stored) => {
+      if (!stored) return false;
+      const buf = Buffer.from(String(stored));
+      return buf.length === hashedBuf.length && crypto.timingSafeEqual(buf, hashedBuf);
+    };
+    const matchesCurrent = matches(row.credential_hash);
+    // Phase 1B rotation confirm-transition: the pending credential is
+    // accepted (flagged) during its short window so the terminal can
+    // prove it stored the new secret; the current credential keeps
+    // working until confirmation. Expired pending never authenticates.
+    let matchesPending = false;
+    if (!matchesCurrent && row.pending_credential_hash && row.pending_credential_expires_at) {
+      const expires = new Date(
+        String(row.pending_credential_expires_at).replace(' ', 'T')).getTime();
+      matchesPending = Number.isFinite(expires) && expires > Date.now()
+        && matches(row.pending_credential_hash);
+    }
+    if (!matchesCurrent && !matchesPending) return { invalid: true, reason: 'invalid' };
     if (row.status !== 'authorized') {
       return { id: Number(row.id), status: row.status, kind: row.kind || 'counter', refused: true };
     }
-    return { id: Number(row.id), status: 'authorized', kind: row.kind || 'counter' };
+    return {
+      id: Number(row.id), status: 'authorized', kind: row.kind || 'counter',
+      ...(matchesPending ? { rotation_pending: true } : {}),
+    };
   } catch {
     // Registry table does not exist yet or lookup failed: identity
     // cannot be verified. Standalone proceeds as before; the

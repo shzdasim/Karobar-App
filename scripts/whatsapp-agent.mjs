@@ -1130,16 +1130,20 @@ async function initWhatsAppSocket() {
       auth: state,
       logger,
       printQRInTerminal: false,
-      // CRITICAL (2026-12-12): "Desktop", not "Chrome". Baileys
-      // getWebInfo() only sets webSubPlatform=DARWIN (desktop-class,
-      // full history) when browser[1] === 'Desktop'; 'Chrome' registers
-      // as WEB_BROWSER, and WhatsApp serves browser-class linked
-      // devices only a shallow recent window — link-time sync brought
-      // nothing older and on-demand fetch-older answered empty across
-      // two re-links on the shop PC. requireFullSync alone does not
-      // override the browser class. Takes effect at next registration
-      // (re-link); login payload carries the same webInfo meanwhile.
-      browser: Browsers.macOS("Desktop"),
+      // CRITICAL (2026-12-12): desktop-class, not browser-class.
+      // Baileys getWebInfo() only sets a desktop webSubPlatform when
+      // browser[1] === 'Desktop'; 'Chrome' registers as WEB_BROWSER,
+      // and WhatsApp serves browser-class linked devices only a
+      // shallow recent window — link-time sync brought nothing older
+      // and on-demand fetch-older answered empty across two re-links
+      // on the shop PC. requireFullSync alone does not override the
+      // browser class. Takes effect at next registration (re-link).
+      // Windows, NOT macOS: Browsers.macOS("Desktop") (DARWIN) makes
+      // WhatsApp terminate the connection at QR stage ("Connection
+      // Terminated", 428, reproduced locally 2026-12-12 — no QR ever
+      // generated). Browsers.windows("Desktop") maps to WIN_HYBRID
+      // desktop-class and generates QR normally (verified locally).
+      browser: Browsers.windows("Desktop"),
       // Sync completeness (2026-12-11): ask the phone for full history
       // at (re-)link time. requireFullSync is part of the REGISTRATION
       // payload only, so flipping this does not touch the existing
@@ -1308,20 +1312,30 @@ async function initWhatsAppSocket() {
           lastDisconnect?.error?.message || "Connection closed";
 
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+        // Stale/invalid auth can never recover by reconnecting — clear
+        // it and go straight to a fresh QR (403 forbidden, 411
+        // multidevice mismatch, 500 bad session).
+        const isStaleAuth =
+          statusCode === DisconnectReason.forbidden ||
+          statusCode === DisconnectReason.multideviceMismatch ||
+          statusCode === DisconnectReason.badSession;
 
-        if (isLoggedOut) {
+        if (isLoggedOut || isStaleAuth) {
           connectedUser = null;
           qrRaw = null;
           qrDataUrl = null;
           pairingCode = null;
           connectionStatus = "disconnected";
-          lastError = "Device was unlinked from WhatsApp. Generating a fresh QR code...";
+          lastError = isLoggedOut
+            ? "Device was unlinked from WhatsApp. Generating a fresh QR code..."
+            : `WhatsApp rejected the saved session (${reasonMsg}, code ${statusCode}). Generating a fresh QR code...`;
           clearAuthDirectory();
           writeRuntimeMeta();
           scheduleReconnect();
         } else {
           connectionStatus = "connecting";
-          lastError = reasonMsg;
+          // Surface the real reason + code, not a bare generic note.
+          lastError = statusCode ? `${reasonMsg} (code ${statusCode})` : reasonMsg;
           writeRuntimeMeta();
           scheduleReconnect();
         }

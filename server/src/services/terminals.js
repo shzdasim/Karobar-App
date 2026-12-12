@@ -86,6 +86,8 @@ function ensureTerminalsTable() {
              server_key VARCHAR(16) NULL,
              credential_hash VARCHAR(64) NULL,
              credential_version INTEGER NOT NULL DEFAULT 1,
+             pending_credential_hash VARCHAR(64) NULL,
+             pending_credential_expires_at TEXT NULL,
              status VARCHAR(16) NOT NULL DEFAULT 'pending',
              hostname VARCHAR(255) NULL,
              shell_version VARCHAR(64) NULL,
@@ -109,6 +111,8 @@ function ensureTerminalsTable() {
              server_key VARCHAR(16) NULL,
              credential_hash VARCHAR(64) NULL,
              credential_version INT NOT NULL DEFAULT 1,
+             pending_credential_hash VARCHAR(64) NULL,
+             pending_credential_expires_at DATETIME NULL,
              status VARCHAR(16) NOT NULL DEFAULT 'pending',
              hostname VARCHAR(255) NULL,
              shell_version VARCHAR(64) NULL,
@@ -143,6 +147,8 @@ function ensureTerminalsTable() {
         ? [['uuid', 'VARCHAR(64) NULL'], ['kind', "VARCHAR(16) NOT NULL DEFAULT 'counter'"],
            ['server_key', 'VARCHAR(16) NULL'], ['credential_hash', 'VARCHAR(64) NULL'],
            ['credential_version', 'INTEGER NOT NULL DEFAULT 1'],
+           ['pending_credential_hash', 'VARCHAR(64) NULL'],
+           ['pending_credential_expires_at', 'TEXT NULL'],
            ['status', "VARCHAR(16) NOT NULL DEFAULT 'pending'"],
            ['hostname', 'VARCHAR(255) NULL'], ['shell_version', 'VARCHAR(64) NULL'],
            ['device_info', 'TEXT NULL'], ['printer_config', 'TEXT NULL'],
@@ -152,6 +158,8 @@ function ensureTerminalsTable() {
         : [['uuid', 'VARCHAR(64) NULL'], ['kind', "VARCHAR(16) NOT NULL DEFAULT 'counter'"],
            ['server_key', 'VARCHAR(16) NULL'], ['credential_hash', 'VARCHAR(64) NULL'],
            ['credential_version', 'INT NOT NULL DEFAULT 1'],
+           ['pending_credential_hash', 'VARCHAR(64) NULL'],
+           ['pending_credential_expires_at', 'DATETIME NULL'],
            ['status', "VARCHAR(16) NOT NULL DEFAULT 'pending'"],
            ['hostname', 'VARCHAR(255) NULL'], ['shell_version', 'VARCHAR(64) NULL'],
            ['device_info', 'TEXT NULL'], ['printer_config', 'TEXT NULL'],
@@ -284,12 +292,13 @@ async function seatsUsed(conn) {
 
 function publicTerminal(row) {
   if (!row) return null;
-  const { credential_hash, server_key, ...rest } = row;
+  const { credential_hash, pending_credential_hash, server_key, ...rest } = row;
   return {
     ...rest,
     id: Number(row.id),
     is_server: row.kind === 'server',
     has_credential: Boolean(credential_hash),
+    rotation_pending: Boolean(pending_credential_hash),
     whatsapp_toast: Number(row.whatsapp_toast || 0) === 1,
   };
 }
@@ -366,6 +375,21 @@ async function createPendingTerminal({ name, uuid, hostname, shellVersion, devic
       throw new TerminalError(409,
         'A terminal with this device identity already exists. Revoke the old terminal first, or re-pair it.');
     }
+    // Re-pair after revoke (Phase 1B): the revoked row keeps its
+    // history but releases the device uuid (unique index) by taking a
+    // suffixed archival uuid, so the new row can carry the device
+    // identity. Approval is still required — never silent.
+    await conn.query(
+      "UPDATE terminals SET uuid = CONCAT(uuid, '#revoked-', id) WHERE uuid = ? AND status = 'revoked'",
+      [cleanUuid]
+    ).catch(async () => {
+      // SQLite shim may not translate CONCAT with column refs in all
+      // paths; fall back to the || form.
+      await conn.query(
+        "UPDATE terminals SET uuid = uuid || '#revoked-' || id WHERE uuid = ? AND status = 'revoked'",
+        [cleanUuid]
+      );
+    });
     const [res] = await conn.query(
       `INSERT INTO terminals
          (uuid, name, kind, credential_hash, status, hostname, shell_version, device_info)
@@ -523,11 +547,12 @@ async function transitionTerminal(id, action) {
 // working the moment this commits. That is acceptable pre-1B (no
 // paired counters in the field yet; the admin performing rotation is
 // present to store the new secret), and it is the safe default for a
-// suspected-compromised credential. 1B design contract: rotation over
-// the authenticated TLS session should confirm the terminal stored the
-// new secret before the old one is invalidated (short explicit
-// transition window keyed by credential_version), so a counter is
-// never stranded by a rotation it did not receive. Pending terminals
+// suspected-compromised credential. Routine rotation over the
+// authenticated TLS session uses the confirm-transition below
+// (beginCredentialRotation / confirmCredentialRotation, Phase 1B):
+// the old secret stays valid until the terminal proves it stored the
+// new one, so a counter is never stranded by a rotation it did not
+// receive. Pending terminals
 // cannot rotate (they hold no credential — authorize issues the first
 // one); blocked/revoked cannot rotate (unblock first / re-pair).
 async function rotateTerminalCredential(id) {
@@ -548,6 +573,8 @@ async function rotateTerminalCredential(id) {
     await conn.query(
       `UPDATE terminals
        SET credential_hash = ?,
+           pending_credential_hash = NULL,
+           pending_credential_expires_at = NULL,
            credential_version = CASE WHEN credential_hash IS NULL THEN credential_version
                                      ELSE credential_version + 1 END
        WHERE id = ?`,
@@ -555,6 +582,78 @@ async function rotateTerminalCredential(id) {
     );
     const fresh = await getTerminalRow(conn, row.id);
     return { terminal: publicTerminal(fresh), credential: `${row.id}|${secret}` };
+  }));
+}
+
+// --- Credential rotation confirm-transition (Phase 1B) ---
+// Routine rotation: begin issues a new secret and stores only its
+// hash as PENDING (10-minute window); the current credential keeps
+// working. The terminal stores the new secret (1C safeStorage) and
+// confirms by presenting it; only then does it become current
+// (credential_version increments) and the old secret dies. No confirm
+// within the window => pending discarded, old credential untouched.
+// Immediate rotation above remains the compromise path.
+const ROTATION_CONFIRM_WINDOW_MS = 10 * 60 * 1000;
+
+async function beginCredentialRotation(id) {
+  await ensureTerminalsTable();
+  return withRegistryLock(() => withTx(async (conn) => {
+    const row = await getTerminalRow(conn, id);
+    if (!row) throw new TerminalError(404, 'Terminal not found.');
+    if (row.status !== 'authorized') {
+      throw new TerminalError(422,
+        `Only an authorized terminal can rotate its credential (this one is ${row.status}).`);
+    }
+    const secret = newCredentialSecret();
+    const expiresAt = new Date(Date.now() + ROTATION_CONFIRM_WINDOW_MS).toISOString();
+    await conn.query(
+      `UPDATE terminals
+       SET pending_credential_hash = ?, pending_credential_expires_at = ?
+       WHERE id = ?`,
+      [hashSecret(secret), expiresAt, row.id]
+    );
+    const fresh = await getTerminalRow(conn, row.id);
+    return {
+      terminal: publicTerminal(fresh),
+      credential: `${row.id}|${secret}`,
+      confirm_by: expiresAt,
+    };
+  }));
+}
+
+async function confirmCredentialRotation(id, secret) {
+  await ensureTerminalsTable();
+  return withRegistryLock(() => withTx(async (conn) => {
+    const row = await getTerminalRow(conn, id);
+    if (!row) throw new TerminalError(404, 'Terminal not found.');
+    if (!row.pending_credential_hash) {
+      throw new TerminalError(422, 'No credential rotation is waiting for confirmation on this terminal.');
+    }
+    const expires = row.pending_credential_expires_at
+      ? new Date(String(row.pending_credential_expires_at).replace(' ', 'T')).getTime()
+      : NaN;
+    if (!Number.isFinite(expires) || expires <= Date.now()) {
+      await conn.query(
+        `UPDATE terminals
+         SET pending_credential_hash = NULL, pending_credential_expires_at = NULL
+         WHERE id = ?`, [row.id]);
+      throw new TerminalError(422, 'The rotation confirmation window expired. The existing credential still works; start rotation again.');
+    }
+    const presented = hashSecret(String(secret || ''));
+    const a = Buffer.from(presented);
+    const b = Buffer.from(String(row.pending_credential_hash));
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new TerminalError(403, 'That credential does not match the pending rotation.');
+    }
+    await conn.query(
+      `UPDATE terminals
+       SET credential_hash = pending_credential_hash,
+           pending_credential_hash = NULL,
+           pending_credential_expires_at = NULL,
+           credential_version = credential_version + 1
+       WHERE id = ?`, [row.id]);
+    const fresh = await getTerminalRow(conn, row.id);
+    return { terminal: publicTerminal(fresh) };
   }));
 }
 
@@ -602,6 +701,9 @@ module.exports = {
   setServerMode,
   transitionTerminal,
   rotateTerminalCredential,
+  beginCredentialRotation,
+  confirmCredentialRotation,
+  ROTATION_CONFIRM_WINDOW_MS,
   registrySummary,
   DB_DRIVER,
 };

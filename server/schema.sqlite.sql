@@ -2341,6 +2341,8 @@ CREATE TABLE IF NOT EXISTS terminals (
   server_key VARCHAR(16) NULL,
   credential_hash VARCHAR(64) NULL,
   credential_version INTEGER NOT NULL DEFAULT 1,
+  pending_credential_hash VARCHAR(64) NULL,
+  pending_credential_expires_at TEXT NULL,
   status VARCHAR(16) NOT NULL DEFAULT 'pending',
   hostname VARCHAR(255) NULL,
   shell_version VARCHAR(64) NULL,
@@ -2359,3 +2361,36 @@ CREATE TABLE IF NOT EXISTS terminals (
 CREATE UNIQUE INDEX IF NOT EXISTS terminals_uuid_unique ON terminals (uuid);
 CREATE UNIQUE INDEX IF NOT EXISTS terminals_server_key_unique ON terminals (server_key);
 CREATE INDEX IF NOT EXISTS idx_terminals_status ON terminals (status);
+
+-- Multi-terminal Phase 1B pairing (codes + requests). Server TLS
+-- identity lives in 0600 files outside the DB, never in a table.
+CREATE TABLE IF NOT EXISTS terminal_pairing_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  code_hash VARCHAR(64) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'active',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  created_by INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  used_at TEXT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_codes_status ON terminal_pairing_codes (status);
+CREATE TABLE IF NOT EXISTS terminal_pairing_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  terminal_id INTEGER NULL,
+  device_uuid VARCHAR(64) NOT NULL,
+  name VARCHAR(255) NOT NULL,
+  hostname VARCHAR(255) NULL,
+  shell_version VARCHAR(64) NULL,
+  pairing_secret_hash VARCHAR(64) NOT NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  previously_revoked INTEGER NOT NULL DEFAULT 0,
+  ip VARCHAR(45) NULL,
+  expires_at TEXT NOT NULL,
+  approved_at TEXT NULL,
+  rejected_at TEXT NULL,
+  delivered_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pairing_requests_status ON terminal_pairing_requests (status);
