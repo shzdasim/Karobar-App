@@ -33,6 +33,7 @@ const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDa
 const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
+const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -1156,6 +1157,19 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, sr.id]);
       await applySaleReturnSettlement(conn, sr, req.user);
+      // Phase 1E outbox: return event in the same tx as the return.
+      await emitBillingEvent(conn, {
+        type: 'sale_return_created', entityType: 'sale_return', entityId: sr.id,
+        postedNumber: posted, amount: calc.total,
+        paymentMethod: sr.payment_method || 'cash',
+        itemCount: data.items.length,
+        discountAmount: calc.discount_amount ?? 0,
+        discountPercentage: calc.discount_percentage ?? 0,
+        detail: {
+          customer_id: data.customer_id, sale_invoice_id: data.sale_invoice_id ?? null,
+          settlement_mode: sr.settlement_mode,
+        },
+      });
       return loadSaleReturn(conn, sr.id);
     };
     // R18-BUG-03: two concurrent sale returns against the same sale can
@@ -1164,6 +1178,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
     // collision, mirroring the sale/purchase-invoice retry loops. A
     // validation 422 rethrows immediately — the retry only covers
     // transient InnoDB errors.
+    await ensureLiveBillingTable();
     let result;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -1175,6 +1190,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
         if (!isTransient || attempt === 3) throw e;
       }
     }
+    wakeLiveBillingPublisher();
     res.status(201).json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1257,6 +1273,7 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
 router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req, res, next) => {
   try {
     const id = Number(req.params.id);
+    await ensureLiveBillingTable();
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -1270,11 +1287,20 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
         action: 'cancel', entityType: 'sale_return', entityId: id,
         detail: { posted_number: sr.posted_number, total: sr.total },
       });
+      await emitBillingEvent(conn, {
+        type: 'sale_return_cancelled', entityType: 'sale_return', entityId: id,
+        postedNumber: sr.posted_number, amount: sr.total,
+        paymentMethod: sr.payment_method || 'cash',
+        discountAmount: sr.discount_amount ?? 0,
+        discountPercentage: sr.discount_percentage ?? 0,
+        detail: { original_user_id: sr.user_id, original_terminal_id: sr.terminal_id ?? null },
+      });
       await conn.query('DELETE FROM sale_return_items WHERE sale_return_id = ?', [id]);
       await conn.query('DELETE FROM sale_returns WHERE id = ?', [id]);
       return true;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });
+    wakeLiveBillingPublisher();
     res.json({ message: 'Sale return deleted' });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

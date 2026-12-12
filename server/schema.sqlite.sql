@@ -2394,3 +2394,25 @@ CREATE TABLE IF NOT EXISTS terminal_pairing_requests (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_pairing_requests_status ON terminal_pairing_requests (status);
+
+-- Multi-terminal Phase 1E live billing transactional outbox.
+CREATE TABLE IF NOT EXISTS live_billing_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  event_type VARCHAR(40) NOT NULL,
+  entity_type VARCHAR(40) NOT NULL,
+  entity_id INTEGER NULL,
+  posted_number VARCHAR(255) NULL,
+  user_id INTEGER NULL,
+  terminal_id INTEGER NULL,
+  amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  payment_method VARCHAR(60) NULL,
+  item_count INTEGER NULL,
+  discount_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  discount_percentage NUMERIC(15,2) NOT NULL DEFAULT 0,
+  detail TEXT NULL,
+  published_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_live_billing_unpublished ON live_billing_events (published_at, id);
+CREATE INDEX IF NOT EXISTS idx_live_billing_created_at ON live_billing_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_live_billing_terminal ON live_billing_events (terminal_id);

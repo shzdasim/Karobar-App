@@ -170,6 +170,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
     status: "stopped", // 'stopped' | 'starting' | 'connecting' | 'qr_ready' | 'connected' | 'disconnected' | 'error'
     qr_data_url: null,
     pairing_code: null,
+    pairing_code_expires_at: null,
     user: null,
     last_error: null,
     agent_url: "http://127.0.0.1:3001",
@@ -218,7 +219,8 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
           agent_running: Boolean(data.running ?? data.agent_running),
           status: data.status || (data.running ? "connecting" : "stopped"),
           qr_data_url: data.qr_data_url || null,
-          pairing_code: data.pairing_code || prev.pairing_code || null,
+          pairing_code: data.pairing_code || null,
+          pairing_code_expires_at: data.pairing_code_expires_at || null,
           user: data.user || null,
           last_error: data.last_error || null,
           agent_url: data.agent_url || "http://127.0.0.1:3001",
@@ -356,8 +358,14 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
         setAgentState((prev) => ({
           ...prev,
           pairing_code: data.pairing_code,
+          pairing_code_expires_at: data.pairing_code_expires_at || null,
         }));
         toast.success("8-Digit Pairing Code generated! Enter it in WhatsApp -> Linked Devices.");
+      } else if (data.code === "already_connected" || data.status === "connected") {
+        toast.success("WhatsApp is already connected.");
+        fetchLocalAgentStatus(true);
+      } else if (data.message) {
+        toast.error(data.message);
       }
     } catch (err) {
       toast.error(err?.response?.data?.message || "Could not request pairing code");
@@ -853,7 +861,7 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                     <div className="pt-3 border-t border-gray-200 dark:border-slate-700 space-y-2.5">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-gray-700 dark:text-slate-300">
-                          Camera not working? Link with 8-Digit Code instead:
+                          QR not working? Link with phone number instead (8-digit code):
                         </span>
                         <button
                           type="button"
@@ -898,7 +906,9 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
                             {agentState.pairing_code}
                           </div>
                           <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-1">
-                            On your phone: Linked Devices → Link a Device → &ldquo;Link with phone number instead&rdquo;
+                            On your phone: WhatsApp → Linked Devices → Link a Device → &ldquo;Link with phone
+                            number instead&rdquo;, then enter this code. It expires in a few minutes — if it
+                            stops working, wait a minute and request a new one.
                           </div>
                         </div>
                       )}

@@ -398,13 +398,57 @@ async function restartAgent() {
   return { ok: res.ok, ...(res.data || {}) };
 }
 
+// Pairing-code phone validation (2026-12-12). Mirrors
+// normalizePairingPhone in scripts/whatsapp-agent-lib.mjs (CJS cannot import
+// the ESM lib on Node 20 — keep the rules in sync). Pakistani mobile forms
+// 03xx / +92 3xx / 0092 3xx / bare 3xx normalise to 923xx; landlines and
+// malformed numbers are refused before they can burn a registration attempt.
+function validatePairingPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return { ok: false, message: 'Enter your WhatsApp mobile number first (e.g. 0300-1234567).' };
+  if (digits.startsWith('0092')) digits = digits.slice(2);
+  if (digits.startsWith('92')) {
+    if (/^923\d{9}$/.test(digits)) return { ok: true, phone: digits };
+    return { ok: false, message: 'That looks like a landline or an incomplete number. Enter the mobile number WhatsApp is registered on (e.g. 0300-1234567).' };
+  }
+  if (digits.startsWith('0')) {
+    if (/^03\d{9}$/.test(digits)) return { ok: true, phone: `92${digits.slice(1)}` };
+    return { ok: false, message: 'That looks like a landline. Enter the mobile number WhatsApp is registered on (e.g. 0300-1234567).' };
+  }
+  if (/^3\d{9}$/.test(digits)) return { ok: true, phone: `92${digits}` };
+  if (/^[1-9]\d{7,14}$/.test(digits)) return { ok: true, phone: digits };
+  return { ok: false, message: 'Enter a valid WhatsApp mobile number with country code (e.g. 0300-1234567 or +92 300 1234567).' };
+}
+
+// One pairing-code request per minute per server process, on top of the
+// sidecar's own cooldown + registration circuit breaker. Each new code
+// invalidates the previous one, and repeated registration attempts can
+// trigger a WhatsApp rate limit.
+let lastPairCodeRequestAt = 0;
+const PAIR_CODE_MIN_INTERVAL_MS = 60 * 1000;
+
 async function requestPairCode(phone) {
-  const clean = String(phone || '').replace(/\D/g, '');
-  if (!clean) throw Object.assign(new Error('Phone number is required.'), { status: 422 });
+  const validated = validatePairingPhone(phone);
+  if (!validated.ok) {
+    throw Object.assign(new Error(validated.message), { status: 422, code: 'invalid_phone' });
+  }
+  const now = Date.now();
+  const sinceLast = now - lastPairCodeRequestAt;
+  if (lastPairCodeRequestAt && sinceLast < PAIR_CODE_MIN_INTERVAL_MS) {
+    const retryAfterSeconds = Math.ceil((PAIR_CODE_MIN_INTERVAL_MS - sinceLast) / 1000);
+    throw Object.assign(
+      new Error(`A pairing code was just requested. Wait ${retryAfterSeconds} second(s) before requesting another — repeated attempts can trigger a WhatsApp rate limit.`),
+      { status: 429, code: 'pairing_cooldown', retryAfterSeconds }
+    );
+  }
+  lastPairCodeRequestAt = now;
   await startAgent();
-  const res = await callAgent('/pair-code', { method: 'POST', body: { phone: clean }, timeoutMs: 12000 });
+  const res = await callAgent('/pair-code', { method: 'POST', body: { phone: validated.phone }, timeoutMs: 20000 });
   if (!res.ok) {
-    throw Object.assign(new Error(res.data?.message || res.error || 'Failed to generate pairing code.'), { status: 422 });
+    throw Object.assign(
+      new Error(res.data?.message || res.error || 'Failed to generate pairing code.'),
+      { status: res.status || 422, code: res.data?.code || 'pairing_failed', retryAfterSeconds: res.data?.retry_after_seconds }
+    );
   }
   return res.data;
 }
@@ -850,6 +894,7 @@ module.exports = {
   stopAgent,
   restartAgent,
   requestPairCode,
+  validatePairingPhone,
   logoutAgent,
   normalizePhone,
   sendWhatsAppMessage,

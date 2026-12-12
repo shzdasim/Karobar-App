@@ -163,6 +163,7 @@ const ActivateLicense = registerLazy(() => import("../pages/ActivateLicenseReal.
 const UserManual = registerLazy(() => import("../pages/UserManual.jsx"), ["/user-manual"]);
 const PrintPreviews = registerLazy(() => import("../pages/PrintPreviews.jsx"), ["/print-previews"]);
 const ServerDashboard = registerLazy(() => import("../pages/ServerDashboard.jsx"), ["/server-dashboard"]);
+const LiveBilling = registerLazy(() => import("../pages/LiveBilling.jsx"), ["/live-billing"]);
 const SqliteImportPage = registerLazy(() => import("../pages/SqliteImportPage.jsx"), ["/sqlite-import"]);
 const SetupWizard = registerLazy(() => import("../pages/SetupWizard.jsx"), ["/setup"]);
 const BackgroundTasksPage = registerLazy(() => import("../pages/BackgroundTasks/Index.jsx"), ["/background-tasks"]);
@@ -308,6 +309,7 @@ export default function AppRoutes() {
           <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
           <Route path="/print-previews" element={<LegacyRedirect to="/settings#printer" />} />
           <Route path="/server-dashboard" element={<LegacyRedirect to="/settings#server-dashboard" />} />
+          <Route path="/live-billing" element={<LiveBilling />} />
           <Route path="/sqlite-import" element={<LegacyRedirect to="/data-management?tab=sqlite-import" />} />
 
           {/* Purchase Invoices */}

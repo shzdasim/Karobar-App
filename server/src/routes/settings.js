@@ -575,9 +575,18 @@ router.post('/settings/whatsapp-agent/start', requirePerm('setting.update'), asy
 router.post('/settings/whatsapp-agent/restart', requirePerm('setting.update'), async (req, res, next) => {
   try { res.json(await whatsappAgent.restartAgent()); } catch (e) { next(e); }
 });
-router.post('/settings/whatsapp-agent/pair-code', requirePerm('setting.update'), async (req, res, next) => {
+// Pairing-code linking fallback (2026-12-12): whatsapp.manage (the WhatsApp
+// Settings tab) or setting.update (Document Sharing settings) may link.
+router.post('/settings/whatsapp-agent/pair-code', requirePerm('whatsapp.manage', 'setting.update'), async (req, res, next) => {
   try { res.json(await whatsappAgent.requestPairCode(req.body?.phone)); } catch (e) {
-    if (e.status === 422) return res.status(422).json({ ok: false, message: e.message });
+    if (e.status === 422 || e.status === 429) {
+      return res.status(e.status).json({
+        ok: false,
+        code: e.code || 'pairing_failed',
+        message: e.message,
+        ...(e.retryAfterSeconds ? { retry_after_seconds: e.retryAfterSeconds } : {}),
+      });
+    }
     next(e);
   }
 });

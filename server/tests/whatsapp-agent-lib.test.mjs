@@ -421,3 +421,55 @@ test('describeDisconnect: captures code/message/data, bare 428 has no data', () 
   assert.match(rich.data, /restart/);
   assert.deepEqual(describeDisconnect(null), { code: null, message: 'Connection closed', data: null });
 });
+
+// --- Pairing-code fallback (2026-12-12) ---
+import {
+  normalizePairingPhone,
+  formatPairingCode,
+  redactPairingCode,
+  decidePairingRequest,
+  PAIRING_REQUEST_MIN_INTERVAL_MS,
+} from '../../scripts/whatsapp-agent-lib.mjs';
+import { createRequire } from 'node:module';
+const requireCjs = createRequire(import.meta.url);
+const { validatePairingPhone } = requireCjs('../src/services/whatsappAgent.js');
+
+test('pairing phone: Pakistani mobile forms normalise to 923xx', () => {
+  for (const raw of ['0300-1234567', '+92 300 1234567', '0092 300 1234567', '3001234567', '923001234567']) {
+    assert.deepEqual(normalizePairingPhone(raw), { ok: true, phone: '923001234567' }, raw);
+    assert.deepEqual(validatePairingPhone(raw), { ok: true, phone: '923001234567' }, raw);
+  }
+});
+
+test('pairing phone: landlines and malformed numbers refused', () => {
+  for (const raw of ['', '042-35781234', '924235781234', '0300-123', '12345', 'abcdefghij']) {
+    assert.equal(normalizePairingPhone(raw).ok, false, raw);
+    assert.equal(validatePairingPhone(raw).ok, false, raw);
+  }
+  assert.match(normalizePairingPhone('042-35781234').message, /landline/i);
+});
+
+test('pairing phone: other international mobile accepted as-is', () => {
+  assert.deepEqual(normalizePairingPhone('+1 415 555 0132'), { ok: true, phone: '14155550132' });
+});
+
+test('pairing code format + redaction', () => {
+  assert.equal(formatPairingCode('abcd1234'), 'ABCD-1234');
+  assert.equal(formatPairingCode('ABCD-1234'), 'ABCD-1234');
+  assert.equal(redactPairingCode('ABCD-1234'), 'AB**-****');
+  assert.equal(redactPairingCode(''), '****-****');
+});
+
+test('pairing gate: connected / registered / breaker / cooldown / allow', () => {
+  assert.equal(decidePairingRequest({ status: 'connected' }).code, 'already_connected');
+  assert.equal(decidePairingRequest({ status: 'qr_ready', registered: true }).code, 'already_registered');
+  const stopped = decidePairingRequest({ status: 'error', registrationRefusals: 6 });
+  assert.equal(stopped.allow, false);
+  assert.equal(stopped.httpStatus, 429);
+  const now = 1_000_000;
+  const cooldown = decidePairingRequest({ status: 'qr_ready', lastRequestAt: now - 1000, now });
+  assert.equal(cooldown.code, 'pairing_cooldown');
+  assert.ok(cooldown.retryAfterSeconds > 0 && cooldown.retryAfterSeconds <= PAIRING_REQUEST_MIN_INTERVAL_MS / 1000);
+  assert.equal(decidePairingRequest({ status: 'qr_ready', lastRequestAt: now - PAIRING_REQUEST_MIN_INTERVAL_MS, now }).allow, true);
+  assert.equal(decidePairingRequest({ status: 'connecting', registrationRefusals: 2 }).allow, true);
+});

@@ -65,6 +65,9 @@ const PROTECTED_TABLES = new Set([
   'backup_logs', 'backup_schedules', 'cube_provider_usages',
   'terminals', 'idempotency_records', 'actor_events',
   'terminal_pairing_codes', 'terminal_pairing_requests',
+  // Phase 1E: outbox is this install's billing-event history; an
+  // import must never resurrect or wipe it.
+  'live_billing_events',
 ]);
 
 // Import order: masters first, then dependents (mirrors .NET DependencyStages).

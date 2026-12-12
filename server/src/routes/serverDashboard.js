@@ -149,6 +149,7 @@ async function multiTerminalDiagnostics() {
     server_fingerprint: null,
     idempotency: { total: 0, tombstones: 0, bodies_retained: 0 },
     writer_inventory: null,
+    live_billing: { events_total: 0, unpublished: 0, latest_seq: 0, subscribers: 0 },
   };
   try {
     const summary = await terminalsSvc.registrySummary();
@@ -209,6 +210,20 @@ async function multiTerminalDiagnostics() {
       bodies_retained: Number(row.bodies_retained || 0),
     };
   } catch { /* table not created yet: zeros */ }
+  try {
+    const [rows] = await pool.query(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN published_at IS NULL THEN 1 ELSE 0 END) AS unpublished,
+              COALESCE(MAX(id), 0) AS latest_seq
+         FROM live_billing_events`);
+    const row = rows[0] || {};
+    out.live_billing = {
+      events_total: Number(row.total || 0),
+      unpublished: Number(row.unpublished || 0),
+      latest_seq: Number(row.latest_seq || 0),
+      subscribers: require('../services/liveBilling').liveBillingSubscriberCount(),
+    };
+  } catch { /* outbox not created yet: zeros */ }
   out.writer_inventory = await writerInventorySummarySafe();
   return out;
 }

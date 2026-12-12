@@ -31,6 +31,7 @@ const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSa
 const { checkStringLengths } = require('../crud');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { recordEntityTombstone, findEntityTombstone, ensureTable: ensureIdempotencyTable } = require('../services/idempotency');
+const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -870,6 +871,8 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     // live DB that was never migrated (self-create outside the tx so a
     // rollback cannot strand the cached ensure).
     if (idemKey) await ensureIdempotencyTable().catch(() => {});
+    // Phase 1E: outbox table must exist before the money tx opens.
+    await ensureLiveBillingTable();
     let lockConn = null;
     let result;
     try {
@@ -1056,6 +1059,21 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       }
       // Cash in Hand: a sale deposits the money received now.
       await postSaleReceipt(conn, data, invoiceId, posted, req.user.id);
+      // Phase 1E transactional outbox: same tx as the sale — committed
+      // together or not at all. Publisher wakes after commit (below).
+      await emitBillingEvent(conn, {
+        type: 'sale_created', entityType: 'sale_invoice', entityId: invoiceId,
+        postedNumber: posted, amount: data.total,
+        paymentMethod: data.payment_method || 'cash',
+        itemCount: calc.items.length,
+        discountAmount: (Number(data.discount_amount) || 0) + (Number(data.item_discount) || 0),
+        discountPercentage: data.discount_percentage ?? 0,
+        detail: {
+          customer_id: data.customer_id, invoice_type: data.invoice_type || 'debit',
+          sale_type: data.sale_type || 'retail', total_receive: data.total_receive ?? 0,
+          gross_amount: data.gross_amount,
+        },
+      });
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
@@ -1145,6 +1163,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         idemResolve(created || { error: true });
       }
     }
+    if (result && result.status === 201) wakeLiveBillingPublisher();
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1223,6 +1242,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     await validateCreditLimits(pool, data, req.user, invoice);
     const dueDate = await resolveDueDate(pool, data);
 
+    await ensureLiveBillingTable();
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1502,6 +1522,16 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         action: 'void', entityType: 'sale_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total: locked.total, reason },
       });
+      // Phase 1E outbox: void lands in the same tx as the reversal.
+      // Attribution: the reversing user/terminal, original bill number.
+      await emitBillingEvent(conn, {
+        type: 'sale_void', entityType: 'sale_invoice', entityId: id,
+        postedNumber: locked.posted_number, amount: locked.total,
+        paymentMethod: locked.payment_method || 'cash',
+        discountAmount: (Number(locked.discount_amount) || 0) + (Number(locked.item_discount) || 0),
+        discountPercentage: locked.discount_percentage ?? 0,
+        detail: { reason, original_user_id: locked.user_id, original_terminal_id: locked.terminal_id ?? null },
+      });
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: { message: 'Sale invoice reversed successfully.', invoice: serialize(fresh) } };
     });
@@ -1509,6 +1539,8 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       // Correction 2: forget the in-memory dedup entries so a retry is
       // answered by the authoritative DB lookup WITH the reversed
       // status — the key itself is never released.
+      if (result.status === 200) wakeLiveBillingPublisher();
+      if (result.status === 200) wakeLiveBillingPublisher();
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }
@@ -1601,6 +1633,7 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     const mode = ['none', 'credit', 'refund'].includes(String(req.query.mode || req.body?.mode || 'none').toLowerCase())
       ? String(req.query.mode || req.body?.mode || 'none').toLowerCase() : 'none';
     if (invoice.idempotency_key) await ensureIdempotencyTable().catch(() => {});
+    await ensureLiveBillingTable();
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1655,6 +1688,16 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total: locked.total, mode },
+      });
+      // Phase 1E outbox: cancel in the same tx; the event row survives
+      // the invoice hard-delete so the window shows the cancellation.
+      await emitBillingEvent(conn, {
+        type: 'sale_cancelled', entityType: 'sale_invoice', entityId: id,
+        postedNumber: locked.posted_number, amount: locked.total,
+        paymentMethod: locked.payment_method || 'cash',
+        discountAmount: (Number(locked.discount_amount) || 0) + (Number(locked.item_discount) || 0),
+        discountPercentage: locked.discount_percentage ?? 0,
+        detail: { mode, original_user_id: locked.user_id, original_terminal_id: locked.terminal_id ?? null },
       });
       // Correction 2: hard delete must not release the original
       // create's idempotency identity. Write the permanent tombstone

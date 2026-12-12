@@ -175,6 +175,8 @@ app.use('/api', require('./routes/userManual'));
 app.use('/api', require('./routes/serverDashboard'));
 // Terminal registry + seats + server mode (multi-terminal Phase 1A).
 app.use('/api', require('./routes/terminals'));
+// Live billing window (multi-terminal Phase 1E): recent/totals API.
+app.use('/api', require('./routes/liveBilling'));
 app.use('/api', require('./routes/sqliteImport'));
 
 // Print template previews (Phase C; Phase 0.4: signed-URL/Bearer only).
@@ -280,6 +282,11 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 require('./services/fieldForceWs').attachFieldForceWs(server);
+// Live billing (Phase 1E): WS stream + transactional-outbox publisher.
+// Publisher start drains anything a previous process committed but
+// never published (crash recovery), then wakes post-commit per sale.
+require('./services/liveBillingWs').attachLiveBillingWs(server);
+require('./services/liveBilling').startLiveBillingPublisher();
 
 // WhatsApp CRM Phase 1: sidecar supervisor — the first pass runs now and
 // auto-starts the sidecar when whatsapp_enabled is 1 in settings (the
@@ -297,6 +304,7 @@ function gracefulShutdown(signal) {
   if (shuttingDownServer) return;
   shuttingDownServer = true;
   console.log(`[server] ${signal} received — shutting down`);
+  require('./services/liveBilling').stopLiveBillingPublisher();
   require('./services/discovery').stopDiscovery().catch(() => {});
   require('./services/serverIdentity').stopTlsListener().catch(() => {});
   whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {

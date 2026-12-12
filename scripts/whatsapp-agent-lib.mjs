@@ -70,6 +70,94 @@ export const REGISTRATION_REFUSED_MESSAGE =
   "disconnect/unlink in this app to clear any stale saved session, then press Connect once. " +
   "If it still fails, try a different network.";
 
+// ---------------------------------------------------------------------------
+// Pairing-code linking fallback (2026-12-12)
+// ---------------------------------------------------------------------------
+// "Link with phone number instead": Baileys requestPairingCode sends a
+// companion_hello over the same registration socket (different server path
+// than QR scan) and returns an 8-char code the user types on the phone.
+// Identity is unchanged (Browsers.windows("Desktop") + syncFullHistory), so
+// desktop-class history depth is preserved. The code is short-lived and
+// single-purpose: shown in the UI only, never logged in full.
+export const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+export const PAIRING_REQUEST_MIN_INTERVAL_MS = 60 * 1000;
+
+// Normalise a user-typed number to international digits for pairing.
+// Pakistani forms: 03xx / +92 3xx / 0092 3xx / bare 3xx -> 923xx.
+// Landlines and malformed numbers are refused with a plain message —
+// pairing a landline can never succeed and only burns registration attempts.
+export function normalizePairingPhone(raw) {
+  let digits = String(raw || "").replace(/\D+/g, "");
+  if (!digits) {
+    return { ok: false, message: "Enter your WhatsApp mobile number first (e.g. 0300-1234567)." };
+  }
+  if (digits.startsWith("0092")) digits = digits.slice(2);
+  if (digits.startsWith("92")) {
+    if (/^923\d{9}$/.test(digits)) return { ok: true, phone: digits };
+    return { ok: false, message: "That looks like a landline or an incomplete number. Enter the mobile number WhatsApp is registered on (e.g. 0300-1234567)." };
+  }
+  if (digits.startsWith("0")) {
+    if (/^03\d{9}$/.test(digits)) return { ok: true, phone: `92${digits.slice(1)}` };
+    return { ok: false, message: "That looks like a landline. Enter the mobile number WhatsApp is registered on (e.g. 0300-1234567)." };
+  }
+  if (/^3\d{9}$/.test(digits)) return { ok: true, phone: `92${digits}` };
+  // Other international mobile: country code + subscriber, 8-15 digits total.
+  if (/^[1-9]\d{7,14}$/.test(digits)) return { ok: true, phone: digits };
+  return { ok: false, message: "Enter a valid WhatsApp mobile number with country code (e.g. 0300-1234567 or +92 300 1234567)." };
+}
+
+export function formatPairingCode(code) {
+  const clean = String(code || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  return clean.length === 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
+}
+
+// Log-safe form: first 2 chars only, e.g. "AB**-****".
+export function redactPairingCode(code) {
+  const clean = String(code || "").replace(/[^A-Za-z0-9]/g, "");
+  return clean.length >= 2 ? `${clean.slice(0, 2)}**-****` : "****-****";
+}
+
+// Gate a pairing-code request. Attempts count toward the registration
+// circuit breaker (a 428 close during the attempt increments refusals via
+// the connection handler); once the breaker has stopped auto-retry, pairing
+// requests are refused too — no hammering a rate limit through a side door.
+// A minimum interval between requests stops code-spam (each new code
+// invalidates the previous one on WhatsApp's side).
+export function decidePairingRequest({
+  status,
+  registered = false,
+  registrationRefusals = 0,
+  lastRequestAt = 0,
+  now = Date.now(),
+} = {}) {
+  if (status === "connected") {
+    return { allow: false, code: "already_connected", httpStatus: 200, message: "WhatsApp is already connected." };
+  }
+  if (registered) {
+    return {
+      allow: false,
+      code: "already_registered",
+      httpStatus: 422,
+      message: "A WhatsApp session is already saved on this PC. Unlink/disconnect first, then link with a pairing code.",
+    };
+  }
+  if (shouldStopRegistrationRetry(registrationRefusals)) {
+    return { allow: false, code: "registration_refused", httpStatus: 429, message: REGISTRATION_REFUSED_MESSAGE };
+  }
+  const sinceLast = now - Number(lastRequestAt || 0);
+  if (lastRequestAt && sinceLast < PAIRING_REQUEST_MIN_INTERVAL_MS) {
+    const retryAfterSeconds = Math.ceil((PAIRING_REQUEST_MIN_INTERVAL_MS - sinceLast) / 1000);
+    return {
+      allow: false,
+      code: "pairing_cooldown",
+      httpStatus: 429,
+      retryAfterSeconds,
+      message: `A pairing code was just requested. Wait ${retryAfterSeconds} second(s) before requesting another — repeated attempts can trigger a WhatsApp rate limit.`,
+    };
+  }
+  return { allow: true };
+}
+
 // Full disconnect detail for /status + logs. Baileys Boom errors may carry
 // `data` (stream-error attrs) and output.payload; a bare 428 transport
 // close carries neither — that absence is itself the distinguishing signal

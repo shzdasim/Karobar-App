@@ -75,6 +75,11 @@ import {
   shouldStopRegistrationRetry,
   REGISTRATION_REFUSED_MESSAGE,
   describeDisconnect,
+  normalizePairingPhone,
+  formatPairingCode,
+  redactPairingCode,
+  decidePairingRequest,
+  PAIRING_CODE_TTL_MS,
   extractPhoneFromJid,
   extractPhoneFromKey,
   extractMessageText,
@@ -170,6 +175,9 @@ let qrRaw = null;
 let qrDataUrl = null;
 let qrUpdatedAt = null;
 let pairingCode = null;
+let pairingCodeExpiresAt = null;
+let lastPairingRequestAt = 0;
+let authRegistered = false;
 let connectedUser = null;
 let lastError = null;
 let reconnectTimer = null;
@@ -726,6 +734,7 @@ function writeRuntimeMeta() {
 }
 
 function clearAuthDirectory() {
+  authRegistered = false;
   try {
     if (fs.existsSync(AUTH_DIR)) {
       fs.rmSync(AUTH_DIR, { recursive: true, force: true });
@@ -1123,6 +1132,7 @@ async function initWhatsAppSocket() {
     writeRuntimeMeta();
 
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    authRegistered = Boolean(state.creds?.registered);
 
     let versionOption = {};
     try {
@@ -1179,6 +1189,7 @@ async function initWhatsAppSocket() {
     });
 
     sock.ev.on("creds.update", async () => {
+      authRegistered = Boolean(sock?.authState?.creds?.registered ?? authRegistered);
       try { await saveCreds(); } finally { chmodAuthFiles(); }
     });
 
@@ -1298,6 +1309,7 @@ async function initWhatsAppSocket() {
         qrRaw = null;
         qrDataUrl = null;
         pairingCode = null;
+      pairingCodeExpiresAt = null;
         lastError = null;
         reconnectAttempt = 0; // backoff resets on a successful open
         sawQrOrOpen = true;
@@ -1361,6 +1373,7 @@ async function initWhatsAppSocket() {
           qrRaw = null;
           qrDataUrl = null;
           pairingCode = null;
+          pairingCodeExpiresAt = null;
           connectionStatus = "disconnected";
           lastError = isLoggedOut
             ? "Device was unlinked from WhatsApp. Generating a fresh QR code..."
@@ -1464,12 +1477,18 @@ const server = http.createServer(async (req, res) => {
 
   // Health & Status endpoint
   if (req.method === "GET" && (pathname === "/status" || pathname === "/")) {
+    // Pairing codes are short-lived: never surface a stale one as usable.
+    if (pairingCode && pairingCodeExpiresAt && Date.now() > Date.parse(pairingCodeExpiresAt)) {
+      pairingCode = null;
+      pairingCodeExpiresAt = null;
+    }
     sendJson(res, 200, {
       ok: true,
       status: connectionStatus,
       qr_data_url: qrDataUrl,
       qr_updated_at: qrUpdatedAt,
       pairing_code: pairingCode,
+      pairing_code_expires_at: pairingCodeExpiresAt,
       user: connectedUser,
       last_error: lastError,
       uptime_seconds: Math.floor((Date.now() - startedAt) / 1000),
@@ -1496,60 +1515,107 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Request 8-digit phone pairing code
+  // Request 8-digit phone pairing code ("Link with phone number instead").
+  // Same registration socket + desktop-class identity as QR linking; the
+  // companion_hello takes a different server path than QR scan, which is
+  // why this is the fallback when QR registration is refused (428).
+  // Attempts count toward the registration circuit breaker: a 428 close
+  // during the attempt increments registrationRefusals via the connection
+  // handler, and once the breaker has stopped auto-retry this endpoint
+  // refuses too (decidePairingRequest). Code shown in UI only, logged
+  // redacted.
   if (req.method === "POST" && pathname === "/pair-code") {
     try {
       const body = await parseJsonBody(req);
-      const rawPhone = String(body.phone || "").replace(/\D+/g, "");
-      if (!rawPhone || rawPhone.length < 8) {
-        sendJson(res, 422, {
-          ok: false,
-          message:
-            "Please enter a valid WhatsApp phone number with country code (e.g. 923001234567).",
+      const normalized = normalizePairingPhone(body.phone);
+      if (!normalized.ok) {
+        sendJson(res, 422, { ok: false, code: "invalid_phone", message: normalized.message });
+        return;
+      }
+      const phone = normalized.phone;
+
+      const gate = decidePairingRequest({
+        status: connectionStatus,
+        registered: authRegistered,
+        registrationRefusals,
+        lastRequestAt: lastPairingRequestAt,
+      });
+      if (!gate.allow) {
+        sendJson(res, gate.httpStatus, {
+          ok: gate.code === "already_connected",
+          code: gate.code,
+          status: connectionStatus,
+          message: gate.message,
+          ...(gate.retryAfterSeconds ? { retry_after_seconds: gate.retryAfterSeconds } : {}),
+          ...(gate.code === "already_connected" ? { user: connectedUser } : {}),
         });
         return;
       }
+      lastPairingRequestAt = Date.now();
 
-      if (connectionStatus === "connected") {
-        sendJson(res, 200, {
-          ok: true,
-          status: "connected",
-          message: "WhatsApp is already connected.",
-          user: connectedUser,
-        });
-        return;
-      }
-
-      if (!sock) {
+      // Need a live registration socket. If we are backing off after a
+      // refusal (breaker not yet stopped), this one manual attempt starts
+      // a fresh socket now — it counts toward the breaker if refused.
+      if (!sock || connectionStatus === "error" || connectionStatus === "disconnected") {
         await initWhatsAppSocket();
       }
-
-      if (!sock || typeof sock.requestPairingCode !== "function") {
-        sendJson(res, 422, {
+      // Wait briefly for the socket to reach QR-ready (ws open). Pairing
+      // hello needs an open ws; sendNode throws connectionClosed otherwise.
+      const deadline = Date.now() + 10000;
+      while (
+        connectionStatus !== "qr_ready" &&
+        connectionStatus !== "connected" &&
+        Date.now() < deadline
+      ) {
+        if (connectionStatus === "error" && shouldStopRegistrationRetry(registrationRefusals)) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      if (connectionStatus === "connected") {
+        sendJson(res, 200, { ok: true, code: "already_connected", status: "connected", message: "WhatsApp is already connected.", user: connectedUser });
+        return;
+      }
+      if (!sock || typeof sock.requestPairingCode !== "function" || connectionStatus !== "qr_ready") {
+        sendJson(res, 429, {
           ok: false,
-          message: "WhatsApp socket is still initializing. Please try again in a moment.",
+          code: "registration_refused",
+          status: connectionStatus,
+          message:
+            "WhatsApp has not accepted the registration connection yet, so a pairing code cannot be generated. " +
+            "Wait a few minutes (repeated attempts can trigger a rate limit), check Linked devices on the phone, then try once.",
         });
         return;
       }
 
-      const code = await sock.requestPairingCode(rawPhone);
-      const formatted =
-        code && code.length === 8
-          ? `${code.slice(0, 4)}-${code.slice(4)}`
-          : code;
+      const code = await Promise.race([
+        sock.requestPairingCode(phone),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("pairing_code_timeout")), 10000)
+        ),
+      ]);
+      const formatted = formatPairingCode(code);
       pairingCode = formatted;
+      pairingCodeExpiresAt = new Date(Date.now() + PAIRING_CODE_TTL_MS).toISOString();
+      console.log(
+        `[WhatsApp Agent] Pairing code issued (${redactPairingCode(formatted)}) for phone hash ${hashId(phone)}`
+      );
 
       sendJson(res, 200, {
         ok: true,
         pairing_code: formatted,
-        phone: rawPhone,
+        pairing_code_expires_at: pairingCodeExpiresAt,
+        phone,
         message:
-          "Open WhatsApp on your phone -> Linked Devices -> Link a Device -> Link with phone number instead, then enter this 8-digit code.",
+          "On your phone: WhatsApp -> Linked Devices -> Link a Device -> Link with phone number instead, then enter this 8-digit code. It expires in a few minutes.",
       });
     } catch (err) {
+      const detail = describeDisconnect(err);
       sendJson(res, 422, {
         ok: false,
-        message: `Could not generate pairing code: ${err?.message || err}`,
+        code: "pairing_failed",
+        message:
+          detail.code === 428 || detail.code === 403
+            ? "WhatsApp refused the registration connection (code " + detail.code + "). Wait 15-30 minutes before trying again — repeated attempts can trigger a rate limit."
+            : `Could not generate pairing code: ${err?.message || err}`,
       });
     }
     return;
@@ -1861,6 +1927,7 @@ const server = http.createServer(async (req, res) => {
       qrRaw = null;
       qrDataUrl = null;
       pairingCode = null;
+      pairingCodeExpiresAt = null;
       connectionStatus = "disconnected";
       isStartingSocket = false;
       reconnectAttempt = 0;
@@ -1891,6 +1958,7 @@ const server = http.createServer(async (req, res) => {
     qrRaw = null;
     qrDataUrl = null;
     pairingCode = null;
+    pairingCodeExpiresAt = null;
     isStartingSocket = false;
     reconnectAttempt = 0;
     registrationRefusals = 0;

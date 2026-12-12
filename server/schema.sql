@@ -2134,3 +2134,24 @@ CREATE TABLE IF NOT EXISTS terminal_pairing_requests (
   PRIMARY KEY (id),
   KEY idx_pairing_requests_status (status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS live_billing_events (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  event_type VARCHAR(40) NOT NULL,
+  entity_type VARCHAR(40) NOT NULL,
+  entity_id BIGINT UNSIGNED NULL,
+  posted_number VARCHAR(255) NULL,
+  user_id BIGINT UNSIGNED NULL,
+  terminal_id BIGINT UNSIGNED NULL,
+  amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  payment_method VARCHAR(60) NULL,
+  item_count INT NULL,
+  discount_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  discount_percentage NUMERIC(15,2) NOT NULL DEFAULT 0,
+  detail JSON NULL,
+  published_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_live_billing_unpublished (published_at, id),
+  KEY idx_live_billing_created_at (created_at),
+  KEY idx_live_billing_terminal (terminal_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
