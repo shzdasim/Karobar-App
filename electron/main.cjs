@@ -8,6 +8,8 @@ const {
   ipcMain,
   dialog,
   shell,
+  session,
+  safeStorage,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -1486,12 +1488,170 @@ ipcMain.handle('setup:completeAndLaunch', async () => {
   return { ok: true };
 });
 
+
+// ---- Thin terminal mode (Phase 1C) ----
+// Credential lives only in main process memory + safeStorage on disk.
+// Renderer never sees it: header injected via session.webRequest,
+// fingerprint pinned via setCertificateVerifyProc, navigation locked
+// to the paired server origin. No HTTP fallback.
+const { discoverServers } = require('./terminal/discoveryClient.cjs');
+const { createTerminalStore } = require('./terminal/terminalStore.cjs');
+const { createPairingClient, describeRefusal, fingerprintMatches } = require('./terminal/pairingClient.cjs');
+const { createPendingOps } = require('./terminal/pendingOps.cjs');
+const os = require('os');
+
+let terminalWindow = null;
+let discoveredServers = [];
+let terminalScreen = null;
+
+function terminalStore() {
+  return createTerminalStore({
+    filePath: path.join(app.getPath('userData'), 'karobar-terminal.json'),
+    safeStorage,
+  });
+}
+function pendingOps() {
+  return createPendingOps({ filePath: path.join(app.getPath('userData'), 'karobar-pending-ops.json') });
+}
+function sendTerminalState(state) {
+  if (terminalWindow && !terminalWindow.isDestroyed()) {
+    terminalWindow.webContents.send('terminal:state', state);
+  }
+}
+function createTerminalSetupWindow() {
+  terminalWindow = new BrowserWindow({
+    width: 760, height: 640, center: true, backgroundColor: '#0f172a', icon: ICON_PATH,
+    title: 'Karobar App — Counter Setup',
+    webPreferences: {
+      preload: path.join(__dirname, 'terminal', 'preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+    },
+  });
+  terminalWindow.loadFile(path.join(__dirname, 'terminal', 'index.html'));
+  terminalWindow.on('closed', () => { terminalWindow = null; });
+  return terminalWindow;
+}
+async function resumePairing() {
+  const store = terminalStore();
+  const client = createPairingClient({ store });
+  try {
+    const r = await client.waitForApproval({ onState: (s) => sendTerminalState(s) });
+    if (r.state === 'paired') openTerminalWindow();
+    else sendTerminalState({ screen: r });
+  } catch (e) {
+    sendTerminalState({ screen: e.screen || describeRefusal(0, null) });
+  }
+}
+function openTerminalWindow() {
+  const store = terminalStore();
+  const cur = store.read();
+  const credential = store.credential();
+  if (!cur || !credential) { createTerminalSetupWindow(); return; }
+  pendingOps().recoverOnStartup();
+  const origin = `https://${cur.host}:${cur.port}`;
+  const ses = session.fromPartition('persist:karobar-terminal');
+  ses.setCertificateVerifyProc((request, callback) => {
+    callback(fingerprintMatches(cur.fingerprint, request.certificate && request.certificate.fingerprint) ? 0 : -2);
+  });
+  ses.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => {
+    callback({ requestHeaders: { ...details.requestHeaders, 'X-Terminal-Credential': credential } });
+  });
+  terminalWindow = new BrowserWindow({
+    width: 1380, height: 880, minWidth: 1024, minHeight: 680, center: true,
+    backgroundColor: '#0f172a', icon: ICON_PATH, title: `Karobar App — ${cur.shopName || 'Counter'}`,
+    webPreferences: {
+      preload: path.join(__dirname, 'shell', 'tab-preload.cjs'),
+      contextIsolation: true, nodeIntegration: false, sandbox: true,
+      partition: 'persist:karobar-terminal',
+    },
+  });
+  const wc = terminalWindow.webContents;
+  wc.on('will-navigate', (e, url) => { if (!url.startsWith(origin)) e.preventDefault(); });
+  wc.setWindowOpenHandler(({ url }) => {
+    if (url && url.startsWith(origin)) return { action: 'allow' };
+    if (url && /^https?:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    terminalScreen = code === -202 || /CERT/i.test(desc || '')
+      ? { screen: 'cert_changed', title: 'Shop server identity changed', message: 'The server certificate does not match the fingerprint this counter pinned at pairing. Do not continue until the admin confirms the new fingerprint in Server Dashboard (legitimate after a server restore or identity rotation).' }
+      : { screen: 'unreachable', title: 'Cannot reach the shop server', message: 'Check the main PC is on, Karobar is running there with server mode on, and both PCs are on the same shop network.' };
+    if (terminalWindow && !terminalWindow.isDestroyed()) terminalWindow.close();
+    createTerminalSetupWindow();
+    setTimeout(() => sendTerminalState({ screen: terminalScreen }), 600);
+  });
+  terminalWindow.on('closed', () => { terminalWindow = null; });
+  wc.loadURL(`${origin}/`);
+}
+
+ipcMain.handle('terminal:getState', () => {
+  const cur = terminalStore().read();
+  if (terminalScreen) return { screen: terminalScreen };
+  if (cur && cur.state === 'pairing') return { state: 'waiting' };
+  return { state: cur ? cur.state : 'new' };
+});
+ipcMain.handle('terminal:chooseStandalone', () => {
+  if (terminalWindow) terminalWindow.close();
+  createSetupWindow();
+  return { ok: true };
+});
+ipcMain.handle('terminal:discover', async () => {
+  discoveredServers = await discoverServers({ timeoutMs: 3000 });
+  return discoveredServers;
+});
+ipcMain.handle('terminal:join', async (_e, serverUuid, code, counterName) => {
+  const server = discoveredServers.find((s) => s.serverUuid === serverUuid);
+  if (!server) return { state: 'refused', title: 'Shop not found', message: 'Search again and choose your shop.' };
+  const client = createPairingClient({ store: terminalStore() });
+  try {
+    const r = await client.join({ server, code, counterName, hostname: os.hostname(), shellVersion: app.getVersion() });
+    if (r.state === 'waiting') resumePairing();
+    return r;
+  } catch (e) {
+    return { state: 'refused', ...(e.screen || describeRefusal(0, null)) };
+  }
+});
+ipcMain.handle('terminal:confirmFingerprint', async () => {
+  // Admin-confirmed recovery: rediscover, require same server UUID,
+  // then pin the new fingerprint explicitly. Never silent.
+  const store = terminalStore();
+  const cur = store.read();
+  const found = (await discoverServers({ timeoutMs: 3000 })).find((s) => s.serverUuid === cur.serverUuid);
+  if (!found) { sendTerminalState({ screen: { screen: 'unreachable', title: 'Shop server not found', message: 'The paired shop server was not found on this network. Check the main PC, then try again.' } }); return { ok: false }; }
+  store.confirmNewFingerprint(found.fingerprint);
+  store.updateServer({ host: found.host, port: found.port, shopName: found.shopName });
+  terminalScreen = null;
+  if (terminalWindow) terminalWindow.close();
+  if (store.isPaired()) openTerminalWindow(); else { createTerminalSetupWindow(); resumePairing(); }
+  return { ok: true };
+});
+ipcMain.handle('terminal:resetPairing', () => {
+  terminalStore().clear();
+  terminalScreen = null;
+  return { ok: true };
+});
+// Pending-operation bridge for the app renderer (no secrets cross).
+ipcMain.handle('terminal:pendingBegin', (_e, op) => {
+  try { return { ok: true, record: pendingOps().begin(op) }; }
+  catch (e) { return { ok: false, code: e.code, message: e.message }; }
+});
+ipcMain.handle('terminal:pendingComplete', (_e, id) => pendingOps().complete(id));
+ipcMain.handle('terminal:pendingUncertain', (_e, id) => pendingOps().markUncertain(id));
+ipcMain.handle('terminal:pendingUnresolved', () => pendingOps().unresolved());
+
 // ---- App Lifecycle ----
 
 app.whenReady().then(async () => {
   setupAutoUpdater();
   const cfg = readConfig();
-  if (cfg && cfg.setupCompleted && cfg.sqlitePath && fs.existsSync(cfg.sqlitePath)) {
+  const termStore = terminalStore();
+  if (termStore.isPaired()) {
+    openTerminalWindow();
+  } else if (termStore.read() && termStore.read().state === 'pairing') {
+    createTerminalSetupWindow();
+    resumePairing();
+  } else if (cfg && cfg.setupCompleted && cfg.sqlitePath && fs.existsSync(cfg.sqlitePath)) {
     try {
       await openMainWindow(cfg);
     } catch (err) {
@@ -1499,7 +1659,8 @@ app.whenReady().then(async () => {
       app.quit();
     }
   } else {
-    createSetupWindow();
+    // First run: standalone vs counter-terminal choice (no typed IP).
+    createTerminalSetupWindow();
   }
 });
 

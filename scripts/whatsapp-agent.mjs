@@ -70,6 +70,11 @@ import httpsProxyAgentPkg from "https-proxy-agent";
 const { HttpsProxyAgent } = httpsProxyAgentPkg;
 import {
   computeBackoffDelay,
+  isRegistrationRefusal,
+  registrationRefusalDelay,
+  shouldStopRegistrationRetry,
+  REGISTRATION_REFUSED_MESSAGE,
+  describeDisconnect,
   extractPhoneFromJid,
   extractPhoneFromKey,
   extractMessageText,
@@ -169,6 +174,12 @@ let connectedUser = null;
 let lastError = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;
+// Registration-refusal circuit breaker (2026-12-12): consecutive closes
+// before any QR/open with 428/403. See whatsapp-agent-lib.mjs.
+let registrationRefusals = 0;
+let sawQrOrOpen = false;
+let lastDisconnectDetail = null;
+let nextReconnectAt = null;
 let isStartingSocket = false;
 let shuttingDown = false;
 
@@ -734,13 +745,15 @@ function chmodAuthFiles() {
   } catch { /* ignore */ }
 }
 
-function scheduleReconnect() {
+function scheduleReconnect(delayOverrideMs = null) {
   if (shuttingDown) return;
-  const delay = computeBackoffDelay(reconnectAttempt);
+  const delay = delayOverrideMs ?? computeBackoffDelay(reconnectAttempt);
   reconnectAttempt += 1;
+  nextReconnectAt = new Date(Date.now() + delay).toISOString();
   console.log(`[WhatsApp Agent] Reconnecting in ${Math.round(delay / 1000)}s (attempt ${reconnectAttempt})`);
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = setTimeout(() => {
+    nextReconnectAt = null;
     initWhatsAppSocket();
   }, delay);
   reconnectTimer.unref?.();
@@ -1106,6 +1119,7 @@ async function initWhatsAppSocket() {
     }
 
     connectionStatus = "connecting";
+    sawQrOrOpen = false;
     writeRuntimeMeta();
 
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -1256,6 +1270,8 @@ async function initWhatsAppSocket() {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        sawQrOrOpen = true;
+        registrationRefusals = 0;
         qrRaw = qr;
         qrUpdatedAt = new Date().toISOString();
         try {
@@ -1284,6 +1300,8 @@ async function initWhatsAppSocket() {
         pairingCode = null;
         lastError = null;
         reconnectAttempt = 0; // backoff resets on a successful open
+        sawQrOrOpen = true;
+        registrationRefusals = 0;
         connectionStatus = "connected";
 
         const rawId = sock?.user?.id || "";
@@ -1320,7 +1338,25 @@ async function initWhatsAppSocket() {
           statusCode === DisconnectReason.multideviceMismatch ||
           statusCode === DisconnectReason.badSession;
 
-        if (isLoggedOut || isStaleAuth) {
+        lastDisconnectDetail = { ...describeDisconnect(lastDisconnect?.error), at: new Date().toISOString(), saw_qr_or_open: sawQrOrOpen };
+        console.log(`[WhatsApp Agent] Connection closed: ${JSON.stringify(lastDisconnectDetail)}`);
+
+        if (!isLoggedOut && isRegistrationRefusal(statusCode, sawQrOrOpen)) {
+          // WhatsApp refused registration before any QR (428/403).
+          // Back off hard, then stop: hammering sustains IP rate limits.
+          registrationRefusals += 1;
+          if (shouldStopRegistrationRetry(registrationRefusals)) {
+            connectionStatus = "error";
+            lastError = REGISTRATION_REFUSED_MESSAGE;
+            nextReconnectAt = null;
+            writeRuntimeMeta();
+          } else {
+            connectionStatus = "connecting";
+            lastError = `${reasonMsg} (code ${statusCode}) — WhatsApp refused registration before a QR code could be generated (attempt ${registrationRefusals}). Retrying with a longer wait; repeated attempts can trigger a rate limit.`;
+            writeRuntimeMeta();
+            scheduleReconnect(registrationRefusalDelay(registrationRefusals - 1));
+          }
+        } else if (isLoggedOut || isStaleAuth) {
           connectedUser = null;
           qrRaw = null;
           qrDataUrl = null;
@@ -1453,6 +1489,9 @@ const server = http.createServer(async (req, res) => {
       media_retention_days: MEDIA_RETENTION_DAYS,
       events_url_configured: Boolean(EVENTS_URL),
       reconnect_attempt: reconnectAttempt,
+      registration_refusals: registrationRefusals,
+      next_reconnect_at: nextReconnectAt,
+      last_disconnect: lastDisconnectDetail,
     });
     return;
   }
@@ -1825,6 +1864,7 @@ const server = http.createServer(async (req, res) => {
       connectionStatus = "disconnected";
       isStartingSocket = false;
       reconnectAttempt = 0;
+      registrationRefusals = 0;
       clearAuthDirectory();
       writeRuntimeMeta();
 
@@ -1853,6 +1893,7 @@ const server = http.createServer(async (req, res) => {
     pairingCode = null;
     isStartingSocket = false;
     reconnectAttempt = 0;
+    registrationRefusals = 0;
     initWhatsAppSocket();
     sendJson(res, 200, {
       ok: true,

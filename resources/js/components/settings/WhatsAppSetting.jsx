@@ -910,6 +910,14 @@ export default function WhatsAppSetting({ form, setForm, canUpdate, disableInput
               {agentState.last_error && agentState.status !== "connected" && (
                 <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-300 font-medium break-words">
                   <strong>Diagnostic Note:</strong> {agentState.last_error}
+                  {/code 428|refusing registration|refused registration/i.test(agentState.last_error) && (
+                    <span className="block mt-1">
+                      WhatsApp terminated the connection before a QR code could be generated. Do not keep
+                      pressing Connect — repeated attempts can trigger a rate limit. Wait 15–30 minutes,
+                      on the phone open WhatsApp → Linked devices and remove stale sessions (max 4 companion
+                      devices), disconnect/unlink here to clear any stale saved session, then connect once.
+                    </span>
+                  )}
                 </div>
               )}
 

@@ -10,6 +10,15 @@ contextBridge.exposeInMainWorld('karobarElectron', {
   silentPrintHtml: (html) => ipcRenderer.invoke('tab:silentPrintHtml', html),
 });
 
+// Pending-operation recovery bridge (Phase 1C): shell persists the
+// idempotency key+payload before send; no credential crosses here.
+contextBridge.exposeInMainWorld('karobarTerminalPending', {
+  begin: (op) => ipcRenderer.invoke('terminal:pendingBegin', op),
+  complete: (id) => ipcRenderer.invoke('terminal:pendingComplete', id),
+  uncertain: (id) => ipcRenderer.invoke('terminal:pendingUncertain', id),
+  unresolved: () => ipcRenderer.invoke('terminal:pendingUnresolved'),
+});
+
 function patchWindowPrint() {
   webFrame
     .executeJavaScript(

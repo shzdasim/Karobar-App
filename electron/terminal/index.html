@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'">
+<title>Karobar App — Counter Setup</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.card{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:32px;max-width:560px;width:92%}
+h1{font-size:22px;margin:0 0 8px} p{color:#94a3b8;line-height:1.5}
+button{background:#2563eb;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-size:15px;cursor:pointer;margin:6px 6px 0 0}
+button.secondary{background:#334155} button:disabled{opacity:.5}
+.server{display:block;width:100%;text-align:left;background:#0f172a;border:1px solid #334155;margin:8px 0}
+.server b{font-size:16px}.fp{font-family:monospace;font-size:11px;color:#94a3b8;word-break:break-all}
+input{font-size:20px;letter-spacing:6px;text-align:center;padding:12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff;width:220px}
+input.name{letter-spacing:0;font-size:15px;text-align:left;width:260px}
+.warn{border:1px solid #b45309;background:#451a03;border-radius:10px;padding:14px}
+.hidden{display:none}
+</style></head><body>
+<div class="card">
+  <div id="view-mode">
+    <h1>How will this PC be used?</h1>
+    <p><b>Standalone / main PC</b> — this PC holds the shop database.</p>
+    <p><b>Counter terminal</b> — this PC joins the main shop PC on the same network. No address to type; it finds the shop automatically.</p>
+    <button id="btn-standalone">Standalone / main PC</button>
+    <button id="btn-terminal">Join as counter terminal</button>
+  </div>
+  <div id="view-discover" class="hidden">
+    <h1>Choose your shop</h1>
+    <p id="discover-status">Looking for Karobar shop servers on this network…</p>
+    <div id="server-list"></div>
+    <button id="btn-rediscover" class="secondary">Search again</button>
+  </div>
+  <div id="view-code" class="hidden">
+    <h1 id="code-shop"></h1>
+    <p>On the main PC, open Server Dashboard → Pair a counter to get the 6-digit code. Ask the admin to approve this counter after you enter it.</p>
+    <p><input id="counter-name" class="name" placeholder="Counter name (e.g. Counter 2)"></p>
+    <p><input id="pair-code" inputmode="numeric" maxlength="6" placeholder="000000"></p>
+    <button id="btn-join">Join shop</button>
+    <button id="btn-back" class="secondary">Back</button>
+    <p id="join-error"></p>
+  </div>
+  <div id="view-waiting" class="hidden">
+    <h1>Waiting for approval</h1>
+    <p>Ask the shop admin to approve this counter in Server Dashboard on the main PC. This screen continues automatically.</p>
+  </div>
+  <div id="view-screen" class="hidden">
+    <h1 id="screen-title"></h1>
+    <div id="screen-box"><p id="screen-message"></p></div>
+    <div id="screen-actions"></div>
+  </div>
+</div>
+<script src="renderer.js"></script>
+</body></html>

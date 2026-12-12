@@ -32,6 +32,64 @@ export function computeBackoffDelay(attempt, { baseMs = BACKOFF_BASE_MS, capMs =
 }
 
 // ---------------------------------------------------------------------------
+// Registration-refusal circuit breaker (2026-12-12)
+// ---------------------------------------------------------------------------
+// A close BEFORE any QR/open with 428 (connectionClosed, bare transport
+// drop — Baileys socket.js ws.on('close')) or 403 means WhatsApp refused
+// the registration handshake itself. QR generation is pre-account (the
+// registration payload carries no phone number), so this is identity/IP
+// refusal, never the account's linked-device limit. Retrying every
+// 2s..60s forever can only sustain an IP rate limit, so pre-QR refusals
+// back off much harder (30s doubling, 15min cap) and auto-retry stops
+// after REGISTRATION_REFUSAL_MAX_ATTEMPTS until a human presses Connect.
+export const REGISTRATION_REFUSAL_CODES = [428, 403];
+export const REGISTRATION_REFUSAL_BASE_MS = 30000;
+export const REGISTRATION_REFUSAL_CAP_MS = 15 * 60 * 1000;
+export const REGISTRATION_REFUSAL_MAX_ATTEMPTS = 6;
+
+export function isRegistrationRefusal(statusCode, sawQrOrOpen) {
+  return !sawQrOrOpen && REGISTRATION_REFUSAL_CODES.includes(Number(statusCode));
+}
+
+export function registrationRefusalDelay(attempt, opts = {}) {
+  return computeBackoffDelay(attempt, {
+    baseMs: REGISTRATION_REFUSAL_BASE_MS,
+    capMs: REGISTRATION_REFUSAL_CAP_MS,
+    ...opts,
+  });
+}
+
+export function shouldStopRegistrationRetry(consecutiveRefusals) {
+  return Number(consecutiveRefusals) >= REGISTRATION_REFUSAL_MAX_ATTEMPTS;
+}
+
+export const REGISTRATION_REFUSED_MESSAGE =
+  "WhatsApp is refusing registration right now (connection terminated before a QR code could be generated). " +
+  "Automatic retries have stopped so we do not make a rate limit worse. Wait at least 15-30 minutes, " +
+  "check the phone's WhatsApp > Linked devices (remove stale sessions; max 4 companion devices), " +
+  "disconnect/unlink in this app to clear any stale saved session, then press Connect once. " +
+  "If it still fails, try a different network.";
+
+// Full disconnect detail for /status + logs. Baileys Boom errors may carry
+// `data` (stream-error attrs) and output.payload; a bare 428 transport
+// close carries neither — that absence is itself the distinguishing signal
+// (no error stanza = identity/IP refusal, not an account-level rejection).
+export function describeDisconnect(error) {
+  if (!error) return { code: null, message: "Connection closed", data: null };
+  const code = error?.output?.statusCode ?? error?.statusCode ?? null;
+  let data = null;
+  try {
+    const raw = error?.data ?? error?.output?.payload ?? null;
+    if (raw != null) data = JSON.stringify(raw).slice(0, 300);
+  } catch { data = null; }
+  return {
+    code: code == null ? null : Number(code),
+    message: String(error?.message || "Connection closed").slice(0, 200),
+    data,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // JIDs / phones
 // ---------------------------------------------------------------------------
 export function extractPhoneFromJid(jid) {

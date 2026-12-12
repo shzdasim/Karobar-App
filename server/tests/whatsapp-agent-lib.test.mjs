@@ -382,3 +382,42 @@ test('profile photo: every failure mode returns null + reason, never throws', as
   // Nothing was written to disk by any failure.
   assert.equal(fs.existsSync(path.join(mediaDir, 'profiles')), false);
 });
+
+// --- Registration-refusal circuit breaker (2026-12-12, code 428) ---
+import {
+  isRegistrationRefusal,
+  registrationRefusalDelay,
+  shouldStopRegistrationRetry,
+  describeDisconnect,
+  REGISTRATION_REFUSED_MESSAGE,
+} from '../../scripts/whatsapp-agent-lib.mjs';
+
+test('registration refusal: only pre-QR 428/403 count', () => {
+  assert.equal(isRegistrationRefusal(428, false), true);
+  assert.equal(isRegistrationRefusal(403, false), true);
+  assert.equal(isRegistrationRefusal(428, true), false); // had QR/open: normal reconnect
+  assert.equal(isRegistrationRefusal(401, false), false); // loggedOut: clear auth path
+  assert.equal(isRegistrationRefusal(515, false), false); // restartRequired
+  assert.equal(isRegistrationRefusal(null, false), false);
+});
+
+test('registration refusal: hard backoff 30s doubling, 15min cap, stops at 6', () => {
+  const noJitter = { jitter: 0 };
+  assert.equal(registrationRefusalDelay(0, noJitter), 30000);
+  assert.equal(registrationRefusalDelay(1, noJitter), 60000);
+  assert.equal(registrationRefusalDelay(4, noJitter), 480000);
+  assert.equal(registrationRefusalDelay(10, noJitter), 15 * 60 * 1000);
+  assert.equal(shouldStopRegistrationRetry(5), false);
+  assert.equal(shouldStopRegistrationRetry(6), true);
+  assert.match(REGISTRATION_REFUSED_MESSAGE, /Linked devices/);
+  assert.match(REGISTRATION_REFUSED_MESSAGE, /rate limit/);
+});
+
+test('describeDisconnect: captures code/message/data, bare 428 has no data', () => {
+  const bare = describeDisconnect({ message: 'Connection Terminated', output: { statusCode: 428 } });
+  assert.deepEqual(bare, { code: 428, message: 'Connection Terminated', data: null });
+  const rich = describeDisconnect({ message: 'Stream Errored', output: { statusCode: 515 }, data: { reason: 'restart' } });
+  assert.equal(rich.code, 515);
+  assert.match(rich.data, /restart/);
+  assert.deepEqual(describeDisconnect(null), { code: null, message: 'Connection closed', data: null });
+});

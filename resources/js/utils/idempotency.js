@@ -165,6 +165,22 @@ const slots = new Map();
 // Attach an Idempotency-Key header to a financial-mutation axios config.
 // Returns the key used, or null when the request is not covered or already
 // carries a key (header or body idempotency_key — sale/POS/payment forms).
+// Phase 1C: in the terminal shell, persist key+payload before send so a
+// lost response / restart replays the SAME key (1B pending-op contract).
+// Fire-and-forget from the interceptor; the shell store is authoritative
+// for lockout/recovery, this slot map remains the in-page dedup.
+function persistPending(config, key) {
+  try {
+    const bridge = typeof window !== "undefined" && window.karobarTerminalPending;
+    if (!bridge) return;
+    const { method, path } = effectiveMethodAndPath(config);
+    let payload = config?.data;
+    if (typeof payload === "string") { try { payload = JSON.parse(payload); } catch { payload = null; } }
+    if (payload && typeof payload === "object" && typeof payload.get === "function") payload = null; // FormData: key only
+    bridge.begin({ operation: `${method} ${path}`, method, urlPath: path, payload, key }).catch(() => {});
+  } catch { /* standalone/browser: no shell store */ }
+}
+
 export function attachIdempotencyKey(config) {
   if (!config || !isFinancialMutation(config)) return null;
   const headers = config.headers || (config.headers = {});
@@ -186,6 +202,7 @@ export function attachIdempotencyKey(config) {
   }
   const key = newKey();
   slots.set(slotId, { fingerprint, key });
+  persistPending(config, key);
   headers["Idempotency-Key"] = key;
   return key;
 }
