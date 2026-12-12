@@ -88,6 +88,16 @@ export const FINANCIAL_MUTATION_PATTERNS = [
   { method: "POST", pattern: new RegExp(`^/api/invoice-drafts/${ID}/post$`) },
   { method: "POST", pattern: /^\/api\/products$/ },
   { method: "POST", pattern: /^\/api\/(customers|suppliers|products)\/import\/commit$/ },
+  // Phase 1D writer inventory gaps (mirror server).
+  { method: "POST", pattern: new RegExp(`^/api/products/${ID}/batches$`) },
+  { method: "PUT", pattern: new RegExp(`^/api/batches/${ID}$`) },
+  { method: "DELETE", pattern: new RegExp(`^/api/batches/${ID}$`) },
+  { method: "POST", pattern: new RegExp(`^/api/batches/${ID}/move-location$`) },
+  { method: "DELETE", pattern: new RegExp(`^/api/products/${ID}$`) },
+  { method: "POST", pattern: /^\/api\/products\/bulk-destroy$/ },
+  { method: "POST", pattern: new RegExp(`^/api/fbr/sale-invoices/${ID}/sync$`) },
+  { method: "POST", pattern: new RegExp(`^/api/fbr/sale-returns/${ID}/sync$`) },
+  { method: "POST", pattern: /^\/api\/fbr\/retry-queue$/ },
 ];
 
 // Effective method + path for an axios config, honouring the Laravel

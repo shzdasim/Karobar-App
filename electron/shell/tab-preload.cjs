@@ -10,6 +10,25 @@ contextBridge.exposeInMainWorld('karobarElectron', {
   silentPrintHtml: (html) => ipcRenderer.invoke('tab:silentPrintHtml', html),
 });
 
+// Counter-terminal identity + printer choice (Phase 1D). This preload
+// runs in standalone tabs AND the paired counter window; main answers
+// synchronously whether THIS renderer is the counter window. Boolean
+// and printer names only — no credential/server detail crosses. The
+// printer IPCs are refused main-side for non-counter renderers.
+const isCounterTerminal = (() => {
+  try {
+    return ipcRenderer.sendSync('terminal:isCounterTerminal') === true;
+  } catch {
+    return false;
+  }
+})();
+contextBridge.exposeInMainWorld('karobarTerminalInfo', {
+  isCounterTerminal,
+  listPrinters: () => ipcRenderer.invoke('terminal:listPrinters'),
+  getPrinterChoice: () => ipcRenderer.invoke('terminal:getPrinterChoice'),
+  choosePrinter: (choice) => ipcRenderer.invoke('terminal:choosePrinter', choice),
+});
+
 // Pending-operation recovery bridge (Phase 1C): shell persists the
 // idempotency key+payload before send; no credential crosses here.
 contextBridge.exposeInMainWorld('karobarTerminalPending', {

@@ -232,6 +232,19 @@ const OPERATIONS = [
   { method: 'POST', pattern: /^\/api\/products$/, name: 'POST /api/products' },
   // Bulk imports carrying opening balances / stock.
   { method: 'POST', pattern: /^\/api\/(customers|suppliers|products)\/import\/commit$/, name: 'POST /api/:resource/import/commit' },
+  // Phase 1D writer inventory gaps: batch stock writers (create adds
+  // stock, update/delete/move change sellable stock), product delete
+  // (stock removal), FBR fiscal submission (external, retry must not
+  // double-submit).
+  { method: 'POST', pattern: new RegExp(`^/api/products/${ID}/batches$`), name: 'POST /api/products/:id/batches' },
+  { method: 'PUT', pattern: new RegExp(`^/api/batches/${ID}$`), name: 'PUT /api/batches/:id' },
+  { method: 'DELETE', pattern: new RegExp(`^/api/batches/${ID}$`), name: 'DELETE /api/batches/:id' },
+  { method: 'POST', pattern: new RegExp(`^/api/batches/${ID}/move-location$`), name: 'POST /api/batches/:id/move-location' },
+  { method: 'DELETE', pattern: new RegExp(`^/api/products/${ID}$`), name: 'DELETE /api/products/:id' },
+  { method: 'POST', pattern: /^\/api\/products\/bulk-destroy$/, name: 'POST /api/products/bulk-destroy' },
+  { method: 'POST', pattern: new RegExp(`^/api/fbr/sale-invoices/${ID}/sync$`), name: 'POST /api/fbr/sale-invoices/:id/sync' },
+  { method: 'POST', pattern: new RegExp(`^/api/fbr/sale-returns/${ID}/sync$`), name: 'POST /api/fbr/sale-returns/:id/sync' },
+  { method: 'POST', pattern: /^\/api\/fbr\/retry-queue$/, name: 'POST /api/fbr/retry-queue' },
 ];
 
 function matchOperation(method, path) {

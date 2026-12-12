@@ -648,6 +648,75 @@ export default function ServerDashboard() {
             </GlassCard>
           )}
 
+          {/* Multi-terminal diagnostics (Phase 1D) — read-only */}
+          {diagnostics?.multi_terminal && (
+            <GlassCard className="p-4 sm:p-5">
+              <GlassSectionHeader
+                title="Multi-Terminal Diagnostics"
+                right={<span className="text-xs text-gray-500 dark:text-slate-400">Read-only — manage terminals above</span>}
+              />
+              {(() => {
+                const mt = diagnostics.multi_terminal;
+                const wi = mt.writer_inventory;
+                const yesNo = (v) => (v ? "Yes" : "No");
+                return (
+                  <>
+                    <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
+                      <div><div className="text-gray-500 dark:text-slate-400">Server Mode</div><div className="font-semibold text-gray-900 dark:text-white">{mt.server_mode ? "ON" : "OFF (standalone)"}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Seats Used</div><div className="font-semibold text-gray-900 dark:text-white">{mt.seats?.used ?? 0} / {mt.seats?.unlimited ? "Unlimited (legacy Platinum)" : (mt.seats?.allowed ?? "—")}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Pairing Code Open</div><div className="font-semibold text-gray-900 dark:text-white">{yesNo(mt.pairing?.code_open)}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Pending Pairing Requests</div><div className="font-semibold text-gray-900 dark:text-white">{mt.pairing?.pending_requests ?? 0}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Secure Connection (TLS)</div><div className="font-semibold text-gray-900 dark:text-white">{mt.tls?.listening ? `Listening on port ${mt.tls.port}` : "Not listening"}{mt.tls?.error ? ` — ${mt.tls.error}` : ""}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Discovery</div><div className="font-semibold text-gray-900 dark:text-white">{mt.discovery?.advertising ? `Advertising${mt.discovery.service ? ` (${mt.discovery.service})` : ""}` : "Off"}{mt.discovery?.error ? ` — ${mt.discovery.error}` : ""}</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Idempotency Records</div><div className="font-semibold text-gray-900 dark:text-white">{mt.idempotency?.total ?? 0} total • {mt.idempotency?.tombstones ?? 0} tombstones • {mt.idempotency?.bodies_retained ?? 0} bodies retained</div></div>
+                      <div><div className="text-gray-500 dark:text-slate-400">Writer Inventory</div><div className="font-semibold text-gray-900 dark:text-white">{wi ? `${wi.covered ?? 0} covered • ${wi.excluded ?? 0} excluded • ${wi.unclassified ?? 0} unclassified of ${wi.total ?? 0} mutating routes` : "Not available"}</div></div>
+                    </div>
+                    {wi?.by_category && Object.keys(wi.by_category).length > 0 && (
+                      <p className="mt-2 text-xs text-gray-500 dark:text-slate-400">
+                        Excluded writers by category: {Object.entries(wi.by_category).map(([k, v]) => `${k} ${v}`).join(" • ")}
+                        {typeof wi.operations === "number" ? ` • ${wi.operations} covered operations` : ""}
+                      </p>
+                    )}
+                    <p className="mt-2 text-xs text-gray-500 dark:text-slate-400">
+                      Server fingerprint:{" "}
+                      <span className="font-mono font-semibold break-all text-gray-900 dark:text-white">
+                        {mt.server_fingerprint || "—"}
+                      </span>
+                    </p>
+                    {(mt.terminals || []).length === 0 ? (
+                      <p className="mt-3 text-sm text-gray-500 dark:text-slate-400">No terminals registered.</p>
+                    ) : (
+                      <div className="mt-3 overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
+                              <th className="py-2 pr-3 font-semibold">Terminal</th>
+                              <th className="py-2 pr-3 font-semibold">Status</th>
+                              <th className="py-2 pr-3 font-semibold">Online</th>
+                              <th className="py-2 font-semibold">Last Seen</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {mt.terminals.map((t) => (
+                              <tr key={t.id} className="border-b border-gray-100 dark:border-slate-800 text-gray-700 dark:text-slate-200">
+                                <td className="py-2 pr-3 font-semibold text-gray-900 dark:text-white">
+                                  {t.name}{t.is_server ? " (this PC)" : ""} <span className="font-normal text-gray-500 dark:text-slate-400">#{t.id}</span>
+                                </td>
+                                <td className="py-2 pr-3">{t.status}</td>
+                                <td className="py-2 pr-3">{t.online ? "Online" : "Offline"}</td>
+                                <td className="py-2">{t.is_server ? "Online now" : formatDateTime(t.last_seen_at)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </GlassCard>
+          )}
+
           {/* Connected sessions */}
           <GlassCard className="p-4 sm:p-5">
             <GlassSectionHeader

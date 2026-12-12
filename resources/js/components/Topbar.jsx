@@ -39,6 +39,10 @@ import {
   isKarobarDocumentDrag,
   parseDocumentDragPayload,
 } from "@/utils/karobarDocumentDrag.js";
+import {
+  currentWhatsAppToastEnabled,
+  writeStoredWhatsAppToastToggle,
+} from "@/utils/whatsappToastRule.js";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -559,8 +563,12 @@ export default function Topbar({
     };
   }, [permsLoading, has, user?.id, navigate, showLiveNotificationCard]);
 
-  // WhatsApp — persistent unread badge + a notification for EVERY new
-  // inbound message, anywhere in the app. The count and the arrival
+  // WhatsApp — persistent unread badge on EVERY terminal + (where
+  // enabled) a notification for EVERY new inbound message, anywhere in
+  // the app. Toast/desktop default ON on the server PC / standalone /
+  // browser, OFF on a paired counter terminal; the per-device toggle in
+  // the user menu overrides either way (utils/whatsappToastRule.js).
+  // The badge is never gated by that rule. The count and the arrival
   // detection live in useWhatsAppUnread (one source of truth, one 10s
   // poll shared with the badge — no second polling loop). Each fresh
   // message gets its own toast + desktop notification (at most
@@ -673,9 +681,31 @@ export default function Topbar({
   useEffect(() => {
     if (pathname === "/whatsapp") setWhatsappPopupOpen(false);
   }, [pathname]);
+  // Per-device WhatsApp alert toggle (Phase 1D). State mirrors the
+  // persisted localStorage override + counter/server default; the
+  // notification path re-reads the rule fresh so a toggle flipped in
+  // another tab of this device applies without a reload.
+  const [whatsappAlertsOn, setWhatsappAlertsOn] = useState(() =>
+    currentWhatsAppToastEnabled()
+  );
+  const toggleWhatsAppAlerts = useCallback(() => {
+    setWhatsappAlertsOn((prev) => {
+      const next = !prev;
+      writeStoredWhatsAppToastToggle(next);
+      toast.success(
+        next
+          ? "WhatsApp alerts on for this PC — the unread badge always shows either way."
+          : "WhatsApp alerts off for this PC — the unread badge will still show."
+      );
+      return next;
+    });
+  }, []);
   const handleNewWhatsApp = useCallback(
     (fresh) => {
       if (!fresh?.length) return;
+      // Badge already updated by useWhatsAppUnread; only the
+      // interruption (toast + desktop) is gated by the 1D rule.
+      if (!currentWhatsAppToastEnabled()) return;
       if (pathname === "/whatsapp") return;
       if (whatsappPopupOpen) return;
       const showDesktop = (title, body, phone) => {
@@ -1249,6 +1279,17 @@ export default function Topbar({
                   >
                     Keyboard Shortcuts
                   </button>
+                  {canViewWhatsApp && (
+                    <button
+                      role="menuitem"
+                      aria-pressed={whatsappAlertsOn}
+                      title="Toast + desktop alert for new WhatsApp messages on this PC only. The unread badge always shows. Counter terminals default off; the server PC defaults on."
+                      onClick={toggleWhatsAppAlerts}
+                      className="workspace-user-menu-item"
+                    >
+                      WhatsApp alerts on this PC: {whatsappAlertsOn ? "On" : "Off"}
+                    </button>
+                  )}
                   <button
                     role="menuitem"
                     onClick={() => {

@@ -37,6 +37,9 @@ const { Readable } = require('stream');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm, deleteUserTokens } = require('../auth');
 const { serialize, validationError } = require('../helpers');
+const terminalsSvc = require('../services/terminals');
+const pairingSvc = require('../services/pairing');
+const lanTransport = require('../services/lanTransport');
 
 // SQ2-BUG-05: the dashboard labelled the database "MySQL" even on SQLite
 // (driver + hints hardcoded). Report the real driver, like db.js does.
@@ -102,6 +105,112 @@ async function callBackups(req, method, url, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return res;
+}
+
+// Multi-terminal diagnostics (Phase 1D): registry/seats, pairing, TLS +
+// discovery state, server fingerprint, idempotency record counts and
+// the writer-coordination inventory summary. Every sub-read is
+// best-effort: a failure reports nulls/zeros for that slice instead of
+// breaking the whole diagnostics page (standalone included).
+let writerInventoryCache = null;
+async function writerInventorySummarySafe() {
+  if (writerInventoryCache) return writerInventoryCache;
+  try {
+    // Lazy require: the inventory module is Phase 1D work; if it is
+    // absent (older build) diagnostics still renders with nulls.
+    const mod = require('../services/writerInventory');
+    const fn = mod.writerInventorySummary || mod.summary
+      || (mod.default && (mod.default.writerInventorySummary || mod.default.summary));
+    if (typeof fn !== 'function') return null;
+    const summary = await fn();
+    if (summary && typeof summary === 'object') writerInventoryCache = summary;
+    return summary || null;
+  } catch {
+    return null;
+  }
+}
+
+function terminalOnline(t) {
+  if (t.is_server) return true;
+  if (!t.last_seen_at) return false;
+  const seen = new Date(t.last_seen_at).getTime();
+  return Number.isFinite(seen) && Date.now() - seen < 5 * 60 * 1000;
+}
+
+async function multiTerminalDiagnostics() {
+  const out = {
+    server_mode: false,
+    terminals: [],
+    seats: { used: 0, allowed: null, unlimited: false },
+    entitlement: null,
+    pairing: { code_open: false, pending_requests: 0 },
+    tls: { listening: false, port: null, error: null, started_at: null },
+    discovery: { advertising: false, port: null, error: null, started_at: null, service: null },
+    server_fingerprint: null,
+    idempotency: { total: 0, tombstones: 0, bodies_retained: 0 },
+    writer_inventory: null,
+  };
+  try {
+    const summary = await terminalsSvc.registrySummary();
+    out.server_mode = Boolean(summary.server_mode);
+    out.seats = summary.seats;
+    out.entitlement = summary.entitlement || null;
+    out.terminals = (summary.terminals || []).map((t) => ({
+      id: Number(t.id),
+      name: t.name,
+      status: t.status,
+      is_server: Boolean(t.is_server),
+      last_seen_at: t.last_seen_at || null,
+      online: terminalOnline(t),
+    }));
+  } catch { /* registry unreadable: report defaults above */ }
+  try {
+    const [codeOpen, requests] = await Promise.all([
+      pairingSvc.pairingOpen(),
+      pairingSvc.listPairingRequests(),
+    ]);
+    out.pairing = {
+      code_open: Boolean(codeOpen),
+      pending_requests: (requests || []).filter((r) => r.status === 'pending').length,
+    };
+  } catch { /* pairing tables absent pre-1B */ }
+  try {
+    const transport = await lanTransport.transportStatus();
+    if (transport.tls) {
+      out.tls = {
+        listening: Boolean(transport.tls.listening),
+        port: transport.tls.port ?? null,
+        error: transport.tls.error || null,
+        started_at: transport.tls.started_at || null,
+      };
+    }
+    if (transport.discovery) {
+      out.discovery = {
+        advertising: Boolean(transport.discovery.advertising),
+        port: transport.discovery.port ?? null,
+        error: transport.discovery.error || null,
+        started_at: transport.discovery.started_at || null,
+        service: transport.discovery.service || null,
+      };
+    }
+    out.server_fingerprint = transport.identity?.fingerprint
+      || transport.tls?.fingerprint || null;
+  } catch { /* identity/TLS unavailable: null fingerprint */ }
+  try {
+    const [rows] = await pool.query(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN tombstoned_at IS NOT NULL THEN 1 ELSE 0 END) AS tombstones,
+              SUM(CASE WHEN response_body IS NOT NULL THEN 1 ELSE 0 END) AS bodies_retained
+         FROM idempotency_records`);
+    const row = rows[0] || {};
+    out.idempotency = {
+      total: Number(row.total || 0),
+      tombstones: Number(row.tombstones || 0),
+      bodies_retained: Number(row.bodies_retained || 0),
+    };
+  } catch { /* table not created yet: zeros */ }
+  out.writer_inventory = await writerInventorySummarySafe();
+  return out;
 }
 
 // GET /api/server/diagnostics — mirrors the .NET Diagnostics() checks, but
@@ -215,6 +324,22 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
     const [lastBackup] = await pool.query(
       "SELECT id, filename, type, size, created_at FROM backup_logs WHERE status = 'completed' ORDER BY created_at DESC, id DESC LIMIT 1").catch(() => [[]]);
 
+    const multiTerminal = await multiTerminalDiagnostics();
+    const onlineCount = multiTerminal.terminals.filter((t) => t.online && t.status === 'authorized').length;
+    checks.push({
+      id: 'multi_terminal',
+      title: 'Multi-Terminal (Server Mode)',
+      status: multiTerminal.server_mode
+        && (!multiTerminal.tls.listening || (multiTerminal.writer_inventory && multiTerminal.writer_inventory.unclassified > 0))
+        ? 'warn' : 'ok',
+      summary: multiTerminal.server_mode
+        ? `Server mode ON • ${onlineCount} terminal(s) online • seats ${multiTerminal.seats.used}/${multiTerminal.seats.unlimited ? 'unlimited' : (multiTerminal.seats.allowed ?? '—')} • TLS ${multiTerminal.tls.listening ? `listening :${multiTerminal.tls.port}` : 'not listening'} • discovery ${multiTerminal.discovery.advertising ? 'advertising' : 'off'}`
+        : 'Server mode OFF — standalone. Counters are not connected.',
+      hint: multiTerminal.server_mode
+        ? 'Browser POS mutations are refused server-side; counters sell with their terminal credential. Back-office reads keep working.'
+        : 'Turn server mode on from Terminals & Server Mode above (Platinum) to connect counters.',
+    });
+
     res.json(serialize({
       ok: true,
       checked_at: new Date().toISOString(),
@@ -240,6 +365,7 @@ router.get('/server/diagnostics', requirePerm('server.view'), async (req, res, n
         total_formatted: diskTotalBytes !== null ? formatBytes(diskTotalBytes) : null,
       },
       last_backup: lastBackup && lastBackup.length ? lastBackup[0] : null,
+      multi_terminal: multiTerminal,
       checks,
     }));
   } catch (e) { next(e); }

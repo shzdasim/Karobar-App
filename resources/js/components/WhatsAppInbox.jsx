@@ -18,7 +18,8 @@
 //     side), so the card never breaks the layout on small screens.
 //   toastOnArrival — toast new inbound arrivals while open (true in both
 //     usages; toasts carry a stable per-message id, so two mounted inbox
-//     instances can never double-toast the same message).
+//     instances can never double-toast the same message). Still gated by
+//     the Phase 1D toast rule: default OFF on a counter terminal.
 //   onSelectPhone — optional, told whenever the selected conversation
 //     changes (the popup uses it to keep its header in sync; the page
 //     ignores it).
@@ -63,6 +64,7 @@ import {
   PERMISSION_DENIED_MESSAGE,
   UNSUPPORTED_DOCUMENT_MESSAGE,
 } from "@/utils/whatsappDocumentSend.js";
+import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
 import WhatsAppDocumentSendConfirm from "./WhatsAppDocumentSendConfirm.jsx";
 import WhatsAppContactPicker from "./WhatsAppContactPicker.jsx";
 
@@ -318,7 +320,11 @@ export default function WhatsAppInbox({
             // per-message toast id: two mounted inbox instances (page +
             // popup) toasting the same arrival produce ONE toast.
             fresh.sort((a, b) => Number(a.id) - Number(b.id));
-            if (toastOnArrival) {
+            // Phase 1D toast rule (same gate as Topbar): badge/NEW
+            // highlighting unconditional, but the arrival toast defaults
+            // OFF on a paired counter terminal; per-device toggle wins.
+            // Watermarks above already advanced either way.
+            if (toastOnArrival && currentWhatsAppToastEnabled()) {
               for (const m of fresh) {
                 toast.success(
                   `New WhatsApp message from ${displayNameForMessage({

@@ -18,6 +18,12 @@ const http = require('http');
 const { fork } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
+const {
+  createPrinterChoiceStore,
+  resolvePrinterRouting,
+  sanitizePrinterList,
+  validatePrinterChoice,
+} = require('./terminal/printerChoice.cjs');
 
 const APP_ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(APP_ROOT, 'server');
@@ -67,6 +73,10 @@ if (!gotLock) {
 
 let mainWindow = null;
 let setupWindow = null;
+// The paired counter-terminal app window (Phase 1C/1D). Distinct from the
+// terminal setup window: only this window's renderer is a counter
+// terminal for printer routing / WhatsApp toast defaults.
+let counterTerminalWindow = null;
 let serverChild = null;
 let activePort = null;
 
@@ -975,6 +985,55 @@ async function openMainWindow(config) {
 
 // ---- Silent Printing ----
 
+// Per-terminal printer selection (Phase 1D): a counter terminal routes
+// silent prints to the printer chosen on THAT counter (shell-local
+// userData JSON, see terminal/printerChoice.cjs). Server PC / standalone
+// is unchanged: no deviceName is injected, so the system default printer
+// plus the Settings printer type/template apply exactly as before. If
+// the chosen printer is missing at print time we fall back plainly to
+// the system default and log why — never a different named printer,
+// never a failed bill over an unplugged printer.
+function printerChoiceStore() {
+  return createPrinterChoiceStore({
+    filePath: path.join(app.getPath('userData'), 'karobar-terminal-printer.json'),
+  });
+}
+
+function isCounterTerminalSender(wc) {
+  return Boolean(
+    wc && counterTerminalWindow && !counterTerminalWindow.isDestroyed() &&
+    counterTerminalWindow.webContents === wc
+  );
+}
+
+// Enumerate printers visible to a webContents. Returns a sanitized list,
+// or null when enumeration failed (routing treats that as unverified,
+// not as "printer missing").
+async function listPrintersFor(wc) {
+  try {
+    if (!wc || wc.isDestroyed() || typeof wc.getPrintersAsync !== 'function') return null;
+    return sanitizePrinterList(await wc.getPrintersAsync());
+  } catch (err) {
+    console.warn('[print] printer enumeration failed:', err?.message || err);
+    return null;
+  }
+}
+
+async function resolvePrintRouting(wc, fromCounterTerminal) {
+  if (!fromCounterTerminal) {
+    return resolvePrinterRouting({ isCounterTerminal: false });
+  }
+  const choice = printerChoiceStore().read();
+  const printers = choice ? await listPrintersFor(wc) : [];
+  const routing = resolvePrinterRouting({ isCounterTerminal: true, choice, printers });
+  if (routing.fallback || routing.unverified) {
+    console.warn('[print]', routing.message);
+  } else if (routing.deviceName) {
+    console.log('[print] counter printer:', routing.deviceName);
+  }
+  return routing;
+}
+
 function getPrinterSettingsFromDb() {
   const defaults = {
     printer_type: 'a4',
@@ -1095,9 +1154,14 @@ async function resolvePrintOptions(wc) {
   };
 }
 
-async function silentPrintWebContents(wc) {
+async function silentPrintWebContents(wc, { fromCounterTerminal } = {}) {
   if (!wc || wc.isDestroyed()) return false;
   const opts = await resolvePrintOptions(wc);
+  const routing = await resolvePrintRouting(
+    wc,
+    fromCounterTerminal !== undefined ? fromCounterTerminal : isCounterTerminalSender(wc)
+  );
+  if (routing.deviceName) opts.deviceName = routing.deviceName;
   return new Promise((resolve) => {
     wc.print(opts, (success, failureReason) => {
       if (!success) {
@@ -1130,7 +1194,7 @@ async function printActiveTabSmart() {
   return silentPrintWebContents(wc);
 }
 
-async function silentPrintTarget(loadTarget, widthHint = 900) {
+async function silentPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
   const win = new BrowserWindow({
     show: false,
     width: widthHint,
@@ -1138,13 +1202,18 @@ async function silentPrintTarget(loadTarget, widthHint = 900) {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      // Counter terminal: print in the terminal session partition so the
+      // pinned-certificate check and the main-process terminal credential
+      // header apply to the signed print URL exactly as in the counter
+      // window. Standalone keeps the default session, unchanged.
+      ...(fromCounterTerminal ? { partition: 'persist:karobar-terminal', sandbox: true } : {}),
     },
   });
 
   try {
     await loadTarget(win);
     await new Promise((r) => setTimeout(r, 300));
-    return await silentPrintWebContents(win.webContents);
+    return await silentPrintWebContents(win.webContents, { fromCounterTerminal });
   } catch (err) {
     console.warn('[print] offscreen silent print error:', err?.message || err);
     return false;
@@ -1153,18 +1222,23 @@ async function silentPrintTarget(loadTarget, widthHint = 900) {
   }
 }
 
-function silentPrintUrl(url) {
+function silentPrintUrl(url, { fromCounterTerminal = false } = {}) {
   const settings = getPrinterSettingsFromDb();
   let targetUrl = String(url);
+  let urlType = null;
   try {
     const u = new URL(targetUrl);
+    const qType = (u.searchParams.get('type') || '').toLowerCase();
+    if (qType === 'thermal' || qType === 'a4') urlType = qType;
     // Phase 0.4: a signed print URL binds type/template in its signature —
     // injecting params would invalidate it. Only unsigned URLs (legacy
-    // callers) get the printer defaults injected.
-    if (!u.searchParams.has('sig') && !u.searchParams.has('type')) {
+    // callers) get the printer defaults injected. A counter terminal has
+    // no local DB, so its "settings" here are bare defaults — never inject
+    // those; the server's own Settings decide type/template instead.
+    if (!fromCounterTerminal && !u.searchParams.has('sig') && !u.searchParams.has('type')) {
       u.searchParams.set('type', settings.printer_type);
     }
-    if (!u.searchParams.has('sig') && !u.searchParams.has('template')) {
+    if (!fromCounterTerminal && !u.searchParams.has('sig') && !u.searchParams.has('template')) {
       u.searchParams.set(
         'template',
         settings.printer_type === 'thermal' ? settings.thermal_template : settings.a4_template
@@ -1172,22 +1246,26 @@ function silentPrintUrl(url) {
     }
     targetUrl = u.toString();
   } catch (_) {}
-  const widthHint = settings.printer_type === 'thermal' ? 380 : 900;
-  return silentPrintTarget((win) => win.loadURL(targetUrl), widthHint);
+  // Signed URLs carry the shop's type; prefer it for the offscreen width
+  // (on a counter there is no local Settings DB to consult).
+  const widthHint = (urlType || settings.printer_type) === 'thermal' ? 380 : 900;
+  return silentPrintTarget((win) => win.loadURL(targetUrl), widthHint, { fromCounterTerminal });
 }
 
-function silentPrintHtml(html) {
+function silentPrintHtml(html, { fromCounterTerminal = false } = {}) {
   const settings = getPrinterSettingsFromDb();
   const widthHint = settings.printer_type === 'thermal' ? 380 : 900;
   const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(html || ''))}`;
-  return silentPrintTarget((win) => win.loadURL(dataUrl), widthHint);
+  return silentPrintTarget((win) => win.loadURL(dataUrl), widthHint, { fromCounterTerminal });
 }
 
 // ---- Tab & Updater IPC ----
 
 ipcMain.handle('tab:silentPrint', (event) => silentPrintWebContents(event.sender));
-ipcMain.handle('tab:silentPrintUrl', (_e, url) => silentPrintUrl(url));
-ipcMain.handle('tab:silentPrintHtml', (_e, html) => silentPrintHtml(html));
+ipcMain.handle('tab:silentPrintUrl', (event, url) =>
+  silentPrintUrl(url, { fromCounterTerminal: isCounterTerminalSender(event.sender) }));
+ipcMain.handle('tab:silentPrintHtml', (event, html) =>
+  silentPrintHtml(html, { fromCounterTerminal: isCounterTerminalSender(event.sender) }));
 
 ipcMain.handle('tabs:getState', () => serializeTabState());
 ipcMain.handle('tabs:new', (_e, urlPath) => {
@@ -1565,10 +1643,19 @@ function openTerminalWindow() {
       partition: 'persist:karobar-terminal',
     },
   });
+  counterTerminalWindow = terminalWindow;
   const wc = terminalWindow.webContents;
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(origin)) e.preventDefault(); });
   wc.setWindowOpenHandler(({ url }) => {
-    if (url && url.startsWith(origin)) return { action: 'allow' };
+    if (url && url.startsWith(origin)) {
+      // Print documents print silently on THIS counter's printer (same
+      // interception as standalone tabs) instead of opening a raw window.
+      if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${origin}/print/`)) {
+        silentPrintUrl(url, { fromCounterTerminal: true }).catch(() => {});
+        return { action: 'deny' };
+      }
+      return { action: 'allow' };
+    }
     if (url && /^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
@@ -1581,8 +1668,94 @@ function openTerminalWindow() {
     createTerminalSetupWindow();
     setTimeout(() => sendTerminalState({ screen: terminalScreen }), 600);
   });
-  terminalWindow.on('closed', () => { terminalWindow = null; });
+  terminalWindow.on('closed', () => {
+    if (counterTerminalWindow === terminalWindow) counterTerminalWindow = null;
+    terminalWindow = null;
+  });
+  buildCounterTerminalMenu();
   wc.loadURL(`${origin}/`);
+}
+
+// Counter-terminal application menu (Phase 1D): Print + this counter's
+// printer choice. The choice is shell-local (userData JSON); picking a
+// printer here is the user-facing control until/unless Settings grows
+// one via the preload bridge. Rebuilt after every choice/refresh so the
+// radio state and the printer list stay truthful.
+async function buildCounterTerminalMenu() {
+  const wc = counterTerminalWindow && !counterTerminalWindow.isDestroyed()
+    ? counterTerminalWindow.webContents
+    : null;
+  const printers = wc ? await listPrintersFor(wc) : null;
+  const choice = printerChoiceStore().read();
+  const printerItems = [
+    {
+      label: 'System Default Printer',
+      type: 'radio',
+      checked: !choice,
+      click: () => { printerChoiceStore().clear(); buildCounterTerminalMenu(); },
+    },
+    { type: 'separator' },
+    ...(printers && printers.length
+      ? printers.map((p) => ({
+          // && escapes the Windows menu-mnemonic ampersand in printer names.
+          label: (p.isDefault ? `${p.displayName} (system default)` : p.displayName).replace(/&/g, '&&'),
+          type: 'radio',
+          checked: Boolean(choice && choice.deviceName === p.name),
+          click: () => {
+            printerChoiceStore().write({ deviceName: p.name, displayName: p.displayName });
+            buildCounterTerminalMenu();
+          },
+        }))
+      : [{ label: printers === null ? 'Could not list printers' : 'No printers found on this PC', enabled: false }]),
+    ...(choice && printers && !printers.some((p) => p.name === choice.deviceName)
+      ? [{ label: `Chosen printer not found: ${choice.displayName} (using system default)`, enabled: false }]
+      : []),
+    { type: 'separator' },
+    { label: 'Refresh Printer List', click: () => buildCounterTerminalMenu() },
+  ];
+  const template = [
+    {
+      label: 'File',
+      submenu: [
+        {
+          label: 'Print (Silent)',
+          accelerator: 'CmdOrCtrl+P',
+          click: async () => {
+            if (!wc || wc.isDestroyed()) return;
+            let docUrl = null;
+            try { docUrl = await wc.executeJavaScript('window.__karobarPrintUrl || null'); } catch (_) {}
+            if (typeof docUrl === 'string' && docUrl.trim()) {
+              silentPrintUrl(docUrl, { fromCounterTerminal: true }).catch(() => {});
+            } else {
+              silentPrintWebContents(wc, { fromCounterTerminal: true }).catch(() => {});
+            }
+          },
+        },
+        { label: 'Printer for This Counter', submenu: printerItems },
+        { type: 'separator' },
+        process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
+      ],
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' },
+      ],
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { type: 'separator' },
+        { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 ipcMain.handle('terminal:getState', () => {
@@ -1639,6 +1812,47 @@ ipcMain.handle('terminal:pendingBegin', (_e, op) => {
 ipcMain.handle('terminal:pendingComplete', (_e, id) => pendingOps().complete(id));
 ipcMain.handle('terminal:pendingUncertain', (_e, id) => pendingOps().markUncertain(id));
 ipcMain.handle('terminal:pendingUnresolved', () => pendingOps().unresolved());
+
+// Counter identity + printer choice bridge (Phase 1D). Boolean/printer
+// names only — no credential or server detail crosses. The synchronous
+// identity answer lets tab-preload expose isCounterTerminal before the
+// app boots; it is true ONLY for the paired counter window's renderer,
+// never for standalone tabs or the setup window.
+ipcMain.on('terminal:isCounterTerminal', (event) => {
+  event.returnValue = isCounterTerminalSender(event.sender);
+});
+ipcMain.handle('terminal:listPrinters', async (event) => {
+  if (!isCounterTerminalSender(event.sender)) {
+    return { ok: false, error: 'not_counter_terminal', printers: [], choice: null };
+  }
+  const printers = await listPrintersFor(event.sender);
+  const choice = printerChoiceStore().read();
+  return {
+    ok: printers !== null,
+    printers: printers || [],
+    choice,
+    choiceAvailable: choice
+      ? (printers ? printers.some((p) => p.name === choice.deviceName) : null)
+      : null,
+  };
+});
+ipcMain.handle('terminal:getPrinterChoice', (event) => {
+  if (!isCounterTerminalSender(event.sender)) {
+    return { ok: false, error: 'not_counter_terminal', choice: null };
+  }
+  return { ok: true, choice: printerChoiceStore().read() };
+});
+ipcMain.handle('terminal:choosePrinter', async (event, requested) => {
+  if (!isCounterTerminalSender(event.sender)) {
+    return { ok: false, error: 'not_counter_terminal', message: 'Printer choice is only available on a counter terminal.' };
+  }
+  const printers = await listPrintersFor(event.sender);
+  const result = validatePrinterChoice(requested, printers);
+  if (!result.ok) return result;
+  const choice = printerChoiceStore().write(result.choice);
+  buildCounterTerminalMenu();
+  return { ok: true, choice, ...(result.unverified ? { unverified: true } : {}) };
+});
 
 // ---- App Lifecycle ----
 

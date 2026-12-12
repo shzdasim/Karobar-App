@@ -21,6 +21,7 @@ import {
   Cog6ToothIcon,
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
+import { currentWhatsAppToastEnabled } from "@/utils/whatsappToastRule.js";
 
 const SEEN_TOTAL_KEY = "karobar_whatsapp_inbox_seen_total";
 
@@ -112,7 +113,8 @@ export default function WhatsAppInbox() {
           }
         }
         if (fresh.length) {
-          for (const c of fresh) {
+          // Phase 1D toast rule: default OFF on a counter terminal.
+          for (const c of currentWhatsAppToastEnabled() ? fresh : []) {
             toast.success(
               `New WhatsApp message from ${displayName(c)}`,
               { duration: 6000 }

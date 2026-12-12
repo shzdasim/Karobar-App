@@ -19,12 +19,46 @@ const LONG_TTL_PATTERNS = [
   /^\/api\/license\/status(\?|$)/,
 ];
 
-function getTtlForUrl(url) {
+// Freshness-critical GETs (multi-terminal Phase 1D): stock and price at
+// a counter must reflect the server NOW — another counter's sale, a
+// price edit on the server PC, or a purchase posting must be visible on
+// the very next search/scan without a manual refresh. These paths are
+// NEVER served from the in-memory cache and never share an in-flight
+// request (TTL 0 below makes the wrapper pass straight through, the
+// same as an explicit { cache: false } at the call site). The server
+// already sends Cache-Control: no-store on /api, so this memory cache
+// was the only stale layer; note product GETs previously rode the 5s
+// SHORT ttl, not the 60s long ttl. Freshness is on-demand (every
+// search/scan/quantity check fetches live) — no polling or websocket
+// is built for POS stock/price.
+const NEVER_CACHE_PATTERNS = [
+  // Product search / detail / batches / available-quantity / by-ids /
+  // list / new-code: every product GET carries stock and/or price.
+  /^\/api\/products(\/|\?|$)/,
+  // Barcode POS scan: resolves price + stock for the scanned item.
+  /^\/api\/barcodes\/scan(\?|$)/,
+  // Customer-specific wholesale prices shown at the counter.
+  /^\/api\/customers\/\d+\/whole-sale-prices(\?|$)/,
+  // Spendable customer credit at checkout (money, same principle).
+  /^\/api\/payments\/available-credits(\?|$)/,
+];
+
+export function isFreshnessCriticalUrl(url) {
+  if (typeof url !== "string") return false;
+  return NEVER_CACHE_PATTERNS.some((regex) => regex.test(url));
+}
+
+export function getCacheTtlForUrl(url) {
   if (typeof url !== "string" || !url.startsWith("/api/")) return 0;
+  if (isFreshnessCriticalUrl(url)) return 0;
   for (const regex of LONG_TTL_PATTERNS) {
     if (regex.test(url)) return LONG_TTL_MS;
   }
   return SHORT_TTL_MS;
+}
+
+function getTtlForUrl(url) {
+  return getCacheTtlForUrl(url);
 }
 
 function stableParamsKey(params) {

@@ -1,0 +1,179 @@
+// Writer-coordination endpoint inventory (multi-terminal Phase 1D,
+// ChatGPT gate before counter operations).
+//
+// Every mutating /api route must be classified exactly once:
+//   - covered: in idempotency OPERATIONS — serialized through the
+//     financial queue, idempotency-key dedup/tombstone, mandatory key
+//     + authorized terminal identity in server mode (browser POS
+//     mutations refused server-side);
+//   - excluded: listed here with a category + reason — back-office
+//     master data, auth/session, messaging, admin whole-DB operations,
+//     or endpoints with their own idempotency mechanism whose money
+//     effect passes through a covered endpoint.
+//
+// The phase1d inventory test enumerates routes from source (index.js
+// mounts + router declarations + makeCrud mounts + template-literal
+// routes) and fails if any mutating route is unclassified or doubly
+// classified. Adding a route without classifying it breaks the build —
+// that is the point.
+const fs = require('fs');
+const path = require('path');
+
+const ID = '\\d+';
+const rx = (s) => new RegExp(s);
+
+// Excluded writers: [method|null(any), pattern, category, reason]
+const EXCLUDED = [
+  // Auth / session — no money, own throttling.
+  [null, rx('^/api/(login|logout|logout-everywhere|session/extend|verify-password|auth/confirm-password|forgot-password|reset-password|profile)$'), 'auth', 'session/credential management'],
+  [null, rx(`^/api/users/${ID}/logout-everywhere$`), 'auth', 'session revocation'],
+  [null, rx('^/api/operator-pins/(assign|verify)$'), 'auth', 'operator PIN management'],
+  // Pairing / terminal admin — identity plane, own rate limits + approval.
+  [null, rx('^/api/(pairing|terminals|server-mode|server-identity)(/.*)?$'), 'identity-admin', 'pairing/registry/server-mode admin; credential delivery own single-use mechanism'],
+  [null, rx('^/api/server/(sessions|users)(/.*)?$'), 'identity-admin', 'session admin'],
+  // WhatsApp messaging — no money; sidecar server-only; send is a
+  // staff action with confirmation UI, not a financial writer.
+  [null, rx('^/api/whatsapp(/.*)?$'), 'messaging', 'WhatsApp inbox/agent; no money movement'],
+  [null, rx('^/api/share/(email|whatsapp)$'), 'messaging', 'document sharing'],
+  [null, rx('^/api/settings/(test-whatsapp|whatsapp-agent)(/.*)?$'), 'messaging', 'WhatsApp agent control'],
+  [null, rx('^/api/customers(/.*)?/(send-refill-reminder|advance-refill-cycle)$'), 'messaging', 'refill reminders (staff-triggered)'],
+  [null, rx('^/api/customers/send-bulk-refill-reminders$'), 'messaging', 'refill reminders (staff-triggered)'],
+  // Booker / field force — own idempotency (order UUID + payload hash);
+  // money moves only via convert-to-invoice inner sale create, which
+  // is covered and identity-gated with the forwarded desk credential.
+  [null, rx('^/api/booker(/.*)?$'), 'own-mechanism', 'Booker order UUID idempotency; convert inner sale covered+gated'],
+  [null, rx('^/api/field-force(/.*)?$'), 'master-data', 'territories/assignments/shop locations'],
+  // Back-office master data — absolute-value writes, replay-safe,
+  // browser back-office must keep working in server mode.
+  [null, rx('^/api/(brands|categories|doctors)(/.*)?$'), 'master-data', 'reference data CRUD'],
+  ['POST', rx('^/api/(customers|suppliers)$'), 'master-data', 'party create, no opening balance'],
+  ['PUT', rx(`^/api/(customers|suppliers)/${ID}$`), 'master-data', 'party absolute update'],
+  ['DELETE', rx(`^/api/(customers|suppliers)/${ID}$`), 'master-data', 'party delete, ledger/invoice guarded'],
+  ['PUT', rx(`^/api/products/${ID}$`), 'master-data', 'product absolute update incl. price (back-office)'],
+  ['PATCH', rx('^/api/products/bulk-update-meta$'), 'master-data', 'product metadata bulk update'],
+  [null, rx(`^/api/products/${ID}/suppliers(/${ID})?$`), 'master-data', 'product-supplier links'],
+  [null, rx(`^/api/customers/${ID}/whole-sale-prices(/${ID})?$`), 'master-data', 'wholesale price master data'],
+  [null, rx('^/api/trade-schemes(/.*)?$'), 'master-data', 'scheme definitions; applied at covered sale create'],
+  [null, rx('^/api/expense-categories(/.*)?$'), 'master-data', 'expense categories'],
+  [null, rx('^/api/accounting/(chart-of-accounts|tax-rates)(/.*)?$'), 'master-data', 'chart/tax definitions; journal entries covered'],
+  [null, rx('^/api/hr/employees(/.*)?$'), 'master-data', 'employee records; payroll money covered'],
+  [null, rx('^/api/hr/attendance(/bulk)?$'), 'master-data', 'attendance input; payroll money covered'],
+  [null, rx('^/api/barcodes(/.*)?$'), 'master-data', 'barcode templates'],
+  [null, rx('^/api/(storage-locations|formulations)(/.*)?$'), 'master-data', 'reference data'],
+  [null, rx('^/api/batch-expiry(/.*)?$'), 'master-data', 'expiry warning settings'],
+  // Clinical / metadata on invoices — no money/stock change.
+  [null, rx(`^/api/sale-invoices/${ID}/(dosages|prescription|meta|make-regular-customer)$`), 'metadata', 'clinical/doctor-patient metadata, regular-customer link'],
+  // Drafts — no money until post (covered).
+  ['POST', rx('^/api/invoice-drafts$'), 'draft', 'draft create; post covered'],
+  ['PUT', rx(`^/api/invoice-drafts/${ID}$`), 'draft', 'draft absolute update; post covered'],
+  ['DELETE', rx(`^/api/invoice-drafts/${ID}$`), 'draft', 'draft delete'],
+  // Purchase orders — no stock/money until receive (covered).
+  ['POST', rx('^/api/purchase-orders$'), 'draft', 'PO create; receive covered'],
+  ['PUT', rx(`^/api/purchase-orders/${ID}$`), 'draft', 'PO absolute update; receive covered'],
+  ['DELETE', rx(`^/api/purchase-orders/${ID}$`), 'draft', 'PO delete'],
+  ['POST', rx(`^/api/purchase-orders/${ID}/cancel$`), 'draft', 'PO cancel; no stock/money moved'],
+  // Stocktake counting — stock moves only at finalize (covered).
+  ['POST', rx('^/api/stocktake-sessions$'), 'draft', 'counting workflow; finalize covered'],
+  ['DELETE', rx(`^/api/stocktake-sessions/${ID}$`), 'draft', 'counting workflow; finalize covered'],
+  ['PATCH', rx(`^/api/stocktake-sessions/${ID}/(start|submit-review|cancel)$`), 'draft', 'counting workflow; finalize covered'],
+  ['POST', rx(`^/api/stocktake-sessions/${ID}/items$`), 'draft', 'counting workflow; finalize covered'],
+  ['PATCH', rx(`^/api/stocktake-items/${ID}$`), 'draft', 'counting workflow; finalize covered'],
+  // Ledger rebuild — derived rows, idempotent by construction.
+  ['POST', rx('^/api/(customer|supplier)-ledger/rebuild$'), 'derived', 'recompute derived ledger rows'],
+  // FBR connection test only (sync/retry are covered).
+  ['POST', rx('^/api/fbr/test-connection$'), 'admin', 'connection test, no submission'],
+  // Whole-DB admin — restore/import replaces everything; identity
+  // gate would lock out recovery. Admin permission + confirm flows.
+  [null, rx('^/api/backups(/.*)?$'), 'whole-db-admin', 'backup/restore admin'],
+  [null, rx('^/api/settings/sqlite-import(/.*)?$'), 'whole-db-admin', 'SQLite import admin (D4 protected tables)'],
+  [null, rx('^/api/server/(export-database|import-database)$'), 'whole-db-admin', 'database export/import admin'],
+  [null, rx('^/api/(customers|suppliers|products|brands|categories)/import/validate$'), 'admin', 'import validation, no writes'],
+  ['POST', rx('^/api/(brands|categories)/import/commit$'), 'master-data', 'reference-data import; opening-balance/stock imports covered'],
+  // Settings / users / license / theme — admin plane.
+  [null, rx('^/api/(settings|setup|theme-settings|users|roles|permissions|license)(/.*)?$'), 'admin', 'settings/users/license admin'],
+  // Cube AI staff copilot — name-only entity updates + demands,
+  // confirmation-gated, deletes blocked; no money/stock writers.
+  [null, rx('^/api/cube(/.*)?$'), 'admin', 'staff copilot, confirmation-gated, no money writers'],
+  // Notifications / preferences / demands.
+  [null, rx('^/api/(notifications|preferences|user-demands)(/.*)?$'), 'metadata', 'UI state/demands'],
+];
+
+function classifyRoute(method, concretePath) {
+  const { OPERATIONS } = require('./idempotency');
+  const covered = OPERATIONS.find((op) => op.method === method && op.pattern.test(concretePath));
+  const excluded = EXCLUDED.find(([m, pattern]) => (m === null || m === method) && pattern.test(concretePath));
+  if (covered && excluded) return { kind: 'double', covered: covered.name, excluded: excluded[2] };
+  if (covered) return { kind: 'covered', operation: covered.name, record: covered.record !== false };
+  if (excluded) return { kind: 'excluded', category: excluded[2], reason: excluded[3] };
+  return { kind: 'unclassified' };
+}
+
+// Enumerate mutating routes from source: index.js mounts, router
+// declarations (string + template literal), makeCrud mounts
+// (POST /, PUT /:id, DELETE /:id), imports template routes.
+function enumerateRoutes(rootDir = path.join(__dirname, '..', '..', '..')) {
+  const indexSrc = fs.readFileSync(path.join(rootDir, 'server/src/index.js'), 'utf8');
+  const mounts = [];
+  for (const m of indexSrc.matchAll(/app\.use\('([^']+)',\s*require\('\.\/routes\/([A-Za-z]+)'\)\)/g)) {
+    mounts.push({ prefix: m[1], file: m[2] });
+  }
+  const routes = [];
+  const push = (method, p, file) => {
+    let full = (p.startsWith('/api') ? p : `/api${p.startsWith('/') ? '' : '/'}${p}`);
+    if (full.length > 1 && full.endsWith('/')) full = full.slice(0, -1);
+    routes.push({ method, path: full, file });
+  };
+  for (const { prefix, file } of mounts) {
+    const src = fs.readFileSync(path.join(rootDir, `server/src/routes/${file}.js`), 'utf8');
+    const join = (p) => (prefix === '/api' && p.startsWith('/api') ? p : `${prefix}${p === '/' ? '' : p}`);
+    for (const m of src.matchAll(/router\.(post|put|delete|patch)\(\s*'([^']+)'/g)) push(m[1].toUpperCase(), join(m[2]), file);
+    for (const m of src.matchAll(/router\.(post|put|delete|patch)\(\s*"([^"]+)"/g)) push(m[1].toUpperCase(), join(m[2]), file);
+    // Template-literal routes: imports `${base}/commit`, terminals
+    // `/terminals/:id/${action}` — expand known shapes.
+    if (file === 'imports') {
+      for (const base of ['/api/customers/import', '/api/suppliers/import', '/api/products/import', '/api/brands/import', '/api/categories/import']) {
+        push('POST', `${base}/validate`, file);
+        push('POST', `${base}/commit`, file);
+      }
+    }
+    if (file === 'terminals') {
+      for (const action of ['authorize', 'block', 'unblock', 'revoke']) {
+        push('POST', `/api/terminals/:id/${action}`, file);
+      }
+    }
+    if (/makeCrud\(/.test(src) && /router\.use\(crud\)/.test(src)) {
+      push('POST', prefix, file);
+      push('PUT', `${prefix}/:id`, file);
+      push('DELETE', `${prefix}/:id`, file);
+    }
+  }
+  // Dedupe identical method+path (multiple mounts of same router file
+  // e.g. sale-invoices clinical/make-regular/main are distinct files;
+  // exact dupes collapse).
+  const seen = new Set();
+  return routes.filter((r) => {
+    const k = `${r.method} ${r.path}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+function concretePath(p) {
+  return p.replace(/:[A-Za-z_]+/g, '123');
+}
+
+function writerInventorySummary(rootDir) {
+  const routes = enumerateRoutes(rootDir);
+  const counts = { total: routes.length, covered: 0, excluded: 0, unclassified: 0, double: 0 };
+  const byCategory = {};
+  for (const r of routes) {
+    const c = classifyRoute(r.method, concretePath(r.path));
+    counts[c.kind] = (counts[c.kind] || 0) + 1;
+    if (c.kind === 'excluded') byCategory[c.category] = (byCategory[c.category] || 0) + 1;
+  }
+  const { OPERATIONS } = require('./idempotency');
+  return { ...counts, operations: OPERATIONS.length, by_category: byCategory };
+}
+
+module.exports = { EXCLUDED, classifyRoute, enumerateRoutes, concretePath, writerInventorySummary };
