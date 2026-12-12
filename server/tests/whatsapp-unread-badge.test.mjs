@@ -241,7 +241,7 @@ test('GET /unread sums per-chat unread; /read zeroes, stamps watermark, sends re
 
   const beforeSec = Math.floor(Date.now() / 1000);
   const r = await readChat(P1);
-  assert.deepEqual(r, { ok: true, phone: P1, unread_count: 0, receipt_sent: true });
+  assert.equal(r.ok, true); assert.equal(r.phone, P1); assert.equal(r.unread_count, 0); assert.equal(r.receipt_sent, true); assert.ok(Number(r.last_read_at) >= beforeSec);
   assert.equal(await convUnread(P1), 0);
   assert.deepEqual(await unread(), { ok: true, unread_total: 0, unread_chats: 0 });
 
@@ -408,4 +408,32 @@ test('GET /unread requires web auth', async () => {
   assert.equal(noAuth.status, 401);
   const sidecarKeyOnly = await api('/api/whatsapp/unread', { key: AGENT_KEY });
   assert.equal(sidecarKeyOnly.status, 401);
+});
+
+// 8. Still-New on 3.0.64 hardening: /read verifies persistence and
+// returns the watermark; a missing contact row is upserted, never a
+// silent 0-row ok:true.
+test('/read returns last_read_at and persists even with no contact row', async () => {
+  const P6 = '923066666666';
+  await event(P6, 'UB-P6-1', OLD + 700, 'live');
+  const db = new DatabaseSync(SQLITE_PATH);
+  try { db.prepare('DELETE FROM whatsapp_contacts WHERE phone = ?').run(P6); } finally { db.close(); }
+  const r = await readChat(P6);
+  assert.ok(Number(r.last_read_at) > 0, 'response carries the stamped watermark');
+  const row = contactRow(P6);
+  assert.equal(Number(row.unread_count), 0);
+  assert.ok(Number(row.last_read_at) >= Number(r.last_read_at));
+  await chatState(P6, -1);
+  assert.equal(Number(contactRow(P6).unread_count), 0, 'stale -1 cannot resurrect after verified read');
+});
+
+// 9. Millisecond timestamps from a sidecar/phone variant must not
+// defeat the watermark guards (ms >> last_read_at in seconds).
+test('ms timestamps are normalized and cannot resurrect', async () => {
+  await readChat(P1);
+  assert.equal(await convUnread(P1), 0);
+  await historyChat(P1, 5, (OLD + 800) * 1000); // conversation ts in ms
+  assert.equal(await convUnread(P1), 0, 'ms conversationTimestamp normalized to seconds');
+  await event(P1, 'UB-P1-MS', (OLD + 900) * 1000, 'live'); // old message, ms ts
+  assert.equal(await convUnread(P1), 0, 'ms message_timestamp normalized, no increment');
 });

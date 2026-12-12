@@ -523,7 +523,13 @@ export default function WhatsAppInbox({
           .then(() => {
             window.dispatchEvent(new CustomEvent("whatsapp-unread-changed"));
           })
-          .catch(() => {});
+          .catch(() => {
+            // Never silently lie (Malik still-New on 3.0.64): if the
+            // server did not stamp the read watermark, say so and
+            // refetch server truth instead of leaving a fake clear.
+            toast.error("Could not mark this chat read — it may show New again.");
+            fetchConversations({ silent: true });
+          });
         setConversations((prev) =>
           prev.map((c) => (c.phone === phone ? { ...c, unread_count: 0 } : c))
         );
@@ -632,7 +638,10 @@ export default function WhatsAppInbox({
           // instead of waiting for its 10s cycle.
           window.dispatchEvent(new CustomEvent("whatsapp-unread-changed"));
         })
-        .catch(() => {});
+        .catch(() => {
+          toast.error("Could not mark this chat read — it may show New again.");
+          fetchConversations({ silent: true });
+        });
       setConversations((prev) =>
         prev.map((c) =>
           c.phone === selectedPhone ? { ...c, unread_count: 0 } : c

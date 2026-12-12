@@ -104,14 +104,28 @@ function ensureReadWatermarkColumns() {
     readWatermarkColsReady = (async () => {
       try {
         await pool.query('SELECT last_read_at, last_read_message_id FROM whatsapp_contacts LIMIT 1');
-        return;
+        return true;
       } catch { /* missing column(s) or table — try to add them */ }
       for (const col of ['last_read_at', 'last_read_message_id']) {
         // BIGINT is translated to INTEGER by the SQLite shim's ALTER
         // handling (db-sqlite.js), same as the MySQL migration file.
         try { await pool.query(`ALTER TABLE whatsapp_contacts ADD COLUMN ${col} BIGINT NULL`); } catch { /* already exists / no table */ }
       }
-    })().catch(() => { readWatermarkColsReady = null; });
+      // Verify, don't assume (2026-12-12, Malik still-New on 3.0.64):
+      // the old version cached this promise even when the ALTERs had
+      // silently failed (DB locked / table not yet created at first
+      // call), so every watermark query 500'd for the life of the
+      // process — /read never stamped, the UI cleared optimistically,
+      // and New came back on reload. Only cache success; a failed
+      // ensure retries on the next call.
+      try {
+        await pool.query('SELECT last_read_at, last_read_message_id FROM whatsapp_contacts LIMIT 1');
+        return true;
+      } catch {
+        readWatermarkColsReady = null;
+        return false;
+      }
+    })().catch(() => { readWatermarkColsReady = null; return false; });
   }
   return readWatermarkColsReady;
 }
@@ -209,7 +223,7 @@ function validateEvent(body) {
       remoteJid,
       phone,
       accountPhone: accountPhone || null,
-      messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Math.floor(Date.now() / 1000),
+      messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts > 1e12 ? ts / 1000 : ts) : Math.floor(Date.now() / 1000),
       // fromMe phone-sent messages arrive as outbound/sent (2026-12-11);
       // anything else is inbound. Source: live (toast-eligible) vs
       // offline catch-up / history (never toast).
@@ -400,7 +414,7 @@ function validateHistorySync(body) {
       phone,
       name: typeof c.name === 'string' ? c.name.slice(0, 255) : null,
       unreadCount: Math.max(0, Math.floor(Number(c.unread_count) || 0)),
-      conversationTimestamp: Math.max(0, Math.floor(Number(c.conversation_timestamp) || 0)),
+      conversationTimestamp: (() => { const v = Math.max(0, Math.floor(Number(c.conversation_timestamp) || 0)); return v > 1e12 ? Math.floor(v / 1000) : v; })(),
       archived: typeof c.archived === 'boolean' ? c.archived : undefined,
       pinnedAt: c.pinned_at === undefined ? undefined : (Number(c.pinned_at) > 0 ? Math.floor(Number(c.pinned_at)) : null),
       muteEndTime: c.mute_end_time === undefined ? undefined : (Number(c.mute_end_time) > 0 ? Math.floor(Number(c.mute_end_time)) : null),
@@ -466,7 +480,7 @@ function validateHistorySync(body) {
       mediaMime,
       mediaSize,
       mediaName,
-      messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Math.floor(Date.now() / 1000),
+      messageTimestamp: Number.isFinite(ts) && ts > 0 ? Math.floor(ts > 1e12 ? ts / 1000 : ts) : Math.floor(Date.now() / 1000),
       status: direction === 'outbound' ? 'sent' : 'received',
     });
   });
@@ -920,10 +934,43 @@ router.post('/conversations/:phone/read', requirePerm('whatsapp.view'), async (r
         }));
     } catch { /* no messages table yet — nothing to receipt */ }
     const nowSec = Math.floor(Date.now() / 1000);
-    await pool.query(
-      'UPDATE whatsapp_contacts SET unread_count = 0, last_read_at = ?, last_read_message_id = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
-      [nowSec, lastReadMessageId, phone],
-    );
+    // Verified stamp (2026-12-12, Malik still-New on 3.0.64): the old
+    // code fired this UPDATE and reported ok:true unconditionally —
+    // a 0-row match (contact row missing/recreated) or a swallowed
+    // failure left last_read_at NULL, the UI cleared optimistically,
+    // and the next sync replay resurrected New. Now: retry transient
+    // DB-busy, upsert the contact if the UPDATE matched nothing, and
+    // read the watermark back — ok:true only when it persisted.
+    let persisted = false;
+    for (let attempt = 0; attempt < 3 && !persisted; attempt += 1) {
+      try {
+        const [upd] = await pool.query(
+          'UPDATE whatsapp_contacts SET unread_count = 0, last_read_at = ?, last_read_message_id = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [nowSec, lastReadMessageId, phone],
+        );
+        if (!upd?.affectedRows) {
+          await pool.query(CONTACT_UPSERT_SQL, [phone, null]);
+          await pool.query(
+            'UPDATE whatsapp_contacts SET unread_count = 0, last_read_at = ?, last_read_message_id = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+            [nowSec, lastReadMessageId, phone],
+          );
+        }
+        const [check] = await pool.query(
+          'SELECT unread_count, last_read_at FROM whatsapp_contacts WHERE phone = ?',
+          [phone],
+        );
+        persisted = Number(check?.[0]?.unread_count) === 0
+          && Number(check?.[0]?.last_read_at) >= nowSec;
+      } catch (e) {
+        const busy = /busy|locked/i.test(String(e?.message || e));
+        if (!busy || attempt === 2) throw e;
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+    if (!persisted) {
+      console.error(`[whatsapp] read watermark did not persist for ${phone}`);
+      return res.status(500).json({ ok: false, phone, message: 'Could not mark this chat read — please try again.' });
+    }
     let receiptSent = false;
     if (keys.length) {
       try {
@@ -931,7 +978,7 @@ router.post('/conversations/:phone/read', requirePerm('whatsapp.view'), async (r
         receiptSent = result?.ok === true;
       } catch { /* best-effort: watermark already stamped */ }
     }
-    return res.json({ ok: true, phone, unread_count: 0, receipt_sent: receiptSent });
+    return res.json({ ok: true, phone, unread_count: 0, last_read_at: nowSec, receipt_sent: receiptSent });
   } catch (e) {
     next(e);
   }
