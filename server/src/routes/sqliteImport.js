@@ -217,6 +217,21 @@ const COLUMN_ALIASES = {
   total: ['net_total', 'grand_total', 'invoice_total', 'net_amount', 'bill_amount', 'amount'],
   invoice_total: ['total', 'debit', 'opening_debit', 'openingbalance', 'opening_balance', 'khata_debit', 'bill_amount'],
   notes: ['note', 'remarks', 'description', 'comments'],
+  // Legacy item-table shapes (Malik, 2026-12-12: old purchase invoices
+  // imported with 0 item rows — the items were skipped because these
+  // columns had no alias and derivable required fields were missing).
+  purchase_invoice_id: ['invoice_id', 'purchase_id', 'bill_id', 'grn_id', 'purchase_bill_id'],
+  sale_invoice_id: ['invoice_id', 'sale_id', 'bill_id'],
+  purchase_order_id: ['order_id', 'po_id'],
+  sale_return_id: ['return_id', 'invoice_id'],
+  purchase_return_id: ['return_id', 'invoice_id'],
+  pack_quantity: ['pack_qty', 'packs', 'qty_pack', 'packqty', 'no_of_packs'],
+  unit_quantity: ['unit_qty', 'qty_unit', 'unitqty', 'loose_quantity'],
+  ordered_quantity: ['ordered_qty', 'order_quantity', 'qty'],
+  unit_return_quantity: ['return_quantity', 'return_qty', 'unit_quantity', 'quantity', 'qty'],
+  return_pack_quantity: ['return_packs', 'pack_return_quantity'],
+  return_unit_quantity: ['return_units', 'unit_return_quantity'],
+  sub_total: ['subtotal', 'line_total', 'item_total', 'amount'],
 };
 
 // Waseela column markers (mirrors .NET DetectWaseelaSchema).
@@ -609,6 +624,53 @@ function buildColumnMappings(sourceColumns, targetTable) {
     if (!used) unmapped.push(c);
   }
   return { mappings, unmapped };
+}
+
+
+// Fill derivable required fields on imported item rows (Malik, 2026-12-12).
+// Legacy/other-POS item tables often lack avg_price, margin, quantity, or
+// one side of the pack/unit pair; the commit used to skip every such row
+// ("Missing required columns"), so old purchase invoices opened with 0
+// rows. Derive what arithmetic allows; never overwrite a supplied value.
+function deriveImportedItemFields(targetTable, payload) {
+  const num = (v) => (v === undefined || v === null || v === '' ? null : Number(v));
+  const has = (k) => num(payload[k]) !== null && !Number.isNaN(num(payload[k]));
+  const set = (k, v) => { if (!has(k) && v !== null && v !== undefined && !Number.isNaN(Number(v))) payload[k] = Math.round(Number(v) * 100) / 100; };
+  const get = (k) => (has(k) ? num(payload[k]) : null);
+  if (targetTable === 'purchase_invoice_items') {
+    if (!has('pack_size') && get('pack_quantity') > 0 && get('unit_quantity') !== null) set('pack_size', Math.round(get('unit_quantity') / get('pack_quantity')));
+    if (!has('pack_quantity') && get('unit_quantity') !== null && get('pack_size') > 0) set('pack_quantity', get('unit_quantity') / get('pack_size'));
+    if (!has('unit_quantity') && get('pack_quantity') !== null && get('pack_size') !== null) set('unit_quantity', get('pack_quantity') * get('pack_size'));
+    if (!has('quantity')) set('quantity', (get('unit_quantity') || 0) + (get('unit_bonus') || 0));
+    if (!has('pack_purchase_price') && get('unit_purchase_price') !== null && get('pack_size') !== null) set('pack_purchase_price', get('unit_purchase_price') * get('pack_size'));
+    if (!has('pack_purchase_price') && get('sub_total') !== null && get('pack_quantity') > 0) set('pack_purchase_price', get('sub_total') / get('pack_quantity'));
+    if (!has('unit_purchase_price') && get('pack_purchase_price') !== null && get('pack_size') > 0) set('unit_purchase_price', get('pack_purchase_price') / get('pack_size'));
+    if (!has('pack_sale_price') && get('unit_sale_price') !== null && get('pack_size') !== null) set('pack_sale_price', get('unit_sale_price') * get('pack_size'));
+    if (!has('pack_sale_price')) set('pack_sale_price', get('pack_purchase_price'));
+    if (!has('unit_sale_price') && get('pack_sale_price') !== null && get('pack_size') > 0) set('unit_sale_price', get('pack_sale_price') / get('pack_size'));
+    if (!has('unit_sale_price')) set('unit_sale_price', get('unit_purchase_price'));
+    if (!has('sub_total') && get('pack_quantity') !== null && get('pack_purchase_price') !== null) set('sub_total', get('pack_quantity') * get('pack_purchase_price'));
+    if (!has('sub_total') && get('unit_quantity') !== null && get('unit_purchase_price') !== null) set('sub_total', get('unit_quantity') * get('unit_purchase_price'));
+    if (!has('avg_price')) set('avg_price', get('unit_purchase_price'));
+    if (!has('margin')) {
+      const pp = get('pack_purchase_price'); const sp = get('pack_sale_price');
+      set('margin', pp > 0 && sp !== null ? ((sp - pp) / pp) * 100 : 0);
+    }
+  } else if (targetTable === 'sale_invoice_items') {
+    if (!has('quantity') && get('unit_quantity') !== null) set('quantity', get('unit_quantity'));
+    if (!has('quantity') && get('pack_quantity') !== null && get('pack_size') !== null) set('quantity', get('pack_quantity') * get('pack_size'));
+    if (!has('pack_size')) set('pack_size', 1);
+    if (!has('price') && get('sub_total') !== null && get('quantity') > 0) set('price', get('sub_total') / get('quantity'));
+    if (!has('sub_total') && get('quantity') !== null && get('price') !== null) set('sub_total', get('quantity') * get('price'));
+  } else if (targetTable === 'purchase_order_items') {
+    if (!has('pack_size')) set('pack_size', 1);
+  } else if (targetTable === 'sale_return_items') {
+    if (!has('sub_total') && get('unit_return_quantity') !== null && get('unit_sale_price') !== null) set('sub_total', get('unit_return_quantity') * get('unit_sale_price'));
+    if (!has('unit_sale_price') && get('sub_total') !== null && get('unit_return_quantity') > 0) set('unit_sale_price', get('sub_total') / get('unit_return_quantity'));
+  } else if (targetTable === 'purchase_return_items') {
+    if (!has('sub_total') && get('return_pack_quantity') !== null && get('pack_purchase_price') !== null) set('sub_total', get('return_pack_quantity') * get('pack_purchase_price'));
+  }
+  return payload;
 }
 
 function detectWaseela(tablesAndColumns) {
@@ -1150,10 +1212,30 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
             }
           }
 
+          // Derive missing-but-computable item fields, and give legacy
+          // products the masters/codes the current schema requires, so
+          // rows are not silently skipped (Malik, 2026-12-12).
+          deriveImportedItemFields(job.target, payload);
+          if (job.target === 'products') {
+            if (payload.product_code === undefined || payload.product_code === null || payload.product_code === '') {
+              payload.product_code = `IMP-${oldId !== null ? oldId : String(payload.name || 'ITEM').replace(/[^A-Za-z0-9]+/g, '-').slice(0, 40)}`;
+            }
+            if (payload.barcode === undefined || payload.barcode === null || payload.barcode === '') {
+              payload.barcode = String(payload.product_code);
+            }
+            if (payload.category_id === undefined || payload.category_id === null) {
+              payload.category_id = await resolveNameToId(conn, 'categories', 'id', 'Imported');
+            }
+            if (payload.brand_id === undefined || payload.brand_id === null) {
+              payload.brand_id = await resolveNameToId(conn, 'brands', 'id', 'Imported');
+            }
+            if (payload.pack_size === undefined || payload.pack_size === null) payload.pack_size = 1;
+          }
+
           // Required target columns with no value and no default -> skip row.
           const missingRequired = Object.entries(target.columns)
             .filter(([, cd]) => !cd.nullable && cd.default === null && cd.extra !== 'auto_increment'
-              && cd.name !== 'id' && payload[cd.name] === undefined)
+              && cd.name !== 'id' && (payload[cd.name] === undefined || payload[cd.name] === null))
             .map(([n]) => n);
           if (missingRequired.length) {
             result.skipped++;
@@ -1207,6 +1289,19 @@ router.post('/settings/sqlite-import/commit', requirePerm(PERM), async (req, res
                   if (exId !== null) tableIdMap.set(String(oldId), exId);
                 }
               }
+            } else if (payload.id === undefined || payload.id === null) {
+              // No PK to conflict on (source id collided and was dropped, or
+              // the source had none): a plain INSERT is the correct upsert.
+              // ON DUPLICATE KEY UPDATE here has no unique key to target on
+              // tables like purchase_invoices/purchase_invoice_items and the
+              // SQLite shim throws, which silently skipped those rows.
+              [res] = await conn.query(
+                `INSERT INTO \`${job.target}\` (${quotedCols}) VALUES (${cols.map(() => '?').join(', ')})`,
+                cols.map((c) => payload[c]));
+              result.inserted++;
+              const newId = res.insertId || null;
+              if (oldId !== null && newId) tableIdMap.set(String(oldId), newId);
+              if (newId) { existingIds.add(String(newId)); rememberRow(payload, newId); }
             } else {
               const updateCols = cols.filter((c) => c !== 'id').map((c) => `\`${c}\` = VALUES(\`${c}\`)`);
               if (hasIdCol && idAutoInc) updateCols.unshift('`id` = LAST_INSERT_ID(`id`)');

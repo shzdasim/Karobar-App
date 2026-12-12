@@ -263,13 +263,17 @@ async function deposit(conn, account, amount, refType, refId, description, userI
 }
 
 // Withdraw from an account inside an existing transaction (locks the row).
-async function withdraw(conn, account, amount, refType, refId, description, userId) {
+// allowNegative (Malik, 2026-12-12): purchase-invoice saving must not hit a
+// snag when Cash in Hand is low — the drawer may go negative (the shop may
+// hold stored cash to introduce later). Callers opt in explicitly and only
+// for cash accounts; every other caller keeps the overdraw guard.
+async function withdraw(conn, account, amount, refType, refId, description, userId, options = {}) {
   const amt = Math.round(Number(amount) * 100) / 100;
   if (!(amt > 0)) throw Object.assign(new Error('Withdrawal amount must be greater than zero.'), { status: 422 });
   const [locked] = await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [account.id]);
   const row = locked[0];
   const currentBal = Math.round(Number(row.current_balance) * 100) / 100;
-  if (currentBal < amt - 0.001) {
+  if (!options.allowNegative && currentBal < amt - 0.001) {
     throw Object.assign(
       new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
       { status: 422 }

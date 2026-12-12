@@ -719,9 +719,11 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       // from Cash in Hand, and a settled non-cash method (bank_transfer /
       // card / mobile_wallet / other) from the account the operator named.
       // For a credit PI this is the amount paid at receipt; total_paid
-      // defaults to the full amount for a cash PI. The withdraw guard
-      // applies — a purchase larger than the account balance 422s and the
-      // whole create rolls back. A non-cash PI with no (or a nonexistent)
+      // defaults to the full amount for a cash PI. Malik (2026-12-12): a
+      // cash purchase must save even when Cash in Hand is low — the drawer
+      // goes negative rather than blocking the save (stored cash may be
+      // introduced later). The overdraw guard still applies to bank /
+      // wallet / card accounts. A non-cash PI with no (or a nonexistent)
       // account_id 422s instead of charging an arbitrary account; a
       // cheque PI moves nothing (cheques move only once cleared, and a PI
       // carries no clearance lifecycle).
@@ -729,7 +731,7 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
       const piPaid = r2(Number(data.total_paid || 0));
       if (piPaid > 0 && (piMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(piMethod))) {
         const piAccount = await resolvePurchasePaymentAccount(conn, data.account_id || null, piMethod);
-        await withdraw(conn, piAccount, piPaid, 'purchase_invoice', invoiceId, `${piMethodLabel(piMethod)} purchase ${nextCode} paid`, req.user?.id);
+        await withdraw(conn, piAccount, piPaid, 'purchase_invoice', invoiceId, `${piMethodLabel(piMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
       }
       const created = await loadInvoice(conn, invoiceId);
       return { status: 201, body: serialize(created) };
@@ -974,13 +976,13 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       // move money; a cheque moves none. When the edit moves the money to
       // a different account (method change), the old money is returned to
       // the old account first and the new amount withdrawn from the new
-      // one — the withdraw guard applies, so an edit that overdraws the
-      // new account 422s and the whole edit rolls back.
+      // one — the withdraw guard applies to non-cash accounts (a cash
+      // drawer may go negative, Malik 2026-12-12, so saving never snags).
       if (newPiCash > 0) {
         if (newPiAccount.id === oldPiAccount.id) {
           const piCashDelta = r2(newPiCash - oldPiCash);
           if (piCashDelta > 0) {
-            await withdraw(conn, newPiAccount, piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+            await withdraw(conn, newPiAccount, piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id, { allowNegative: newPiAccount.type === 'cash' });
           } else if (piCashDelta < 0) {
             await deposit(conn, newPiAccount, -piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
           }
@@ -988,7 +990,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
           if (oldPiCash > 0) {
             await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
           }
-          await withdraw(conn, newPiAccount, newPiCash, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+          await withdraw(conn, newPiAccount, newPiCash, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id, { allowNegative: newPiAccount.type === 'cash' });
         }
       } else if (oldPiCash > 0) {
         await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);

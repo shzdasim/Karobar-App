@@ -1391,19 +1391,25 @@ ipcMain.handle('setup:inspectAndImportDump', async (_e, filePath) => {
     'model_has_permissions', 'role_has_permissions', 'sessions',
     'personal_access_tokens', 'password_reset_tokens', 'migrations', 'schema_meta',
   ]);
-  const importableTables = (uploadJson.tables || [])
-    .filter((t) => !EXCLUDED.has(String(t.target || t.source || '').toLowerCase()))
-    .map((t) => ({ source: t.source, target: t.target || t.source }));
+  // The upload response carries importable_tables[{source_table,
+  // target_table}] (reading uploadJson.tables here silently imported
+  // nothing). Commit expects table overrides keyed by source table.
+  const importableList = (uploadJson.importable_tables || [])
+    .filter((t) => !EXCLUDED.has(String(t.target_table || t.source_table || '').toLowerCase()));
+  const importableTables = {};
+  for (const t of importableList) {
+    importableTables[t.source_table] = { enabled: true, target_table: t.target_table };
+  }
 
   if (setupWindow) {
     setupWindow.webContents.send('setup:importProgress', {
       phase: 'starting',
-      totalTables: importableTables.length,
+      totalTables: importableList.length,
       excludedTables: uploadJson.skipped_protected || ['users', 'licenses'],
     });
   }
 
-  if (importableTables.length === 0) {
+  if (importableList.length === 0) {
     return {
       ok: true,
       message: 'No importable business tables found (protected tables like users & licenses were excluded).',

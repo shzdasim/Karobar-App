@@ -865,16 +865,17 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       // total_paid = total_amount, and the receipt must move the money the
       // direct-PI path moves: cash withdraws Cash in Hand, and a settled
       // non-cash method (bank_transfer / card / mobile_wallet / other)
-      // withdraws the named account — via the same withdraw() + guard. A
-      // receipt larger than the account balance 422s and the whole receipt
-      // rolls back, exactly like a direct PI. A bank receipt with no (or a
+      // withdraws the named account — via the same withdraw(). A cash
+      // receipt may take Cash in Hand negative (Malik, 2026-12-12, exactly
+      // like a direct PI); the overdraw guard still applies to non-cash
+      // accounts and rolls the whole receipt back. A bank receipt with no (or a
       // nonexistent) account_id 422s instead of charging an arbitrary
       // account; a cheque receipt moves nothing (cheques move only once
       // cleared). Reverse/delete already read this log
       // (invoiceCashMoved), so reversing the receipt returns the money.
       if (r2(calc.total_amount) > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
         const piAccount = await resolvePurchasePaymentAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod);
-        await withdraw(conn, piAccount, r2(calc.total_amount), 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id);
+        await withdraw(conn, piAccount, r2(calc.total_amount), 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
       }
       const updated = await loadOrderWithItems(conn, id);
       const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [invoiceId]);
