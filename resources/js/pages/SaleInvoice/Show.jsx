@@ -18,6 +18,7 @@ import MakeRegularCustomerModal from "@/components/MakeRegularCustomerModal.jsx"
 import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import PrescriptionUploader from "@/components/PrescriptionUploader.jsx";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 
@@ -460,7 +461,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
   };
 
   const hasClinicalCols = Boolean(isPharmacy || inv?.doctor_name || inv?.patient_name);
-  const headerColCount = hasClinicalCols ? 6 : 4;
+  const headerColCount = hasClinicalCols ? 7 : 5; // + Prescription column after Patient
 
   return (
     <div
@@ -755,6 +756,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                         <th className={`px-3 py-1 text-left border-r w-44 ${isDark ? "border-slate-700" : "border-gray-200"}`}>Patient</th>
                       </>
                     )}
+                    <th className={`px-3 py-1 text-left border-r w-48 ${isDark ? "border-slate-700" : "border-gray-200"}`}>Prescription</th>
                     <th className="px-3 py-1 text-center w-24">Items</th>
                   </tr>
                 </thead>
@@ -785,6 +787,9 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                         </td>
                       </>
                     )}
+                    <td className={`no-print px-2 py-1 border-r align-middle ${isDark ? "border-slate-700" : "border-gray-200"}`}>
+                      <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline />
+                    </td>
                     <td className="px-3 py-1.5 text-center font-mono font-bold">
                       {(inv.items || []).length}
                     </td>
@@ -803,6 +808,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
           </div>
         )}
       </div>
+
 
       {isWholesale ? (
         /* === WHOLESALE WORKSPACE (Wholesale layout: Full-width Top Details + Full-width Items + Bottom Summary Footer, using Retail Show table style) === */
@@ -868,6 +874,13 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           </th>
                         </>
                       )}
+                      <th
+                        className={`px-3 py-1 text-left border-r w-48 ${
+                          isDark ? "border-slate-700" : "border-gray-200"
+                        }`}
+                      >
+                        Prescription
+                      </th>
                       <th className="px-3 py-1 text-center w-64">Order Breakdown</th>
                     </tr>
                   </thead>
@@ -947,6 +960,13 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           </td>
                         </>
                       )}
+                      <td
+                        className={`no-print px-2 py-1 border-r align-middle ${
+                          isDark ? "border-slate-700" : "border-gray-200"
+                        }`}
+                      >
+                        <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline />
+                      </td>
                       <td className="px-3 py-1.5 text-center font-mono font-bold">
                         <span>
                           {(inv.items || []).length}{" "}

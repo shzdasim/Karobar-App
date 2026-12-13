@@ -63,6 +63,8 @@ const EXCLUDED = [
   [null, rx('^/api/batch-expiry(/.*)?$'), 'master-data', 'expiry warning settings'],
   // Clinical / metadata on invoices — no money/stock change.
   [null, rx(`^/api/sale-invoices/${ID}/(dosages|prescription|meta|make-regular-customer)$`), 'metadata', 'clinical/doctor-patient metadata, regular-customer link'],
+  [null, rx(`^/api/sale-invoices/(prescriptions/(stage|staged/${ID})|${ID}/prescriptions(/attach|/${ID})?)$`), 'metadata', 'prescription attachments; no money/stock change'],
+  [null, rx(`^/api/print-templates(/${ID})?$`), 'metadata', 'print template definitions; no money/stock change'],
   // Drafts — no money until post (covered).
   ['POST', rx('^/api/invoice-drafts$'), 'draft', 'draft create; post covered'],
   ['PUT', rx(`^/api/invoice-drafts/${ID}$`), 'draft', 'draft absolute update; post covered'],

@@ -20,6 +20,7 @@ import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
+import PrescriptionUploader from "@/components/PrescriptionUploader.jsx";
 
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -164,6 +165,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   // them, while the next invoice gets a new key and always creates. Cleared
   // on a successful create (201 or dedup 200); kept on failure for retry.
   const saleIdemKeyRef = useRef(null);
+  // Prescriptions staged on the create page (attached by the create tx).
+  const prescriptionIdsRef = useRef([]);
   const getSaleIdemKey = () => {
     if (!saleIdemKeyRef.current) {
       saleIdemKeyRef.current = `sale-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -1900,6 +1903,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }),
     };
     delete payload.cash_given;
+    if (!saleId && prescriptionIdsRef.current.length) {
+      payload.prescription_upload_ids = [...prescriptionIdsRef.current];
+    }
 
     const executeSave = async (dataPayload, updateDrawer = null) => {
       try {
@@ -1961,6 +1967,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           // Invoice exists now (created or deduped) — the next invoice gets
           // a fresh idempotency key (SQ4-BUG-01). No id = not saved; keep
           // the key so a retry dedups instead of double-posting.
+          // Staged prescriptions: create tx already attached them; this
+          // idempotent call covers the dedup-replay path.
+          if (id && prescriptionIdsRef.current.length) {
+            await axios.post(`/api/sale-invoices/${id}/prescriptions/attach`, {
+              prescription_upload_ids: [...prescriptionIdsRef.current],
+            }).catch(() => {});
+            prescriptionIdsRef.current = [];
+          }
           if (id) saleIdemKeyRef.current = null;
           if (onSuccess) onSuccess(res.data, id);
           else if (id) navigate(`/wholesale-invoices/${id}`);
@@ -2328,7 +2342,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   : "bg-white border-gray-200 shadow-2xs"
               }`}
             >
-              <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-12 gap-2 items-end">
+              <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-[repeat(14,minmax(0,1fr))] gap-2 items-end">
                 <div className="col-span-1 sm:col-span-2 lg:col-span-2">
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     <span>Posted #</span>
@@ -2359,7 +2373,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
                 <div
                   className={`col-span-2 sm:col-span-2 ${
-                    isPharmacy ? "lg:col-span-4" : "lg:col-span-8"
+                    isPharmacy ? "lg:col-span-4" : "lg:col-span-10"
                   }`}
                 >
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
@@ -2447,6 +2461,17 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   </div>
                 )}
 
+                {/* Prescription: small, right after Doctor/Patient (Malik) */}
+                <div className="col-span-2 sm:col-span-3 lg:col-span-2 min-w-0">
+                  <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5" title="Drag from WhatsApp chat or drop image/PDF">Prescription</label>
+                  <PrescriptionUploader
+                    invoiceId={saleId ? Number(saleId) : null}
+                    inline
+                    onStagedChange={(ids) => { prescriptionIdsRef.current = ids; }}
+                  />
+                </div>
+
+
                 {/* Customer Credit / Balance Strip (always visible when customer has balance or in credit mode) */}
                 {(form.invoice_type === "credit" ||
                   Number(customerCreditSummary?.current_balance || 0) > 0 ||
@@ -2523,7 +2548,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                 )}
 
                 {/* Row 2: Remarks + Items & Units Counter */}
-                <div className="col-span-2 sm:col-span-4 lg:col-span-8">
+                <div className="col-span-2 sm:col-span-4 lg:col-span-10">
                   <label className="block text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
                     Remarks / Delivery Note
                   </label>

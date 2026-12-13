@@ -58,6 +58,29 @@ function fallbackName(m) {
   return `media-${m.id}.${ext.replace(/[^a-z0-9]/gi, "") || "bin"}`;
 }
 
+// Prescription drag source (2026-12-13): image/PDF media can be grabbed
+// from the chat and dropped onto a sale invoice's PrescriptionUploader.
+// The custom data type carries the message id; the drop target fetches
+// the bytes through the authed media route and uploads them.
+export const WHATSAPP_MEDIA_DRAG_TYPE = "application/x-karobar-whatsapp-media";
+function mediaDragProps(m, name) {
+  return {
+    draggable: true,
+    title: "Drag onto a sale invoice to attach as prescription",
+    onDragStart: (e) => {
+      try {
+        e.dataTransfer.effectAllowed = "copy";
+        e.dataTransfer.setData(WHATSAPP_MEDIA_DRAG_TYPE, JSON.stringify({
+          message_id: m.id,
+          name: name || m.media_name || `prescription-${m.id}`,
+          mime: m.media_mime || "",
+        }));
+        e.dataTransfer.setData("text/plain", name || m.media_name || "prescription");
+      } catch (_) {}
+    },
+  };
+}
+
 export default function WhatsAppMedia({ message, onMediaLoad }) {
   const m = message || {};
   const [src, setSrc] = useState(null);
@@ -166,7 +189,8 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
           <button
             type="button"
             onClick={() => setPdfOpen(true)}
-            className="flex w-full items-center gap-2.5 rounded-lg bg-black/5 dark:bg-white/10 px-3 py-2.5 text-left hover:bg-black/10 dark:hover:bg-white/15"
+            {...mediaDragProps(m, name)}
+            className="flex w-full cursor-grab items-center gap-2.5 rounded-lg bg-black/5 dark:bg-white/10 px-3 py-2.5 text-left hover:bg-black/10 dark:hover:bg-white/15"
           >
             <DocumentIcon className="h-6 w-6 shrink-0 text-[#008069] dark:text-[#25D366]" aria-hidden="true" />
             <span className="min-w-0">
@@ -213,7 +237,8 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
       src={src}
       alt={m.body || label}
       onLoad={notifyLoaded}
-      className="max-h-64 w-full rounded-lg object-contain bg-black/5 dark:bg-white/5"
+      {...mediaDragProps(m, m.media_name || `prescription-${m.id}.${String(mime).split("/")[1] || "jpg"}`)}
+      className="max-h-64 w-full cursor-grab rounded-lg object-contain bg-black/5 dark:bg-white/5"
     />
   );
 }

@@ -32,6 +32,10 @@ const { checkStringLengths } = require('../crud');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { recordEntityTombstone, findEntityTombstone, ensureTable: ensureIdempotencyTable } = require('../services/idempotency');
 const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
+const {
+  ensurePrescriptionsTable, storePrescriptionFile, serializePrescription,
+  listPrescriptions, attachStagedPrescriptions, sweepStaleStaged, deletePrescriptionRow,
+} = require('../services/prescriptions');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -581,6 +585,119 @@ async function nextSalePostedNumber(conn) {
   }
 }
 
+// ---- Prescription attachments (2026-12-13, Malik) ----
+// Drag a prescription image/PDF from the in-app WhatsApp chat (or the OS)
+// onto the invoice create/show page. Create page uploads are STAGED
+// (no invoice yet) and attached by the create transaction via
+// prescription_upload_ids; show/edit uploads attach directly. Files on
+// disk under <storage>/prescriptions/, metadata in
+// sale_invoice_prescriptions, served via signed /storage URLs.
+function prescriptionUploadFile(req) {
+  const files = Array.isArray(req.files) ? req.files : [];
+  return files.find((f) => f.fieldname === 'prescription') || files[0] || null;
+}
+async function auditPrescription(action, invoiceId, detail) {
+  try {
+    await emitActorEvent(pool, { action, entityType: 'sale_invoice', entityId: invoiceId || null, detail });
+  } catch (_) { /* non-critical audit: never block the upload */ }
+}
+
+// POST /api/sale-invoices/prescriptions/stage — create-page staged upload.
+router.post('/prescriptions/stage', requirePerm('sale-invoice.create'), async (req, res, next) => {
+  try {
+    const file = prescriptionUploadFile(req);
+    if (!file) return res.status(422).json({ message: 'No prescription file was uploaded.' });
+    await sweepStaleStaged();
+    const row = await storePrescriptionFile({
+      file, invoiceId: null, userId: req.user.id,
+      source: req.body?.source, whatsappMessageId: req.body?.whatsapp_message_id,
+    });
+    await auditPrescription('prescription_stage', null, { prescription_id: row.id, name: row.original_name, source: row.source });
+    return res.status(201).json({ prescription: serializePrescription(row) });
+  } catch (e) {
+    if (e.status === 422) return res.status(422).json({ message: e.message });
+    return next(e);
+  }
+});
+
+// DELETE /api/sale-invoices/prescriptions/staged/:pid — remove own staged.
+router.delete('/prescriptions/staged/:pid', requirePerm('sale-invoice.create'), async (req, res, next) => {
+  try {
+    await ensurePrescriptionsTable();
+    const [[row]] = await pool.query(
+      'SELECT * FROM sale_invoice_prescriptions WHERE id = ? AND sale_invoice_id IS NULL LIMIT 1', [req.params.pid]);
+    if (!row) return res.status(404).json({ message: 'Staged prescription not found' });
+    if (Number(row.staged_by) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'This staged prescription belongs to another user.' });
+    }
+    await deletePrescriptionRow(row);
+    return res.json({ success: true });
+  } catch (e) { return next(e); }
+});
+
+// GET /api/sale-invoices/:id/prescriptions
+router.get('/:id/prescriptions', requirePerm('sale-invoice.view'), async (req, res, next) => {
+  try {
+    const [[inv]] = await pool.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!inv) return res.status(404).json({ message: 'Not found' });
+    await sweepStaleStaged();
+    return res.json({ prescriptions: await listPrescriptions(Number(req.params.id)) });
+  } catch (e) { return next(e); }
+});
+
+// POST /api/sale-invoices/:id/prescriptions — direct upload (show/edit).
+router.post('/:id/prescriptions', requirePerm('sale-invoice.update'), async (req, res, next) => {
+  try {
+    const [[inv]] = await pool.query('SELECT id, status FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!inv) return res.status(404).json({ message: 'Not found' });
+    const file = prescriptionUploadFile(req);
+    if (!file) return res.status(422).json({ message: 'No prescription file was uploaded.' });
+    const row = await storePrescriptionFile({
+      file, invoiceId: Number(req.params.id), userId: req.user.id,
+      source: req.body?.source, whatsappMessageId: req.body?.whatsapp_message_id,
+    });
+    await auditPrescription('prescription_upload', Number(req.params.id),
+      { prescription_id: row.id, name: row.original_name, source: row.source });
+    const [[withUser]] = await pool.query(
+      `SELECT p.*, u.name AS uploaded_by_name FROM sale_invoice_prescriptions p
+         LEFT JOIN users u ON u.id = p.uploaded_by WHERE p.id = ?`, [row.id]);
+    return res.status(201).json({ prescription: serializePrescription(withUser || row) });
+  } catch (e) {
+    if (e.status === 422) return res.status(422).json({ message: e.message });
+    return next(e);
+  }
+});
+
+// POST /api/sale-invoices/:id/prescriptions/attach — attach staged ids
+// (idempotent; covers the create dedup/replay path where the create
+// transaction did not run again).
+router.post('/:id/prescriptions/attach', requirePerm('sale-invoice.create', 'sale-invoice.update'), async (req, res, next) => {
+  try {
+    const [[inv]] = await pool.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!inv) return res.status(404).json({ message: 'Not found' });
+    const attached = await attachStagedPrescriptions(pool, Number(req.params.id), req.body?.prescription_upload_ids, req.user.id);
+    if (attached) {
+      await auditPrescription('prescription_attach', Number(req.params.id), { attached });
+    }
+    return res.json({ success: true, attached, prescriptions: await listPrescriptions(Number(req.params.id)) });
+  } catch (e) { return next(e); }
+});
+
+// DELETE /api/sale-invoices/:id/prescriptions/:pid
+router.delete('/:id/prescriptions/:pid', requirePerm('sale-invoice.update'), async (req, res, next) => {
+  try {
+    await ensurePrescriptionsTable();
+    const [[row]] = await pool.query(
+      'SELECT * FROM sale_invoice_prescriptions WHERE id = ? AND sale_invoice_id = ? LIMIT 1',
+      [req.params.pid, req.params.id]);
+    if (!row) return res.status(404).json({ message: 'Prescription not found' });
+    await deletePrescriptionRow(row);
+    await auditPrescription('prescription_delete', Number(req.params.id),
+      { prescription_id: row.id, name: row.original_name });
+    return res.json({ success: true });
+  } catch (e) { return next(e); }
+});
+
 // GET /api/sale-invoices/new-code
 router.get('/new-code', requirePerm('sale-invoice.create'), async (req, res, next) => {
   try {
@@ -1077,6 +1194,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           gross_amount: data.gross_amount,
         },
       });
+      // Prescriptions staged on the create page attach in the same
+      // transaction — the invoice and its prescription link commit
+      // together or not at all.
+      if (Array.isArray(data.prescription_upload_ids) && data.prescription_upload_ids.length) {
+        await attachStagedPrescriptions(conn, invoiceId, data.prescription_upload_ids, req.user.id);
+      }
       return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
@@ -1543,7 +1666,6 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       // answered by the authoritative DB lookup WITH the reversed
       // status — the key itself is never released.
       if (result.status === 200) wakeLiveBillingPublisher();
-      if (result.status === 200) wakeLiveBillingPublisher();
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }
@@ -1637,6 +1759,7 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       ? String(req.query.mode || req.body?.mode || 'none').toLowerCase() : 'none';
     if (invoice.idempotency_key) await ensureIdempotencyTable().catch(() => {});
     await ensureLiveBillingTable();
+    let deletedPrescriptionRows = [];
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1721,6 +1844,14 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         });
       }
       await conn.query('DELETE FROM sale_invoice_items WHERE sale_invoice_id = ?', [id]);
+      // Prescription rows go with the invoice (files swept after commit).
+      await ensurePrescriptionsTable().catch(() => {});
+      const [rxRows] = await conn.query(
+        'SELECT * FROM sale_invoice_prescriptions WHERE sale_invoice_id = ?', [id]).catch(() => [[]]);
+      if (rxRows.length) {
+        await conn.query('DELETE FROM sale_invoice_prescriptions WHERE sale_invoice_id = ?', [id]);
+        deletedPrescriptionRows = rxRows;
+      }
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
       return { status: 200, body: { message: 'Sale Invoice deleted' } };
     });
@@ -1729,6 +1860,10 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       // key permanently claimed; forget the in-memory dedup entries so
       // a retry is answered from the tombstone, never from memory.
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
+      if (result.status === 200) {
+        const { removeStoredFile } = require('../services/prescriptions');
+        for (const row of deletedPrescriptionRows) removeStoredFile(row.stored_path);
+      }
       return res.status(result.status).json(result.body);
     }
   } catch (e) {
