@@ -168,6 +168,8 @@ app.use('/api/operator-pins', require('./routes/operatorPins'));
 // License (Phase C) BEFORE settings: its real endpoints replace the
 // dev-mode stubs that used to live in settings.js.
 app.use('/api', require('./routes/license'));
+// Custom print templates CRUD (/api/print-templates), auth mirrors Settings.
+app.use('/api', require('./routes/printTemplates'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));

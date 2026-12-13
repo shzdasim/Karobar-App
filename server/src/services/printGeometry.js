@@ -20,6 +20,8 @@
 // centred on 80mm paper; 48 -> 48mm content on 58mm paper; A4 190 ->
 // 190mm content on A4. print_geometry_version records the schema.
 
+const { findCustomTemplate } = require('./printTemplates');
+
 const GEOMETRY_SCHEMA_VERSION = 2;
 const INVOICE_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
 const MM_PER_INCH = 25.4;
@@ -59,7 +61,10 @@ function resolvePrintGeometry(setting, opts = {}) {
   const s = { ...(setting || {}), ...(opts.overrides || {}) };
   const paper = String(opts.paper || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
   const isThermal = paper === 'thermal';
-  const template = String(opts.template || (isThermal ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+  const rawTemplate = String(opts.template || (isThermal ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+  // Custom template: paper inference follows its base design.
+  const customDef = findCustomTemplate(s, rawTemplate);
+  const template = customDef ? customDef.base : rawTemplate;
   const warnings = [];
 
   const requestedWidthMm = clampInt(s.print_paper_width_mm, 0, 0, 300);
@@ -136,11 +141,16 @@ function resolvePrintGeometry(setting, opts = {}) {
   const pageCss = isThermal
     ? `@page{size:${paperWidthMm}mm auto;margin:0;}`
     : `@page{size:A4 portrait;margin:0;}`;
+  // Dim fix (2026-12-13): receipt text is pure #000 at weight >=600 by
+  // default (renderer CSS); the contrast setting only pushes further.
+  // White-on-band header text (.print-band) must stay white — forcing
+  // it black on the accent band made bold/detailed headers unreadable.
+  const bandKeep = '.print-band,.print-band *{color:#fff!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}';
   const contrastCss =
     contrastMode === 'extra_bold'
-      ? 'body,body *{color:#000!important;font-weight:700!important;border-color:#000!important;}'
+      ? `body,body *:not(.print-band):not(.print-band *){color:#000!important;font-weight:800!important;border-color:#000!important;}${bandKeep}`
       : contrastMode === 'high_contrast'
-        ? 'body,body *{color:#000!important;border-color:#111!important;}'
+        ? `body,body *:not(.print-band):not(.print-band *){color:#000!important;font-weight:700!important;border-color:#000!important;}${bandKeep}`
         : '';
 
   return {

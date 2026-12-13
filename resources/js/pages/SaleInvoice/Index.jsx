@@ -471,7 +471,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
     }
   };
 
-  // Direct silent print logic (matches native-windows-app: no about:blank popup)
+  // Opens the global print popup preview (never prints directly)
   const handlePrint = async (id) => {
     if (!id) return;
     try {
@@ -480,7 +480,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
         toast.error("Failed to generate print link.");
         return;
       }
-      await printUrlViaIframe(data.url);
+      await printUrlViaIframe(data.url, { mintUrl: `/api/sale-invoices/${id}/print-url`, title: "Sale invoice" });
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }

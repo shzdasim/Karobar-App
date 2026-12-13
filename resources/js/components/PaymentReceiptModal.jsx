@@ -50,14 +50,15 @@ export default function PaymentReceiptModal({
 
   // Print through the Settings template (signed /api/share/print-url,
   // type=payment — same pattern as Payments), never the on-screen app
-  // page. Fallback: scoped window.print of this voucher only (A4
+  // page. Fallback: window.print() now opens the print popup with a
+  // snapshot of this voucher (A4
   // @page below) if the print-url cannot be minted.
   const handlePrint = async () => {
     try {
       const { data } = await axios.get("/api/share/print-url", {
         params: { type: "payment", id: payment?.id }, cache: false,
       });
-      if (data?.url) { await printUrlViaIframe(data.url); return; }
+      if (data?.url) { await printUrlViaIframe(data.url, { mintUrl: "/api/share/print-url", mintParams: { type: "payment", id: payment?.id }, title: "Payment receipt" }); return; }
       throw new Error("no print url");
     } catch {
       window.print();

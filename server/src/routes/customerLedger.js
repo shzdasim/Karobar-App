@@ -163,11 +163,17 @@ router.get('/print', requireSignedOrBearer((req) => custLedgerScope(req.query)),
     const setting = sRows[0] || {};
     const type = ['a4', 'thermal'].includes(String(req.query.type || setting.printer_type || 'a4').toLowerCase())
       ? String(req.query.type || setting.printer_type || 'a4').toLowerCase() : 'a4';
+    // Central resolution (corrective pass): Settings template (incl.
+    // custom) validated here, loud 422 on unknown — no bypass.
+    const { resolveOrSend } = require('../services/printResolution');
+    const resolved = resolveOrSend(res, setting, { paper: type, template: req.query.template });
+    if (!resolved) return;
     const { getPrintCalibration } = require('../services/printCalibration');
-    const cal = getPrintCalibration(setting, type, type === 'thermal' ? setting.thermal_template : setting.a4_template);
+    const cal = getPrintCalibration(setting, resolved.paper, resolved.customTemplate ? resolved.customTemplate.base : resolved.template);
+    cal.template = resolved.template;
     const pageCss = type === 'thermal'
-      ? `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#111;font-size:${(10 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:${(9.5 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}${cal.contrastCss}`
-      : `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#111;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border:1px solid #999;padding:6px 8px;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}${cal.contrastCss}`;
+      ? `${cal.pageCss}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;font-weight:600;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#000;font-size:${(11.5 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #000;padding:3px 2px;font-size:${(11 * cal.fontScale / 100).toFixed(1)}px}th{background:#000;color:#fff;font-weight:800;text-align:left}h1{font-size:16px;font-weight:800;margin:0}h2{font-size:13px;font-weight:800;color:#000;margin:4px 0}.summary{margin:6px 0;font-size:11.5px;font-weight:700}b,strong{font-weight:800}${cal.contrastCss}`
+      : `${cal.pageCss}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;font-weight:600;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#000;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border:1px solid #000;padding:6px 8px;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}th{background:#000;color:#fff;font-weight:800;text-align:left}h1{font-size:21px;font-weight:800}h2{font-size:15px;font-weight:800;color:#000}.summary{margin:12px 0;font-size:15px;font-weight:700}b,strong{font-weight:800}${cal.contrastCss}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
     const { data, summary } = await buildLedgerView(pool, customerId, from, to);
@@ -184,7 +190,7 @@ router.get('/print', requireSignedOrBearer((req) => custLedgerScope(req.query)),
       <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Received on invoice: ${summary.received_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments credited: ${summary.payments_credited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
       <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Received</th><th style="text-align:right">Credited</th><th style="text-align:right">Running</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
-      ${require('../services/printGeometry').OVERFLOW_CHECK_SCRIPT}<script>window.print&&window.print()</script></body></html>`);
+      ${require('../services/printGeometry').OVERFLOW_CHECK_SCRIPT}</body></html>`);
   } catch (e) { next(e); }
 });
 

@@ -47,7 +47,8 @@ test('renderer: 80mm receipt fits, amounts nowrap, template meta present', () =>
   assert.match(html, /width:68mm/);
   assert.match(html, /box-sizing:border-box/);
   assert.match(html, /Amount<\/th>/);
-  assert.match(html, /white-space:nowrap;">Rs\. 120\.00/);
+  assert.match(html, /white-space:nowrap;">120\.00/); // thermal cells drop Rs. (dim-fix widths), totals keep it
+  assert.match(html, /Rs\. 120\.00/);
   assert.match(html, /name="karobar-template" content="standard"/);
   assert.match(html, /City Pharmacy/);
 });

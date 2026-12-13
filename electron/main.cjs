@@ -461,7 +461,11 @@ function createTab(urlPathOrFull = '/') {
     }
     if (url.startsWith(baseUrl)) {
       if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${baseUrl}/print/`)) {
-        silentPrintUrl(url).catch(() => {});
+        // Print documents open the in-app print popup preview — never
+        // print invisibly (silent printing deleted 2026-12-13).
+        wc.executeJavaScript(
+          `window.dispatchEvent(new CustomEvent('karobar:open-print-popup', { detail: { url: ${JSON.stringify(url)} } }))`
+        ).catch(() => {});
         return { action: 'deny' };
       }
       createTab(url);
@@ -554,10 +558,10 @@ function buildApplicationMenu() {
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) },
         { type: 'separator' },
         {
-          label: 'Print (Silent)',
+          label: 'Print…',
           accelerator: 'CmdOrCtrl+P',
           click: () => {
-            printActiveTabSmart();
+            openPrintPopupInActiveTab();
           },
         },
         { type: 'separator' },
@@ -983,10 +987,17 @@ async function openMainWindow(config) {
   setTimeout(() => triggerUpdateCheck(false), 8000);
 }
 
-// ---- Silent Printing ----
+// ---- Dialog Printing ----
+// Malik's rule (2026-12-13): SILENT PRINTING IS DELETED. The renderer
+// print popup is the only entry point; its Print button calls
+// tab:dialogPrint, which loads the document offscreen and opens the
+// system print dialog with silent:false. Returns a structured result
+// {status:'printed'|'cancelled'|'error', error?} so the renderer can
+// close on printed, return to the preview on cancel, and show an
+// error banner (preview retained) on failure.
 
 // Per-terminal printer selection (Phase 1D): a counter terminal routes
-// silent prints to the printer chosen on THAT counter (shell-local
+// dialog prints to the printer chosen on THAT counter (shell-local
 // userData JSON, see terminal/printerChoice.cjs). Server PC / standalone
 // is unchanged: no deviceName is injected, so the system default printer
 // plus the Settings printer type/template apply exactly as before. If
@@ -1145,7 +1156,7 @@ async function resolvePrintOptions(wc) {
     const contentMicrons = doc.scrollHeightPx > 0 ? Math.round(doc.scrollHeightPx * 264.583) : 160000;
     const totalHeightMicrons = Math.max(60000, contentMicrons + 12000);
     opts = {
-      silent: true,
+      silent: false,
       printBackground: true,
       preferCSSPageSize: false,
       margins: { marginType: 'none' },
@@ -1154,7 +1165,7 @@ async function resolvePrintOptions(wc) {
     };
   } else {
     opts = {
-      silent: true,
+      silent: false,
       printBackground: true,
       preferCSSPageSize: false,
       margins: { marginType: 'none' },
@@ -1179,47 +1190,61 @@ async function resolvePrintOptions(wc) {
   return opts;
 }
 
-async function silentPrintWebContents(wc, { fromCounterTerminal } = {}) {
-  if (!wc || wc.isDestroyed()) return false;
+// Chromium reports a user-cancelled dialog as a failure whose reason
+// mentions cancelling ('Print job canceled', 'cancelled', ...). That
+// is a cancel, not an error: the popup returns to its preview.
+function isPrintCancellation(failureReason) {
+  return /cancel/i.test(String(failureReason || ''));
+}
+
+async function dialogPrintWebContents(wc, { fromCounterTerminal } = {}) {
+  if (!wc || wc.isDestroyed()) {
+    return { status: 'error', error: 'Print window was unavailable.' };
+  }
   const opts = await resolvePrintOptions(wc);
   const routing = await resolvePrintRouting(
     wc,
     fromCounterTerminal !== undefined ? fromCounterTerminal : isCounterTerminalSender(wc)
   );
   if (routing.deviceName) opts.deviceName = routing.deviceName;
+  // Main enforces the dialog regardless of anything the renderer sent:
+  // the payload is never consulted for silent/deviceName/etc.
+  opts.silent = false;
   return new Promise((resolve) => {
-    wc.print(opts, (success, failureReason) => {
-      if (!success) {
-        console.warn('[print] silent print failed:', failureReason);
-      }
-      resolve(Boolean(success));
-    });
+    try {
+      wc.print(opts, (success, failureReason) => {
+        if (success) {
+          resolve({ status: 'printed' });
+        } else if (isPrintCancellation(failureReason)) {
+          console.log('[print] dialog print cancelled by user:', failureReason);
+          resolve({ status: 'cancelled', error: String(failureReason) });
+        } else {
+          console.warn('[print] dialog print failed:', failureReason);
+          resolve({
+            status: 'error',
+            error: failureReason ? String(failureReason) : 'Printing failed.',
+          });
+        }
+      });
+    } catch (err) {
+      resolve({ status: 'error', error: err?.message || String(err) });
+    }
   });
 }
 
-// Ctrl+P / Cmd+P: print the document the user is looking at, not the
-// on-screen app page. Printable pages publish their Settings-template URL on
-// window.__karobarPrintUrl (see resources/js/utils/printHelper.js); when it
-// is set, print that URL silently through the offscreen window, exactly like
-// the in-app Print button does. Otherwise fall back to printing the active
-// tab as before (lists, dashboards, settings — anything with no document).
-async function printActiveTabSmart() {
+// Ctrl+P / Cmd+P (menu accelerator): ask the renderer to open the print
+// popup for the document on screen (window.__karobarPrintUrl context,
+// POS last sale). The main process never prints directly.
+function openPrintPopupInActiveTab() {
   const active = getActiveTab();
   if (!active) return false;
-  const wc = active.view.webContents;
-  let docUrl = null;
-  try {
-    docUrl = await wc.executeJavaScript('window.__karobarPrintUrl || null');
-  } catch (_) {}
-  if (typeof docUrl === 'string' && docUrl.trim()) {
-    console.log('[print] Ctrl+P: printing document URL (signed, redacted)');
-    return silentPrintUrl(docUrl).catch(() => false);
-  }
-  console.log('[print] Ctrl+P: no document URL, printing active tab');
-  return silentPrintWebContents(wc);
+  active.view.webContents
+    .executeJavaScript("window.dispatchEvent(new CustomEvent('karobar:print-shortcut'))")
+    .catch(() => {});
+  return true;
 }
 
-async function silentPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
+async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTerminal = false } = {}) {
   const win = new BrowserWindow({
     show: false,
     width: widthHint,
@@ -1238,16 +1263,18 @@ async function silentPrintTarget(loadTarget, widthHint = 900, { fromCounterTermi
   try {
     await loadTarget(win);
     await new Promise((r) => setTimeout(r, 300));
-    return await silentPrintWebContents(win.webContents, { fromCounterTerminal });
+    return await dialogPrintWebContents(win.webContents, { fromCounterTerminal });
   } catch (err) {
-    console.warn('[print] offscreen silent print error:', err?.message || err);
-    return false;
+    // Load failure (bad URL, server down, ...) is an error, never a
+    // silent cancel: the renderer banners it and keeps the preview.
+    console.warn('[print] offscreen dialog print error:', err?.message || err);
+    return { status: 'error', error: err?.message || String(err) };
   } finally {
     if (!win.isDestroyed()) win.close();
   }
 }
 
-function silentPrintUrl(url, { fromCounterTerminal = false } = {}) {
+function dialogPrintUrl(url, { fromCounterTerminal = false } = {}) {
   const settings = getPrinterSettingsFromDb();
   let targetUrl = String(url);
   let urlType = null;
@@ -1274,23 +1301,36 @@ function silentPrintUrl(url, { fromCounterTerminal = false } = {}) {
   // Signed URLs carry the shop's type; prefer it for the offscreen width
   // (on a counter there is no local Settings DB to consult).
   const widthHint = (urlType || settings.printer_type) === 'thermal' ? 380 : 900;
-  return silentPrintTarget((win) => win.loadURL(targetUrl), widthHint, { fromCounterTerminal });
+  return dialogPrintTarget((win) => win.loadURL(targetUrl), widthHint, { fromCounterTerminal });
 }
 
-function silentPrintHtml(html, { fromCounterTerminal = false } = {}) {
+function dialogPrintHtml(html, { fromCounterTerminal = false } = {}) {
   const settings = getPrinterSettingsFromDb();
   const widthHint = settings.printer_type === 'thermal' ? 380 : 900;
   const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(String(html || ''))}`;
-  return silentPrintTarget((win) => win.loadURL(dataUrl), widthHint, { fromCounterTerminal });
+  return dialogPrintTarget((win) => win.loadURL(dataUrl), widthHint, { fromCounterTerminal });
 }
 
 // ---- Tab & Updater IPC ----
 
-ipcMain.handle('tab:silentPrint', (event) => silentPrintWebContents(event.sender));
-ipcMain.handle('tab:silentPrintUrl', (event, url) =>
-  silentPrintUrl(url, { fromCounterTerminal: isCounterTerminalSender(event.sender) }));
-ipcMain.handle('tab:silentPrintHtml', (event, html) =>
-  silentPrintHtml(html, { fromCounterTerminal: isCounterTerminalSender(event.sender) }));
+// The one print IPC: { url } or { html } -> system dialog (silent:false)
+// in an offscreen window with geometry-v2 pageSize + preferred device.
+// Only url/html are read from the payload — a renderer-supplied
+// silent/deviceName/anything else is stripped here and ignored.
+ipcMain.handle('tab:dialogPrint', (event, payload) => {
+  const fromCounterTerminal = isCounterTerminalSender(event.sender);
+  const safePayload = {
+    url: payload && typeof payload.url === 'string' ? payload.url : '',
+    html: payload && typeof payload.html === 'string' ? payload.html : '',
+  };
+  if (safePayload.html) {
+    return dialogPrintHtml(safePayload.html, { fromCounterTerminal });
+  }
+  if (safePayload.url) {
+    return dialogPrintUrl(safePayload.url, { fromCounterTerminal });
+  }
+  return { status: 'error', error: 'No print document was provided.' };
+});
 
 ipcMain.handle('tabs:getState', () => serializeTabState());
 ipcMain.handle('tabs:new', (_e, urlPath) => {
@@ -1673,10 +1713,12 @@ function openTerminalWindow() {
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(origin)) e.preventDefault(); });
   wc.setWindowOpenHandler(({ url }) => {
     if (url && url.startsWith(origin)) {
-      // Print documents print silently on THIS counter's printer (same
-      // interception as standalone tabs) instead of opening a raw window.
+      // Print documents open the print popup on THIS counter (same
+      // interception as standalone tabs) instead of printing invisibly.
       if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${origin}/print/`)) {
-        silentPrintUrl(url, { fromCounterTerminal: true }).catch(() => {});
+        wc.executeJavaScript(
+          `window.dispatchEvent(new CustomEvent('karobar:open-print-popup', { detail: { url: ${JSON.stringify(url)} } }))`
+        ).catch(() => {});
         return { action: 'deny' };
       }
       return { action: 'allow' };
@@ -1743,17 +1785,13 @@ async function buildCounterTerminalMenu() {
       label: 'File',
       submenu: [
         {
-          label: 'Print (Silent)',
+          label: 'Print…',
           accelerator: 'CmdOrCtrl+P',
-          click: async () => {
+          click: () => {
             if (!wc || wc.isDestroyed()) return;
-            let docUrl = null;
-            try { docUrl = await wc.executeJavaScript('window.__karobarPrintUrl || null'); } catch (_) {}
-            if (typeof docUrl === 'string' && docUrl.trim()) {
-              silentPrintUrl(docUrl, { fromCounterTerminal: true }).catch(() => {});
-            } else {
-              silentPrintWebContents(wc, { fromCounterTerminal: true }).catch(() => {});
-            }
+            wc.executeJavaScript(
+              "window.dispatchEvent(new CustomEvent('karobar:print-shortcut'))"
+            ).catch(() => {});
           },
         },
         { label: 'Printer for This Counter', submenu: printerItems },

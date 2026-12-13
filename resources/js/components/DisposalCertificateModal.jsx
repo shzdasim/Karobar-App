@@ -56,14 +56,15 @@ export default function DisposalCertificateModal({
 
   // Print through the Settings template (signed /api/share/print-url,
   // type=stock_disposal — same pattern as Payments), never the on-screen app
-  // page. Fallback: scoped window.print of this voucher only (A4
+  // page. Fallback: window.print() now opens the print popup with a
+  // snapshot of this voucher (A4
   // @page below) if the print-url cannot be minted.
   const handlePrint = async () => {
     try {
       const { data } = await axios.get("/api/share/print-url", {
         params: { type: "stock_disposal", id: disposal?.id }, cache: false,
       });
-      if (data?.url) { await printUrlViaIframe(data.url); return; }
+      if (data?.url) { await printUrlViaIframe(data.url, { mintUrl: "/api/share/print-url", mintParams: { type: "stock_disposal", id: disposal?.id }, title: "Disposal certificate" }); return; }
       throw new Error("no print url");
     } catch {
       window.print();

@@ -722,7 +722,7 @@ export default function DocumentSharingSetting({
                     badge: `Template: ${
                       SHARED_PDF_DESIGNS.find(
                         (d) => d.id === (form.a4_template || "standard")
-                      )?.name || "Standard"
+                      )?.name || form.a4_template || "Standard"
                     }`,
                   },
                   {
@@ -733,7 +733,7 @@ export default function DocumentSharingSetting({
                     badge: `Template: ${
                       SHARED_PDF_DESIGNS.find(
                         (d) => d.id === (form.thermal_template || "standard")
-                      )?.name || "Standard"
+                      )?.name || form.thermal_template || "Standard"
                     }`,
                   },
                 ].map((sizeOpt) => {

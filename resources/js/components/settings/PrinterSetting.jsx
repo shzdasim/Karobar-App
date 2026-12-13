@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
+import PrintTemplateGallery from "@/components/settings/PrintTemplateGallery.jsx";
+import { getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 import {
   PrinterIcon,
@@ -269,10 +271,22 @@ export default function PrinterSetting({
     },
   ];
 
+  // Selecting a gallery card saves it as the default right away
+  // (thermal_template / a4_template), not just into the unsaved form.
+  const saveDefaultTemplate = async (field, templateId) => {
+    try {
+      await axios.post("/api/settings", { [field]: templateId });
+      window.dispatchEvent(new CustomEvent("settingsChanged"));
+      toast.success("Default print template saved");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Template picked, but saving the default failed — use Save Settings.");
+    }
+  };
   const handleTemplateSelect = (templateId) => {
     if (!disableInputs) {
       setSelectedThermalTemplate(templateId);
       handleChange({ target: { name: 'thermal_template', value: templateId } });
+      saveDefaultTemplate('thermal_template', templateId);
     }
   };
 
@@ -280,113 +294,11 @@ export default function PrinterSetting({
     if (!disableInputs) {
       setSelectedA4Template(templateId);
       handleChange({ target: { name: 'a4_template', value: templateId } });
+      saveDefaultTemplate('a4_template', templateId);
     }
   };
 
-  const getIconComponent = (iconName) => {
-    const icons = {
-      DocumentTextIcon,
-      DocumentIcon,
-      ClipboardDocumentListIcon,
-      ScaleIcon,
-      BoltIcon,
-      QrCodeIcon,
-    };
-    return icons[iconName] || DocumentTextIcon;
-  };
-
-  const isThermal = form.printer_type === "thermal";
-
-  const renderTemplateGrid = ({ templates, selectedId, onSelect, type }) => (
-    <div className="settings-template-grid">
-      {templates.map((template) => {
-        const IconComponent = getIconComponent(template.icon);
-        const isSelected = selectedId === template.id;
-
-        return (
-          <div
-            key={template.id}
-            role="button"
-            tabIndex={0}
-            aria-pressed={isSelected}
-            className={`settings-template ${isSelected ? "is-active" : ""}`}
-            onClick={() => onSelect(template.id)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                onSelect(template.id);
-              }
-            }}
-          >
-            {/* Selection indicator */}
-            {isSelected && (
-              <span className="settings-template-badge" aria-hidden="true">
-                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" />
-                </svg>
-              </span>
-            )}
-
-            {/* Preview trigger */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setPreviewingTemplate(template);
-                setPreviewingType(type);
-                setShowPreviewModal(true);
-              }}
-              className="settings-template-preview-btn"
-              title="Preview template"
-              aria-label={`Preview ${template.name} template`}
-            >
-              <EyeIcon aria-hidden="true" />
-            </button>
-
-            {/* Thumbnail */}
-            <span className="settings-template-preview">
-              <SignedPrintPreviewFrame
-                path={`/print/${type}-preview/${template.id}`}
-                sandbox="allow-same-origin allow-scripts"
-                className="border-0 pointer-events-none"
-                title={`${template.name} Thumbnail`}
-              />
-            </span>
-
-            {/* Name + description */}
-            <span className="settings-template-head">
-              <span className="settings-template-icon">
-                <IconComponent aria-hidden="true" />
-              </span>
-              <span className="min-w-0">
-                <span className="settings-option-title block">{template.name}</span>
-                <span className="settings-option-tagline block">{template.description}</span>
-              </span>
-            </span>
-
-            <span className="settings-template-note">{template.preview}</span>
-
-            {/* Select action */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!disableInputs) {
-                  onSelect(template.id);
-                } else {
-                  toast.error("You don't have permission to update settings.");
-                }
-              }}
-              disabled={disableInputs}
-              className={`products-action w-full ${isSelected ? "products-action-primary theme-btn-primary" : "theme-btn-secondary"}`}
-            >
-              {isSelected ? "Selected" : "Select template"}
-            </button>
-          </div>
-        );
-      })}
-    </div>
-  );
+  const [autoOpenPopup, setAutoOpenPopup] = useState(() => getAutoOpenPrintPopup());
 
   const [savingCalibration, setSavingCalibration] = useState(false);
 
@@ -416,7 +328,7 @@ export default function PrinterSetting({
 
   const handleTestPrint = () => {
     fetchSignedPrintUrl(previewPath(isThermal ? "thermal" : "a4", activeTemplate))
-      .then((u) => { if (u) printUrlViaIframe(u); })
+      .then((u) => { if (u) printUrlViaIframe(u, { title: "Test print", template: activeTemplate }); })
       .catch(() => toast.error("Could not open the print preview."));
   };
 
@@ -427,10 +339,10 @@ export default function PrinterSetting({
       // allowlist currently covers *-preview paths only, so until the
       // server adds ruler-slip this throws and we fall back below.
       const u = await fetchSignedPrintUrl(path);
-      if (u) { printUrlViaIframe(u); return; }
+      if (u) { printUrlViaIframe(u, { title: "Ruler slip", allowTemplate: false }); return; }
       throw new Error("mint returned no url");
     } catch (_) {
-      window.open(path, "_blank", "noopener,noreferrer");
+      printUrlViaIframe(path, { title: "Ruler slip", allowTemplate: false });
     }
   };
 
@@ -675,27 +587,42 @@ export default function PrinterSetting({
         </div>
 
         <div className="settings-body">
-          {isThermal
-            ? renderTemplateGrid({
-                templates: thermalTemplates,
-                selectedId: selectedThermalTemplate,
-                onSelect: handleTemplateSelect,
-                type: 'thermal',
-              })
-            : renderTemplateGrid({
-                templates: a4Templates,
-                selectedId: selectedA4Template,
-                onSelect: handleA4TemplateSelect,
-                type: 'a4',
-              })}
+          <PrintTemplateGallery
+            type={isThermal ? 'thermal' : 'a4'}
+            selectedId={isThermal ? selectedThermalTemplate : selectedA4Template}
+            onSelect={isThermal ? handleTemplateSelect : handleA4TemplateSelect}
+            disableInputs={disableInputs}
+            onPreview={(template, type) => {
+              setPreviewingTemplate(template);
+              setPreviewingType(type);
+              setShowPreviewModal(true);
+            }}
+          />
+
+          <label className="flex items-center gap-2.5 cursor-pointer text-sm" style={{ marginTop: 14 }}>
+            <input
+              type="checkbox"
+              className="w-4 h-4 rounded accent-blue-600"
+              checked={autoOpenPopup}
+              onChange={(e) => { setAutoOpenPopup(e.target.checked); setAutoOpenPrintPopup(e.target.checked); }}
+            />
+            <span>
+              Auto-open print preview after a POS sale
+              <span className="settings-hint" style={{ display: "block" }}>
+                Replaces auto-print: the preview popup opens by itself, but nothing
+                prints until you press Print. Silent printing is removed.
+              </span>
+            </span>
+          </label>
 
           <div className="settings-note">
             <DocumentTextIcon aria-hidden="true" />
             <div>
               <span className="settings-note-title">
-                Selected: {isThermal
+                Selected: {(isThermal
                   ? thermalTemplates.find(t => t.id === form.thermal_template)?.name
-                  : a4Templates.find(t => t.id === form.a4_template)?.name} Template
+                  : a4Templates.find(t => t.id === form.a4_template)?.name)
+                  || form.thermal_template || form.a4_template || "Standard"} Template
               </span>
               This template will be used for all {isThermal ? "thermal printer" : "A4 printer"} sales invoices.
             </div>
@@ -1079,14 +1006,14 @@ export default function PrinterSetting({
                 onClick={async (e) => {
                   e.preventDefault();
                   const u = await fetchSignedPrintUrl(previewPath(previewingType, previewingTemplate.id)).catch(() => null);
-                  if (u) window.open(u, "_blank", "noopener,noreferrer");
+                  if (u) printUrlViaIframe(u, { title: `${previewingTemplate.name} template`, template: previewingTemplate.id });
                 }}
                 className="products-action theme-btn-secondary"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
                 </svg>
-                <span>Open in new tab</span>
+                <span>Open print preview</span>
               </a>
 
               <div className="flex flex-wrap gap-2">

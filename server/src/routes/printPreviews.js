@@ -36,6 +36,10 @@ const { pool } = require('../db');
 const { getPrintCalibration } = require('../services/printCalibration');
 const { printMetaContent, OVERFLOW_CHECK_SCRIPT } = require('../services/printGeometry');
 const { resolvePrintRequest } = require('../services/printResolution');
+const {
+  findCustomTemplate, parseCustomTemplates, normalizeTemplateDef,
+  PrintTemplateValidationError,
+} = require('../services/printTemplates');
 
 // Unsaved Calibration Studio values arrive as query overrides (native
 // parity: test prints use the form, not the DB). Whitelisted fields only.
@@ -229,124 +233,181 @@ async function loadSetting() {
 }
 
 function sampleBanner() {
-  return `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-size:11px;font-weight:700;text-align:center;padding:6px 8px;margin-bottom:10px;border-radius:4px;">SAMPLE PREVIEW &mdash; This is a sample document, not a real invoice. Template: <span class="sample-template-name"></span></div>`;
+  return `<div style="background:#fef3c7;border:1px solid #f59e0b;color:#000;font-size:12px;font-weight:800;text-align:center;padding:6px 8px;margin-bottom:10px;border-radius:4px;">SAMPLE PREVIEW &mdash; This is a sample document, not a real invoice. Template: <span class="sample-template-name"></span></div>`;
 }
 
-// Renders one sample invoice document. `paper` is 'thermal' | 'a4';
+// Renders one invoice document. `paper` is 'thermal' | 'a4';
 // `colorMode` is the share-preview look (grey page, white card, accent
-// header) mirroring .NET's colorMode share rendering.
+// header) mirroring .NET's colorMode share rendering. `template` is a
+// built-in id or a custom:<slug> id saved in
+// settings.print_custom_templates_json — custom renders as its base
+// design's palette/layout with its options applied. Preview and print
+// share this exact HTML, so what the popup shows is what prints.
+//
+// DIM FIX (2026-12-13, Malik: receipts printed faint): all receipt text
+// is pure #000 (white bold on header bands), body font-weight >= 600,
+// headings 800, sizes up ~1-2px, print-color-adjust:exact so bands and
+// rules actually ink, and no gray (#333/#444/#555) or opacity anywhere
+// in receipt CSS. print_contrast_mode (geometry contrastCss) still
+// pushes further when set.
 function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, isSample = true, overrides }) {
   const sym = setting.currency_symbol || 'Rs.';
   const money = (n) => `${sym} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  template = String(template || 'standard').toLowerCase();
-  const isMinimal = template === 'minimal';
-  const isDetailed = template === 'detailed';
-  const isCompact = template === 'compact';
-  const isBold = template === 'bold';
-  const isBarcode = template === 'barcode';
-  const accent = colorMode ? (SHARE_ACCENTS[template] || '#0f172a') : '#111827';
-  const remaining = Math.max(Number(doc.total || 0) - Number(doc.received || 0), 0);
 
   // Single resolution service: invalid template/paper throws loud
-  // (422 at routes), never silently falls back to standard.
+  // (422 at routes), never silently falls back to standard. A custom id
+  // resolves only while its definition exists in settings.
   const resolved = resolvePrintRequest(setting, { paper, template, overrides });
   paper = resolved.paper; template = resolved.template;
+  const custom = resolved.customTemplate;
+  const opts = custom ? custom.options : null;
+  const design = custom ? custom.base : template;
+  const isMinimal = design === 'minimal';
+  const isDetailed = design === 'detailed';
+  const isCompact = design === 'compact';
+  const isBold = design === 'bold';
+  const isBarcode = design === 'barcode';
+  const accent = colorMode ? (SHARE_ACCENTS[design] || '#000') : '#000';
+  const remaining = Math.max(Number(doc.total || 0) - Number(doc.received || 0), 0);
+
   const cal = resolved.geometry;
   const width = cal.widthCss;
-  const scaleMult = cal.fontScale / 100;
-  const basePx = (paper === 'thermal' ? (isCompact ? 9.5 : 10) : (isCompact ? 12 : 13)) * scaleMult;
+  const fontOptScale = opts ? ({ small: 0.92, medium: 1, large: 1.12 }[opts.fontSize] || 1) : 1;
+  const scaleMult = (cal.fontScale / 100) * fontOptScale;
+  const basePx = (paper === 'thermal' ? (isCompact ? 10.5 : 11.5) : (isCompact ? 13 : 14)) * scaleMult;
   const baseFont = `${basePx.toFixed(1)}px`;
-  const titleFont = `${((isBold ? 16 : (isCompact ? 13 : 15)) * scaleMult).toFixed(1)}px`;
+  const tableFont = `${((paper === 'thermal' ? ((isCompact || isMinimal) ? 10.5 : 11.5) : 14) * scaleMult).toFixed(1)}px`;
+  const titleFont = `${(((isBold ? 17 : (isCompact ? 14 : 16))) * scaleMult).toFixed(1)}px`;
+  const bodyWeight = opts && opts.density === 'bold' ? 800 : 600;
+
+  // Option gates. Built-ins keep their current look: every gate below
+  // defaults to exactly what the base design rendered before.
+  const headerStyle = opts ? opts.headerStyle : ((isBold || isDetailed) ? 'band' : 'plain');
+  const showLogo = cal.showLogo && (!opts || opts.showLogo);
+  const showStoreInfo = !opts || opts.showStoreInfo;
+  const showCode = opts ? opts.showCode : isDetailed;
+  const showBarcodeValue = isBarcode && (!opts || opts.showCode);
+  const showBatch = !opts || opts.showBatch;
+  const showExpiry = !opts || opts.showExpiry;
+  const showDiscount = !opts || opts.showDiscount;
+  const showTax = !opts || opts.showTax;
+  const showCustomer = !opts || opts.showCustomer;
+  const showDosage = opts ? opts.detailLevel === 'full' : isDetailed;
+  const showRemarks = opts ? opts.detailLevel === 'full' : (!isMinimal && !isCompact);
 
   const storeName = setting.store_name || 'Karobar App';
-  const logoHtml = cal.showLogo && setting.logo_path
+  const logoHtml = showLogo && setting.logo_path
     ? `<div style="margin-bottom:4px;"><img src="${esc(signedStorageUrl(String(setting.logo_path).replace(/^\/+/, '')) || '')}" alt="" style="max-height:${paper === 'thermal' ? '36px' : '54px'};max-width:100%;object-fit:contain;" /></div>`
     : '';
+  const pillHtml = `<div class="print-band" style="margin-top:6px;display:inline-block;background:${headerStyle === 'band' ? (colorMode ? accent : '#000') : '#000'};color:#fff;padding:2px 10px;border-radius:3px;font-size:10px;font-weight:800;letter-spacing:.5px;">${esc(doc.title)} &bull; #${esc(doc.docNo)}</div>`;
+  const barcodeStrip = isBarcode
+    ? `<div style="margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:10px;font-weight:700;letter-spacing:2px;">${esc(doc.docNo)}</div></div>` : '';
   const headerInner = `
     ${logoHtml}
     <div style="font-size:${titleFont};font-weight:900;line-height:1.2;">${esc(storeName)}</div>
-    ${!isMinimal && setting.address ? `<div style="font-size:9.5px;margin-top:2px;${isBold || isDetailed ? '' : 'color:#222;'}">${esc(setting.address)}</div>` : ''}
-    ${setting.phone_number ? `<div style="font-size:9.5px;${isBold || isDetailed ? '' : 'color:#222;'}">Ph: ${esc(setting.phone_number)}</div>` : ''}
-    ${!isMinimal && !isCompact && setting.license_number ? `<div style="font-size:8px;">Lic: ${esc(setting.license_number)}</div>` : ''}
-    <div style="margin-top:6px;display:inline-block;background:${isBold || isDetailed ? accent : '#111'};color:#fff;padding:2px 10px;border-radius:3px;font-size:9px;font-weight:800;letter-spacing:.5px;">${esc(doc.title)} &bull; #${esc(doc.docNo)}</div>
-    ${isBarcode ? `<div style="margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:9px;letter-spacing:2px;">${esc(doc.docNo)}</div></div>` : ''}`;
+    ${showStoreInfo && !isMinimal && setting.address ? `<div style="font-size:10.5px;font-weight:700;margin-top:2px;">${esc(setting.address)}</div>` : ''}
+    ${showStoreInfo && setting.phone_number ? `<div style="font-size:10.5px;font-weight:700;">Ph: ${esc(setting.phone_number)}</div>` : ''}
+    ${showStoreInfo && !isMinimal && !isCompact && setting.license_number ? `<div style="font-size:9.5px;font-weight:700;">Lic: ${esc(setting.license_number)}</div>` : ''}
+    ${pillHtml}
+    ${barcodeStrip}`;
 
-  const header = (isBold || isDetailed)
-    ? `<div style="background:${accent};color:#fff;margin:${paper === 'thermal' ? '0 0 10px' : '-12px -12px 10px'};padding:12px 10px;text-align:center;border-bottom:3px solid ${accent};">${headerInner}</div>`
-    : `<div style="text-align:center;padding-bottom:8px;border-bottom:${isMinimal ? '1px' : '2px'} solid ${accent};margin-bottom:10px;">${headerInner}</div>`;
+  const header = headerStyle === 'none'
+    ? `<div style="text-align:center;padding-bottom:8px;border-bottom:2px solid #000;margin-bottom:10px;">${pillHtml}${barcodeStrip}</div>`
+    : headerStyle === 'band'
+      ? `<div class="print-band" style="background:${colorMode ? accent : '#000'};color:#fff;margin:${paper === 'thermal' ? '0 0 10px' : '-12px -12px 10px'};padding:12px 10px;text-align:center;">${headerInner}</div>`
+      : `<div style="text-align:center;padding-bottom:8px;border-bottom:${isMinimal ? '1px' : '2px'} solid #000;margin-bottom:10px;">${headerInner}</div>`;
 
-  // 58mm paper (48mm printable): Qty/Price/Amount columns squeeze the
-  // item name to a few characters. Stack instead — name full width,
-  // qty x price underneath, amount right-aligned, never clipped.
   // Thermal table parity with native: ALWAYS 4 columns
-  // (Item/Qty/Price/Amount). Detailed/barcode are palette/density,
-  // code/barcode/rate detail nests under the item name — extra columns
-  // were the widest layout and clipped first. A4 keeps #/Code/Barcode.
+  // (Item/Qty/Price/Amount). Detailed/barcode/custom are palette +
+  // options; code/barcode/batch detail nests under the item name —
+  // extra columns were the widest layout and clipped first. A4 keeps
+  // #/Code/Barcode columns. 58mm paper (48mm printable) stacks: name
+  // full width, qty x price underneath, amount right, never clipped.
   const isThermalPaper = paper === 'thermal';
+  // Thermal item cells drop the currency symbol (totals keep it):
+  // "Rs. 480.00" cannot fit a 68mm column at dim-fix font sizes and
+  // overlapped the Amount column (proof PNG 2026-12-13). Same rule
+  // the share PDF already uses.
+  const cellMoney = (n) => (isThermalPaper
+    ? Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : money(n));
   const narrowThermal = isThermalPaper && cal.contentWidthMm <= 52;
   const itemRows = doc.items.map((it, i) => {
     const detail = [];
-    if (isDetailed && it.code) detail.push(`Code: ${esc(it.code)}`);
-    if (isBarcode && (it.barcode || it.code)) detail.push(esc(it.barcode || it.code));
-    if (it.batch) detail.push(`Batch: ${esc(it.batch)}`);
-    if (it.expiry) detail.push(`Exp: ${esc(it.expiry)}`);
-    if (isDetailed && it.dosage) detail.push(esc(it.dosage));
-    const sub = detail.length ? `<br><small style="color:#555;overflow-wrap:anywhere;">${detail.join(' | ')}</small>` : '';
+    if (showCode && !isBarcode && it.code) detail.push(`Code: ${esc(it.code)}`);
+    if (showBarcodeValue && (it.barcode || it.code)) detail.push(esc(it.barcode || it.code));
+    if (showBatch && it.batch) detail.push(`Batch: ${esc(it.batch)}`);
+    if (showExpiry && it.expiry) detail.push(`Exp: ${esc(it.expiry)}`);
+    if (showDosage && it.dosage) detail.push(esc(it.dosage));
+    const sub = detail.length ? `<br><small style="font-weight:700;overflow-wrap:anywhere;">${detail.join(' | ')}</small>` : '';
     const nameCell = `<td style="overflow-wrap:anywhere;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>`;
     if (narrowThermal) {
-      // 58mm: stack every template — name full width, qty x price
-      // underneath, amount right, never squeezed or clipped.
-      return `<tr>${nameCell.slice(0, -5)}<br><small style="color:#333;">${it.qty} x ${money(it.price)}</small></td>
-      <td style="text-align:right;white-space:nowrap;vertical-align:top;">${money(it.sub)}</td></tr>`;
+      return `<tr>${nameCell.slice(0, -5)}<br><small style="font-weight:700;">${it.qty} x ${money(it.price)}</small></td>
+      <td style="text-align:right;white-space:nowrap;vertical-align:top;">${cellMoney(it.sub)}</td></tr>`;
     }
     if (isThermalPaper) {
       return `<tr>${nameCell}
-      <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
-      <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td></tr>`;
+      <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${cellMoney(it.price)}</td>
+      <td style="text-align:right;white-space:nowrap;">${cellMoney(it.sub)}</td></tr>`;
     }
-    const barcodeCell = isBarcode
-      ? `<td style="text-align:right;font-family:monospace;font-size:10px;overflow-wrap:anywhere;">${esc(it.barcode || it.code || '')}</td>` : '';
-    const codeCell = isDetailed ? `<td style="font-size:11px;overflow-wrap:anywhere;">${esc(it.code || '')}</td>` : '';
+    const barcodeCell = showBarcodeValue
+      ? `<td style="text-align:right;font-family:monospace;font-size:11px;overflow-wrap:anywhere;">${esc(it.barcode || it.code || '')}</td>` : '';
+    const codeCell = showCode && !isBarcode ? `<td style="font-size:12px;overflow-wrap:anywhere;">${esc(it.code || '')}</td>` : '';
     return `<tr>
       <td>${i + 1}</td>${nameCell}${codeCell}
       <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
       <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td>${barcodeCell}</tr>`;
   }).join('');
 
+  const metaFont = paper === 'thermal' ? '11px' : '12px';
   const metaGrid = Array.isArray(doc.metaRows) && doc.metaRows.length ? `
-    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:${paper === 'thermal' ? '10px' : '11px'};">
-      ${doc.metaRows.filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<div><span style="color:#333;">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('')}
+    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #000;font-size:${metaFont};">
+      ${doc.metaRows.filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<div><span style="font-weight:700;">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('')}
     </div>` : `
-    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:${paper === 'thermal' ? '10px' : '11px'};">
-      <div><span style="color:#555;">Date:</span> <b>${esc(doc.date)}</b></div>
-      <div><span style="color:#555;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>
-      ${doc.refLabel ? `<div><span style="color:#555;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>` : ''}
-      ${doc.ref2Label ? `<div><span style="color:#555;">${esc(doc.ref2Label)}:</span> <b>${esc(doc.ref2Value)}</b></div>` : ''}
-      ${doc.doctorName ? `<div><span style="color:#555;">Doctor:</span> <b>${esc(doc.doctorName)}</b></div>` : ''}
-      ${doc.patientName ? `<div><span style="color:#555;">Patient:</span> <b>${esc(doc.patientName)}</b></div>` : ''}
+    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #000;font-size:${metaFont};">
+      <div><span style="font-weight:700;">Date:</span> <b>${esc(doc.date)}</b></div>
+      <div><span style="font-weight:700;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>
+      ${doc.refLabel ? `<div><span style="font-weight:700;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>` : ''}
+      ${doc.ref2Label ? `<div><span style="font-weight:700;">${esc(doc.ref2Label)}:</span> <b>${esc(doc.ref2Value)}</b></div>` : ''}
+      ${doc.doctorName ? `<div><span style="font-weight:700;">Doctor:</span> <b>${esc(doc.doctorName)}</b></div>` : ''}
+      ${doc.patientName ? `<div><span style="font-weight:700;">Patient:</span> <b>${esc(doc.patientName)}</b></div>` : ''}
     </div>`;
 
-  const totalsRows = Array.isArray(doc.totalsRows) && doc.totalsRows.length
-    ? doc.totalsRows.map(([k, v, bold]) => [bold ? `<b>${esc(k)}</b>` : esc(k), bold ? `<b>${esc(v)}</b>` : esc(v)])
+  let totalsRows = Array.isArray(doc.totalsRows) && doc.totalsRows.length
+    ? doc.totalsRows.map(([k, v, bold]) => [bold ? `<b>${esc(k)}</b>` : esc(k), bold ? `<b>${esc(v)}</b>` : esc(v), String(k)])
     : [
-    ['Gross', money(doc.gross)],
-    ['Item discount', `-${money(doc.itemDiscount)}`],
-    ['Bill discount', `-${money(doc.billDiscount)}`],
-    ['Tax', money(doc.tax)],
-    [`<b>Total</b>`, `<b>${money(doc.total)}</b>`],
+    ['Gross', money(doc.gross), 'Gross'],
+    ...(showDiscount ? [['Item discount', `-${money(doc.itemDiscount)}`, 'Item discount'],
+      ['Bill discount', `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
+    ...(showTax ? [['Tax', money(doc.tax), 'Tax']] : []),
+    [`<b>Total</b>`, `<b>${money(doc.total)}</b>`, 'Total'],
   ];
+  // Override totals (returns/payments/ledgers): discount/tax toggles
+  // filter by label so a custom template hides them there too.
+  if (opts && (!showDiscount || !showTax)) {
+    totalsRows = totalsRows.filter(([, , label]) => {
+      if (!showDiscount && /discount/i.test(label)) return false;
+      if (!showTax && /\btax\b/i.test(label)) return false;
+      return true;
+    });
+  }
   if (doc.showPay !== false) {
-    totalsRows.push([doc.paidLabel || 'Received', money(doc.received)]);
-    totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining)]);
-    if (doc.totalDueLabel && doc.totalDue) totalsRows.push([doc.totalDueLabel, money(doc.totalDue)]);
+    totalsRows.push([doc.paidLabel || 'Received', money(doc.received), '']);
+    totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), '']);
+    if (doc.totalDueLabel && doc.totalDue) totalsRows.push([doc.totalDueLabel, money(doc.totalDue), '']);
   }
   const totals = `<table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : '260px'};"><tbody>${totalsRows.map(([k, v]) => `<tr><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${v}</td></tr>`).join('')}</tbody></table>`;
 
-  const footerNote = doc.remarks && !isMinimal && !isCompact
-    ? `<p style="color:#555;font-size:11px;">Remarks: ${esc(doc.remarks)}</p>` : '';
-  const closing = doc.closing ? `<p style="text-align:center;font-size:11px;color:#444;">${esc(doc.closing)}</p>` : '';
-  const footerSettingNote = setting.note ? `<p style="text-align:center;font-size:11px;color:#555;">${esc(setting.note)}</p>` : '';
-  const staff = `<p style="color:#555;font-size:11px;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName || '')}</p>`;
+  const footerNote = doc.remarks && showRemarks
+    ? `<p style="font-size:12px;font-weight:600;">Remarks: ${esc(doc.remarks)}</p>` : '';
+  const closing = doc.closing ? `<p style="text-align:center;font-size:12px;font-weight:700;">${esc(doc.closing)}</p>` : '';
+  // A custom footerNote replaces the shop note for that template.
+  const customFooter = opts && opts.footerNote
+    ? `<p style="text-align:center;font-size:12px;font-weight:800;">${esc(opts.footerNote)}</p>` : '';
+  const footerSettingNote = !customFooter && setting.note
+    ? `<p style="text-align:center;font-size:12px;font-weight:700;">${esc(setting.note)}</p>` : '';
+  const staff = doc.staffName
+    ? `<p style="font-size:12px;font-weight:600;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName)}</p>` : '';
 
   const pageRule = cal.pageCss;
   // Body = content box positioned by leftOffsetMm from the paper edge;
@@ -354,9 +415,10 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const bodyMargin = colorMode ? '0 auto' : `0 0 0 ${cal.leftOffsetMm}mm`;
   const bodyPadding = colorMode ? '14px'
     : `${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px`;
+  const dimCss = `*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{color:#000;font-weight:${bodyWeight};}b,strong{font-weight:800;}h1,h2,h3,th{font-weight:800;}.print-band,.print-band *{color:#fff;}`;
   const pageStyle = colorMode
-    ? `${pageRule}*{box-sizing:border-box;}html{background:#f1f5f9;padding:14px 0;}body{margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
-    : `${pageRule}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
+    ? `${pageRule}*{box-sizing:border-box;}html{background:#f1f5f9;padding:14px 0;}body{margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${dimCss}${cal.contrastCss}`
+    : `${pageRule}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};font-size:${baseFont};line-height:1.4;}${dimCss}${cal.contrastCss}`;
 
   const docTitle = isSample
     ? `${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})`
@@ -365,28 +427,31 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? sampleBanner().replace('<span class="sample-template-name"></span>', esc(`${template} ${paper}${colorMode ? ' share' : ''}`))
     : '';
 
-  const calMeta = esc(printMetaContent(cal));
+  const calMeta = esc(printMetaContent(cal, {
+    template,
+    ...(custom ? { customTemplate: { id: custom.id, name: custom.name, base: custom.base } } : {}),
+  }));
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${calMeta}"><meta name="karobar-template" content="${esc(template)}"><meta name="karobar-paper" content="${esc(paper)}"><title>${docTitle}</title>
 <style>${pageStyle}
-h1{font-size:18px;margin:0}.muted{color:#555;font-size:12px}
-table{width:100%;border-collapse:collapse;margin-top:8px;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #ddd;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${paper === 'thermal' ? ((isCompact || isMinimal) ? '9px' : '10.5px') : '13px'};text-align:left}
-th{background:${colorMode ? accent : '#f3f3f3'};${colorMode ? 'color:#fff;' : ''}}
+h1{font-size:19px;margin:0}.muted{color:#000;font-size:13px;font-weight:700}
+table{width:100%;border-collapse:collapse;margin-top:8px;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #000;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${tableFont};text-align:left}
+th{background:${colorMode ? accent : '#000'};color:#fff}
 @media print{.noprint{display:none}}</style></head><body>
 ${bannerHtml}
 ${header}
-<div style="font-size:12px;"><b>${esc(doc.partyName)}</b> <span style="color:#555;">(${esc(doc.partyLabel)})</span></div>
-${doc.partyPhone ? `<div style="color:#333;font-size:11px;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
-${!isMinimal && doc.partyAddress ? `<div style="color:#333;font-size:11px;">${esc(doc.partyAddress)}</div>` : ''}
-${doc.statusText ? `<div style="margin-top:4px;"><span style="display:inline-block;background:#dcfce7;color:#166534;font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;">${esc(doc.statusText)}</span></div>` : ''}
+${showCustomer && doc.partyName ? `<div style="font-size:13px;"><b>${esc(doc.partyName)}</b> <span style="font-weight:700;">(${esc(doc.partyLabel)})</span></div>
+${doc.partyPhone ? `<div style="font-size:12px;font-weight:600;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
+${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;">${esc(doc.partyAddress)}</div>` : ''}` : ''}
+${doc.statusText ? `<div style="margin-top:4px;"><span style="display:inline-block;border:2px solid #000;color:#000;background:#fff;font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;">${esc(doc.statusText)}</span></div>` : ''}
 ${metaGrid}
 <table>${narrowThermal
   ? '<colgroup><col style="width:72%"><col style="width:28%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Amount</th></tr></thead>'
   : isThermalPaper
-    ? '<colgroup><col style="width:46%"><col style="width:12%"><col style="width:19%"><col style="width:23%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead>'
-    : `<thead><tr><th>#</th><th>Item</th>${isDetailed ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${isBarcode ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>
+    ? '<colgroup><col style="width:44%"><col style="width:11%"><col style="width:21%"><col style="width:24%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead>'
+    : `<thead><tr><th>#</th><th>Item</th>${showCode && !isBarcode ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${showBarcodeValue ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>
 ${totals}
-${footerNote}${closing}${footerSettingNote}${staff}
+${footerNote}${closing}${customFooter}${footerSettingNote}${staff}
 <p class="noprint"><button onclick="window.print()">Print</button></p>
 ${OVERFLOW_CHECK_SCRIPT}</body></html>`;
 }
@@ -416,20 +481,20 @@ function renderStickerHtml({ setting, template, q }) {
   const fs = (pt) => Math.max(7, Math.round(pt * scaleMult * 1.333));
 
   const head = isBold
-    ? `<div style="background:#111;color:#fff;margin:-8px -8px 6px;padding:6px 8px;text-align:center;"><div style="font-size:${fs(13)}px;font-weight:900;">${esc(storeName)}</div></div>`
-    : (showShop ? `<div style="text-align:center;font-size:${fs(12)}px;font-weight:900;border-bottom:${isMinimal ? '1px' : '2px'} solid #111;padding-bottom:4px;margin-bottom:6px;">${esc(storeName)}</div>` : '');
+    ? `<div class="print-band" style="background:#000;color:#fff;margin:-8px -8px 6px;padding:6px 8px;text-align:center;"><div style="font-size:${fs(13)}px;font-weight:900;">${esc(storeName)}</div></div>`
+    : (showShop ? `<div style="text-align:center;font-size:${fs(12)}px;font-weight:900;border-bottom:${isMinimal ? '1px' : '2px'} solid #000;padding-bottom:4px;margin-bottom:6px;">${esc(storeName)}</div>` : '');
 
   const dosageEn = '1 + 0 + 1 (After Meal)';
   const dosageUr = '1 + 0 + 1 • کھانے کے بعد';
   const dosageBlock = isUrdu
     ? `<div dir="rtl" style="text-align:right;font-size:${fs(15)}px;font-weight:700;line-height:1.9;">${esc(dosageUr)}</div>
-       <div style="text-align:center;font-size:${fs(10)}px;color:#444;">${esc(dosageEn)}</div>`
+       <div style="text-align:center;font-size:${fs(10)}px;font-weight:700;">${esc(dosageEn)}</div>`
     : `<div style="text-align:center;font-size:${fs(13)}px;font-weight:800;">${esc(dosageEn)}</div>
        <div dir="rtl" style="text-align:center;font-size:${fs(11)}px;line-height:1.8;">${esc(dosageUr)}</div>`;
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dosage Sticker (${esc(template)}) — SAMPLE</title>
-<style>body{font-family:system-ui,sans-serif;margin:0;padding:12px;color:#111;background:#f3f4f6;}
-.sticker{width:${wMm}mm;min-height:${hMm}mm;margin:0 auto;background:#fff;padding:8px;${isMinimal ? 'border:1px solid #ddd;' : 'border:2px solid #111;border-radius:4px;'}}
+<style>*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:system-ui,sans-serif;margin:0;padding:12px;color:#000;font-weight:600;background:#f3f4f6;}b,strong{font-weight:800;}.print-band,.print-band *{color:#fff;}
+.sticker{width:${wMm}mm;min-height:${hMm}mm;margin:0 auto;background:#fff;padding:8px;${isMinimal ? 'border:1px solid #000;' : 'border:2px solid #000;border-radius:4px;'}}
 @media print{body{background:#fff}.noprint{display:none}.sticker{box-shadow:none}}</style></head><body>
 ${sampleBanner().replace('<span class="sample-template-name"></span>', esc(`sticker ${template}`))}
 <div class="sticker">
@@ -441,8 +506,8 @@ ${showDoctor ? `<div style="font-size:${fs(10)}px;">Doctor: <b>Dr. Tariq Mahmood
 ${showQty ? `<div style="font-size:${fs(10)}px;">Qty: <b>2</b> &nbsp;|&nbsp; Pack: 6 tablets</div>` : ''}
 ${showBatch ? `<div style="font-size:${fs(10)}px;">Batch: <b>AUG26B</b></div>` : ''}
 ${showExpiry ? `<div style="font-size:${fs(10)}px;">Expiry: <b>08/2027</b></div>` : ''}
-${showMeta ? `<div style="font-size:${fs(9)}px;color:#555;margin-top:4px;">Invoice SI-00042 &bull; ${esc(todayStr())}</div>` : ''}
-${footerNote ? `<div style="font-size:${fs(9)}px;color:#555;text-align:center;margin-top:4px;">${esc(footerNote)}</div>` : ''}
+${showMeta ? `<div style="font-size:${fs(9)}px;font-weight:700;margin-top:4px;">Invoice SI-00042 &bull; ${esc(todayStr())}</div>` : ''}
+${footerNote ? `<div style="font-size:${fs(9)}px;font-weight:700;text-align:center;margin-top:4px;">${esc(footerNote)}</div>` : ''}
 </div>
 <p class="noprint" style="text-align:center;"><button onclick="window.print()">Print</button></p>
 </body></html>`;
@@ -450,28 +515,54 @@ ${footerNote ? `<div style="font-size:${fs(9)}px;color:#555;text-align:center;ma
 
 // ---- Routes (paths mirror .NET exactly) ----
 
+// Preview template selection: path param, or ?template= override (the
+// print popup passes the selected id, built-in or custom:<slug>).
+// ?template_def=<JSON def> previews an UNSAVED custom template exactly
+// as it will print once saved (editor live preview). Returns null when
+// the template does not exist (route 404s, preview convention).
+async function previewContext(req, pathTemplate) {
+  const setting = await loadSetting();
+  if (req.query.note !== undefined) setting.note = String(req.query.note);
+  let template = norm(req.query.template || pathTemplate);
+  if (req.query.template_def !== undefined) {
+    let raw;
+    try { raw = JSON.parse(String(req.query.template_def)); }
+    catch (_) {
+      const e = new Error('template_def must be valid JSON'); e.status = 422; throw e;
+    }
+    const def = normalizeTemplateDef(raw, {
+      existing: parseCustomTemplates(setting.print_custom_templates_json),
+      keepId: raw && raw.id ? raw.id : null,
+    });
+    const list = parseCustomTemplates(setting.print_custom_templates_json)
+      .filter((t) => t.id !== def.id);
+    list.push(def);
+    setting.print_custom_templates_json = JSON.stringify(list);
+    template = def.id;
+  }
+  const valid = INVOICE_TEMPLATES.includes(template) || !!findCustomTemplate(setting, template);
+  return valid ? { setting, template } : null;
+}
+
+
 // GET /print/thermal-preview/:template
 router.get('/thermal-preview/:template', previewGuard, async (req, res, next) => {
   try {
-    const template = norm(req.params.template);
-    if (!INVOICE_TEMPLATES.includes(template)) return res.status(404).send('Template not found');
-    const setting = await loadSetting();
-    if (req.query.note !== undefined) setting.note = String(req.query.note);
+    const ctx = await previewContext(req, req.params.template);
+    if (!ctx) return res.status(404).send('Template not found');
     const doc = sampleDocument(req.query.doc_type);
-    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'thermal', overrides: overridesFromQuery(req.query) }));
-  } catch (e) { next(e); }
+    res.type('html').send(renderInvoiceHtml({ doc, setting: ctx.setting, template: ctx.template, paper: 'thermal', overrides: overridesFromQuery(req.query) }));
+  } catch (e) { if (e.status === 422 || e instanceof PrintTemplateValidationError) return res.status(422).type('text').send(e.message); next(e); }
 });
 
 // GET /print/a4-preview/:template
 router.get('/a4-preview/:template', previewGuard, async (req, res, next) => {
   try {
-    const template = norm(req.params.template);
-    if (!INVOICE_TEMPLATES.includes(template)) return res.status(404).send('Template not found');
-    const setting = await loadSetting();
-    if (req.query.note !== undefined) setting.note = String(req.query.note);
+    const ctx = await previewContext(req, req.params.template);
+    if (!ctx) return res.status(404).send('Template not found');
     const doc = sampleDocument(req.query.doc_type);
-    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'a4', overrides: overridesFromQuery(req.query) }));
-  } catch (e) { next(e); }
+    res.type('html').send(renderInvoiceHtml({ doc, setting: ctx.setting, template: ctx.template, paper: 'a4', overrides: overridesFromQuery(req.query) }));
+  } catch (e) { if (e.status === 422 || e instanceof PrintTemplateValidationError) return res.status(422).type('text').send(e.message); next(e); }
 });
 
 // GET /print/sticker-preview/:template?  (default: classic)
@@ -488,12 +579,10 @@ router.get('/sticker-preview/:template?', previewGuard, async (req, res, next) =
 router.get('/share-preview/:size/:template', previewGuard, async (req, res, next) => {
   try {
     const size = norm(req.params.size);
-    const template = norm(req.params.template);
-    if (!SHARE_SIZES.includes(size) || !INVOICE_TEMPLATES.includes(template)) {
-      return res.status(404).send('Preview template not found');
-    }
-    const setting = await loadSetting();
-    if (req.query.note !== undefined) setting.note = String(req.query.note);
+    if (!SHARE_SIZES.includes(size)) return res.status(404).send('Preview template not found');
+    const ctx = await previewContext(req, req.params.template);
+    if (!ctx) return res.status(404).send('Preview template not found');
+    const { setting, template } = ctx;
     if (req.query.show_logo !== undefined) setting.share_show_logo = qBool(req.query.show_logo, true);
     const doc = sampleDocument(req.query.doc_type);
     // .NET share preview of a sale invoice uses INV-00104 / Muhammad Usman.
@@ -502,7 +591,7 @@ router.get('/share-preview/:size/:template', previewGuard, async (req, res, next
       doc.partyName = 'Muhammad Usman';
     }
     res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: size, colorMode: true, overrides: overridesFromQuery(req.query) }));
-  } catch (e) { next(e); }
+  } catch (e) { if (e.status === 422 || e instanceof PrintTemplateValidationError) return res.status(422).type('text').send(e.message); next(e); }
 });
 
 // GET /print/ruler-slip — calibration ruler: mm ticks across the full
@@ -522,7 +611,7 @@ router.get('/ruler-slip', previewGuard, async (req, res, next) => {
       ticks.push(`<div style="position:absolute;left:${mm}mm;top:0;width:0;border-left:1px solid #000;height:${major ? 8 : 4}mm;">${major ? `<span style="position:absolute;top:8mm;left:-3mm;width:6mm;text-align:center;font-size:7px;">${mm}</span>` : ''}</div>`);
     }
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${esc(printMetaContent(cal, { document: 'ruler-slip' }))}"><meta name="karobar-template" content="${esc(template)}"><title>Printer ruler slip</title>
-<style>${cal.pageCss}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:0;width:${cal.paperWidthMm}mm;color:#000;font-size:10px;}
+<style>${cal.pageCss}*{box-sizing:border-box;}*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:system-ui,sans-serif;margin:0;width:${cal.paperWidthMm}mm;color:#000;font-weight:600;font-size:11px;}
 @media print{.noprint{display:none}}</style></head><body>
 <div style="margin-left:${cal.leftOffsetMm}mm;width:${cal.contentWidthMm}mm;border:2px solid #000;padding:4px;text-align:center;font-weight:800;">CONTENT ${cal.contentWidthMm}mm on ${cal.paperWidthMm}mm paper<br><small>offset ${cal.leftOffsetMm}mm &bull; template ${esc(template)} &bull; ${esc(setting.store_name || 'Karobar App')}</small></div>
 <div style="position:relative;height:14mm;margin-top:4mm;">${ticks.join('')}</div>

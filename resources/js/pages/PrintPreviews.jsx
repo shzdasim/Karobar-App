@@ -23,6 +23,7 @@ import {
 } from "@heroicons/react/24/solid";
 import { GlassCard, GlassSectionHeader, GlassBtn } from "@/components";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
 
 const INVOICE_TEMPLATES = [
   { id: "standard", name: "Standard", desc: "Classic layout with store branding" },
@@ -151,11 +152,11 @@ export default function PrintPreviews() {
                         onClick={async (e) => {
                           e.preventDefault();
                           const u = await fetchSignedPrintUrl(url).catch(() => null);
-                          if (u) window.open(u, "_blank", "noopener,noreferrer");
+                          if (u) printUrlViaIframe(u, { title: `${t.name} preview` });
                         }}
                         className="g-btn-ghost inline-flex items-center gap-1 px-2"
-                        title={`Open ${t.name} preview in a new tab`}
-                        aria-label={`Open ${t.name} preview in a new tab`}
+                        title={`Open ${t.name} in the print popup`}
+                        aria-label={`Open ${t.name} in the print popup`}
                       >
                         <ArrowTopRightOnSquareIcon className="w-4 h-4" aria-hidden="true" />
                       </a>
@@ -186,12 +187,12 @@ export default function PrintPreviews() {
             onClick={async (e) => {
               e.preventDefault();
               const u = await fetchSignedPrintUrl(selected.url).catch(() => null);
-              if (u) window.open(u, "_blank", "noopener,noreferrer");
+              if (u) printUrlViaIframe(u, { title: selected.label });
             }}
             className="g-btn-ghost inline-flex items-center gap-2 px-3 py-2"
           >
             <ArrowTopRightOnSquareIcon className="w-4 h-4" aria-hidden="true" />
-            Open {selected.label} in a new tab
+            Open {selected.label} in print popup
           </a>
         </div>
       </GlassCard>

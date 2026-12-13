@@ -38,6 +38,7 @@ import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
+import { getAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import {
   GuideBotTopbarButton,
   useGuideBotOpenState,
@@ -102,6 +103,7 @@ export default function BarcodePos() {
 
   // Post-checkout success modal
   const [completedSale, setCompletedSale] = useState(null);
+  const autoOpenedForRef = useRef(null);
 
   // Print the completed sale's receipt through the Settings template.
   const printCompletedReceipt = async () => {
@@ -109,8 +111,9 @@ export default function BarcodePos() {
     try {
       const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
       if (data?.url) {
-        setDocumentPrintUrl(data.url);
-        await printUrlViaIframe(data.url);
+        const mintUrl = `/api/sale-invoices/${completedSale.invoice_id}/print-url`;
+        setDocumentPrintUrl(data.url, { mintUrl, title: "Sale receipt" });
+        await printUrlViaIframe(data.url, { mintUrl, title: "Sale receipt" });
       } else toast.error("Failed to generate receipt print link.");
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to print receipt.");
@@ -129,7 +132,17 @@ export default function BarcodePos() {
     (async () => {
       try {
         const { data } = await axios.get(`/api/sale-invoices/${completedSale.invoice_id}/print-url`);
-        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+        if (!cancelled && data?.url) {
+          const mintUrl = `/api/sale-invoices/${completedSale.invoice_id}/print-url`;
+          setDocumentPrintUrl(data.url, { mintUrl, title: "Sale receipt" });
+          // Auto-print repurposed: auto-OPEN the preview popup after a
+          // sale (Settings > Printer toggle). Nothing prints until the
+          // cashier presses Print in the popup.
+          if (getAutoOpenPrintPopup() && autoOpenedForRef.current !== completedSale.invoice_id) {
+            autoOpenedForRef.current = completedSale.invoice_id;
+            printUrlViaIframe(data.url, { mintUrl, title: "Sale receipt" });
+          }
+        }
       } catch {
         // receipt printing retries from the Print button
       }

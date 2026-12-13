@@ -310,7 +310,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
     }
   };
 
-  // Direct silent print logic (matches native-windows-app: no about:blank popup)
+  // Opens the global print popup preview (never prints directly)
   const handlePrint = async () => {
     if (!id) return;
     try {
@@ -319,8 +319,8 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         toast.error("Failed to generate print link.");
         return;
       }
-      setDocumentPrintUrl(data.url);
-      await printUrlViaIframe(data.url);
+      setDocumentPrintUrl(data.url, { mintUrl: `/api/sale-invoices/${id}/print-url`, title: "Sale invoice" });
+      await printUrlViaIframe(data.url, { mintUrl: `/api/sale-invoices/${id}/print-url`, title: "Sale invoice" });
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
@@ -334,7 +334,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
     (async () => {
       try {
         const { data } = await axios.get(`/api/sale-invoices/${id}/print-url`);
-        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url, { mintUrl: `/api/sale-invoices/${id}/print-url`, title: "Sale invoice" });
       } catch {
         // print-url failing must not break the page; the Print button retries
       }

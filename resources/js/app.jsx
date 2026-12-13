@@ -17,8 +17,11 @@ import { CurrencyProvider } from "./context/CurrencyContext.jsx";
 import Routing from "./routes/index.jsx";
 import { initAxiosAuth } from "./context/axiosSetup.js";
 import { installElectronIntegration } from "./utils/shortcutModifier.js";
+import { installPrintPopupShortcuts } from "./utils/printHelper.js";
+import PrintPopup from "./components/PrintPopup.jsx";
 initAxiosAuth();
 installElectronIntegration();
+installPrintPopupShortcuts();
 
 ReactDOM.createRoot(document.getElementById("app")).render(
   <BrowserRouter>
@@ -28,6 +31,7 @@ ReactDOM.createRoot(document.getElementById("app")).render(
           <SaleSystemProvider>
             <CurrencyProvider>
               <Routing />
+              <PrintPopup />
             </CurrencyProvider>
           </SaleSystemProvider>
         </ThemeProvider>

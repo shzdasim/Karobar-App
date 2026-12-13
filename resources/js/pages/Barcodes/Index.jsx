@@ -1046,8 +1046,7 @@ export default function BarcodeIndex() {
         storeInfo.store_name ||
         "Karobar Store";
 
-      // Open print window (falls back to hidden print iframe if popups are blocked)
-      const printWindow = window.open("", "_blank", "width=850,height=700");
+      // Barcode labels open in the global print popup preview.
 
       // Generate HTML content for printing
       const isRoll = layout.paper_type === "roll";
@@ -1302,23 +1301,11 @@ export default function BarcodeIndex() {
         </head>
         <body>
           ${labelsHtml}
-          <script>
-            window.onload = function() {
-              window.print();
-              setTimeout(function() { window.close(); }, 500);
-            };
-          </script>
         </body>
         </html>
       `;
 
-      if (printWindow) {
-        printWindow.document.open();
-        printWindow.document.write(fullHtml);
-        printWindow.document.close();
-      } else {
-        printHtmlViaIframe(fullHtml);
-      }
+      printHtmlViaIframe(fullHtml, { title: "Barcode labels" });
     } catch (err) {
       toast.error("Failed to generate print layout");
     } finally {

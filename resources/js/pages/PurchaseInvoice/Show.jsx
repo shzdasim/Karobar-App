@@ -289,8 +289,8 @@ export default function PurchaseInvoiceShow() {
         toast.error("Failed to generate print link.");
         return;
       }
-      setDocumentPrintUrl(data.url);
-      await printUrlViaIframe(data.url);
+      setDocumentPrintUrl(data.url, { mintUrl: `/api/purchase-invoices/${id}/print-url`, title: "Purchase invoice" });
+      await printUrlViaIframe(data.url, { mintUrl: `/api/purchase-invoices/${id}/print-url`, title: "Purchase invoice" });
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
@@ -303,7 +303,7 @@ export default function PurchaseInvoiceShow() {
     (async () => {
       try {
         const { data } = await axios.get(`/api/purchase-invoices/${id}/print-url`);
-        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url, { mintUrl: `/api/purchase-invoices/${id}/print-url`, title: "Purchase invoice" });
       } catch {
         // printing retries from the Print button
       }

@@ -89,7 +89,7 @@ test('renderer: detailed thermal = 4 columns, code nested, fixed layout', () => 
   assert.doesNotMatch(html, /<th>Code<\/th>/);
   assert.match(html, /Code: SKU-9999/);
   assert.match(html, /table-layout:fixed/);
-  assert.match(html, /<colgroup><col style="width:46%">/);
+  assert.match(html, /<colgroup><col style="width:44%">/);
   assert.match(html, /width:68mm/);
   assert.match(html, /margin:0 0 0 6mm/);
   assert.match(html, /karobarOverflowPx/);

@@ -569,7 +569,7 @@ ${
       if (!orderRows.length) return toast.error("No products with Order Packs > 0 to print.");
 
       const html = buildPrintHtml(type);
-      await printHtmlViaIframe(html);
+      await printHtmlViaIframe(html, { title: "Purchase order" });
     },
     [canView, rows.length, orderRows.length, buildPrintHtml, printerType]
   );

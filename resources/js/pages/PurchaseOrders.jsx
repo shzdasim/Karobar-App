@@ -333,8 +333,8 @@ export default function PurchaseOrders() {
         toast.error("Failed to generate print link.");
         return;
       }
-      if (data?.url) setDocumentPrintUrl(data.url);
-      await printSlipUrl(data);
+      if (data?.url) setDocumentPrintUrl(data.url, { mintUrl: `/api/purchase-orders/${orderId}/print-url`, title: "Purchase order" });
+      await printSlipUrl(data, { mintUrl: `/api/purchase-orders/${orderId}/print-url`, title: "Purchase order" });
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
@@ -351,7 +351,7 @@ export default function PurchaseOrders() {
     (async () => {
       try {
         const { data } = await axios.get(`/api/purchase-orders/${order.id}/print-url`);
-        if (!cancelled && data?.url) setDocumentPrintUrl(data.url);
+        if (!cancelled && data?.url) setDocumentPrintUrl(data.url, { mintUrl: `/api/purchase-orders/${order.id}/print-url`, title: "Purchase order" });
       } catch {
         // printing retries from the Print Order button
       }

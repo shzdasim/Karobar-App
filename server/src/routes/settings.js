@@ -9,6 +9,10 @@ const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
 const whatsappAgent = require('../services/whatsappAgent');
 const { signedStorageUrl } = require('../services/signedUrls');
+const {
+  isCustomTemplateId, parseCustomTemplates, normalizeTemplateList,
+  PrintTemplateValidationError,
+} = require('../services/printTemplates');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -72,6 +76,9 @@ const SETTING_DEFAULTS = {
   print_geometry_version: 2,
   print_printer_device: '',
   print_calibration_json: null,
+  // Custom print templates (2026-12-13): JSON array of
+  // {id:'custom:<slug>',name,base,options}; CRUD via /api/print-templates.
+  print_custom_templates_json: null,
 };
 
 
@@ -124,6 +131,7 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['print_geometry_version', 'INT NOT NULL DEFAULT 2'],
   ['print_printer_device', "VARCHAR(255) NOT NULL DEFAULT ''"],
   ['print_calibration_json', 'JSON NULL'],
+  ['print_custom_templates_json', 'JSON NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -187,7 +195,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'print_margin_top_mm', 'print_margin_bottom_mm', 'print_font_scale',
       'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
       'print_paper_size_mm', 'print_left_offset_mm', 'print_geometry_version',
-      'print_printer_device'];
+      'print_printer_device', 'print_custom_templates_json'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -316,17 +324,47 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         updates[bf] = (v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true') ? 1 : 0;
       }
     }
+    // Custom print templates list (primary writer is /api/print-templates;
+    // accepted here too so a Settings save can carry it). Validated loud:
+    // a malformed list must never save and silently drop templates.
+    let customTemplates = null;
+    if (updates.print_custom_templates_json !== undefined) {
+      try {
+        customTemplates = normalizeTemplateList(updates.print_custom_templates_json);
+        updates.print_custom_templates_json = JSON.stringify(customTemplates);
+      } catch (e) {
+        if (e instanceof PrintTemplateValidationError) {
+          return res.status(422).json({ message: e.message, errors: e.errors });
+        }
+        throw e;
+      }
+    }
     // Template/printer values must be real ids — an invalid value used
     // to save silently and every print fell back to 'standard', which
-    // looked like Settings being ignored.
+    // looked like Settings being ignored. A custom:<slug> id is valid
+    // only while that template exists (in this same save, or stored).
     const VALID_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
     for (const f of ['thermal_template', 'a4_template']) {
       if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).trim() !== '') {
         const v = String(updates[f]).trim().toLowerCase();
-        if (!VALID_TEMPLATES.includes(v)) {
-          return res.status(422).json({ message: `The ${f} must be one of: ${VALID_TEMPLATES.join(', ')}.`, errors: { [f]: ['Invalid template.'] } });
+        if (VALID_TEMPLATES.includes(v)) {
+          updates[f] = v;
+        } else if (isCustomTemplateId(v)) {
+          if (customTemplates === null) {
+            const cur = (await pool.query(
+              'SELECT print_custom_templates_json FROM settings WHERE id = 1 LIMIT 1'))[0][0] || {};
+            customTemplates = parseCustomTemplates(cur.print_custom_templates_json);
+          }
+          if (!customTemplates.some((t) => t.id === v)) {
+            return res.status(422).json({
+              message: `The ${f} custom template "${v}" does not exist. Save the template first.`,
+              errors: { [f]: ['Custom template not found.'] },
+            });
+          }
+          updates[f] = v;
+        } else {
+          return res.status(422).json({ message: `The ${f} must be one of: ${VALID_TEMPLATES.join(', ')}, or a saved custom template.`, errors: { [f]: ['Invalid template.'] } });
         }
-        updates[f] = v;
       }
     }
     if (updates.printer_type !== undefined && updates.printer_type !== null && String(updates.printer_type).trim() !== '') {

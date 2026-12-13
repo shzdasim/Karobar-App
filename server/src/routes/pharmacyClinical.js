@@ -167,19 +167,19 @@ function renderDosageLabelsHtml(invoice, items, config, storeName, opts = {}, se
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${meta}"><title>Dosage Stickers ${esc(invoice.posted_number || '')}</title>
 <style>
   ${pageCss}
-  *{box-sizing:border-box}
-  body{font-family:system-ui,"Noto Nastaliq Urdu",sans-serif;margin:0 auto 0 ${leftOffsetMm}mm;width:${contentMm}mm;padding:8px 0;color:#111;background:#fff}
-  .sticker{width:100%;border:1px dashed #888;border-radius:2px;padding:8px 10px;margin:0 0 8px;display:flex;flex-direction:column;justify-content:space-between;page-break-inside:avoid${isLabelPrinter ? ';page-break-after:always;break-after:page' : ''}}
-  .hdr{display:flex;justify-content:space-between;gap:8px;text-transform:uppercase;line-height:1.2;border-bottom:1px solid #111;padding-bottom:2px;font-size:${px(config.font_size_header, 9)}px;font-weight:${Number(config.font_weight_header || 800)}}
-  .hdr.bold{background:#111;color:#fff;padding:2px 6px;margin:-8px -10px 4px;border-bottom:none}
+  *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  body{font-family:system-ui,"Noto Nastaliq Urdu",sans-serif;margin:0 auto 0 ${leftOffsetMm}mm;width:${contentMm}mm;padding:8px 0;color:#000;font-weight:600;background:#fff}
+  .sticker{width:100%;border:1px dashed #000;border-radius:2px;padding:8px 10px;margin:0 0 8px;display:flex;flex-direction:column;justify-content:space-between;page-break-inside:avoid${isLabelPrinter ? ';page-break-after:always;break-after:page' : ''}}
+  .hdr{display:flex;justify-content:space-between;gap:8px;text-transform:uppercase;line-height:1.2;border-bottom:1px solid #000;padding-bottom:2px;font-size:${px(config.font_size_header, 9)}px;font-weight:${Number(config.font_weight_header || 800)}}
+  .hdr.bold{background:#000;color:#fff;padding:2px 6px;margin:-8px -10px 4px;border-bottom:none}
   .patient{display:flex;justify-content:space-between;gap:8px;margin-top:2px;line-height:1.2}
   .product{margin-top:2px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .dosage{text-align:center;border:1px solid #111;background:#f8f8f8;border-radius:4px;padding:4px 6px;margin:4px 0;line-height:1.4}
+  .dosage{text-align:center;border:1px solid #000;background:#fff;border-radius:4px;padding:4px 6px;margin:4px 0;line-height:1.4}
   .footer{display:flex;justify-content:space-between;gap:8px;line-height:1}
   @media print{body{padding:0}.sticker{margin:0 0 4px;border-style:solid} .noprint{display:none}}${geometry.contrastCss}
 </style></head><body>
 ${stickers}
-${opts.auto_print ? '<script>window.onload=function(){setTimeout(function(){window.print()},250)}<\/script>' : ''}
+<!-- auto_print removed: print popup owns printing -->
 </body></html>`;
 }
 

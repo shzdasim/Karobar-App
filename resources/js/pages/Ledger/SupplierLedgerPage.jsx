@@ -695,7 +695,6 @@ const [suppliers, setSuppliers] = useState([]);
   const handlePrint = async (type /* 'a4'|'thermal' optional */) => {
     if (!can.view) return toast.error("You don't have permission to print.");
     if (!supplierId) return toast.error("Select a supplier first");
-    const w = window.open("about:blank", "_blank");
     try {
       const { data } = await axios.get("/api/supplier-ledger/print-url", {
         params: {
@@ -705,15 +704,15 @@ const [suppliers, setSuppliers] = useState([]);
           to: toDate || undefined,
         },
       });
-      if (!w) {
-        setDocumentPrintUrl(data.url);
-        await printUrlViaIframe(data.url);
-        return;
-      }
-      setDocumentPrintUrl(data.url);
-      w.location.replace(data.url);
+      const mintParams = {
+        supplier_id: supplierId,
+        type: type || undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+      };
+      setDocumentPrintUrl(data.url, { mintUrl: "/api/supplier-ledger/print-url", mintParams, title: "Supplier ledger" });
+      await printUrlViaIframe(data.url, { mintUrl: "/api/supplier-ledger/print-url", mintParams, title: "Supplier ledger" });
     } catch (err) {
-      try { if (w) w.close(); } catch {}
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
     }
   };

@@ -50,12 +50,11 @@ export function installElectronIntegration() {
   if (installed || typeof window === "undefined" || !isElectronApp()) return;
   installed = true;
 
-  // 1) Make all direct window.print() calls silent in Electron
-  window.print = () => {
-    window.karobarElectron.silentPrint().catch(() => {});
-  };
+  // window.print() + Ctrl/Cmd+P are owned by the print popup
+  // (utils/printHelper.js) — silent printing is deleted, and P is
+  // never bridged to the Alt+P handlers below.
 
-  // 2) Bridge Cmd+<key> (Mac) / Ctrl+<key> (Win/Linux) -> existing e.altKey handlers
+  // Bridge Cmd+<key> (Mac) / Ctrl+<key> (Win/Linux) -> existing e.altKey handlers
   const mac = isMacPlatform();
   window.addEventListener(
     "keydown",
@@ -68,6 +67,7 @@ export function installElectronIntegration() {
 
       const keyLower = String(e.key || "").toLowerCase();
       if (!keyLower || ["meta", "control", "alt", "shift"].includes(keyLower)) return;
+      if (keyLower === "p" || e.code === "KeyP") return; // print popup owns Ctrl/Cmd+P
 
       // Preserve native Copy/Paste/Cut/SelectAll/Undo in inputs or when text is selected
       if (TEXT_EDIT_KEYS.has(keyLower)) {

@@ -33,7 +33,7 @@ import { printUrlViaIframe } from "@/utils/printHelper.js";
 async function printDocumentViaSettings(type, id) {
   try {
     const { data } = await axios.get("/api/share/print-url", { params: { type, id }, cache: false });
-    if (data?.url) await printUrlViaIframe(data.url);
+    if (data?.url) await printUrlViaIframe(data.url, { mintUrl: "/api/share/print-url", mintParams: { type, id }, title: "Print preview" });
     else toast.error("Failed to generate print link.");
   } catch (err) {
     toast.error(err?.response?.data?.message || "Failed to generate print link.");

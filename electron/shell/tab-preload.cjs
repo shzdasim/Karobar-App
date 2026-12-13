@@ -1,13 +1,19 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
+// Print: dialogPrint ONLY (silent printing deleted 2026-12-13). Called
+// by the in-app print popup's Print button with { url } or { html };
+// opens the system dialog (silent:false, enforced in main) and resolves
+// {status:'printed'|'cancelled'|'error', error?}. Only url/html cross
+// the bridge — a payload.silent or similar is stripped here.
 contextBridge.exposeInMainWorld('karobarElectron', {
   isElectron: true,
   platform: process.platform,
-  silentPrint: () => ipcRenderer.invoke('tab:silentPrint'),
-  silentPrintUrl: (url) => ipcRenderer.invoke('tab:silentPrintUrl', url),
-  silentPrintHtml: (html) => ipcRenderer.invoke('tab:silentPrintHtml', html),
+  dialogPrint: (payload) => ipcRenderer.invoke('tab:dialogPrint', {
+    url: payload && typeof payload.url === 'string' ? payload.url : '',
+    html: payload && typeof payload.html === 'string' ? payload.html : '',
+  }),
 });
 
 // Counter-terminal identity + printer choice (Phase 1D). This preload
@@ -38,31 +44,3 @@ contextBridge.exposeInMainWorld('karobarTerminalPending', {
   unresolved: () => ipcRenderer.invoke('terminal:pendingUnresolved'),
 });
 
-function patchWindowPrint() {
-  webFrame
-    .executeJavaScript(
-      `(function () {
-        if (window.karobarElectron && !window.__karobarPrintPatched) {
-          window.__karobarPrintPatched = true;
-          window.print = function () {
-            // Print the document template when the page publishes one
-            // (window.__karobarPrintUrl, set by printable pages); otherwise
-            // print the active tab as before. Without this check every
-            // window.print() came out as a generic print of the app page.
-            var u = window.__karobarPrintUrl;
-            if (typeof u === 'string' && u) {
-              return window.karobarElectron.silentPrintUrl(u);
-            }
-            return window.karobarElectron.silentPrint();
-          };
-        }
-      })();`
-    )
-    .catch(() => {});
-}
-
-if (document.readyState === 'loading') {
-  window.addEventListener('DOMContentLoaded', patchWindowPrint, { once: true });
-} else {
-  patchWindowPrint();
-}

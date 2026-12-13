@@ -232,7 +232,7 @@ export function DosageStickersModal({ isOpen, onClose, invoice, stickerConfig, o
         let html;
         try {
           const { data: labelRes } = await axios.get(`/api/sale-invoices/${invoice.id}/dosage-labels-url`, {
-            params: { width_mm: activeW, height_mm: activeH, printer_mode: mode, auto_print: 1 },
+            params: { width_mm: activeW, height_mm: activeH, printer_mode: mode },
           });
           if (labelRes?.url) url = labelRes.url;
           if (labelRes?.html) html = labelRes.html;
@@ -240,14 +240,14 @@ export function DosageStickersModal({ isOpen, onClose, invoice, stickerConfig, o
           // No unsigned fallback: print pages require a signed URL now.
         }
         if (html) {
-          await printHtmlViaIframe(html);
+          await printHtmlViaIframe(html, { title: "Dosage stickers" });
         } else if (url) {
-          await printUrlViaIframe(url);
+          await printUrlViaIframe(url, { title: "Dosage stickers", allowTemplate: false });
         } else {
           toast.error("Could not open the dosage labels for printing.");
           return;
         }
-        toast.success(`Dosage stickers sent to printer (${activeW}×${activeH}mm)`);
+        toast.success(`Dosage stickers ready (${activeW}×${activeH}mm) — press Print in the preview`);
       }
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to save dosage instructions");

@@ -103,10 +103,10 @@ test('overrides: test print and modal preview mint with unsaved values', () => {
   assert.ok(src.includes('fetchSignedPrintUrl(previewPath(previewingType, previewingTemplate.id))'));
 });
 
-test('ruler slip: signed mint first, window.open fallback, same overrides', () => {
+test('ruler slip: signed mint first, print-popup fallback, same overrides', () => {
   assert.ok(src.includes('withCalibrationOverrides("/print/ruler-slip", form, { template: activeTemplate })'));
   assert.ok(src.includes('await fetchSignedPrintUrl(path)'));
-  assert.ok(src.includes('window.open(path, "_blank", "noopener,noreferrer")'));
+  assert.ok(src.includes('printUrlViaIframe(path, { title: "Ruler slip", allowTemplate: false })'));
   assert.ok(src.includes('Ruler Slip'));
 });
 

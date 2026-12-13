@@ -17,6 +17,9 @@ const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
 const { searchFormulationEverywhere } = require('../services/formulationSearch');
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
+const {
+  isCustomTemplateId, findCustomTemplate, parseCustomTemplates,
+} = require('../services/printTemplates');
 
 const router = express.Router();
 
@@ -69,6 +72,17 @@ router.get('/share/print-url', async (req, res, next) => {
     if (!SUPPORTED_TYPES.includes(type)) return res.status(422).json({ message: 'Unsupported document type' });
     const params = { type, id: req.query.id, customer_id: req.query.customer_id, supplier_id: req.query.supplier_id };
     if (!(await assertShareDocExists(type, params))) return res.status(404).json({ message: 'Not found' });
+    // Explicit template must exist (built-in or saved custom) — fail
+    // here, not as a blank print window later.
+    if (req.query.template) {
+      const tpl = String(req.query.template).trim().toLowerCase();
+      if (!SUPPORTED_PDF_DESIGNS.includes(tpl)) {
+        const [srows] = await pool.query('SELECT print_custom_templates_json FROM settings WHERE id = 1 LIMIT 1');
+        if (!isCustomTemplateId(tpl) || !findCustomTemplate(srows[0] || {}, tpl)) {
+          return res.status(422).json({ message: `Print template "${tpl}" does not exist.`, errors: { template: ['Template not found.'] } });
+        }
+      }
+    }
     // Render-time resolution: mint carries only explicit overrides, so a
     // Settings template change applies to the very next print.
     const q = { type };
@@ -225,7 +239,10 @@ function validateShareParams(body, { requireEmail, requireMessage, requirePhone 
   const errors = {};
   if (!SUPPORTED_TYPES.includes(body.type)) errors.type = ['The selected type is invalid.'];
   if (body.size && !SUPPORTED_PAPER_SIZES.includes(body.size)) errors.size = ['The selected size is invalid.'];
-  if (body.template && !SUPPORTED_PDF_DESIGNS.includes(body.template)) errors.template = ['The selected template is invalid.'];
+  // Built-in id or a saved custom:<slug> id (existence is checked
+  // against settings in shareMetadata, loud 422 when missing).
+  if (body.template && !SUPPORTED_PDF_DESIGNS.includes(String(body.template).toLowerCase())
+    && !isCustomTemplateId(body.template)) errors.template = ['The selected template is invalid.'];
   if (requireEmail) {
     if (!body.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email)) || String(body.email).length > 150) {
       errors.email = ['The email must be a valid email address.'];
@@ -856,9 +873,20 @@ function shareMetadata(type, params, ctx, wa = {}) {
     ? params.size
     : (SUPPORTED_PAPER_SIZES.includes(setting.share_paper_size) ? setting.share_paper_size : 'a4');
   const settingDesign = paperSize === 'thermal' ? setting.thermal_template : setting.a4_template;
-  const design = SUPPORTED_PDF_DESIGNS.includes(params.template)
-    ? params.template
-    : (SUPPORTED_PDF_DESIGNS.includes(settingDesign) ? settingDesign : 'standard');
+  const requestedDesign = String(params.template || settingDesign || 'standard').trim().toLowerCase();
+  let design = 'standard';
+  let customTemplate = null;
+  if (SUPPORTED_PDF_DESIGNS.includes(requestedDesign)) {
+    design = requestedDesign;
+  } else if (isCustomTemplateId(requestedDesign)) {
+    customTemplate = findCustomTemplate(setting, requestedDesign);
+    if (!customTemplate) {
+      const e = new Error(`Print template "${requestedDesign}" no longer exists. Pick a template in Settings > Printer.`);
+      e.status = 422; e.errors = { template: ['Custom template not found.'] };
+      throw e;
+    }
+    design = customTemplate.id;
+  }
   const phone = String(ctx.recipient_phone || '').replace(/\D/g, '');
   const normalizedPhone = phone.startsWith('92') ? phone : (phone.startsWith('0') ? `92${phone.slice(1)}` : phone);
   const whatsappText = `${ctx.title} from ${ctx.store_name}${ctx.recipient_name ? ` for ${ctx.recipient_name}` : ''}.`;
@@ -871,6 +899,10 @@ function shareMetadata(type, params, ctx, wa = {}) {
     { id: 'compact', name: 'Compact High-Density', desc: 'Condensed spacing to fit maximum items per page' },
     { id: 'bold', name: 'Bold Modern', desc: 'High-contrast emerald header banner' },
     { id: 'barcode', name: 'Barcode & SKU', desc: 'Includes SKU/barcode column and reference strip' },
+    ...parseCustomTemplates(setting.print_custom_templates_json).map((t) => ({
+      id: t.id, name: t.name, desc: `Custom template (${t.base} base)`,
+      custom: true, base: t.base, options: t.options,
+    })),
   ];
   return {
     type,
@@ -879,6 +911,7 @@ function shareMetadata(type, params, ctx, wa = {}) {
     paper_size: paperSize,
     paper_size_label: paperSize === 'thermal' ? 'Thermal (58mm × 80mm)' : 'A4 Size',
     pdf_template: design,
+    custom_template: customTemplate,
     pdf_template_label: (templates.find((t) => t.id === design) || {}).name || design,
     show_logo: params.show_logo !== undefined ? Boolean(params.show_logo) : setting.share_show_logo !== 0 && setting.share_show_logo !== false,
     has_logo: Boolean(setting.logo_path),
@@ -951,7 +984,7 @@ router.get('/share/pdf', async (req, res, next) => {
         ? '<tr><th>#</th><th>Item</th><th style="text-align:right">Pack Qty</th><th style="text-align:right">Pack Size</th><th style="text-align:right">Unit Qty</th><th style="text-align:right">Pack Price</th><th style="text-align:right">Amount</th></tr>'
         : '<tr><th>#</th><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>';
       const metaRows = (pd.meta || []).filter(([, v]) => v !== '' && v != null)
-        .map(([k, v]) => `<div><span style="color:#555">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('');
+        .map(([k, v]) => `<div><span style="font-weight:700">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('');
       const sectionHtml = (pd.sections || []).map((sec) => `
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ''}
         <table>${sec.headers ? `<thead><tr>${sec.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>` : ''}
@@ -959,9 +992,9 @@ router.get('/share/pdf', async (req, res, next) => {
       const totalsRows = (pd.totals || []).map(([k, v, bold]) =>
         `<tr><td style="border:none">${bold ? `<b>${esc(k)}</b>` : esc(k)}</td><td style="border:none;text-align:right">${bold ? `<b>${esc(v)}</b>` : esc(v)}</td></tr>`).join('');
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(meta.document_title)}</title>
-<style>body{font-family:Arial,sans-serif;margin:40px;color:#111}h1{font-size:22px;border-bottom:2px solid #111;padding-bottom:8px}
-table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;font-size:14px}
-th{background:#f2f2f2}.meta{color:#555;font-size:13px}</style></head><body>
+<style>*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;margin:40px;color:#000;font-weight:600}h1{font-size:23px;font-weight:800;border-bottom:2px solid #000;padding-bottom:8px}
+table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #000;padding:6px 8px;text-align:left;font-size:15px}
+th{background:#000;color:#fff;font-weight:800}.meta{color:#000;font-size:14px;font-weight:700}b,strong{font-weight:800}</style></head><body>
 <h1>${esc(ctx.store_name)}</h1>
 <p><b>${esc(pd.title || meta.document_title)}${pd.docNo ? ` &bull; #${esc(pd.docNo)}` : ''}</b></p>
 <p class="meta">Paper: ${esc(meta.paper_size_label)} &middot; Template: ${esc(meta.pdf_template_label)}</p>
@@ -971,8 +1004,9 @@ ${pd.message ? `<p>${esc(pd.message)}</p>` : ''}
 ${itemRows ? `<table><thead>${itemHead}</thead><tbody>${itemRows}</tbody></table>` : ''}
 ${sectionHtml}
 ${totalsRows ? `<table style="width:320px;margin-left:auto">${totalsRows}</table>` : ''}
-${pd.remarks ? `<p style="color:#555">Remarks: ${esc(pd.remarks)}</p>` : ''}
-${pd.closing ? `<p style="text-align:center;color:#444">${esc(pd.closing)}</p>` : ''}
+${pd.remarks ? `<p>Remarks: ${esc(pd.remarks)}</p>` : ''}
+${pd.closing ? `<p style="text-align:center;font-weight:700">${esc(pd.closing)}</p>` : ''}
+${meta.custom_template?.options?.footerNote ? `<p style="text-align:center;font-weight:800">${esc(meta.custom_template.options.footerNote)}</p>` : ''}
 </body></html>`;
       res.setHeader('Content-Type', 'text/html; charset=UTF-8');
       res.setHeader('Content-Disposition', `inline; filename="${meta.filename.replace(/\.pdf$/, '.html')}"`);

@@ -165,7 +165,6 @@ ${cfg.show_patient || cfg.show_quantity || cfg.show_doctor ? `<div style="displa
 <div style="text-align:center;border:1px solid #111;background:#f8f8f8;border-radius:4px;padding:4px 6px;margin:4px 0;font-size:${px(cfg.font_size_dosage, 10.5)}px;font-weight:${Number(cfg.font_weight_dosage || 800)}">1 + 0 + 1 • کھانے کے بعد (After Meal)</div>
 <div style="display:flex;justify-content:space-between;font-size:${px(cfg.font_size_footer, 8)}px;font-weight:${Number(cfg.font_weight_footer || 700)}"><span>${cfg.show_batch ? "B#: B2409" : ""}${cfg.show_expiry ? " • Exp: 12/27" : ""}</span><span>${cfg.footer_note ? esc(cfg.footer_note) : ""}</span></div>
 </div>
-<script>window.onload=function(){setTimeout(function(){window.print()},250)}<\/script>
 </body></html>`;
 }
 
@@ -264,7 +263,7 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
   const storeName = form?.store_name || "Karobar Pharmacy";
 
   const printSampleSticker = () => {
-    printHtmlViaIframe(buildSampleStickerHtml(config, storeName, form || {}));
+    printHtmlViaIframe(buildSampleStickerHtml(config, storeName, form || {}), { title: "Sample dosage sticker" });
   };
 
   const toggleCard = (key, title, note) => (
