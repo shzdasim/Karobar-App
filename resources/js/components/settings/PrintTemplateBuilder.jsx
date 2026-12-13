@@ -7,6 +7,7 @@
 // never reflected options — that is why "live preview not working".
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
+import { fitPageScale } from "@/utils/printPreviewScale.js";
 import {
   A4_BUILTIN_TEMPLATES, CORE_SECTIONS, LEGACY_TEMPLATES, PAPER_PRESETS,
   TEMPLATE_OPTION_SELECTS, THEME_COLORS, THERMAL_BUILTIN_TEMPLATES,
@@ -115,12 +116,32 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
     return () => { alive = false; clearTimeout(t); };
   }, [previewPath]);
 
+  const kindIsA4 = type === "a4" || templateKindForBase(editor.base) === "a4";
   const paperMm = Number(dims.paperWidthMm) > 0 ? Number(dims.paperWidthMm)
-    : dims.paperPreset === "a4" ? 210 : 80;
+    : dims.paperPreset === "a4" || kindIsA4 ? 210 : 80;
   const contentMm = Number(dims.contentWidthMm) > 0 ? Number(dims.contentWidthMm)
     : paperMm === 210 ? 190 : Math.max(32, paperMm - 12);
   const pxPerMm = 96 / 25.4;
-  const scale = Math.min(1, 380 / (paperMm * pxPerMm));
+  // A4 (or any fixed-height page): show the FULL page fit to the
+  // preview pane. Thermal roll: true width, capped at 380px.
+  const isA4Page = paperMm >= 200;
+  const pageHeightMm = Number(dims.paperHeightMm) > 0 ? Number(dims.paperHeightMm)
+    : isA4Page ? 297 : null;
+  const previewBoxRef = useRef(null);
+  const [previewBox, setPreviewBox] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = previewBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => setPreviewBox({ w: el.clientWidth || 0, h: el.clientHeight || 0 }));
+    ro.observe(el);
+    setPreviewBox({ w: el.clientWidth || 0, h: el.clientHeight || 0 });
+    return () => ro.disconnect();
+  }, []);
+  const pageWidthPx = paperMm * pxPerMm;
+  const pageHeightPx = pageHeightMm ? pageHeightMm * pxPerMm : 640;
+  const scale = pageHeightMm
+    ? fitPageScale(Math.max(0, previewBox.w - 32), Math.max(0, previewBox.h - 90), pageWidthPx, pageHeightPx)
+    : Math.min(1, 380 / pageWidthPx);
   const missingCore = CORE_SECTIONS.filter(([id]) => !opts.sections.some((s) => s.id === id));
 
   const addBlock = (blockType) => {
@@ -279,7 +300,7 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
           </div>
 
           {/* CENTRE: live preview at true width */}
-          <div className="template-builder-preview">
+          <div className="template-builder-preview" ref={previewBoxRef}>
             <div className="template-builder-ruler" aria-hidden="true"
               style={{ width: paperMm * pxPerMm * scale }}>
               {Array.from({ length: Math.floor(paperMm / 10) + 1 }, (_, i) => (
@@ -287,7 +308,7 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
               ))}
             </div>
             <div style={{
-              width: paperMm * pxPerMm * scale, height: 640 * scale,
+              width: pageWidthPx * scale, height: pageHeightPx * scale,
               overflow: "hidden", margin: "0 auto", background: "#fff",
               boxShadow: "0 8px 28px rgba(15,23,42,.18)",
             }}>
@@ -295,7 +316,7 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
                 <iframe key={previewUrl} src={previewUrl} title="Live template preview"
                   data-testid="template-live-preview"
                   style={{
-                    width: paperMm * pxPerMm, height: 640, border: 0,
+                    width: pageWidthPx, height: pageHeightPx, border: 0,
                     transform: `scale(${scale})`, transformOrigin: "top left",
                   }} />
               ) : (
@@ -303,7 +324,7 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
               )}
             </div>
             <p className="settings-hint" style={{ textAlign: "center" }}>
-              {previewBusy ? "Updating preview…" : previewError || `Live preview · ${paperMm}mm paper · ${contentMm}mm content`}
+              {previewBusy ? "Updating preview…" : previewError || `Live preview · ${paperMm}mm${pageHeightMm ? ` × ${pageHeightMm}mm full page` : " paper"} · ${contentMm}mm content`}
             </p>
           </div>
 

@@ -148,7 +148,7 @@ test('popup is mounted once at the app root with picker + Print/Cancel', () => {
   assert.match(app, /installPrintPopupShortcuts\(\)/);
   const popup = readSrc('resources/js/components/PrintPopup.jsx');
   assert.match(popup, /data-testid="print-popup"/);
-  assert.match(popup, /BUILTIN_TEMPLATES/);
+  assert.match(popup, /builtinTemplatesForType/);
   assert.match(popup, /\/api\/print-templates/);
   assert.match(popup, /width: `\$\{paperMm\}mm`/); // true-width preview
   assert.match(popup, /dialogPrint/);

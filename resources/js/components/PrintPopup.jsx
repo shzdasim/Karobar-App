@@ -18,12 +18,13 @@ import {
   setPrintPopupPrinting,
 } from "@/utils/printHelper.js";
 import {
-  BUILTIN_TEMPLATES,
+  builtinTemplatesForType,
   normalizeCustomTemplates,
   templateFromUrl,
   urlWithTemplate,
 } from "@/utils/printTemplates.js";
-import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
+import { ScaledPagePreviewFrame, SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
+import { A4_HEIGHT_PX, A4_WIDTH_PX, fitPageScale } from "@/utils/printPreviewScale.js";
 
 function MiniTemplatePreview({ template }) {
   const o = template.options || {};
@@ -60,6 +61,9 @@ export default function PrintPopup() {
   const [settings, setSettings] = useState(null);
   const [geometry, setGeometry] = useState(null); // {paperWidthMm, contentWidthMm, isThermal}
   const [frameHeight, setFrameHeight] = useState(520);
+  const [zoom, setZoom] = useState("fit"); // A4: fit full page | 100%
+  const [previewBox, setPreviewBox] = useState({ w: 0, h: 0 });
+  const previewBoxRef = useRef(null);
   const [printState, setPrintState] = useState("idle"); // idle | printing
   const [printError, setPrintError] = useState(null);
   const [printNotice, setPrintNotice] = useState(null);
@@ -304,6 +308,15 @@ export default function PrintPopup() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [job, requestClose, handlePrint]);
 
+  useEffect(() => {
+    const el = previewBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => setPreviewBox({ w: el.clientWidth || 0, h: el.clientHeight || 0 }));
+    ro.observe(el);
+    setPreviewBox({ w: el.clientWidth || 0, h: el.clientHeight || 0 });
+    return () => ro.disconnect();
+  }, [job]);
+
   if (!job) return null;
 
   const isThermal = geometry
@@ -316,8 +329,13 @@ export default function PrintPopup() {
     || (Number(settings?.print_paper_width_mm) > 0
       ? Number(settings.print_paper_width_mm)
       : isThermal ? (paperMm === 58 ? 48 : 68) : 190);
-  const templates = [...BUILTIN_TEMPLATES, ...customs];
+  const templates = [...builtinTemplatesForType(isThermal ? "thermal" : "a4"), ...customs];
   const showPicker = Boolean(job.url) && job.allowTemplate !== false;
+  // A4: full 210x297 page fit into the preview pane (zoom 100% =
+  // true size with scroll). Thermal: true width, unscaled.
+  const a4Scale = !isThermal && zoom === "fit"
+    ? fitPageScale(Math.max(0, previewBox.w - 36), Math.max(0, previewBox.h - 36))
+    : 1;
 
   const onFrameLoad = () => {
     try {
@@ -357,7 +375,7 @@ export default function PrintPopup() {
       }}
     >
       <div style={{
-        display: "flex", flexDirection: "column", width: "min(880px, 100%)",
+        display: "flex", flexDirection: "column", width: isThermal ? "min(880px, 100%)" : "min(1180px, 100%)",
         height: "min(92vh, 880px)", borderRadius: 20, overflow: "hidden",
         background: "var(--workspace-surface, #fff)", color: "var(--workspace-ink, #0f172a)",
         border: "1px solid var(--workspace-border, #e2e8f0)",
@@ -374,6 +392,17 @@ export default function PrintPopup() {
               {" · Nothing prints until you press Print"}
             </div>
           </div>
+          {!isThermal && (
+            <span style={{ display: "inline-flex", gap: 4 }} role="group" aria-label="Preview zoom">
+              {[["fit", "Fit page"], ["100", "100%"]].map(([v, label]) => (
+                <button key={v} type="button" aria-pressed={zoom === v}
+                  onClick={() => setZoom(v)}
+                  className={`products-action ${zoom === v ? "products-action-primary theme-btn-primary" : "theme-btn-secondary"}`}>
+                  {label}
+                </button>
+              ))}
+            </span>
+          )}
           <button type="button" onClick={requestClose} disabled={printing} aria-label="Close print preview"
             className="products-action theme-btn-secondary">✕</button>
         </div>
@@ -398,7 +427,7 @@ export default function PrintPopup() {
             <div style={{
               width: 196, flexShrink: 0, overflowY: "auto", padding: 12,
               borderRight: "1px solid var(--workspace-border, #e2e8f0)",
-              display: "grid", gap: 10, alignContent: "start",
+              display: "flex", flexDirection: "column", gap: 10,
             }}>
               <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", opacity: 0.65 }}>
                 Template
@@ -413,15 +442,18 @@ export default function PrintPopup() {
                     disabled={switching || printing}
                     onClick={() => switchTemplate(t.id)}
                     style={{
-                      textAlign: "left", padding: 8, borderRadius: 14, cursor: "pointer",
+                      textAlign: "left", padding: 8, borderRadius: 14, cursor: "pointer", minWidth: 0, overflow: "hidden", flexShrink: 0,
                       border: `2px solid ${active ? "var(--workspace-accent, #2563eb)" : "var(--workspace-border, #e2e8f0)"}`,
                       background: active ? "color-mix(in srgb, var(--workspace-accent, #2563eb) 8%, transparent)" : "transparent",
                       color: "inherit",
                     }}
                   >
-                    <span style={{ display: "block", height: 86, overflow: "hidden", borderRadius: 8, border: "1px solid var(--workspace-border, #e2e8f0)", background: "#fff", pointerEvents: "none" }}>
+                    <span style={{ display: "block", height: isThermal ? 86 : "auto", overflow: "hidden", borderRadius: 8, border: "1px solid var(--workspace-border, #e2e8f0)", background: "#fff", pointerEvents: "none" }}>
                       {t.custom ? (
                         <MiniTemplatePreview template={t} />
+                      ) : !isThermal ? (
+                        <ScaledPagePreviewFrame path={`/print/a4-preview/${t.id}`}
+                          title={`${t.name} template thumbnail`} />
                       ) : (
                         <span style={{ display: "block", width: "200%", height: "200%", transform: "scale(.5)", transformOrigin: "top left" }}>
                           <SignedPrintPreviewFrame
@@ -444,25 +476,35 @@ export default function PrintPopup() {
             </div>
           )}
 
-          <div style={{
+          <div ref={previewBoxRef} style={{
             flex: 1, minWidth: 0, overflow: "auto", padding: 18,
             background: "color-mix(in srgb, var(--workspace-ink, #0f172a) 6%, transparent)",
             display: "flex", justifyContent: "center", alignItems: "flex-start",
           }}>
-            <iframe
-              ref={iframeRef}
-              key={previewUrl || "html"}
-              title={job.title || "Print preview"}
-              src={previewUrl || undefined}
-              srcDoc={previewUrl ? undefined : job.html}
-              sandbox="allow-same-origin allow-scripts allow-modals"
-              onLoad={onFrameLoad}
-              style={{
-                width: `${paperMm}mm`, maxWidth: "none", flexShrink: 0,
-                height: frameHeight, border: 0, background: "#fff",
-                boxShadow: "0 8px 28px rgba(2,6,23,.22)",
-              }}
-            />
+            <div data-testid="print-preview-page" style={isThermal ? { flexShrink: 0 } : {
+              width: A4_WIDTH_PX * a4Scale, height: A4_HEIGHT_PX * a4Scale,
+              flexShrink: 0, overflow: "hidden", background: "#fff",
+              boxShadow: "0 8px 28px rgba(2,6,23,.22)",
+            }}>
+              <iframe
+                ref={iframeRef}
+                key={previewUrl || "html"}
+                title={job.title || "Print preview"}
+                src={previewUrl || undefined}
+                srcDoc={previewUrl ? undefined : job.html}
+                sandbox="allow-same-origin allow-scripts allow-modals"
+                onLoad={onFrameLoad}
+                style={isThermal ? {
+                  width: `${paperMm}mm`, maxWidth: "none", flexShrink: 0,
+                  height: frameHeight, border: 0, background: "#fff",
+                  boxShadow: "0 8px 28px rgba(2,6,23,.22)",
+                } : {
+                  width: A4_WIDTH_PX, height: A4_HEIGHT_PX, border: 0,
+                  background: "#fff", transform: `scale(${a4Scale})`,
+                  transformOrigin: "top left",
+                }}
+              />
+            </div>
           </div>
         </div>
 

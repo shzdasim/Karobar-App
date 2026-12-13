@@ -15,7 +15,7 @@ import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 import PrintTemplateGallery from "@/components/settings/PrintTemplateGallery.jsx";
 import { BUSINESS_PRINT_FIELDS, getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
-import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
+import { ScaledPagePreviewFrame, SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
 import { PrinterIcon, DocumentTextIcon, EyeIcon, ScaleIcon, IdentificationIcon } from "@heroicons/react/24/solid";
 
 // Every common thermal roll + Auto; any other width can be typed.
@@ -641,12 +641,19 @@ export default function PrinterSetting({
             </div>
             <div className="settings-modal-body-flush">
               <div className="settings-template-frame"
-                style={{ maxWidth: previewingType === 'a4' ? '560px' : '400px' }}>
-                <SignedPrintPreviewFrame
-                  path={previewPath(previewingType, previewingTemplate.id)}
-                  sandbox="allow-same-origin allow-scripts" className="border-0"
-                  style={{ minHeight: '400px', width: '100%' }}
-                  title={`${previewingTemplate.name} Template Preview`} />
+                style={{ maxWidth: previewingType === 'a4' ? '560px' : '400px', margin: '0 auto' }}>
+                {previewingType === 'a4' ? (
+                  <ScaledPagePreviewFrame
+                    path={previewPath(previewingType, previewingTemplate.id)}
+                    maxHeight={640}
+                    title={`${previewingTemplate.name} Template Preview`} />
+                ) : (
+                  <SignedPrintPreviewFrame
+                    path={previewPath(previewingType, previewingTemplate.id)}
+                    sandbox="allow-same-origin allow-scripts" className="border-0"
+                    style={{ minHeight: '400px', width: '100%' }}
+                    title={`${previewingTemplate.name} Template Preview`} />
+                )}
               </div>
             </div>
             <div className="settings-modal-footer">

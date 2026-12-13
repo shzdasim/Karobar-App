@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
+import { ScaledPagePreviewFrame, SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
 import PrintTemplateBuilder from "@/components/settings/PrintTemplateBuilder.jsx";
 import {
   builtinTemplatesForType,
@@ -170,14 +170,21 @@ export default function PrintTemplateGallery({
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
                 </svg>
               </button>
-              <span className="settings-template-preview">
-                <SignedPrintPreviewFrame
-                  path={`/print/${type}-preview/${template.id}`}
-                  sandbox="allow-same-origin allow-scripts"
-                  scrolling="no"
-                  className="border-0 pointer-events-none"
-                  title={`${template.name} Thumbnail`}
-                />
+              <span className="settings-template-preview" style={type === "a4" ? { height: "auto" } : undefined}>
+                {type === "a4" ? (
+                  <ScaledPagePreviewFrame
+                    path={`/print/a4-preview/${template.id}`}
+                    title={`${template.name} Thumbnail`}
+                  />
+                ) : (
+                  <SignedPrintPreviewFrame
+                    path={`/print/${type}-preview/${template.id}`}
+                    sandbox="allow-same-origin allow-scripts"
+                    scrolling="no"
+                    className="border-0 pointer-events-none"
+                    title={`${template.name} Thumbnail`}
+                  />
+                )}
               </span>
               <span className="min-w-0">
                 <span className="settings-option-title block">
