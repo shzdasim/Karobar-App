@@ -136,6 +136,12 @@ const ENTITY_TYPES = {
   customer_ledger: { table: 'customers', label: 'Customer Ledger' },
   supplier_ledger: { table: 'suppliers', label: 'Supplier Ledger' },
   purchase_order: { table: 'purchase_orders', label: 'Purchase Order' },
+  setting: { table: 'settings', label: 'Settings' },
+  user: { table: 'users', label: 'User' },
+  backup: { table: 'backup_logs', label: 'Backup' },
+  prescription: { table: 'sale_invoices', label: 'Prescription' },
+  product: { table: 'products', label: 'Product' },
+  fbr_sync: { table: 'settings', label: 'FBR Sync' },
 };
 const FQCN_TO_SHORT = {
   'app\\models\\saleinvoice': 'sale_invoice',
@@ -161,6 +167,18 @@ function esc(s) {
 }
 
 // ---------- Document histories ----------
+// GET /api/document-histories/verify — hash-chain tamper check.
+router.get('/document-histories/verify', requirePerm('setting.view', 'user.view'), async (req, res, next) => {
+  try {
+    const { verifyChain } = require('../services/documentHistory');
+    res.json(await verifyChain());
+  } catch (e) { next(e); }
+});
+// Audit rows are append-only: no update/delete API exists.
+router.all('/document-histories/:id', (req, res) => {
+  if (req.method === 'GET') return res.status(404).json({ message: 'Not found' });
+  return res.status(405).json({ message: 'Audit history is append-only and cannot be edited or deleted.' });
+});
 // GET /api/document-histories
 router.get('/document-histories', requirePerm('setting.view', 'user.view'), async (req, res, next) => {
   try {

@@ -77,6 +77,8 @@ app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next
 // orders keep their existing entity-column mechanisms (mutex-only here).
 // See server/src/services/idempotency.js for the audit + coverage list.
 app.use(require('./services/idempotency').financialIdempotency);
+// Gap #4 audit trail: document_histories writer (hash-chained) for key documents.
+app.use(require('./services/documentHistory').auditTrail);
 
 // ---- API routes (Phase 2: invoices, payments, stock, ledgers, drafts) ----
 // Mounted BEFORE the /api-wide settings/users/support routers: those

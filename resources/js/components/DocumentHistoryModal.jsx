@@ -23,6 +23,7 @@ export default function DocumentHistoryModal({
   const [expandedIds, setExpandedIds] = useState({});
   const [filterEntityType, setFilterEntityType] = useState("");
   const [filterAction, setFilterAction] = useState("");
+  const [chain, setChain] = useState(null);
   const isGlobalMode = !entityType || !entityId;
   const mouseDownTargetRef = useRef(null);
 
@@ -46,6 +47,10 @@ export default function DocumentHistoryModal({
             }
           : { entity_type: entityType, entity_id: entityId };
         const { data } = await axios.get("/api/document-histories", { params });
+        try {
+          const v = await axios.get("/api/document-histories/verify");
+          if (!cancelled) setChain(v.data);
+        } catch { /* verify badge is best-effort */ }
         if (!cancelled) {
           setHistories(Array.isArray(data?.histories) ? data.histories : []);
         }
@@ -153,7 +158,12 @@ export default function DocumentHistoryModal({
                 )}
               </h2>
               <p className="text-xs text-slate-400">
-                Traceable immutable ledger of creation, edits, and reversals
+                Tamper-evident hash-chained ledger of creation, edits, and reversals
+                {chain && (
+                  <span className={chain.valid ? " text-emerald-400 font-semibold" : " text-rose-400 font-semibold"}>
+                    {" "}· {chain.valid ? `Chain verified (${chain.checked} entries)` : `Chain BROKEN at #${chain.broken_at_id}`}
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -182,6 +192,12 @@ export default function DocumentHistoryModal({
                 <option value="purchase_return">Purchase Returns</option>
                 <option value="supplier_payment">Supplier Payments</option>
                 <option value="customer_payment">Customer Payments</option>
+                <option value="payment">Payments</option>
+                <option value="stock_adjustment">Stock Adjustments</option>
+                <option value="setting">Settings</option>
+                <option value="user">Users</option>
+                <option value="backup">Backups</option>
+                <option value="prescription">Prescriptions</option>
               </select>
               <select
                 value={filterAction}
@@ -192,6 +208,10 @@ export default function DocumentHistoryModal({
                 <option value="created">Created</option>
                 <option value="updated">Edited</option>
                 <option value="reversed">Reversed / Voided</option>
+                <option value="deleted">Deleted</option>
+                <option value="override">Override</option>
+                <option value="fbr_sync">FBR Sync</option>
+                <option value="prescription_upload">Prescription Upload</option>
               </select>
             </div>
           )}
@@ -246,6 +266,10 @@ export default function DocumentHistoryModal({
                         </div>
                       )}
 
+                      {h.summary && <div className="text-xs text-slate-300">{h.summary}</div>}
+                      <div className="text-[10px] font-mono text-slate-500">
+                        {h.terminal_id ? `Terminal #${h.terminal_id} · ` : ""}{h.entry_hash ? `hash ${String(h.entry_hash).slice(0, 12)}…` : "legacy entry"}
+                      </div>
                       {/* Diff details if available */}
                       {h.diff && Object.keys(h.diff).length > 0 && (
                         <div className="mt-2 text-xs text-slate-400 space-y-1 bg-slate-900/40 p-2.5 rounded-lg border border-slate-800/80">

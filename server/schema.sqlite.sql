@@ -1910,6 +1910,10 @@ CREATE TABLE IF NOT EXISTS document_histories (
   before_payload TEXT NULL,
   after_payload TEXT NULL,
   diff TEXT NULL,
+  terminal_id INTEGER NULL,
+  summary TEXT NULL,
+  prev_hash VARCHAR(80) NULL,
+  entry_hash VARCHAR(80) NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_document_histories_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
