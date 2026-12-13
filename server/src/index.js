@@ -300,6 +300,10 @@ require('./services/liveBilling').startLiveBillingPublisher();
 const whatsappAgent = require('./services/whatsappAgent');
 whatsappAgent.startSupervisor();
 
+// Backup scheduler (fix #1): fires the configured automated schedule,
+// catches up a missed slot on boot, prunes retention. See backupService.
+require('./services/backupService').startBackupScheduler(require('./db').pool);
+
 // Graceful shutdown (there were no SIGTERM/SIGINT handlers before): stop the
 // WhatsApp supervisor + sidecar, then close the HTTP server.
 let shuttingDownServer = false;
@@ -308,6 +312,7 @@ function gracefulShutdown(signal) {
   shuttingDownServer = true;
   console.log(`[server] ${signal} received — shutting down`);
   require('./services/liveBilling').stopLiveBillingPublisher();
+  require('./services/backupService').stopBackupScheduler();
   require('./services/discovery').stopDiscovery().catch(() => {});
   require('./services/serverIdentity').stopTlsListener().catch(() => {});
   whatsappAgent.shutdownAgent().catch(() => {}).finally(() => {

@@ -1,17 +1,6 @@
-// Backups — port of App\Http\Controllers\BackupController +
-// App\Services\BackupService.
-//
-// REAL backups on this machine: `mysqldump` exists at /usr/bin/mysqldump, so
-// database/full backups are real mysqldump dumps of the `karobar` DB written
-// under ~/workspace/karobar-backups/ (never inside the git repo), recorded in
-// `backup_logs` (Laravel's real table name), served by /download, and restored
-// by piping the file into the `mysql` client. Settings backups are a JSON
-// dump of the settings + theme_settings rows. Restore verifies the caller's
-// password (bcrypt, like Laravel) and preserves the current
-// personal_access_tokens + users rows so the session that triggered the
-// restore survives it (Laravel preserves auth state the same way).
-// `full` here is a full database dump; Laravel's full backup also zips app
-// files, which has no equivalent in this Node backend.
+// Backups — schedule, create, restore, upload, restore-test.
+// Engine + scheduler live in services/backupService.js (SQLite hot
+// snapshot via VACUUM INTO on the shipped app, mysqldump on MySQL).
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -42,16 +31,20 @@ function runMysqlRestore(sql) {
     child.stdin.end();
   });
 }
-const { promisify } = require('util');
 const { pool } = require('../db');
+const backupService = require('../services/backupService');
+const {
+  DRIVER, formatBytes, stamp, getScheduleRow, publicBackup, createBackup,
+  runScheduledBackup, testRestoreBackup, restoreSqliteBackup,
+  validateSqlDump, assertSafeBackupDirectory, inspectSqliteBackup,
+  defaultBackupDir, resolveBackupPath, nextRunAfter,
+} = backupService;
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm, bcrypt } = require('../auth');
 
-const execFileAsync = promisify(execFile);
 const router = express.Router();
 router.use(authMiddleware);
 
-const BACKUP_DIR = path.join(os.homedir(), 'workspace', 'karobar-backups');
 const DB_NAME = process.env.DB_NAME || 'karobar';
 const DB_USER = process.env.DB_USER || 'root';
 const DB_SOCKET = process.env.DB_SOCKET || '/var/run/mysqld/mysqld.sock';
@@ -63,14 +56,13 @@ function mysqlArgs(extra = []) {
   return [...args, ...extra];
 }
 
-function formatBytes(bytes) {
-  if (!bytes) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  return `${Math.round((bytes / Math.pow(1024, i)) * 100) / 100} ${units[i]}`;
-}
 
-const TYPE_LABELS = { full: 'Full Backup', database: 'Database Only', settings: 'Settings Only' };
+async function ensureBackupDir() {
+  const dir = defaultBackupDir();
+  await fs.promises.mkdir(dir, { recursive: true });
+  return dir;
+}
+const backupFilePath = resolveBackupPath;
 
 async function withTx(fn) {
   const conn = await pool.getConnection();
@@ -87,132 +79,12 @@ async function withTx(fn) {
   }
 }
 
-async function ensureBackupDir() {
-  await fs.promises.mkdir(BACKUP_DIR, { recursive: true });
-  return BACKUP_DIR;
-}
-
-function backupFilePath(filename) {
-  return path.join(BACKUP_DIR, filename);
-}
 
 // mysql2 returns JSON columns as parsed objects (not strings), so stringify
 // before re-inserting them into a JSON column.
 function jsonVal(v) {
   if (v === null || v === undefined) return null;
   return typeof v === 'string' ? v : JSON.stringify(v);
-}
-
-function publicBackup(row) {
-  if (!row) return null;
-  const out = { ...row };
-  if (typeof out.metadata === 'string') {
-    try { out.metadata = JSON.parse(out.metadata); } catch { out.metadata = null; }
-  } else if (out.metadata === null || out.metadata === undefined) {
-    out.metadata = null;
-  }
-  out.type_label = TYPE_LABELS[out.type] || (out.type ? out.type[0].toUpperCase() + out.type.slice(1) : null);
-  out.formatted_size = formatBytes(Number(out.size || 0));
-  out.is_automated = Boolean(out.is_automated);
-  out.remote_status = out.remote_status || 'skipped';
-  return out;
-}
-
-async function getScheduleRow(conn) {
-  const [rows] = await conn.query('SELECT * FROM backup_schedules ORDER BY id LIMIT 1');
-  if (rows.length) return parseSchedule(rows[0]);
-  const defaults = {
-    is_automated: 0, frequency: 'daily', time_of_day: '02:00', day_of_week: 0, day_of_month: 1,
-    backup_type: 'full', retention_days: 30, max_backups_keep: 10, custom_backup_path: null,
-    storage_destination: 'local', destination_config: '[]', notify_on_failure: 1,
-    notification_email: null, last_run_status: 'none',
-  };
-  const [ins] = await conn.query(
-    `INSERT INTO backup_schedules
-       (is_automated, frequency, time_of_day, day_of_week, day_of_month, backup_type,
-        retention_days, max_backups_keep, custom_backup_path, storage_destination,
-        destination_config, notify_on_failure, notification_email, last_run_status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    Object.values(defaults));
-  const [fresh] = await conn.query('SELECT * FROM backup_schedules WHERE id = ? LIMIT 1', [ins.insertId]);
-  return parseSchedule(fresh[0]);
-}
-
-function parseSchedule(row) {
-  if (!row) return null;
-  const out = { ...row };
-  out.is_automated = Boolean(out.is_automated);
-  out.notify_on_failure = Boolean(out.notify_on_failure);
-  if (typeof out.destination_config === 'string') {
-    try { out.destination_config = JSON.parse(out.destination_config); } catch { out.destination_config = []; }
-  }
-  return out;
-}
-
-function stamp() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-}
-
-async function runMysqldump() {
-  const { stdout } = await execFileAsync('mysqldump',
-    [...mysqlArgs(), '--single-transaction', '--routines', '--triggers', DB_NAME],
-    { maxBuffer: 1024 * 1024 * 512 });
-  return stdout;
-}
-
-// Create a backup row + file. type: 'full' | 'database' | 'settings'.
-async function createBackup(type, userId, isAutomated, customBackupPath) {
-  await ensureBackupDir();
-  const dir = customBackupPath || BACKUP_DIR;
-  const filename = `backup-${stamp()}-${type}.sql`;
-  const filepath = path.join(dir, filename);
-  const relPath = path.relative(BACKUP_DIR, filepath);
-  let size = 0;
-  let metadata = { type, tables: null };
-  let status = 'completed';
-  let errorMessage = null;
-  try {
-    if (type === 'settings') {
-      const [settings] = await pool.query('SELECT * FROM settings ORDER BY id');
-      const [themes] = await pool.query('SELECT * FROM theme_settings ORDER BY id');
-      const payload = JSON.stringify({ type: 'settings', exported_at: new Date().toISOString(), settings, theme_settings: themes }, null, 2);
-      await fs.promises.writeFile(filepath, payload, 'utf8');
-      metadata = { type, settings_count: settings.length, theme_settings_count: themes.length };
-    } else {
-      const dump = await runMysqldump();
-      await fs.promises.writeFile(filepath, dump, 'utf8');
-      const [[{ n }]] = await pool.query(
-        'SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()');
-      metadata = { type, tables: Number(n) };
-    }
-    size = (await fs.promises.stat(filepath)).size;
-  } catch (e) {
-    status = 'failed';
-    errorMessage = e.message;
-    try { await fs.promises.unlink(filepath); } catch { /* already gone */ }
-    const [ins] = await pool.query(
-      `INSERT INTO backup_logs
-         (filename, type, size, path, metadata, created_by, is_automated, storage_destination,
-          remote_status, status, error_message)
-       VALUES (?, ?, 0, ?, ?, ?, ?, 'local', 'skipped', 'failed', ?)`,
-      [filename, type, relPath, JSON.stringify(metadata), userId ? String(userId) : null,
-       isAutomated ? 1 : 0, errorMessage]);
-    const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [ins.insertId]);
-    const err = new Error(`Failed to create backup: ${errorMessage}`);
-    err.backup = publicBackup(rows[0]);
-    throw err;
-  }
-  const [ins] = await pool.query(
-    `INSERT INTO backup_logs
-       (filename, type, size, path, metadata, created_by, is_automated, storage_destination,
-        remote_status, status, error_message)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'local', 'skipped', ?, NULL)`,
-    [filename, type, size, relPath, JSON.stringify(metadata), userId ? String(userId) : null,
-     isAutomated ? 1 : 0, status]);
-  const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [ins.insertId]);
-  return publicBackup(rows[0]);
 }
 
 async function verifyPassword(req, password) {
@@ -281,30 +153,6 @@ async function restoreSqlFile(filepath) {
   }
 }
 
-function assertSafeBackupDirectory(p) {
-  if (!p || typeof p !== 'string') throw new Error('Please enter a valid folder path.');
-  if (!path.isAbsolute(p)) throw new Error('Backup path must be an absolute path.');
-  if (p.split(path.sep).includes('..')) throw new Error('Backup path must not contain "..".');
-  const blocked = ['/etc', '/usr', '/bin', '/sbin', '/proc', '/sys', '/boot', '/var/run'];
-  if (blocked.some((b) => p === b || p.startsWith(b + path.sep))) {
-    throw new Error('Backup path must not point at a system directory.');
-  }
-}
-
-function validateSqlDump(sql) {
-  const errors = [];
-  if (!sql || typeof sql !== 'string' || sql.trim().length < 10) errors.push('Backup file is empty.');
-  const head = sql ? sql.slice(0, 200000) : '';
-  if (head.startsWith('SQLite format 3') || head.includes('\0')) {
-    errors.push('File does not look like a MySQL dump (binary or SQLite file detected).');
-    return { valid: false, errors };
-  }
-  if (!/CREATE TABLE|INSERT INTO|mysqldump/i.test(head)) {
-    errors.push('File does not look like a MySQL dump (no CREATE TABLE or INSERT statements found).');
-  }
-  return { valid: errors.length === 0, errors };
-}
-
 // GET /api/backups/stats
 router.get('/backups/stats', requirePerm('backup.view'), async (req, res, next) => {
   try {
@@ -355,18 +203,27 @@ router.post('/backups/schedule', requirePerm('backup.create'), async (req, res, 
         return res.status(422).json({ message: e.message, errors: { custom_backup_path: [e.message] } });
       }
     }
+    if (data.offsite_path) {
+      try { assertSafeBackupDirectory(String(data.offsite_path)); } catch (e) {
+        return res.status(422).json({ message: e.message, errors: { offsite_path: [e.message] } });
+      }
+    }
     const schedule = await withTx(async (conn) => {
       const current = await getScheduleRow(conn);
       await conn.query(
         `UPDATE backup_schedules SET is_automated = ?, frequency = ?, time_of_day = ?, day_of_week = ?,
            day_of_month = ?, backup_type = ?, retention_days = ?, max_backups_keep = ?,
            custom_backup_path = ?, storage_destination = ?, destination_config = ?,
-           notify_on_failure = ?, notification_email = ? WHERE id = ?`,
+           notify_on_failure = ?, notification_email = ?, offsite_path = ?, next_run_at = ?
+         WHERE id = ?`,
         [data.is_automated ? 1 : 0, data.frequency, data.time_of_day,
          data.day_of_week ?? null, data.day_of_month ?? null, data.backup_type,
          data.retention_days, data.max_backups_keep, data.custom_backup_path ?? null,
          data.storage_destination, data.destination_config ? JSON.stringify(data.destination_config) : null,
-         data.notify_on_failure ? 1 : 0, data.notification_email ?? null, current.id]);
+         data.notify_on_failure ? 1 : 0, data.notification_email ?? null,
+         data.offsite_path ? String(data.offsite_path) : null,
+         data.is_automated ? nextRunAfter(data, new Date()).toISOString() : null,
+         current.id]);
       return getScheduleRow(conn);
     });
     res.json({ message: 'Backup schedule and storage settings updated successfully', schedule });
@@ -534,19 +391,21 @@ router.post('/backups/create-directory', requirePerm('backup.create'), async (re
 // POST /api/backups/run-now
 router.post('/backups/run-now', requirePerm('backup.create'), async (req, res, next) => {
   try {
-    const schedule = await getScheduleRow(pool);
-    try {
-      const backup = await createBackup(schedule.backup_type || 'full', req.user.id, true, schedule.custom_backup_path || null);
-      await pool.query("UPDATE backup_schedules SET last_run_at = NOW(), last_run_status = 'success', last_error_message = NULL WHERE id = ?", [schedule.id]);
-      return res.json({
-        message: 'Scheduled backup job executed successfully.',
-        schedule: await getScheduleRow(pool),
-        backup,
+    const result = await runScheduledBackup(pool, { force: true, userId: req.user.id });
+    if (result.error) {
+      return res.status(500).json({
+        message: `Scheduled backup execution failed: ${result.error}`,
+        error: result.error, schedule: result.schedule, backup: result.backup,
       });
-    } catch (e) {
-      await pool.query("UPDATE backup_schedules SET last_run_at = NOW(), last_run_status = 'failed', last_error_message = ? WHERE id = ?", [e.message, schedule.id]);
-      return res.status(500).json({ message: `Scheduled backup execution failed: ${e.message}`, error: e.message });
     }
+    return res.json({
+      message: result.warning
+        ? `Scheduled backup completed. ${result.warning}`
+        : 'Scheduled backup job executed successfully.',
+      schedule: result.schedule,
+      backup: result.backup,
+      pruned: result.pruned || 0,
+    });
   } catch (e) { next(e); }
 });
 
@@ -584,8 +443,15 @@ router.post('/backups', requirePerm('backup.create'), async (req, res, next) => 
       }
     }
     try {
-      const backup = await createBackup(data.type, req.user.id, false, customPath);
-      return res.status(201).json({ message: 'Backup created successfully', backup });
+      const schedule = await getScheduleRow(pool).catch(() => null);
+      const backup = await createBackup(pool, {
+        type: data.type, userId: req.user.id, isAutomated: false,
+        customBackupPath: customPath,
+        offsitePath: schedule ? schedule.offsite_path : null,
+      });
+      const warning = backup.remote_status === 'failed'
+        ? ` Offsite copy failed: ${backup.remote_error || 'unknown error'}` : '';
+      return res.status(201).json({ message: `Backup created successfully.${warning}`, backup });
     } catch (e) {
       return res.status(500).json({ message: `Failed to create backup: ${e.message}`, error: e.message });
     }
@@ -606,9 +472,7 @@ router.get('/backups/:id/download', requirePerm('backup.view'), async (req, res,
     } catch {
       return res.status(404).json({ message: 'Backup file not found' });
     }
-    const extension = backup.type === 'full' ? 'zip' : (backup.type === 'settings' ? 'json' : 'sql');
-    // Files are stored as .sql regardless of type; keep the stored name for download.
-    const filename = backup.filename.endsWith(`.${extension}`) ? backup.filename : backup.filename;
+    const filename = backup.filename;
     res.download(filepath, filename, { dotfiles: 'deny' }, (err) => {
       if (err && !res.headersSent) next(err);
     });
@@ -662,6 +526,8 @@ router.post('/backups/:id/restore', requirePerm('backup.restore'), async (req, r
       if (backup.type === 'settings') {
         const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
         await restoreSettingsPayload(payload);
+      } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(backup.filename)) {
+        await restoreSqliteBackup(pool, filepath);
       } else {
         await restoreSqlFile(filepath);
       }
@@ -673,12 +539,35 @@ router.post('/backups/:id/restore', requirePerm('backup.restore'), async (req, r
   } catch (e) { next(e); }
 });
 
+// POST /api/backups/:id/test-restore — prove the file opens healthy
+// without touching the live database; result stored on the row.
+router.post('/backups/:id/test-restore', requirePerm('backup.view'), async (req, res, next) => {
+  if (!/^\d+$/.test(String(req.params.id))) return next();
+  try {
+    const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Backup not found' });
+    try {
+      const result = await testRestoreBackup(pool, rows[0]);
+      return res.json({
+        message: result.ok ? 'Restore test passed — backup file is healthy.' : 'Restore test FAILED.',
+        result,
+      });
+    } catch (e) {
+      return res.status(422).json({ message: `Restore test failed: ${e.message}`, result: { ok: false, error: e.message } });
+    }
+  } catch (e) { next(e); }
+});
+
 // DELETE /api/backups/:id
 router.delete('/backups/:id', requirePerm('backup.delete'), async (req, res, next) => {
   try {
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Backup not found' });
     try { await fs.promises.unlink(backupFilePath(rows[0].path)); } catch { /* file may be gone */ }
+    const meta = publicBackup(rows[0]).metadata;
+    if (meta && meta.offsite && meta.offsite.status === 'success' && meta.offsite.path) {
+      try { await fs.promises.unlink(meta.offsite.path); } catch { /* file may be gone */ }
+    }
     await pool.query('DELETE FROM backup_logs WHERE id = ?', [req.params.id]);
     res.json({ message: 'Backup deleted successfully' });
   } catch (e) { next(e); }
@@ -691,10 +580,27 @@ router.delete('/backups/:id', requirePerm('backup.delete'), async (req, res, nex
 router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req, res, next) => {
   try {
     const data = req.body || {};
-    const sql = data.sql || (data.content_base64 ? Buffer.from(String(data.content_base64), 'base64').toString('utf8') : null);
-    if (!sql) return validationError(res, { file: ['The file field is required.'] });
+    const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
+    const sql = data.sql || (buffer ? buffer.toString('utf8') : null);
+    if (!sql && !buffer) return validationError(res, { file: ['The file field is required.'] });
+    if (buffer && buffer.subarray(0, 15).toString('utf8').startsWith('SQLite format 3')) {
+      if (DRIVER === 'mysql') {
+        return res.json({ valid: false, errors: ['SQLite backup cannot be restored into MySQL.'] });
+      }
+      const tmp = path.join(require('os').tmpdir(), `karobar-upload-validate-${process.pid}-${Date.now()}.sqlite`);
+      try {
+        await fs.promises.writeFile(tmp, buffer);
+        const info = inspectSqliteBackup(tmp);
+        return res.json({ valid: info.integrity === 'ok', kind: 'sqlite', ...info,
+          errors: info.integrity === 'ok' ? [] : [info.integrity] });
+      } catch (e) {
+        return res.json({ valid: false, kind: 'sqlite', errors: [e.message] });
+      } finally {
+        try { await fs.promises.unlink(tmp); } catch { /* gone */ }
+      }
+    }
     const result = validateSqlDump(sql);
-    res.json({ valid: result.valid, errors: result.errors });
+    res.json({ valid: result.valid, kind: 'mysql-dump', errors: result.errors });
   } catch (e) { next(e); }
 });
 
@@ -702,17 +608,36 @@ router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req
 router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, next) => {
   try {
     const data = req.body || {};
-    const sql = data.sql || (data.content_base64 ? Buffer.from(String(data.content_base64), 'base64').toString('utf8') : null);
-    if (!sql) return validationError(res, { file: ['The file field is required.'] });
-    if (Buffer.byteLength(sql, 'utf8') > 512 * 1024 * 1024) {
+    const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
+    const sql = data.sql || (buffer ? buffer.toString('utf8') : null);
+    if (!sql && !buffer) return validationError(res, { file: ['The file field is required.'] });
+    const byteLength = buffer ? buffer.length : Buffer.byteLength(sql, 'utf8');
+    if (byteLength > 512 * 1024 * 1024) {
       return res.status(422).json({ message: 'Validation failed', errors: ['The file must not be greater than 512000 kilobytes.'] });
     }
-    const check = validateSqlDump(sql);
-    if (!check.valid) return res.status(422).json({ message: 'Invalid backup file', errors: check.errors });
+    const isSqlite = Boolean(buffer && buffer.subarray(0, 15).toString('utf8').startsWith('SQLite format 3'));
+    if (isSqlite && DRIVER === 'mysql') {
+      return res.status(422).json({ message: 'Invalid backup file', errors: ['SQLite backup cannot be restored into MySQL.'] });
+    }
+    if (!isSqlite) {
+      const check = validateSqlDump(sql);
+      if (!check.valid) return res.status(422).json({ message: 'Invalid backup file', errors: check.errors });
+    }
     await ensureBackupDir();
-    const filename = `upload-${stamp()}-database.sql`;
+    const filename = `upload-${stamp()}-database.${isSqlite ? 'sqlite' : 'sql'}`;
     const filepath = backupFilePath(filename);
-    await fs.promises.writeFile(filepath, sql, 'utf8');
+    await fs.promises.writeFile(filepath, isSqlite ? buffer : sql, isSqlite ? undefined : 'utf8');
+    let uploadMeta = {};
+    if (isSqlite) {
+      try {
+        const info = inspectSqliteBackup(filepath);
+        if (info.integrity !== 'ok') throw new Error(info.integrity);
+        uploadMeta = { driver: 'sqlite', integrity: 'ok', tables: info.tables };
+      } catch (e) {
+        try { await fs.promises.unlink(filepath); } catch { /* gone */ }
+        return res.status(422).json({ message: 'Invalid backup file', errors: [e.message] });
+      }
+    }
     const size = (await fs.promises.stat(filepath)).size;
     const originalName = data.filename || filename;
     const [ins] = await pool.query(
@@ -720,7 +645,7 @@ router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, ne
          (filename, type, size, path, metadata, created_by, is_automated, storage_destination,
           remote_status, status, error_message)
        VALUES (?, 'database', ?, ?, ?, ?, 0, 'local', 'skipped', 'completed', NULL)`,
-      [filename, size, filename, JSON.stringify({ original_name: originalName }), req.user.id ? String(req.user.id) : null]);
+      [filename, size, filename, JSON.stringify({ original_name: originalName, ...uploadMeta }), req.user.id ? String(req.user.id) : null]);
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [ins.insertId]);
     const backup = publicBackup(rows[0]);
     res.status(201).json({
@@ -756,6 +681,8 @@ router.post('/backups/upload/restore', requirePerm('backup.restore'), async (req
       if (backup.type === 'settings') {
         const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
         await restoreSettingsPayload(payload);
+      } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(backup.filename)) {
+        await restoreSqliteBackup(pool, filepath);
       } else {
         await restoreSqlFile(filepath);
       }

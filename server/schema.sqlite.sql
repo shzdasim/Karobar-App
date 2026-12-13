@@ -1826,6 +1826,8 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
   last_run_at TEXT NULL,
   last_run_status VARCHAR(20) NOT NULL DEFAULT 'none',
   last_error_message TEXT NULL,
+  next_run_at TEXT NULL,
+  offsite_path VARCHAR(500) NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );

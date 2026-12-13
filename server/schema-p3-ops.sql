@@ -225,6 +225,8 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
   last_run_at TIMESTAMP NULL,
   last_run_status VARCHAR(20) NOT NULL DEFAULT 'none',
   last_error_message TEXT NULL,
+  next_run_at DATETIME NULL,
+  offsite_path VARCHAR(500) NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id)

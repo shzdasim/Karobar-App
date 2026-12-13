@@ -241,7 +241,14 @@ export default function BackupsIndex() {
     custom_backup_path: "",
     notify_on_failure: true,
     notification_email: "",
+    offsite_path: "",
+    next_run_at: null,
+    last_run_at: null,
+    last_run_status: "none",
+    last_error_message: null,
   });
+  const failureToastShown = useRef(false);
+  const [testingRestoreId, setTestingRestoreId] = useState(null);
 
   // Fetch backups list
   const fetchBackups = async () => {
@@ -290,7 +297,13 @@ export default function BackupsIndex() {
           last_run_at: s.last_run_at,
           last_run_status: s.last_run_status,
           last_error_message: s.last_error_message,
+          offsite_path: s.offsite_path || "",
+          next_run_at: s.next_run_at || null,
         }));
+        if (s.last_run_status === "failed" && !failureToastShown.current) {
+          failureToastShown.current = true;
+          toast.error(`Last scheduled backup failed: ${s.last_error_message || "see Backups page"}`);
+        }
       }
     } finally {
       setScheduleLoading(false);
@@ -461,6 +474,21 @@ export default function BackupsIndex() {
     }
   };
 
+  // Restore test: prove a backup file is healthy without restoring it
+  const handleTestRestore = async (backup) => {
+    try {
+      setTestingRestoreId(backup.id);
+      const { data } = await axios.post(`/api/backups/${backup.id}/test-restore`);
+      if (data.result?.ok) toast.success(data.message || "Restore test passed");
+      else toast.error(data.message || "Restore test failed");
+      await fetchBackups();
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Restore test failed");
+    } finally {
+      setTestingRestoreId(null);
+    }
+  };
+
   // Save Schedule & Storage Settings
   const handleSaveSchedule = async (e) => {
     e.preventDefault();
@@ -471,8 +499,9 @@ export default function BackupsIndex() {
 
     try {
       setSavingSchedule(true);
+      const { last_run_at, last_run_status, last_error_message, next_run_at, ...scheduleFields } = scheduleForm;
       const payload = {
-        ...scheduleForm,
+        ...scheduleFields,
         storage_destination: scheduleForm.storage_destination === "custom_folder" && scheduleForm.custom_backup_path ? "custom_folder" : "local",
       };
       const { data } = await axios.post("/api/backups/schedule", payload);
@@ -642,6 +671,11 @@ export default function BackupsIndex() {
     );
   }, [browserData.directories, browserSearch]);
 
+  const formatRunTime = (value) => {
+    if (!value) return "—";
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+  };
   const isScheduleActive = scheduleForm.is_automated;
   const isCustomFolderActive = scheduleForm.storage_destination === "custom_folder" && Boolean(scheduleForm.custom_backup_path);
 
@@ -737,6 +771,11 @@ export default function BackupsIndex() {
                 {isScheduleActive ? `${scheduleForm.frequency.toUpperCase()} at ${scheduleForm.time_of_day}` : "Disabled"}
               </span>
             </div>
+            {isScheduleActive && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-1">
+                Next run: {formatRunTime(scheduleForm.next_run_at)}
+              </span>
+            )}
           </div>
 
           <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/50 dark:border-slate-700/50">
@@ -764,6 +803,30 @@ export default function BackupsIndex() {
           </div>
         </div>
       </div>
+
+      {scheduleForm.last_run_status === "failed" && (
+        <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-5 py-4 flex items-start gap-3">
+          <ExclamationTriangleIcon className="w-5 h-5 text-rose-500 shrink-0 mt-0.5" />
+          <div className="text-xs">
+            <p className="font-bold text-rose-700 dark:text-rose-300">
+              Last scheduled backup failed — {formatRunTime(scheduleForm.last_run_at)}
+            </p>
+            <p className="text-rose-600 dark:text-rose-400 mt-0.5">{scheduleForm.last_error_message || "Unknown error"}</p>
+            <p className="text-rose-500 dark:text-rose-400 mt-1">
+              Next attempt: {formatRunTime(scheduleForm.next_run_at)}. Use “Run Schedule Now” after fixing the cause.
+            </p>
+          </div>
+        </div>
+      )}
+      {scheduleForm.last_run_status === "success" && scheduleForm.last_error_message && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-5 py-4 flex items-start gap-3">
+          <ExclamationTriangleIcon className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+          <div className="text-xs">
+            <p className="font-bold text-amber-700 dark:text-amber-300">Backup completed with a warning</p>
+            <p className="text-amber-600 dark:text-amber-400 mt-0.5">{scheduleForm.last_error_message}</p>
+          </div>
+        </div>
+      )}
 
       {/* ===== Modern Segmented Tab Bar ===== */}
       <div className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-xl rounded-2xl border border-slate-200/80 dark:border-slate-800/80 p-2 shadow-sm">
@@ -995,6 +1058,16 @@ export default function BackupsIndex() {
                                 <span className="text-[11px] text-slate-400 block mt-0.5">
                                   {b.created_at_formatted}
                                 </span>
+                                {b.metadata?.integrity && (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                                    <ShieldCheckIcon className="w-3 h-3" /> Integrity {b.metadata.integrity}
+                                  </span>
+                                )}
+                                {b.metadata?.restore_test && (
+                                  <span className={`inline-flex items-center gap-1 mt-1 ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${b.metadata.restore_test.ok ? "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-800" : "bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-800"}`}>
+                                    Restore test {b.metadata.restore_test.ok ? "passed" : "FAILED"}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </td>
@@ -1026,18 +1099,18 @@ export default function BackupsIndex() {
                             {b.remote_status === "success" ? (
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 cursor-help"
-                                title={`Copied to: ${b.remote_path || "Custom Folder"}`}
+                                title={`Offsite copy: ${b.remote_path || ""}`}
                               >
                                 <CheckCircleIcon className="w-3.5 h-3.5" />
-                                Custom Folder
+                                Offsite copy
                               </span>
                             ) : b.remote_status === "failed" ? (
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 cursor-help"
-                                title={`Folder copy failed: ${b.remote_error || "Check folder permissions"}`}
+                                title={`Offsite copy failed: ${b.remote_error || "Check folder permissions"}`}
                               >
                                 <XCircleIcon className="w-3.5 h-3.5" />
-                                Folder Copy Failed
+                                Offsite Copy Failed
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
@@ -1066,6 +1139,19 @@ export default function BackupsIndex() {
                                   title="Download archive to your computer"
                                 >
                                   <ArrowDownTrayIcon className="w-4 h-4" />
+                                </button>
+                              </Guard>
+
+                              {/* Restore test */}
+                              <Guard when={can.view}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleTestRestore(b)}
+                                  disabled={b.status === "failed" || testingRestoreId === b.id}
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-slate-800 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+                                  title="Test this backup file (opens it and checks integrity — does not restore)"
+                                >
+                                  <ShieldCheckIcon className={`w-4 h-4 ${testingRestoreId === b.id ? "animate-pulse" : ""}`} />
                                 </button>
                               </Guard>
 
@@ -1139,6 +1225,30 @@ export default function BackupsIndex() {
                 <div className={`absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition-transform ${scheduleForm.is_automated ? "transform translate-x-5" : ""}`} />
               </div>
             </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/50 dark:border-slate-700/50">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Last Run</span>
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mt-1">{formatRunTime(scheduleForm.last_run_at)}</span>
+              <span className={`text-[11px] font-semibold ${scheduleForm.last_run_status === "failed" ? "text-rose-500" : scheduleForm.last_run_status === "success" ? "text-emerald-500" : "text-slate-400"}`}>
+                {scheduleForm.last_run_status === "none" ? "Never run" : scheduleForm.last_run_status}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/50 dark:border-slate-700/50">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Next Run</span>
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mt-1">
+                {scheduleForm.is_automated ? formatRunTime(scheduleForm.next_run_at) : "Schedule disabled"}
+              </span>
+              <span className="text-[11px] text-slate-400">Missed runs catch up when the app opens.</span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/50 dark:border-slate-700/50">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 uppercase tracking-wider block">Retention</span>
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mt-1">
+                Keep {scheduleForm.max_backups_keep} automated, max {scheduleForm.retention_days} days
+              </span>
+              <span className="text-[11px] text-slate-400">Manual backups are never auto-deleted.</span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -1529,6 +1639,25 @@ export default function BackupsIndex() {
               </div>
             </div>
           )}
+
+          {/* Optional offsite copy (second folder) */}
+          <div className="p-5 rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
+            <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+              Offsite Copy Folder (optional, recommended)
+            </label>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Every backup is also copied here and checksum-verified — use a USB drive or a
+              Google Drive / OneDrive synced folder so a dead PC does not take the backups with it.
+              Leave empty to disable. A failed copy is shown as a warning; the local backup is kept.
+            </p>
+            <input
+              type="text"
+              placeholder="e.g. D:\KarobarBackups-Offsite or /Volumes/ExternalDrive/KarobarBackups"
+              value={scheduleForm.offsite_path || ""}
+              onChange={(e) => setScheduleForm({ ...scheduleForm, offsite_path: e.target.value })}
+              className="w-full text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 px-3.5 py-2.5 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
 
           {/* Retention Policy Notice */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-center justify-between gap-4">
