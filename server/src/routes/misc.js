@@ -104,7 +104,7 @@ const SUPPORTED_TYPES = [
   'stock_disposal', 'cash_drawer_session', 'stocktake_session', 'regular_refill_reminder',
 ];
 const SUPPORTED_PAPER_SIZES = ['a4', 'thermal'];
-const SUPPORTED_PDF_DESIGNS = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+const SUPPORTED_PDF_DESIGNS = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode', 'classic', 'advanced', 'pharmacy-pro', 'professional-pharmacy', 'bold-counter', 'minimal-eco', 'fbr-framed', 'modern-colour', 'pharmacy-a4', 'spreadsheet-dense', 'letterhead', 'classic-ledger'];
 
 // Laravel stores the FQCN in document_histories.entity_type; accept short
 // names too. Maps to the Node table holding the entity.

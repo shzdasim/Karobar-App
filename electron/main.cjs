@@ -1150,11 +1150,15 @@ async function resolvePrintOptions(wc) {
     const eff = (cfg && cfg.effective) || {};
     const paperWidthMm = Number(eff.paperWidthMm) >= 36
       ? Number(eff.paperWidthMm)
-      : (settings.print_paper_size_mm === 58 || settings.print_paper_size_mm === 80
+      : (settings.print_paper_size_mm >= 36 && settings.print_paper_size_mm <= 130
         ? settings.print_paper_size_mm
         : ['minimal', 'compact'].includes(settings.thermal_template) ? 58 : 80);
     const contentMicrons = doc.scrollHeightPx > 0 ? Math.round(doc.scrollHeightPx * 264.583) : 160000;
-    const totalHeightMicrons = Math.max(60000, contentMicrons + 12000);
+    // Fixed paper height from builder dimensions wins; else roll height
+    // follows content.
+    const totalHeightMicrons = Number(eff.paperHeightMm) > 0
+      ? mmToMicrons(Number(eff.paperHeightMm))
+      : Math.max(60000, contentMicrons + 12000);
     opts = {
       silent: false,
       printBackground: true,

@@ -1,115 +1,46 @@
-// resources/js/components/settings/PrinterSetting.jsx
+// Print & Receipt Layouts (redesigned 2026-12-13, Malik: scrub the
+// scattered option sprawl). One clean page, same for A4 and thermal:
+//   1. Printer type toggle (Thermal / A4)
+//   2. Template gallery (built-ins + customs + Create Custom builder)
+//   3. Footer note + auto-open preview
+//   4. Business & print identity (licence/NTN/STRN/bank/QR text)
+//   5. Calibration tucked in one collapsed section: paper width,
+//      content width, left offset, darkness, ruler/test/save.
+// Backend settings fields are unchanged; removed controls (margins,
+// font scale, scale mode, logo toggle, preset cards) keep their stored
+// values and still ride along on save/test-print.
 import { useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 import PrintTemplateGallery from "@/components/settings/PrintTemplateGallery.jsx";
-import { getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
+import { BUSINESS_PRINT_FIELDS, getAutoOpenPrintPopup, setAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
-import {
-  PrinterIcon,
-  DocumentTextIcon,
-  EyeIcon,
-  DocumentIcon,
-  ClipboardDocumentListIcon,
-  ScaleIcon,
-  BoltIcon,
-  QrCodeIcon,
-} from "@heroicons/react/24/solid";
+import { PrinterIcon, DocumentTextIcon, EyeIcon, ScaleIcon, IdentificationIcon } from "@heroicons/react/24/solid";
 
-// Print geometry contract (schema v2): print_paper_width_mm is the
-// PRINTABLE/CONTENT width inside the physical paper — never the paper
-// itself. 0 = Auto: 68mm content centred on 80mm paper (48mm on 58mm).
-// print_paper_size_mm is the physical roll (0 Auto, 58, 80). 72mm is the
-// nominal 80mm head span with zero slack: only after a ruler slip proves
-// this printer really inks the full 72mm.
-const CALIBRATION_PRESETS = [
-  {
-    id: "thermal_80_safe_68",
-    label: "80mm Roll — Safe Default (68mm content)",
-    tagline: "Recommended: 68mm printable content centred on 80mm paper, fixes clipped totals",
-    printerType: "thermal",
-    values: { print_paper_size_mm: 80, print_paper_width_mm: 68, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
-  },
-  {
-    id: "thermal_80_wide_70",
-    label: "80mm Roll — Wider (70mm content)",
-    tagline: "Try after the safe default if the ruler slip shows room to spare",
-    printerType: "thermal",
-    values: { print_paper_size_mm: 80, print_paper_width_mm: 70, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
-  },
-  {
-    id: "thermal_80_max_72",
-    label: "80mm Roll — Maximum (72mm content, ruler-verified only)",
-    tagline: "Full nominal head span, zero slack — only if a ruler slip proves 72mm inks cleanly",
-    printerType: "thermal",
-    values: { print_paper_size_mm: 80, print_paper_width_mm: 72, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
-  },
-  {
-    id: "thermal_58_safe_48",
-    label: "58mm Roll — Safe Default (48mm content)",
-    tagline: "48mm printable content centred on 58mm paper, matches the 58mm printhead",
-    printerType: "thermal",
-    values: { print_paper_size_mm: 58, print_paper_width_mm: 48, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 92, print_scale_mode: "noscale" },
-  },
-  {
-    id: "cutter_feed_fix",
-    label: "Fix Auto-Cutter Slicing Bottom (+12mm Feed)",
-    tagline: "Adds bottom feed margin so the blade cuts below the footer",
-    printerType: "any",
-    values: { print_margin_bottom_mm: 12 },
-  },
-  {
-    id: "faint_print_high_contrast",
-    label: "Pure Black & Bold (High Contrast)",
-    tagline: "Forces #000000 black ink for 203 DPI thermal heads",
-    printerType: "any",
-    values: { print_contrast_mode: "high_contrast" },
-  },
-  {
-    id: "extra_dark_bold",
-    label: "Extra Dark & Heavy Print",
-    tagline: "Maximum darkness + 105% font scale for aging printheads",
-    printerType: "any",
-    values: { print_contrast_mode: "extra_bold", print_font_scale: 105 },
-  },
-  {
-    id: "a4_safe_190",
-    label: "A4 Page — Safe Content Width (190mm)",
-    tagline: "A4 sheets only: 190mm content width on A4 paper — not a thermal roll width",
-    printerType: "a4",
-    values: { print_paper_size_mm: 0, print_paper_width_mm: 190, print_left_offset_mm: 0, print_margin_top_mm: 8, print_margin_bottom_mm: 8, print_margin_left_mm: 0, print_margin_right_mm: 0, print_scale_mode: "fit" },
-  },
+// Every common thermal roll + Auto; any other width can be typed.
+const PAPER_SIZE_PILLS = [
+  { label: "Auto", value: 0 },
+  { label: "58mm roll", value: 58 },
+  { label: "72mm roll", value: 72 },
+  { label: "76mm roll", value: 76 },
+  { label: "80mm roll", value: 80 },
+  { label: "82.5mm roll", value: 82.5 },
+  { label: "110mm roll", value: 110 },
 ];
-
-// Content (printable) width pills — inside the physical paper, so an
-// 80mm roll tops out at 76mm here; there is no 80mm content pill.
-const QUICK_WIDTH_PILLS_THERMAL = [
-  { label: "Auto (68 safe)", value: 0 },
-  { label: "44mm", value: 44 },
-  { label: "48mm (58 roll)", value: 48 },
-  { label: "52mm", value: 52 },
-  { label: "58mm", value: 58 },
+const CONTENT_WIDTH_PILLS_THERMAL = [
+  { label: "Auto (safe)", value: 0 },
+  { label: "48mm", value: 48 },
   { label: "64mm", value: 64 },
   { label: "68mm (safe default)", value: 68 },
   { label: "70mm", value: 70 },
   { label: "72mm (ruler only)", value: 72 },
-  { label: "76mm", value: 76 },
 ];
-
-const QUICK_WIDTH_PILLS_A4 = [
+const CONTENT_WIDTH_PILLS_A4 = [
   { label: "Auto", value: 0 },
   { label: "180mm", value: 180 },
-  { label: "190mm (Safe)", value: 190 },
+  { label: "190mm (safe)", value: 190 },
   { label: "200mm", value: 200 },
-  { label: "210mm (Full A4)", value: 210 },
-];
-
-// Physical paper (roll) size — distinct from content width above.
-const PAPER_SIZE_PILLS = [
-  { label: "Auto", value: 0 },
-  { label: "58mm roll", value: 58 },
-  { label: "80mm roll", value: 80 },
 ];
 
 const clampLeftOffset = (v) => {
@@ -179,98 +110,6 @@ export default function PrinterSetting({
   const [previewingTemplate, setPreviewingTemplate] = useState(null);
   const [previewingType, setPreviewingType] = useState('thermal'); // 'thermal' or 'a4'
 
-  // Thermal templates data
-  const thermalTemplates = [
-    {
-      id: 'standard',
-      name: 'Standard',
-      description: 'Classic layout with logo support',
-      icon: 'DocumentTextIcon',
-      preview: 'Standard thermal layout with store branding'
-    },
-    {
-      id: 'minimal',
-      name: 'Minimal',
-      description: 'Clean 58mm receipt with essential invoice details',
-      icon: 'DocumentIcon',
-      preview: 'Customer, invoice type, remarks and item count'
-    },
-    {
-      id: 'detailed',
-      name: 'Detailed',
-      description: 'Roomy 80mm receipt with a complete customer header',
-      icon: 'ClipboardDocumentListIcon',
-      preview: 'Full invoice details, remarks and payment balance'
-    },
-    {
-      id: 'compact',
-      name: 'Compact',
-      description: 'Space-saving 58mm receipt with a compact detail grid',
-      icon: 'ScaleIcon',
-      preview: 'All invoice header fields in a tight layout'
-    },
-    {
-      id: 'bold',
-      name: 'Bold',
-      description: 'High-contrast 80mm receipt with bold invoice details',
-      icon: 'BoltIcon',
-      preview: 'Prominent invoice type, customer and total'
-    },
-    {
-      id: 'barcode',
-      name: 'Barcode',
-      description: 'Verification-focused layout with product barcodes',
-      icon: 'QrCodeIcon',
-      preview: 'Invoice details, remarks, product barcodes and QR'
-    },
-  ];
-
-  // A4 templates data - same as thermal templates
-  const a4Templates = [
-    {
-      id: 'standard',
-      name: 'Standard',
-      description: 'Classic layout with logo support',
-      icon: 'DocumentTextIcon',
-      preview: 'Standard A4 layout with store branding'
-    },
-    {
-      id: 'minimal',
-      name: 'Minimal',
-      description: 'Clean and simple design',
-      icon: 'DocumentIcon',
-      preview: 'Minimal A4 receipt'
-    },
-    {
-      id: 'detailed',
-      name: 'Detailed',
-      description: 'Extended customer & payment info',
-      icon: 'ClipboardDocumentListIcon',
-      preview: 'Complete with customer balance details'
-    },
-    {
-      id: 'compact',
-      name: 'Compact',
-      description: 'Space-efficient layout',
-      icon: 'ScaleIcon',
-      preview: 'Compact A4 format'
-    },
-    {
-      id: 'bold',
-      name: 'Bold',
-      description: 'Large fonts, high emphasis',
-      icon: 'BoltIcon',
-      preview: 'Bold fonts with high contrast'
-    },
-    {
-      id: 'barcode',
-      name: 'Barcode',
-      description: 'With barcodes & QR code',
-      icon: 'QrCodeIcon',
-      preview: 'Includes barcodes and verification QR'
-    },
-  ];
-
   // Selecting a gallery card saves it as the default right away
   // (thermal_template / a4_template), not just into the unsaved form.
   const saveDefaultTemplate = async (field, templateId) => {
@@ -299,6 +138,66 @@ export default function PrinterSetting({
   };
 
   const [autoOpenPopup, setAutoOpenPopup] = useState(() => getAutoOpenPrintPopup());
+  const [savingIdentity, setSavingIdentity] = useState(false);
+
+  // Business/print identity fields (drug_licence_no, ntn_no, strn_no,
+  // bank_details, payment_qr_text): Setting.jsx's load enumerates the
+  // fields it merges and does not include these yet, so fetch them here
+  // once and merge any the form does not already know. Typing goes
+  // through handleChange like every other field.
+  useEffect(() => {
+    let alive = true;
+    axios.get("/api/settings").then(({ data }) => {
+      if (!alive || !data) return;
+      BUSINESS_PRINT_FIELDS.forEach(({ name }) => {
+        if (form[name] === undefined && data[name] !== undefined && data[name] !== null) {
+          handleChange({ target: { name, value: String(data[name]) } });
+        }
+      });
+    }).catch(() => { /* fields stay blank; Save reports unconfirmed */ });
+    return () => { alive = false; };
+    // Mount-only: form/handleChange are the page's, identity is ours.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Page-level Save Settings (Setting.jsx) appends an enumerated field
+  // list that does not include the identity fields yet, so save them
+  // here as a partial update — same pattern as Save Calibration. Only
+  // fields the form knows are sent, and the response must confirm each
+  // one, so an unknown field never silently looks saved.
+  const handleSaveIdentity = async () => {
+    if (disableInputs || savingIdentity) return;
+    const payload = {};
+    BUSINESS_PRINT_FIELDS.forEach(({ name }) => {
+      if (form[name] !== undefined) payload[name] = String(form[name] ?? "");
+    });
+    if (!Object.keys(payload).length) {
+      toast.error("Nothing to save yet — fill in a field first.");
+      return;
+    }
+    setSavingIdentity(true);
+    try {
+      const { data } = await axios.post("/api/settings", payload);
+      const unconfirmed = Object.entries(payload)
+        .filter(([k, v]) => !data || data[k] === undefined || String(data[k] ?? "") !== v)
+        .map(([k]) => k);
+      Object.keys(payload).forEach((k) => {
+        if (data && data[k] !== undefined) {
+          handleChange({ target: { name: k, value: String(data[k] ?? "") } });
+        }
+      });
+      if (unconfirmed.length) {
+        toast.error(`Print identity sent, but the server did not confirm: ${unconfirmed.join(", ")}`);
+      } else {
+        toast.success("Business & print identity saved");
+      }
+      window.dispatchEvent(new CustomEvent("settingsChanged"));
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to save print identity");
+    } finally {
+      setSavingIdentity(false);
+    }
+  };
 
   const [savingCalibration, setSavingCalibration] = useState(false);
 
@@ -312,13 +211,6 @@ export default function PrinterSetting({
     }
   };
 
-  const applyCalibrationPreset = (preset) => {
-    if (preset.printerType && preset.printerType !== "any") {
-      setFieldRaw("printer_type", preset.printerType);
-    }
-    Object.entries(preset.values || {}).forEach(([k, v]) => setField(k, v));
-    toast.success(`Applied "${preset.label}" — test print, then Save Calibration to persist.`);
-  };
 
   const isThermal = (form.printer_type || "thermal") !== "a4";
   const activeTemplate = isThermal
@@ -451,12 +343,11 @@ export default function PrinterSetting({
     }
   };
 
-  const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
+  const widthPills = isThermal ? CONTENT_WIDTH_PILLS_THERMAL : CONTENT_WIDTH_PILLS_A4;
   const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
   const currentPaperSizeMm = Number(form.print_paper_size_mm ?? 0);
   const calibrationMap = parseCalibrationMap(form.print_calibration_json);
   const knownPrinters = Object.keys(calibrationMap);
-
   const applyKnownPrinter = (device) => {
     const entry = calibrationMap[device] || {};
     setField("print_printer_device", device);
@@ -464,129 +355,58 @@ export default function PrinterSetting({
     if (Number.isFinite(Number(entry.leftOffsetMm))) setField("print_left_offset_mm", clampLeftOffset(entry.leftOffsetMm));
     toast.success(`Loaded saved calibration for "${device}" — test print, then Save Calibration.`);
   };
+  const pill = (active) => `px-2.5 py-1 rounded-md text-xs font-medium border transition ${active ? "bg-blue-600 text-white border-blue-600" : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"}`;
 
   return (
-    <>
-      {/* ===== Invoice footer note ===== */}
+    <div data-testid="print-layouts-page">
+      {/* 1 — Printer type */}
       <div className="settings-block">
         <div className="settings-block-heading">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="settings-block-icon">
-              <DocumentTextIcon />
-            </div>
-            <div className="min-w-0">
-              <h2 className="settings-block-title">Invoice Footer Note</h2>
-              <p className="settings-block-note">Custom message at the bottom of invoices</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="settings-body">
-          <div className="settings-field">
-            <label className="settings-label" htmlFor="setting-invoice-note">Footer note</label>
-            <textarea
-              id="setting-invoice-note"
-              name="note"
-              value={form.note}
-              onChange={handleChange}
-              disabled={disableInputs}
-              rows={3}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                  e.preventDefault();
-                  if (!disableInputs) handleSave();
-                }
-              }}
-              placeholder="This note will be printed at the bottom of the invoice..."
-            />
-            <p className="settings-hint">
-              This note will appear at the bottom of all printed invoices and receipts. Ctrl/⌘ + Enter saves.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* ===== Printer type ===== */}
-      <div className="settings-block">
-        <div className="settings-block-heading">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="settings-block-icon">
-              <PrinterIcon />
-            </div>
+            <div className="settings-block-icon"><PrinterIcon /></div>
             <div className="min-w-0">
               <h2 className="settings-block-title">Printer Type</h2>
-              <p className="settings-block-note">Select your printer type</p>
+              <p className="settings-block-note">Pick the printer, pick a layout — everything else is optional.</p>
             </div>
           </div>
         </div>
-
         <div className="settings-body">
-          <div className="settings-options settings-options-2">
+          <div className="settings-options settings-options-2" role="radiogroup" aria-label="Printer type">
             <label className={`settings-option ${isThermal ? "is-active" : ""}`}>
-              <input
-                type="radio"
-                name="printer_type"
-                value="thermal"
-                checked={isThermal}
-                onChange={handleChange}
-                disabled={disableInputs}
-                className="sr-only"
-              />
+              <input type="radio" name="printer_type" value="thermal" checked={isThermal}
+                onChange={handleChange} disabled={disableInputs} className="sr-only" />
               <span className="settings-option-head">
                 <PrinterIcon aria-hidden="true" />
                 <span className="settings-option-title">Thermal Printer</span>
               </span>
-              <span className="settings-option-tagline">
-                58mm–80mm receipt paper with a compact thermal template.
-              </span>
+              <span className="settings-option-tagline">Receipt roll — 58mm to 110mm, or any width you type.</span>
             </label>
-
             <label className={`settings-option ${!isThermal ? "is-active" : ""}`}>
-              <input
-                type="radio"
-                name="printer_type"
-                value="a4"
-                checked={!isThermal}
-                onChange={handleChange}
-                disabled={disableInputs}
-                className="sr-only"
-              />
+              <input type="radio" name="printer_type" value="a4" checked={!isThermal}
+                onChange={handleChange} disabled={disableInputs} className="sr-only" />
               <span className="settings-option-head">
                 <DocumentTextIcon aria-hidden="true" />
                 <span className="settings-option-title">A4 Printer</span>
               </span>
-              <span className="settings-option-tagline">
-                Standard letter-size paper with a full invoice template.
-              </span>
+              <span className="settings-option-tagline">Full A4 invoice sheets.</span>
             </label>
           </div>
-
-          <p className="settings-hint">
-            {isThermal
-              ? "A thermal receipt template is used for every thermal invoice."
-              : "An A4 invoice template is used for every A4 invoice."}
-          </p>
         </div>
       </div>
 
-      {/* ===== Template selection ===== */}
+      {/* 2 — Templates */}
       <div className="settings-block">
         <div className="settings-block-heading">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="settings-block-icon">
-              <DocumentTextIcon />
-            </div>
+            <div className="settings-block-icon"><DocumentTextIcon /></div>
             <div className="min-w-0">
-              <h2 className="settings-block-title">
-                {isThermal ? "Thermal Receipt Template" : "A4 Invoice Template"}
-              </h2>
+              <h2 className="settings-block-title">{isThermal ? "Thermal Templates" : "A4 Templates"}</h2>
               <p className="settings-block-note">
-                {isThermal ? "Choose your receipt layout" : "Choose your invoice layout"}
+                Set a default, or create your own with live preview and drag-and-drop sections.
               </p>
             </div>
           </div>
         </div>
-
         <div className="settings-body">
           <PrintTemplateGallery
             type={isThermal ? 'thermal' : 'a4'}
@@ -599,463 +419,262 @@ export default function PrinterSetting({
               setShowPreviewModal(true);
             }}
           />
+        </div>
+      </div>
 
-          <label className="flex items-center gap-2.5 cursor-pointer text-sm" style={{ marginTop: 14 }}>
-            <input
-              type="checkbox"
-              className="w-4 h-4 rounded accent-blue-600"
+      {/* 3 — Footer note + behaviour */}
+      <div className="settings-block">
+        <div className="settings-body" style={{ display: "grid", gap: 14 }}>
+          <div className="settings-field">
+            <label className="settings-label" htmlFor="setting-invoice-note">Invoice footer note</label>
+            <textarea id="setting-invoice-note" name="note" value={form.note}
+              onChange={handleChange} disabled={disableInputs} rows={2}
+              placeholder="Printed at the bottom of every invoice…"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  if (!disableInputs) handleSave();
+                }
+              }} />
+          </div>
+          <label className="flex items-center gap-2.5 cursor-pointer text-sm">
+            <input type="checkbox" className="w-4 h-4 rounded accent-blue-600"
               checked={autoOpenPopup}
-              onChange={(e) => { setAutoOpenPopup(e.target.checked); setAutoOpenPrintPopup(e.target.checked); }}
-            />
+              onChange={(e) => { setAutoOpenPopup(e.target.checked); setAutoOpenPrintPopup(e.target.checked); }} />
             <span>
               Auto-open print preview after a POS sale
               <span className="settings-hint" style={{ display: "block" }}>
-                Replaces auto-print: the preview popup opens by itself, but nothing
-                prints until you press Print. Silent printing is removed.
+                Nothing prints until you press Print — silent printing is removed.
               </span>
             </span>
           </label>
+        </div>
+      </div>
 
-          <div className="settings-note">
-            <DocumentTextIcon aria-hidden="true" />
-            <div>
-              <span className="settings-note-title">
-                Selected: {(isThermal
-                  ? thermalTemplates.find(t => t.id === form.thermal_template)?.name
-                  : a4Templates.find(t => t.id === form.a4_template)?.name)
-                  || form.thermal_template || form.a4_template || "Standard"} Template
-              </span>
-              This template will be used for all {isThermal ? "thermal printer" : "A4 printer"} sales invoices.
+      {/* 4 — Business & print identity */}
+      <div className="settings-block">
+        <div className="settings-block-heading">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="settings-block-icon"><IdentificationIcon /></div>
+            <div className="min-w-0">
+              <h2 className="settings-block-title">Business &amp; Print Identity</h2>
+              <p className="settings-block-note">
+                Printed only by templates that turn these on (licence line, bank details, payment QR).
+              </p>
             </div>
           </div>
         </div>
-
-        {/* ===== Calibration Studio ===== */}
-        <div className="settings-section-card mt-5">
-          <div className="settings-block-heading">
-            <div className="settings-block-icon">
-              <ScaleIcon />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="settings-block-title">Printer Calibration Studio</h3>
-              <p className="settings-block-note">
-                Content width is the printable area inside the physical paper — Auto is
-                68mm content on an 80mm roll (48mm on 58mm). Test prints use the values
-                on screen, saved or not.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleRulerSlip}
-                disabled={disableInputs}
-                className="products-action theme-btn-secondary"
-                title="Print a ruler slip to measure the true printable width and left offset"
-              >
-                <ScaleIcon className="w-4 h-4" />
-                Ruler Slip
-              </button>
-              <button
-                type="button"
-                onClick={handleTestPrint}
-                disabled={disableInputs}
-                className="products-action theme-btn-secondary"
-              >
-                <PrinterIcon className="w-4 h-4" />
-                Test Print
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveCalibration}
-                disabled={disableInputs || savingCalibration}
-                className="products-action products-action-primary theme-btn-primary"
-              >
-                {savingCalibration ? "Saving…" : "Save Calibration"}
-              </button>
-            </div>
+        <div className="settings-body" style={{ display: "grid", gap: 14 }}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {BUSINESS_PRINT_FIELDS.filter((f) => !f.multiline && f.name !== "payment_qr_text").map((f) => (
+              <label key={f.name} className="settings-field">
+                <span className="settings-label">{f.label}</span>
+                <input type="text" name={f.name} disabled={disableInputs}
+                  value={form[f.name] ?? ""} onChange={handleChange}
+                  placeholder={f.placeholder} />
+                <span className="settings-hint">{f.hint}</span>
+              </label>
+            ))}
           </div>
+          {BUSINESS_PRINT_FIELDS.filter((f) => f.multiline || f.name === "payment_qr_text").map((f) => (
+            <label key={f.name} className="settings-field">
+              <span className="settings-label">{f.label}</span>
+              {f.multiline ? (
+                <textarea name={f.name} disabled={disableInputs} rows={2}
+                  value={form[f.name] ?? ""} onChange={handleChange}
+                  placeholder={f.placeholder} />
+              ) : (
+                <input type="text" name={f.name} disabled={disableInputs}
+                  value={form[f.name] ?? ""} onChange={handleChange}
+                  placeholder={f.placeholder} />
+              )}
+              <span className="settings-hint">{f.hint}</span>
+            </label>
+          ))}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={handleSaveIdentity}
+              disabled={disableInputs || savingIdentity}
+              className="products-action products-action-primary theme-btn-primary">
+              {savingIdentity ? "Saving…" : "Save Print Identity"}
+            </button>
+          </div>
+        </div>
+      </div>
 
-          <div className="mt-4 space-y-4">
-            {/* 1-Click Presets */}
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
-                Quick Calibration Presets
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {CALIBRATION_PRESETS.filter((p) => p.printerType === "any" || p.printerType === (isThermal ? "thermal" : "a4")).map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    disabled={disableInputs}
-                    onClick={() => applyCalibrationPreset(preset)}
-                    className="text-left rounded-lg border border-slate-200 dark:border-slate-700/80 px-3 py-2 hover:border-blue-500/60 hover:bg-blue-500/5 transition"
-                  >
-                    <div className="text-xs font-semibold">{preset.label}</div>
-                    <div className="text-[11px] opacity-70 mt-0.5">{preset.tagline}</div>
-                  </button>
-                ))}
+      {/* 5 — Calibration, tucked away */}
+      <div className="settings-block">
+        <details>
+          <summary className="settings-block-heading" style={{ cursor: "pointer", listStyle: "none" }}>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="settings-block-icon"><ScaleIcon /></div>
+              <div className="min-w-0">
+                <h2 className="settings-block-title">Printer Calibration</h2>
+                <p className="settings-block-note">
+                  Only if prints clip, shift, or look faint. Auto is safe for most printers.
+                </p>
               </div>
             </div>
-
-            {/* Physical paper size (thermal rolls only) */}
+          </summary>
+          <div className="settings-body" style={{ display: "grid", gap: 16 }}>
             {isThermal && (
               <div>
                 <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
                   Physical Paper Size (roll in the printer)
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {PAPER_SIZE_PILLS.map((pill) => {
-                    const active = currentPaperSizeMm === pill.value;
-                    return (
-                      <button
-                        key={pill.value}
-                        type="button"
-                        disabled={disableInputs}
-                        onClick={() => setField("print_paper_size_mm", pill.value)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
-                          active
-                            ? "bg-blue-600 text-white border-blue-600"
-                            : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
-                        }`}
-                      >
-                        {pill.label}
-                      </button>
-                    );
-                  })}
+                  {PAPER_SIZE_PILLS.map((p) => (
+                    <button key={p.value} type="button" disabled={disableInputs}
+                      onClick={() => setField("print_paper_size_mm", p.value)}
+                      className={pill(currentPaperSizeMm === p.value)}>{p.label}</button>
+                  ))}
                 </div>
-                <p className="settings-hint">
-                  Auto infers the roll from the template and content width. Set it
-                  explicitly if receipts print off-centre or on the wrong roll.
-                </p>
               </div>
             )}
-
-            {/* Content width pills */}
             <div>
               <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
                 Content Width — printable area inside the {isThermal ? "roll" : "A4 page"}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {widthPills.map((pill) => {
-                  const active = currentWidthMm === pill.value;
-                  return (
-                    <button
-                      key={pill.value}
-                      type="button"
-                      disabled={disableInputs}
-                      onClick={() => setField("print_paper_width_mm", pill.value)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
-                        active
-                          ? "bg-blue-600 text-white border-blue-600"
-                          : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
-                      }`}
-                    >
-                      {pill.label}
-                    </button>
-                  );
-                })}
+                {widthPills.map((p) => (
+                  <button key={p.value} type="button" disabled={disableInputs}
+                    onClick={() => setField("print_paper_width_mm", p.value)}
+                    className={pill(currentWidthMm === p.value)}>{p.label}</button>
+                ))}
               </div>
               {isThermal && currentWidthMm >= 72 && (
-                <p className="settings-hint">
-                  {currentWidthMm}mm content leaves no slack on an 80mm roll — keep it
-                  only if a ruler slip shows the full width inks cleanly on this printer.
-                </p>
+                <p className="settings-hint">No slack at this width — keep it only if a ruler slip inks cleanly.</p>
               )}
             </div>
-
-            {/* Numeric dimension, offset & margin controls */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">Content width (mm, 0=Auto)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={300}
-                  disabled={disableInputs}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <label className="settings-field">
+                <span className="settings-label">Paper width (mm)</span>
+                <input type="number" min={0} max={130} step={0.5} disabled={disableInputs}
+                  value={form.print_paper_size_mm ?? 0}
+                  onChange={(e) => setField("print_paper_size_mm", Number(e.target.value) || 0)} />
+                <span className="settings-hint">0 = Auto. Type any roll width.</span>
+              </label>
+              <label className="settings-field">
+                <span className="settings-label">Content width (mm)</span>
+                <input type="number" min={0} max={300} step={0.5} disabled={disableInputs}
                   value={form.print_paper_width_mm ?? 0}
-                  onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Left offset (mm, −10…+10)</label>
-                <input
-                  type="number"
-                  min={-10}
-                  max={10}
-                  step={0.5}
-                  disabled={disableInputs}
+                  onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)} />
+                <span className="settings-hint">0 = Auto safe.</span>
+              </label>
+              <label className="settings-field">
+                <span className="settings-label">Left offset (mm)</span>
+                <input type="number" min={-10} max={10} step={0.5} disabled={disableInputs}
                   value={form.print_left_offset_mm ?? 0}
                   onChange={(e) => setField("print_left_offset_mm", e.target.value)}
-                  onBlur={(e) => setField("print_left_offset_mm", clampLeftOffset(e.target.value))}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-                <p className="settings-hint">+ moves print right, − moves it left. Measure with the ruler slip.</p>
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Margin Top (mm)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={40}
-                  disabled={disableInputs}
-                  value={form.print_margin_top_mm ?? 0}
-                  onChange={(e) => setField("print_margin_top_mm", Number(e.target.value) || 0)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Margin Bottom (mm)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={50}
-                  disabled={disableInputs}
-                  value={form.print_margin_bottom_mm ?? 6}
-                  onChange={(e) => setField("print_margin_bottom_mm", Number(e.target.value) || 0)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Margin Left (mm)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={40}
-                  disabled={disableInputs}
-                  value={form.print_margin_left_mm ?? 0}
-                  onChange={(e) => setField("print_margin_left_mm", Number(e.target.value) || 0)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Margin Right (mm)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={40}
-                  disabled={disableInputs}
-                  value={form.print_margin_right_mm ?? 0}
-                  onChange={(e) => setField("print_margin_right_mm", Number(e.target.value) || 0)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Font Scale (%)</label>
-                <input
-                  type="number"
-                  min={70}
-                  max={150}
-                  disabled={disableInputs}
-                  value={form.print_font_scale ?? 100}
-                  onChange={(e) => setField("print_font_scale", Number(e.target.value) || 100)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                />
-              </div>
-            </div>
-
-            {/* Contrast + scale mode + logo */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
-              <div>
-                <label className="block text-xs font-medium mb-1">Print Contrast / Darkness</label>
-                <select
-                  disabled={disableInputs}
-                  value={form.print_contrast_mode || "normal"}
-                  onChange={(e) => setField("print_contrast_mode", e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                >
+                  onBlur={(e) => setField("print_left_offset_mm", clampLeftOffset(e.target.value))} />
+                <span className="settings-hint">Measure with the ruler slip.</span>
+              </label>
+              <label className="settings-field">
+                <span className="settings-label">Darkness</span>
+                <select disabled={disableInputs} value={form.print_contrast_mode || "normal"}
+                  onChange={(e) => setField("print_contrast_mode", e.target.value)}>
                   <option value="normal">Normal</option>
-                  <option value="high_contrast">High Contrast (Pure Black #000)</option>
-                  <option value="extra_bold">Extra Dark &amp; Bold (Thermal 203 DPI)</option>
+                  <option value="high_contrast">High contrast (pure black)</option>
+                  <option value="extra_bold">Extra dark &amp; bold</option>
                 </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Scale Mode</label>
-                <select
-                  disabled={disableInputs}
-                  value={form.print_scale_mode || "noscale"}
-                  onChange={(e) => setField("print_scale_mode", e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-                >
-                  <option value="noscale">No scale (exact mm, recommended)</option>
-                  <option value="fit">Fit to page</option>
-                </select>
-              </div>
-              <label className="flex items-center gap-2.5 pt-4 cursor-pointer text-sm">
-                <input
-                  type="checkbox"
-                  disabled={disableInputs}
-                  checked={form.print_show_logo !== false}
-                  onChange={(e) => setField("print_show_logo", e.target.checked)}
-                  className="w-4 h-4 rounded accent-blue-600"
-                />
-                <span>Show Store Logo on Printed Receipts &amp; Invoices</span>
               </label>
             </div>
-
-            {/* Preferred printer + per-printer calibration */}
             <div>
-              <label className="block text-xs font-medium mb-1" htmlFor="setting-print-printer-device">
-                Preferred Printer (device name, optional)
+              <label className="settings-field" style={{ maxWidth: 360 }}>
+                <span className="settings-label" htmlFor="setting-print-printer-device">Preferred printer (optional)</span>
+                <input id="setting-print-printer-device" type="text" disabled={disableInputs}
+                  value={form.print_printer_device ?? ""}
+                  onChange={(e) => setField("print_printer_device", e.target.value)}
+                  placeholder="e.g. POS-80" />
               </label>
-              <input
-                id="setting-print-printer-device"
-                type="text"
-                disabled={disableInputs}
-                value={form.print_printer_device ?? ""}
-                onChange={(e) => setField("print_printer_device", e.target.value)}
-                placeholder="e.g. POS-80"
-                className="w-full sm:max-w-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
-              />
-              <p className="settings-hint">
-                When a printer name is set, Save Calibration stores this content width
-                and left offset under that printer, so each printer keeps its own
-                calibration. Leave blank to use one calibration for every printer.
-              </p>
               {knownPrinters.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 mt-2">
                   <span className="text-xs opacity-70">Saved printers:</span>
                   {knownPrinters.map((device) => (
-                    <button
-                      key={device}
-                      type="button"
-                      disabled={disableInputs}
+                    <button key={device} type="button" disabled={disableInputs}
                       onClick={() => applyKnownPrinter(device)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
-                        String(form.print_printer_device || "").trim() === device
-                          ? "bg-blue-600 text-white border-blue-600"
-                          : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
-                      }`}
-                    >
-                      {device}
-                      {Number(calibrationMap[device]?.printableWidthMm) > 0
-                        ? ` · ${calibrationMap[device].printableWidthMm}mm`
-                        : ""}
+                      className={pill(String(form.print_printer_device || "").trim() === device)}>
+                      {device}{Number(calibrationMap[device]?.printableWidthMm) > 0
+                        ? ` · ${calibrationMap[device].printableWidthMm}mm` : ""}
                     </button>
                   ))}
                 </div>
               )}
             </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={handleRulerSlip} disabled={disableInputs}
+                className="products-action theme-btn-secondary">
+                <ScaleIcon className="w-4 h-4" /> Ruler Slip
+              </button>
+              <button type="button" onClick={handleTestPrint} disabled={disableInputs}
+                className="products-action theme-btn-secondary">
+                <PrinterIcon className="w-4 h-4" /> Test Print
+              </button>
+              <button type="button" onClick={handleSaveCalibration}
+                disabled={disableInputs || savingCalibration}
+                className="products-action products-action-primary theme-btn-primary">
+                {savingCalibration ? "Saving…" : "Save Calibration"}
+              </button>
+            </div>
           </div>
-        </div>
+        </details>
       </div>
 
-      {/* ===== Template preview modal ===== */}
+      {/* Template preview modal */}
       {showPreviewModal && previewingTemplate && (
-        <div
-          className="settings-modal"
-          role="dialog"
-          aria-modal="true"
+        <div className="settings-modal" role="dialog" aria-modal="true"
           aria-labelledby="template-preview-title"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setShowPreviewModal(false);
-              setPreviewingTemplate(null);
-            }
-          }}
-        >
+            if (e.target === e.currentTarget) { setShowPreviewModal(false); setPreviewingTemplate(null); }
+          }}>
           <div className="settings-modal-card settings-modal-card-lg">
-            {/* Header */}
             <div className="settings-modal-heading">
-              <div className="settings-block-icon">
-                <EyeIcon />
-              </div>
+              <div className="settings-block-icon"><EyeIcon /></div>
               <div className="min-w-0">
                 <h3 id="template-preview-title" className="settings-block-title">
                   {previewingTemplate.name} Template Preview
                 </h3>
                 <p className="settings-block-note">{previewingTemplate.description}</p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPreviewModal(false);
-                  setPreviewingTemplate(null);
-                }}
-                className="products-action"
-                style={{ marginLeft: "auto" }}
+              <button type="button" className="products-action" style={{ marginLeft: "auto" }}
                 aria-label="Close preview"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
+                onClick={() => { setShowPreviewModal(false); setPreviewingTemplate(null); }}>✕</button>
             </div>
-
-            {/* Preview */}
             <div className="settings-modal-body-flush">
-              <div
-                className="settings-template-frame"
-                style={{
-                  maxWidth: previewingTemplate.id === 'minimal' || previewingTemplate.id === 'compact' ? '300px' : '400px',
-                }}
-              >
+              <div className="settings-template-frame"
+                style={{ maxWidth: previewingType === 'a4' ? '560px' : '400px' }}>
                 <SignedPrintPreviewFrame
                   path={previewPath(previewingType, previewingTemplate.id)}
-                  sandbox="allow-same-origin allow-scripts"
-                  className="border-0"
+                  sandbox="allow-same-origin allow-scripts" className="border-0"
                   style={{ minHeight: '400px', width: '100%' }}
-                  title={`${previewingTemplate.name} Template Preview`}
-                />
+                  title={`${previewingTemplate.name} Template Preview`} />
               </div>
             </div>
-
-            {/* Footer */}
             <div className="settings-modal-footer">
-              <a
-                href="#"
-                onClick={async (e) => {
-                  e.preventDefault();
+              <button type="button" className="products-action theme-btn-secondary"
+                onClick={async () => {
                   const u = await fetchSignedPrintUrl(previewPath(previewingType, previewingTemplate.id)).catch(() => null);
                   if (u) printUrlViaIframe(u, { title: `${previewingTemplate.name} template`, template: previewingTemplate.id });
-                }}
-                className="products-action theme-btn-secondary"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                </svg>
-                <span>Open print preview</span>
-              </a>
-
+                }}>
+                Open print preview
+              </button>
               <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPreviewModal(false);
-                    setPreviewingTemplate(null);
-                  }}
-                  className="products-action theme-btn-tertiary"
-                >
-                  Close
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!disableInputs) {
-                      if (previewingType === 'a4') {
-                        handleA4TemplateSelect(previewingTemplate.id);
-                      } else {
-                        handleTemplateSelect(previewingTemplate.id);
-                      }
-                      setShowPreviewModal(false);
-                      setPreviewingTemplate(null);
-                      toast.success(`Selected ${previewingTemplate.name} ${previewingType === 'a4' ? 'A4' : 'thermal'} template`);
-                    } else {
-                      toast.error("You don't have permission to update settings.");
-                    }
-                  }}
-                  disabled={disableInputs}
+                <button type="button" className="products-action theme-btn-tertiary"
+                  onClick={() => { setShowPreviewModal(false); setPreviewingTemplate(null); }}>Close</button>
+                <button type="button" disabled={disableInputs}
                   className="products-action products-action-primary theme-btn-primary"
-                >
+                  onClick={() => {
+                    if (previewingType === 'a4') handleA4TemplateSelect(previewingTemplate.id);
+                    else handleTemplateSelect(previewingTemplate.id);
+                    setShowPreviewModal(false); setPreviewingTemplate(null);
+                  }}>
                   {(previewingType === 'a4' ? form.a4_template : form.thermal_template) === previewingTemplate.id
-                    ? "Already selected"
-                    : `Select ${previewingTemplate.name}`}
+                    ? "Already selected" : `Select ${previewingTemplate.name}`}
                 </button>
               </div>
             </div>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

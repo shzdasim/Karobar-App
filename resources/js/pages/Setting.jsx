@@ -34,7 +34,6 @@ import GeneralSetting from "@/components/settings/GeneralSetting.jsx";
 import SaleSystemSetting from "@/components/settings/SaleSystemSetting.jsx";
 import ThemeSetting from "@/components/settings/ThemeSetting.jsx";
 import PrinterSetting from "@/components/settings/PrinterSetting.jsx";
-import PrintPreviews from "@/pages/PrintPreviews.jsx";
 import ServerDashboard from "@/pages/ServerDashboard.jsx";
 import UserManual from "@/pages/UserManual.jsx";
 import DocumentSharingSetting, {
@@ -201,6 +200,11 @@ export default function Setting() {
     printer_type: "thermal",
     thermal_template: "standard",
     a4_template: "standard",
+    drug_licence_no: "",
+    ntn_no: "",
+    strn_no: "",
+    bank_details: "",
+    payment_qr_text: "",
     print_paper_width_mm: 0,
     print_margin_left_mm: 0,
     print_margin_right_mm: 0,
@@ -434,6 +438,11 @@ export default function Setting() {
         printer_type: data.printer_type || "thermal",
         thermal_template: data.thermal_template || "standard",
         a4_template: data.a4_template || "standard",
+        drug_licence_no: data.drug_licence_no || "",
+        ntn_no: data.ntn_no || "",
+        strn_no: data.strn_no || "",
+        bank_details: data.bank_details || "",
+        payment_qr_text: data.payment_qr_text || "",
         print_paper_width_mm: Number(data.print_paper_width_mm ?? 0),
         print_margin_left_mm: Number(data.print_margin_left_mm ?? 0),
         print_margin_right_mm: Number(data.print_margin_right_mm ?? 0),
@@ -614,6 +623,11 @@ export default function Setting() {
       fd.append("printer_type", form.printer_type || "a4");
       fd.append("thermal_template", form.thermal_template || "standard");
       fd.append("a4_template", form.a4_template || "standard");
+      fd.append("drug_licence_no", form.drug_licence_no ?? "");
+      fd.append("ntn_no", form.ntn_no ?? "");
+      fd.append("strn_no", form.strn_no ?? "");
+      fd.append("bank_details", form.bank_details ?? "");
+      fd.append("payment_qr_text", form.payment_qr_text ?? "");
       fd.append("print_paper_width_mm", String(form.print_paper_width_mm ?? 0));
       fd.append("print_margin_left_mm", String(form.print_margin_left_mm ?? 0));
       fd.append("print_margin_right_mm", String(form.print_margin_right_mm ?? 0));
@@ -1078,7 +1092,6 @@ export default function Setting() {
                 themeColors={themeColors}
                 emeraldTextColor={emeraldTextColor}
               />
-              <PrintPreviews />
             </div>
           )}
 

@@ -2,8 +2,8 @@
 // Custom print templates (2026-12-13 print popup redesign).
 //
 // A custom template is a named variant of one built-in base design:
-//   { id: 'custom:<slug>', name, base: 'standard|detailed|minimal|
-//     compact|bold|barcode', options: { headerStyle, showLogo,
+//   { id: 'custom:<slug>', name, base: <any built-in id below>,
+//     options: { headerStyle, showLogo,
 //     showStoreInfo, detailLevel, fontSize, density, footerNote,
 //     showCode, showBatch, showExpiry, showDiscount, showTax,
 //     showCustomer } }
@@ -18,18 +18,66 @@
 // This module is pure (no DB): parse / validate / normalize / find.
 // Routes (routes/printTemplates.js, routes/settings.js) own storage.
 
-const BUILTIN_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+// Vyapar-inspired catalogue (2026-12-13). Thermal and A4 have their own
+// built-in designs; the legacy ids stay accepted on BOTH papers forever
+// (stored selections / custom bases keep working) and render as their
+// nearest new relative: standard~classic, minimal~minimal-eco,
+// detailed~advanced, bold~bold-counter (compact/barcode keep their ids
+// in the thermal list). A custom template may use any built-in as base
+// and be selected for either paper; the renderer adapts the base layout
+// to the paper.
+const LEGACY_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+const THERMAL_TEMPLATES = ['classic', 'compact', 'advanced', 'pharmacy-pro',
+  'professional-pharmacy', 'bold-counter', 'barcode', 'minimal-eco'];
+const A4_TEMPLATES = ['fbr-framed', 'modern-colour', 'pharmacy-a4',
+  'spreadsheet-dense', 'letterhead', 'classic-ledger'];
+const BUILTIN_TEMPLATES = [...new Set([...THERMAL_TEMPLATES, ...A4_TEMPLATES, ...LEGACY_TEMPLATES])];
+const TEMPLATE_ALIASES = {
+  standard: 'classic', minimal: 'minimal-eco',
+  detailed: 'advanced', bold: 'bold-counter',
+};
+// Built-in ids valid for a paper (custom ids are valid on either paper
+// while their definition exists — resolution checks that separately).
+function templatesForPaper(paper) {
+  return paper === 'thermal'
+    ? [...new Set([...THERMAL_TEMPLATES, ...LEGACY_TEMPLATES])]
+    : [...new Set([...A4_TEMPLATES, ...LEGACY_TEMPLATES])];
+}
+const isBuiltinTemplateId = (v) => BUILTIN_TEMPLATES.includes(String(v || '').trim().toLowerCase());
 
 const OPTION_ENUMS = {
   headerStyle: ['band', 'plain', 'none'],
   detailLevel: ['full', 'basic'],
   fontSize: ['small', 'medium', 'large'],
   density: ['normal', 'bold'],
+  alignment: ['left', 'center', 'right'],
+  dividerStyle: ['solid', 'dashed', 'dotted', 'none'],
+  sectionSpacing: ['compact', 'normal', 'roomy'],
+  // Vyapar options: theme colour applies on A4 only (thermal is pure
+  // black); copy label stamps ORIGINAL/DUPLICATE/TRIPLICATE.
+  themeColor: ['black', 'emerald', 'navy', 'maroon', 'teal', 'amber'],
+  copyLabel: ['none', 'original', 'duplicate', 'triplicate'],
 };
 const OPTION_BOOLS = [
-  'showLogo', 'showStoreInfo', 'showCode', 'showBatch', 'showExpiry',
-  'showDiscount', 'showTax', 'showCustomer',
+  'showLogo', 'showStoreInfo', 'showStoreName', 'showStoreAddress',
+  'showStorePhone', 'showCode', 'showBatch', 'showExpiry', 'showDosage',
+  'showDiscount', 'showTax', 'showCustomer', 'showDue', 'showStaff',
+  'showThankYou',
+  // Vyapar universal features.
+  'showAmountInWords', 'showYouSaved', 'showBankDetails', 'showSignature',
+  'showPreviousBalance', 'showPaymentStatus', 'showLicence', 'showPaymentQr',
 ];
+const OPTION_TEXTS = { footerNote: 200, thankYouText: 200, returnPolicy: 300, documentTitle: 60, urduHeaderLine: 120 };
+// Builder sections: core receipt sections in user order + custom blocks.
+const CORE_SECTIONS = ['header', 'customer', 'meta', 'items', 'totals', 'footer'];
+const BLOCK_TYPES = ['text', 'divider', 'spacer'];
+const MAX_SECTIONS = 30;
+const PAPER_PRESETS = ['auto', '58', '72', '76', '80', '82.5', '110', 'a4', 'custom'];
+const defaultSections = () => CORE_SECTIONS.map((id) => ({ id, type: 'section' }));
+const defaultDimensions = () => ({
+  paperPreset: 'auto', paperWidthMm: 0, paperHeightMm: 0,
+  contentWidthMm: 0, leftOffsetMm: 0,
+});
 const MAX_CUSTOM_TEMPLATES = 50;
 // Route-level request-body cap for create/update (a valid def is <1KB;
 // 32KB leaves generous headroom while refusing abuse/corruption).
@@ -62,21 +110,190 @@ function slugify(name) {
 // Defaults mirror how the base design renders today, so a fresh custom
 // template with no options touched looks like its base.
 function defaultOptions(base) {
+  const b = BUILTIN_TEMPLATES.includes(base) ? base : 'standard';
+  // Per-base overrides on the classic defaults below. The frontend
+  // mirror (resources/js/utils/printTemplates.js BASE_OPTION_OVERRIDES)
+  // must match these exactly — the parity test enforces it. Legacy
+  // bases (standard/minimal/detailed/bold) keep every Vyapar feature
+  // OFF and feedLines 0, preserving their current look; new designs
+  // turn on only their defining features. Features needing shop data
+  // (licence/bank/QR) render nothing until that data is set.
+  const overrides = {
+    classic: {},
+    compact: { fontSize: 'small', sectionSpacing: 'compact', feedLines: 1 },
+    advanced: {
+      headerStyle: 'band', detailLevel: 'full', showCode: true, showDosage: true,
+      showAmountInWords: true, showPreviousBalance: true, showPaymentStatus: true,
+    },
+    'pharmacy-pro': {
+      detailLevel: 'full', showCode: true, showDosage: true, showLicence: true,
+      themeColor: 'emerald',
+    },
+    'professional-pharmacy': {
+      headerStyle: 'band', detailLevel: 'full', showCode: true, showDosage: true,
+      showLicence: true, showAmountInWords: true, showPreviousBalance: true,
+      showPaymentStatus: true, showSignature: true, themeColor: 'teal',
+    },
+    'bold-counter': { headerStyle: 'band', density: 'bold', fontSize: 'large' },
+    barcode: { detailLevel: 'full', showCode: true, showDosage: true },
+    'minimal-eco': {
+      fontSize: 'small', sectionSpacing: 'compact', dividerStyle: 'dashed',
+      showLogo: false, showBatch: false, showExpiry: false, showStaff: false,
+      showYouSaved: false, feedLines: 0,
+    },
+    'fbr-framed': {
+      headerStyle: 'band', detailLevel: 'full', showCode: true,
+      showAmountInWords: true, showPaymentStatus: true, showSignature: true,
+      showBankDetails: true, copyLabel: 'original', themeColor: 'navy',
+      feedLines: 0,
+    },
+    'modern-colour': {
+      headerStyle: 'band', detailLevel: 'full', showCode: true,
+      showAmountInWords: true, showPaymentStatus: true, showSignature: true,
+      showBankDetails: true, showPaymentQr: true, themeColor: 'emerald',
+      feedLines: 0,
+    },
+    'pharmacy-a4': {
+      detailLevel: 'full', showCode: true, showDosage: true, showLicence: true,
+      showAmountInWords: true, showPaymentStatus: true, showSignature: true,
+      themeColor: 'teal', feedLines: 0,
+    },
+    'spreadsheet-dense': {
+      detailLevel: 'full', showCode: true, fontSize: 'small',
+      sectionSpacing: 'compact', showPreviousBalance: true,
+      showPaymentStatus: true, feedLines: 0,
+    },
+    letterhead: {
+      showAmountInWords: true, showPaymentStatus: true, showSignature: true,
+      showBankDetails: true, themeColor: 'navy', feedLines: 0,
+    },
+    'classic-ledger': {
+      detailLevel: 'full', showCode: true, showAmountInWords: true,
+      showPreviousBalance: true, showPaymentStatus: true, showSignature: true,
+      feedLines: 0,
+    },
+    // Legacy: pre-Vyapar look preserved exactly.
+    standard: { showYouSaved: false, feedLines: 0 },
+    minimal: { showYouSaved: false, feedLines: 0 },
+    detailed: {
+      headerStyle: 'band', detailLevel: 'full', showCode: true, showDosage: true,
+      showYouSaved: false, feedLines: 0,
+    },
+    bold: { headerStyle: 'band', density: 'bold', showYouSaved: false, feedLines: 0 },
+  }[b] || {};
   return {
-    headerStyle: (base === 'bold' || base === 'detailed') ? 'band' : 'plain',
+    headerStyle: 'plain',
     showLogo: true,
     showStoreInfo: true,
-    detailLevel: (base === 'detailed' || base === 'barcode') ? 'full' : 'basic',
+    detailLevel: 'basic',
     fontSize: 'medium',
-    density: base === 'bold' ? 'bold' : 'normal',
+    density: 'normal',
     footerNote: '',
-    showCode: base === 'detailed' || base === 'barcode',
+    showCode: false,
     showBatch: true,
     showExpiry: true,
     showDiscount: true,
     showTax: true,
     showCustomer: true,
+    showStoreName: true,
+    showStoreAddress: true,
+    showStorePhone: true,
+    showDosage: false,
+    showDue: true,
+    showStaff: true,
+    showThankYou: false,
+    thankYouText: '',
+    returnPolicy: '',
+    alignment: 'center',
+    dividerStyle: 'solid',
+    sectionSpacing: 'normal',
+    sections: defaultSections(),
+    dimensions: defaultDimensions(),
+    // Vyapar extras — classic defaults; bases override above.
+    showAmountInWords: false,
+    showYouSaved: true,
+    showBankDetails: false,
+    showSignature: false,
+    showPreviousBalance: false,
+    showPaymentStatus: false,
+    showLicence: false,
+    showPaymentQr: false,
+    documentTitle: '',
+    urduHeaderLine: '',
+    themeColor: 'black',
+    copyLabel: 'none',
+    feedLines: 2,
+    ...overrides,
   };
+}
+
+function normalizeSections(raw, errors) {
+  if (!Array.isArray(raw)) { errors['options.sections'] = ['The sections must be an array.']; return defaultSections(); }
+  if (raw.length > MAX_SECTIONS) errors['options.sections'] = [`At most ${MAX_SECTIONS} sections/blocks are allowed.`];
+  const out = []; const seenCore = new Set(); const seenIds = new Set();
+  raw.forEach((item, i) => {
+    const at = `options.sections.${i}`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) { errors[at] = ['Each section must be an object.']; return; }
+    for (const k of Object.keys(item)) {
+      if (!['id', 'type', 'text', 'align'].includes(k)) errors[`${at}.${k}`] = [`Unknown section field "${k}".`];
+    }
+    const type = typeof item.type === 'string' ? item.type.trim().toLowerCase() : '';
+    const id = typeof item.id === 'string' ? item.id.trim().toLowerCase() : '';
+    if (!id || id.length > 60 || !/^[a-z0-9][a-z0-9-]*$/.test(id)) { errors[`${at}.id`] = ['Section id must be a slug.']; return; }
+    if (seenIds.has(id)) { errors[`${at}.id`] = [`Duplicate section id "${id}".`]; return; }
+    seenIds.add(id);
+    if (type === 'section') {
+      if (!CORE_SECTIONS.includes(id)) { errors[`${at}.id`] = [`Unknown receipt section "${id}".`]; return; }
+      seenCore.add(id); out.push({ id, type });
+    } else if (BLOCK_TYPES.includes(type)) {
+      const block = { id, type };
+      if (type === 'text') {
+        if (typeof item.text !== 'string' || !item.text.trim()) { errors[`${at}.text`] = ['Text blocks need text.']; return; }
+        if (item.text.trim().length > 300) { errors[`${at}.text`] = ['Text blocks are limited to 300 characters.']; return; }
+        block.text = item.text.trim();
+        const align = item.align === undefined ? 'center' : String(item.align).trim().toLowerCase();
+        if (!['left', 'center', 'right'].includes(align)) { errors[`${at}.align`] = ['Align must be left, center or right.']; return; }
+        block.align = align;
+      }
+      out.push(block);
+    } else errors[`${at}.type`] = ['Section type must be section, text, divider or spacer.'];
+  });
+  if (!seenCore.has('items')) errors['options.sections'] = ['The items section is required and cannot be removed.'];
+  return out.length ? out : defaultSections();
+}
+
+function normalizeDimensions(raw, errors) {
+  const out = defaultDimensions();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    errors['options.dimensions'] = ['The dimensions must be an object.']; return out;
+  }
+  for (const k of Object.keys(raw)) {
+    if (!Object.prototype.hasOwnProperty.call(out, k)) errors[`options.dimensions.${k}`] = [`Unknown dimension "${k}".`];
+  }
+  if (raw.paperPreset !== undefined) {
+    const v = typeof raw.paperPreset === 'string' ? raw.paperPreset.trim().toLowerCase() : '';
+    if (!PAPER_PRESETS.includes(v)) errors['options.dimensions.paperPreset'] = [`Paper preset must be one of: ${PAPER_PRESETS.join(', ')}.`];
+    else out.paperPreset = v;
+  }
+  const ranges = { paperWidthMm: [0, 250], paperHeightMm: [0, 500], contentWidthMm: [0, 240], leftOffsetMm: [-10, 40] };
+  for (const [k, [min, max]] of Object.entries(ranges)) {
+    if (raw[k] !== undefined) {
+      const n = typeof raw[k] === 'number' ? raw[k] : NaN;
+      if (!Number.isFinite(n) || n < min || n > max) {
+        errors[`options.dimensions.${k}`] = [`The ${k} must be a number between ${min} and ${max}.`];
+      } else out[k] = Math.round(n * 10) / 10;
+    }
+  }
+  if (out.paperWidthMm > 0 && out.paperWidthMm < 36) {
+    errors['options.dimensions.paperWidthMm'] = ['Paper width must be 0 (auto) or at least 36mm.'];
+  }
+  if (out.contentWidthMm > 0 && out.contentWidthMm < 28) {
+    errors['options.dimensions.contentWidthMm'] = ['Content width must be 0 (auto) or at least 28mm.'];
+  }
+  if (out.paperWidthMm > 0 && out.contentWidthMm > out.paperWidthMm) {
+    errors['options.dimensions.contentWidthMm'] = ['Content width cannot exceed paper width.'];
+  }
+  return out;
 }
 
 // Validate + normalize one template definition. `existing` is the stored
@@ -141,6 +358,10 @@ function normalizeTemplateDef(input, { existing = [], keepId = null } = {}) {
       } else options[key] = v;
     }
   }
+  // Backward compat: pre-builder templates gated dosage by detailLevel.
+  if (rawOptions.showDosage === undefined && rawOptions.detailLevel !== undefined) {
+    options.showDosage = options.detailLevel === 'full';
+  }
   for (const key of OPTION_BOOLS) {
     if (rawOptions[key] !== undefined) {
       if (typeof rawOptions[key] !== 'boolean') {
@@ -148,15 +369,25 @@ function normalizeTemplateDef(input, { existing = [], keepId = null } = {}) {
       } else options[key] = rawOptions[key];
     }
   }
-  if (rawOptions.footerNote !== undefined) {
-    if (typeof rawOptions.footerNote !== 'string') {
-      errors['options.footerNote'] = ['The footerNote must be a string.'];
-    } else {
-      const note = rawOptions.footerNote.trim();
-      if (note.length > 200) errors['options.footerNote'] = ['The footerNote must not be greater than 200 characters.'];
-      else options.footerNote = note;
+  for (const [key, max] of Object.entries(OPTION_TEXTS)) {
+    if (rawOptions[key] !== undefined) {
+      if (typeof rawOptions[key] !== 'string') {
+        errors[`options.${key}`] = [`The ${key} must be a string.`];
+      } else {
+        const note = rawOptions[key].trim();
+        if (note.length > max) errors[`options.${key}`] = [`The ${key} must not be greater than ${max} characters.`];
+        else options[key] = note;
+      }
     }
   }
+  if (rawOptions.feedLines !== undefined) {
+    const n = rawOptions.feedLines;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 10) {
+      errors['options.feedLines'] = ['The feedLines must be an integer between 0 and 10.'];
+    } else options.feedLines = n;
+  }
+  if (rawOptions.sections !== undefined) options.sections = normalizeSections(rawOptions.sections, errors);
+  if (rawOptions.dimensions !== undefined) options.dimensions = normalizeDimensions(rawOptions.dimensions, errors);
 
   // Id: keepId (PUT) wins; a supplied valid custom id is honoured when
   // free; otherwise derive custom:<slug(name)>. Collisions suffix -2,
@@ -271,7 +502,10 @@ function normalizeTemplateList(raw) {
 }
 
 module.exports = {
-  BUILTIN_TEMPLATES,
+  BUILTIN_TEMPLATES, LEGACY_TEMPLATES, THERMAL_TEMPLATES, A4_TEMPLATES,
+  TEMPLATE_ALIASES, templatesForPaper, isBuiltinTemplateId,
+  CORE_SECTIONS, BLOCK_TYPES, PAPER_PRESETS,
+  defaultSections, defaultDimensions,
   OPTION_ENUMS,
   OPTION_BOOLS,
   MAX_CUSTOM_TEMPLATES,

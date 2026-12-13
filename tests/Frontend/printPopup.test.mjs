@@ -26,10 +26,11 @@ import {
 
 const readSrc = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
 
-test('built-in templates are the six server layouts', () => {
+test('built-in templates are the eight Vyapar thermal layouts', () => {
   assert.deepEqual(
     BUILTIN_TEMPLATES.map((t) => t.id),
-    ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode']
+    ['classic', 'compact', 'advanced', 'pharmacy-pro', 'professional-pharmacy',
+     'bold-counter', 'barcode', 'minimal-eco']
   );
 });
 
@@ -45,7 +46,7 @@ test('custom templates normalize from any API envelope, options defaulted', () =
     assert.equal(t.options.footerNote, 'Thanks');
   }
   assert.deepEqual(normalizeCustomTemplates(null), []);
-  assert.equal(normalizeCustomTemplates([{ id: 'custom:x', base: 'nope' }])[0].base, 'standard');
+  assert.equal(normalizeCustomTemplates([{ id: 'custom:x', base: 'nope' }])[0].base, 'classic');
 });
 
 test('option enums are the canonical backend values; defaults are backend defaults', () => {
@@ -56,8 +57,13 @@ test('option enums are the canonical backend values; defaults are backend defaul
       detailLevel: ['full', 'basic'],
       fontSize: ['small', 'medium', 'large'],
       density: ['normal', 'bold'],
+      alignment: ['left', 'center', 'right'],
+      dividerStyle: ['solid', 'dashed', 'dotted', 'none'],
+      sectionSpacing: ['compact', 'normal', 'roomy'],
+      themeColor: ['black', 'emerald', 'navy', 'maroon', 'teal', 'amber'],
+      copyLabel: ['none', 'original', 'duplicate', 'triplicate'],
     });
-  assert.deepEqual(CUSTOM_OPTION_DEFAULTS, defaultOptionsForBase('standard'));
+  assert.deepEqual(CUSTOM_OPTION_DEFAULTS, defaultOptionsForBase('classic'));
   assert.equal(CUSTOM_OPTION_DEFAULTS.headerStyle, 'plain');
   assert.equal(CUSTOM_OPTION_DEFAULTS.detailLevel, 'basic');
   assert.equal(CUSTOM_OPTION_DEFAULTS.fontSize, 'medium');
@@ -68,7 +74,7 @@ test('option enums are the canonical backend values; defaults are backend defaul
   assert.equal(defaultOptionsForBase('detailed').detailLevel, 'full');
   assert.equal(defaultOptionsForBase('detailed').showCode, true);
   assert.equal(defaultOptionsForBase('barcode').showCode, true);
-  assert.equal(defaultOptionsForBase('nope').headerStyle, 'plain'); // falls back to standard
+  assert.equal(defaultOptionsForBase('nope').headerStyle, 'plain'); // falls back to classic
 });
 
 test('normalizeCustomTemplates sanitizes invalid enum/bool/footer to base defaults', () => {
@@ -203,22 +209,29 @@ test('settings gallery: customs CRUD + editor options + auto-open toggle', () =>
   assert.match(gallery, /axios\.put\(`\/api\/print-templates\//);
   assert.match(gallery, /axios\.delete\(`\/api\/print-templates\//);
   assert.match(gallery, /Create New Template/);
+  // Builder owns the editor: grouped options, live preview, drag-drop.
+  const builder = readSrc('resources/js/components/settings/PrintTemplateBuilder.jsx');
   for (const key of ['showLogo', 'showStoreInfo', 'footerNote', 'showCode', 'showBatch',
-    'showExpiry', 'showDiscount', 'showTax', 'showCustomer']) {
-    assert.match(gallery, new RegExp(key), key);
+    'showExpiry', 'showDiscount', 'showTax', 'showCustomer', 'showDosage',
+    'returnPolicy', 'paperWidthMm', 'paperHeightMm', 'contentWidthMm']) {
+    assert.match(builder, new RegExp(key), key);
   }
+  assert.match(gallery, /PrintTemplateBuilder/);
+  assert.match(builder, /template_def=/);
+  assert.match(builder, /draggable/);
+  assert.match(builder, /moveSection/);
   // Dropdowns render from the canonical selects — no local value list
   // that can drift from the backend enums again.
-  assert.match(gallery, /TEMPLATE_OPTION_SELECTS\.map/);
+  assert.match(builder, /TEMPLATE_OPTION_SELECTS/);
   assert.match(gallery, /defaultOptionsForBase/);
   assert.match(gallery, /sanitizeTemplateOptions/);
-  assert.doesNotMatch(gallery, /const SELECTS|CUSTOM_OPTION_DEFAULTS/);
-  assert.doesNotMatch(gallery, /"centered"|"roomy"|"compact", "normal"/);
+  assert.doesNotMatch(gallery + builder, /const SELECTS|CUSTOM_OPTION_DEFAULTS/);
+  assert.doesNotMatch(gallery + builder, /"centered"/);
   const settings = readSrc('resources/js/components/settings/PrinterSetting.jsx');
   assert.match(settings, /<PrintTemplateGallery/);
   assert.match(settings, /saveDefaultTemplate\('thermal_template'/);
   assert.match(settings, /Auto-open print preview after a POS sale/);
-  assert.match(settings, /Printer Calibration Studio/); // calibration intact
+  assert.match(settings, /Printer Calibration/); // calibration tucked, intact
   assert.match(settings, /handleRulerSlip/);
 });
 

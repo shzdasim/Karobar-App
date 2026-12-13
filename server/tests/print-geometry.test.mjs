@@ -24,7 +24,7 @@ const setting = { store_name: 'City Pharmacy', currency_symbol: 'Rs.', printer_t
 test('geometry: auto 80 -> 68 content centred, @page physical margin 0', () => {
   const g = resolvePrintGeometry({}, { paper: 'thermal', template: 'detailed' });
   assert.equal(g.schemaVersion, 2);
-  assert.deepEqual(g.effective, { paperWidthMm: 80, printableWidthMm: 68, contentWidthMm: 68, leftOffsetMm: 6 });
+  assert.deepEqual(g.effective, { paperWidthMm: 80, paperHeightMm: null, printableWidthMm: 68, contentWidthMm: 68, leftOffsetMm: 6 });
   assert.equal(g.requested.printableWidthMm, null);
   assert.match(g.pageCss, /@page\{size:80mm auto;margin:0;\}/);
 });

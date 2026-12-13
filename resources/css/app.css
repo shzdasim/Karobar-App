@@ -5846,3 +5846,20 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
 [data-document-drag-surface="true"] label {
   cursor: auto;
 }
+
+/* Custom template builder (2026-12-13): options | live preview | sections */
+.template-builder-card { display: flex; flex-direction: column; width: min(1480px, 96vw); max-width: 1480px; height: min(94dvh, 920px); }
+.template-builder-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px minmax(320px, 1fr) 300px; gap: 0; overflow: hidden; }
+.template-builder-pane { overflow: auto; padding: 16px; display: grid; gap: 12px; align-content: start; }
+.template-builder-preview { overflow: auto; padding: 16px; background: color-mix(in srgb, var(--workspace-ink) 6%, var(--workspace-surface)); }
+.template-builder-group { border: 1px solid var(--workspace-border); border-radius: 14px; padding: 12px; display: grid; gap: 10px; margin: 0; }
+.template-builder-group legend { font-weight: 700; font-size: 13px; padding: 0 6px; }
+.template-builder-section { display: flex; gap: 8px; align-items: flex-start; padding: 10px; border: 1px solid var(--workspace-border); border-radius: 12px; background: var(--workspace-reading-fill); }
+.template-builder-section.is-dragging { opacity: .45; border-style: dashed; }
+.template-builder-ruler { position: relative; height: 18px; margin: 0 auto 6px; border-bottom: 1px solid var(--workspace-muted); font-size: 9px; color: var(--workspace-muted); }
+.template-builder-ruler span { position: absolute; transform: translateX(-50%); }
+.template-builder-ruler span::after { content: ""; display: block; width: 1px; height: 6px; background: var(--workspace-muted); margin: 1px auto 0; }
+@media (max-width: 1100px) {
+  .template-builder-grid { grid-template-columns: 1fr; overflow: auto; }
+  .template-builder-pane, .template-builder-preview { overflow: visible; }
+}

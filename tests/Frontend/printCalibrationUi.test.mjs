@@ -14,51 +14,30 @@ const readSrc = (rel) =>
 
 const src = readSrc('resources/js/components/settings/PrinterSetting.jsx');
 
-// --- Preset semantics: 68 safe default, 72 ruler-only, A4 labelled -------
-test('presets: 68mm content on 80mm paper is the safe default', () => {
-  assert.ok(src.includes('thermal_80_safe_68'), 'safe preset id must name 68');
-  assert.ok(src.includes('80mm Roll — Safe Default (68mm content)'));
-  assert.ok(
-    src.includes('print_paper_size_mm: 80, print_paper_width_mm: 68'),
-    'safe preset sets physical paper 80 and content width 68',
-  );
-  assert.ok(!src.includes('72mm Safe'), '72 must never be sold as safe');
-  assert.ok(!src.includes('thermal_80_safe_72'), 'old 72-safe preset is gone');
-});
-
-test('presets: 70 wider and 72 maximum are ruler-gated, 48 on 58 roll', () => {
-  assert.ok(src.includes('print_paper_size_mm: 80, print_paper_width_mm: 70'));
-  assert.ok(src.includes('72mm content, ruler-verified only'));
-  assert.ok(src.includes('print_paper_size_mm: 58, print_paper_width_mm: 48'));
-  assert.ok(src.includes('58mm Roll — Safe Default (48mm content)'));
-});
-
-test('presets: A4 preset is labelled A4 content width, not a thermal width', () => {
-  assert.ok(src.includes('A4 Page — Safe Content Width (190mm)'));
-  assert.ok(src.includes('not a thermal roll width'));
-  assert.ok(
-    src.includes('print_paper_size_mm: 0, print_paper_width_mm: 190'),
-    'A4 preset leaves thermal paper size on Auto',
-  );
-});
-
-// --- Pills: content width + physical paper size --------------------------
-test('pills: thermal content widths Auto/44/48/52/58/64/68/70/72/76, no 80', () => {
-  for (const v of [0, 44, 48, 52, 58, 64, 68, 70, 72, 76]) {
-    assert.ok(src.includes(`value: ${v} }`), `content pill ${v} missing`);
+// --- Clean page: toggle, gallery, tucked calibration, no sprawl --------
+test('page: one clean structure for thermal and A4', () => {
+  assert.ok(src.includes('data-testid="print-layouts-page"'));
+  assert.ok(src.includes('Printer Type'));
+  assert.ok(src.includes('Thermal Printer') && src.includes('A4 Printer'));
+  assert.ok(src.includes('PrintTemplateGallery'));
+  assert.ok(src.includes('Printer Calibration'));
+  assert.ok(src.includes('<details>'), 'calibration tucked in collapsed section');
+  for (const gone of ['CALIBRATION_PRESETS', 'Quick Calibration Presets',
+    'Margin Top (mm)', 'Font Scale (%)', 'Scale Mode', 'thermalTemplates =']) {
+    assert.ok(!src.includes(gone), `sprawl removed: ${gone}`);
   }
-  assert.ok(src.includes('Auto (68 safe)'));
+});
+
+test('pills: every thermal roll width + safe content widths', () => {
+  for (const v of [58, 72, 76, 80, 82.5, 110]) {
+    assert.ok(src.includes(`value: ${v} }`), `paper pill ${v} missing`);
+  }
   assert.ok(src.includes('68mm (safe default)'));
   assert.ok(src.includes('72mm (ruler only)'));
-  assert.ok(!src.includes('{ label: "80mm", value: 80 }'), 'no 80mm content pill');
-});
-
-test('pills: physical paper size Auto/58/80 is a separate control', () => {
   assert.ok(src.includes('PAPER_SIZE_PILLS'));
-  assert.ok(src.includes('{ label: "58mm roll", value: 58 }'));
-  assert.ok(src.includes('{ label: "80mm roll", value: 80 }'));
-  assert.ok(src.includes('setField("print_paper_size_mm", pill.value)'));
+  assert.ok(src.includes('setField("print_paper_size_mm", p.value)'));
   assert.ok(src.includes('Physical Paper Size (roll in the printer)'));
+  assert.ok(src.includes('Type any roll width'));
 });
 
 // --- New fields: left offset, device, per-printer map --------------------

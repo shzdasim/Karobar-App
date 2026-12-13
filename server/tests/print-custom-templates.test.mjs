@@ -154,7 +154,7 @@ test('parity: frontend dropdowns/defaults exactly match the backend enums', () =
       assert.ok(friendly && friendly !== value, `friendly label for ${value}`);
     }
   }
-  assert.deepEqual(CUSTOM_OPTION_DEFAULTS, defaultOptions('standard'));
+  assert.deepEqual(CUSTOM_OPTION_DEFAULTS, defaultOptions('classic'));
   for (const base of BUILTIN_TEMPLATES) {
     assert.deepEqual(defaultOptionsForBase(base), defaultOptions(base), base);
     // Defaults themselves validate cleanly for every base.

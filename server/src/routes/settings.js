@@ -11,7 +11,7 @@ const whatsappAgent = require('../services/whatsappAgent');
 const { signedStorageUrl } = require('../services/signedUrls');
 const {
   isCustomTemplateId, parseCustomTemplates, normalizeTemplateList,
-  PrintTemplateValidationError,
+  PrintTemplateValidationError, templatesForPaper,
 } = require('../services/printTemplates');
 
 const router = express.Router();
@@ -79,6 +79,10 @@ const SETTING_DEFAULTS = {
   // Custom print templates (2026-12-13): JSON array of
   // {id:'custom:<slug>',name,base,options}; CRUD via /api/print-templates.
   print_custom_templates_json: null,
+  // Business identity printed by Vyapar templates (licence/NTN/STRN
+  // header, bank details block, payment QR payload). Empty = not printed.
+  drug_licence_no: '', ntn_no: '', strn_no: '',
+  bank_details: '', payment_qr_text: '',
 };
 
 
@@ -132,6 +136,12 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['print_printer_device', "VARCHAR(255) NOT NULL DEFAULT ''"],
   ['print_calibration_json', 'JSON NULL'],
   ['print_custom_templates_json', 'JSON NULL'],
+  // Vyapar business settings (migration 2026-12-13-print-business-settings).
+  ['drug_licence_no', 'VARCHAR(255) NULL'],
+  ['ntn_no', 'VARCHAR(255) NULL'],
+  ['strn_no', 'VARCHAR(255) NULL'],
+  ['bank_details', 'TEXT NULL'],
+  ['payment_qr_text', 'TEXT NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -195,7 +205,8 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'print_margin_top_mm', 'print_margin_bottom_mm', 'print_font_scale',
       'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
       'print_paper_size_mm', 'print_left_offset_mm', 'print_geometry_version',
-      'print_printer_device', 'print_custom_templates_json'];
+      'print_printer_device', 'print_custom_templates_json',
+      'drug_licence_no', 'ntn_no', 'strn_no', 'bank_details', 'payment_qr_text'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -213,6 +224,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
       'fbr_default_hs_code', 'fbr_scenario_id',
       'print_scale_mode', 'print_contrast_mode',
+      'drug_licence_no', 'ntn_no', 'strn_no',
     ];
     for (const f of shortStringFields) {
       if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).length > 255) {
@@ -220,6 +232,22 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
           message: `The ${f} field must not be greater than 255 characters.`,
           errors: { [f]: [`The ${f} field must not be greater than 255 characters.`] },
         });
+      }
+    }
+    for (const f of ['bank_details', 'payment_qr_text']) {
+      if (updates[f] !== undefined && updates[f] !== null) {
+        if (typeof updates[f] !== 'string') {
+          return res.status(422).json({
+            message: `The ${f} must be a string.`,
+            errors: { [f]: [`The ${f} must be a string.`] },
+          });
+        }
+        if (updates[f].length > 2000) {
+          return res.status(422).json({
+            message: `The ${f} field must not be greater than 2000 characters.`,
+            errors: { [f]: [`The ${f} field must not be greater than 2000 characters.`] },
+          });
+        }
       }
     }
     if (updates.currency_decimal_places !== undefined && updates.currency_decimal_places !== null && updates.currency_decimal_places !== '') {
@@ -343,8 +371,8 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     // to save silently and every print fell back to 'standard', which
     // looked like Settings being ignored. A custom:<slug> id is valid
     // only while that template exists (in this same save, or stored).
-    const VALID_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
     for (const f of ['thermal_template', 'a4_template']) {
+      const VALID_TEMPLATES = templatesForPaper(f === 'thermal_template' ? 'thermal' : 'a4');
       if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).trim() !== '') {
         const v = String(updates[f]).trim().toLowerCase();
         if (VALID_TEMPLATES.includes(v)) {
@@ -391,8 +419,10 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         updates[f] = v;
       }
     }
-    if (updates.print_paper_size_mm !== undefined && ![0, 58, 80].includes(updates.print_paper_size_mm)) {
-      return res.status(422).json({ message: 'The print_paper_size_mm must be 0 (Auto), 58, or 80.', errors: { print_paper_size_mm: ['Invalid paper size.'] } });
+    if (updates.print_paper_size_mm !== undefined
+      && !(updates.print_paper_size_mm === 0
+        || (updates.print_paper_size_mm >= 36 && updates.print_paper_size_mm <= 130))) {
+      return res.status(422).json({ message: 'The print_paper_size_mm must be 0 (Auto) or 36-130mm.', errors: { print_paper_size_mm: ['Invalid paper size.'] } });
     }
     if (updates.print_left_offset_mm !== undefined && updates.print_left_offset_mm !== null && updates.print_left_offset_mm !== '') {
       const v = Number(updates.print_left_offset_mm);

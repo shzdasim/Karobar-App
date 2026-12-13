@@ -243,7 +243,7 @@ test('round-trip: EVERY frontend dropdown value saves, reloads, edits, re-saves'
 test('defaults: CUSTOM_OPTION_DEFAULTS and every base default are accepted', async () => {
   const std = await api('/api/print-templates', {
     method: 'POST',
-    body: { name: 'RT defaults', base: 'standard', options: { ...CUSTOM_OPTION_DEFAULTS } },
+    body: { name: 'RT defaults', base: 'classic', options: { ...CUSTOM_OPTION_DEFAULTS } },
   });
   assert.equal(std.status, 201, JSON.stringify(std.json));
   assert.deepEqual(std.json.options, CUSTOM_OPTION_DEFAULTS);
@@ -394,4 +394,31 @@ test('hardening: 50-template cap is enforced', async () => {
   }
   const end = await api('/api/print-templates');
   assert.equal(end.json.templates.length, existing);
+});
+
+test('builder: sections/blocks/dimensions API round-trip + unsaved preview', async () => {
+  const options = {
+    alignment: 'left', showThankYou: true, thankYouText: 'Shukriya',
+    sections: [{ id: 'header', type: 'section' }, { id: 'promo', type: 'text', text: 'Eid Sale', align: 'center' },
+      { id: 'items', type: 'section' }, { id: 'totals', type: 'section' }, { id: 'footer', type: 'section' }],
+    dimensions: { paperPreset: '76', paperWidthMm: 76, paperHeightMm: 0, contentWidthMm: 66, leftOffsetMm: 1 },
+  };
+  const created = await api('/api/print-templates', {
+    method: 'POST', body: { name: 'RT Builder', base: 'standard', options },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assert.equal(created.json.options.dimensions.paperWidthMm, 76);
+  assert.equal(created.json.options.sections[1].text, 'Eid Sale');
+  const list = await api('/api/print-templates');
+  const found = list.json.templates.find((t) => t.id === created.json.id);
+  assert.deepEqual(found.options.sections, created.json.options.sections);
+  // Unsaved live preview (builder): template_def renders before saving.
+  const def = encodeURIComponent(JSON.stringify({ name: 'Unsaved', base: 'standard', options }));
+  const mint = await api(`/print/preview-url?path=${encodeURIComponent(`/print/thermal-preview/standard?template_def=${def}`)}`);
+  assert.equal(mint.status, 200, JSON.stringify(mint.json));
+  const preview = await fetch(`http://127.0.0.1:${SERVER_PORT}${mint.json.url}`);
+  const html = await preview.text();
+  assert.equal(preview.status, 200);
+  assert.ok(html.includes('Eid Sale') && html.includes('width:66mm'), 'live preview = print HTML');
+  await api(`/api/print-templates/${encodeURIComponent(created.json.id)}`, { method: 'DELETE' });
 });

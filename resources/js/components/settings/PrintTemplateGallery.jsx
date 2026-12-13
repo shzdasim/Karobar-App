@@ -7,45 +7,18 @@ import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { SignedPrintPreviewFrame } from "@/components/SignedPrintPreview.jsx";
+import PrintTemplateBuilder from "@/components/settings/PrintTemplateBuilder.jsx";
 import {
-  BUILTIN_TEMPLATES,
-  TEMPLATE_OPTION_SELECTS,
+  builtinTemplatesForType,
   defaultOptionsForBase,
+  defaultTemplateForType,
+  isLegacyTemplateId,
   normalizeCustomTemplates,
   sanitizeTemplateOptions,
+  templateById,
+  templateKindForBase,
 } from "@/utils/printTemplates.js";
 
-const TOGGLES = [
-  ["showLogo", "Show logo"],
-  ["showStoreInfo", "Show store info"],
-  ["showCustomer", "Show customer"],
-  ["showCode", "Show item code"],
-  ["showBatch", "Show batch"],
-  ["showExpiry", "Show expiry"],
-  ["showDiscount", "Show discount"],
-  ["showTax", "Show tax"],
-];
-// Dropdown values come from TEMPLATE_OPTION_SELECTS (utils) — the
-// canonical backend enums. No local copy: a drifted value 422s on save.
-
-function MiniPreview({ template }) {
-  const o = template.options || {};
-  const bar = (w, h = 5, dark = false) => (
-    <div style={{ width: w, height: h, borderRadius: 2, background: dark ? "#111827" : "#cbd5e1", margin: "3px auto" }} />
-  );
-  return (
-    <div aria-hidden="true" style={{ padding: "10px 14px", background: "#fff", height: "100%", boxSizing: "border-box" }}>
-      {o.showLogo !== false && bar("30%", 12, true)}
-      {o.showStoreInfo !== false && bar("52%")}
-      {bar("68%", 4)}
-      <div style={{ borderTop: "1px dashed #94a3b8", margin: "7px 0" }} />
-      {bar("92%", 4)}{bar("84%", 4)}{bar("90%", 4)}
-      <div style={{ borderTop: "1px dashed #94a3b8", margin: "7px 0" }} />
-      {bar("42%", 9, true)}
-      {o.footerNote ? <div style={{ textAlign: "center", fontSize: 10, color: "#475569", marginTop: 4 }}>{o.footerNote}</div> : null}
-    </div>
-  );
-}
 
 export default function PrintTemplateGallery({
   type = "thermal",
@@ -71,7 +44,30 @@ export default function PrintTemplateGallery({
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  const templates = [...BUILTIN_TEMPLATES, ...customs];
+  // 8 thermal / 6 A4 built-ins for this gallery; customs join the
+  // gallery their base belongs to (legacy-base customs show in both).
+  const builtins = builtinTemplatesForType(type);
+  const visibleCustoms = customs.filter((t) => {
+    const kind = templateKindForBase(t.base);
+    return kind === "legacy" || kind === type;
+  });
+  // A stored legacy (standard/minimal/detailed/bold) or otherwise
+  // unlisted builtin selection still resolves: show it as a selected
+  // alias card instead of silently highlighting nothing. Customs are
+  // excluded — they may simply not have loaded yet.
+  const selectedUnlisted = selectedId
+    && !String(selectedId).startsWith("custom:")
+    && !builtins.some((t) => t.id === selectedId)
+    ? (templateById(selectedId) || {
+        id: selectedId, name: String(selectedId),
+        description: "Currently selected layout",
+      })
+    : null;
+  const templates = [
+    ...(selectedUnlisted ? [{ ...selectedUnlisted, legacy: isLegacyTemplateId(selectedUnlisted.id) }] : []),
+    ...builtins,
+    ...visibleCustoms,
+  ];
 
   const saveEditor = async () => {
     if (!editor?.name?.trim()) { toast.error("Give the template a name."); return; }
@@ -101,7 +97,7 @@ export default function PrintTemplateGallery({
 
   const duplicate = async (t) => {
     try {
-      const base = t.base || "standard";
+      const base = t.base || defaultTemplateForType(type);
       await axios.post("/api/print-templates", {
         name: `${t.name} copy`, base,
         options: sanitizeTemplateOptions(base, t.options),
@@ -118,16 +114,25 @@ export default function PrintTemplateGallery({
     try {
       await axios.delete(`/api/print-templates/${encodeURIComponent(t.id)}`);
       toast.success(`Deleted "${t.name}"`);
-      if (selectedId === t.id) onSelect(t.base || "standard");
+      if (selectedId === t.id) onSelect(t.base || defaultTemplateForType(type));
       await load();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Could not delete the template.");
     }
   };
 
-  // Create/clone starts from the base design's own defaults.
-  const openCreate = (base = selectedId && !String(selectedId).startsWith("custom:") ? selectedId : "standard") =>
-    setEditor({ name: "", base, options: defaultOptionsForBase(base) });
+  // Create/clone starts from the base design's own defaults. Clone
+  // passes the card's id explicitly (any built-in, incl. legacy); the
+  // bare Create button clones the current selection when it belongs
+  // to this gallery, else the gallery's default built-in.
+  const openCreate = (base) => {
+    const fallback = selectedId && !String(selectedId).startsWith("custom:")
+      && (builtins.some((t) => t.id === selectedId) || isLegacyTemplateId(selectedId))
+      ? selectedId
+      : defaultTemplateForType(type);
+    const chosen = base || fallback;
+    setEditor({ name: "", base: chosen, options: defaultOptionsForBase(chosen) });
+  };
 
   return (
     <div data-testid="print-template-gallery">
@@ -166,21 +171,17 @@ export default function PrintTemplateGallery({
                 </svg>
               </button>
               <span className="settings-template-preview">
-                {template.custom ? (
-                  <MiniPreview template={template} />
-                ) : (
-                  <SignedPrintPreviewFrame
-                    path={`/print/${type}-preview/${template.id}`}
-                    sandbox="allow-same-origin allow-scripts"
-                    scrolling="no"
-                    className="border-0 pointer-events-none"
-                    title={`${template.name} Thumbnail`}
-                  />
-                )}
+                <SignedPrintPreviewFrame
+                  path={`/print/${type}-preview/${template.id}`}
+                  sandbox="allow-same-origin allow-scripts"
+                  scrolling="no"
+                  className="border-0 pointer-events-none"
+                  title={`${template.name} Thumbnail`}
+                />
               </span>
               <span className="min-w-0">
                 <span className="settings-option-title block">
-                  {template.name}{template.custom ? " · Custom" : ""}
+                  {template.name}{template.custom ? " · Custom" : template.legacy ? " · Legacy" : ""}
                 </span>
                 <span className="settings-option-tagline block">{template.description}</span>
               </span>
@@ -233,75 +234,9 @@ export default function PrintTemplateGallery({
       {loading && <p className="settings-hint">Loading custom templates…</p>}
 
       {editor && (
-        <div className="settings-modal" role="dialog" aria-modal="true" aria-label="Custom print template editor"
-          onClick={(e) => { if (e.target === e.currentTarget) setEditor(null); }}>
-          <div className="settings-modal-card settings-modal-card-lg">
-            <div className="settings-modal-heading">
-              <div className="min-w-0">
-                <h3 className="settings-block-title">{editor.id ? "Edit" : "Create"} Custom Template</h3>
-                <p className="settings-block-note">Based on a built-in layout; options apply on top of it.</p>
-              </div>
-              <button type="button" onClick={() => setEditor(null)} className="products-action"
-                style={{ marginLeft: "auto" }} aria-label="Close template editor">✕</button>
-            </div>
-            <div className="settings-body" style={{ display: "grid", gap: 14 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 220px", gap: 16, alignItems: "start" }}>
-                <div style={{ display: "grid", gap: 12 }}>
-                  <label className="settings-field">
-                    <span className="settings-label">Template name</span>
-                    <input value={editor.name} autoFocus maxLength={60} placeholder="e.g. City Pharmacy Compact"
-                      onChange={(e) => setEditor({ ...editor, name: e.target.value })} />
-                  </label>
-                  <label className="settings-field">
-                    <span className="settings-label">Base layout</span>
-                    <select value={editor.base} onChange={(e) => setEditor({ ...editor, base: e.target.value, options: sanitizeTemplateOptions(e.target.value, editor.options) })}>
-                      {BUILTIN_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                    </select>
-                  </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                    {TEMPLATE_OPTION_SELECTS.map(([key, label, values]) => (
-                      <label key={key} className="settings-field">
-                        <span className="settings-label">{label}</span>
-                        <select value={editor.options[key]}
-                          onChange={(e) => setEditor({ ...editor, options: { ...editor.options, [key]: e.target.value } })}>
-                          {values.map(([v, friendly]) => <option key={v} value={v}>{friendly}</option>)}
-                        </select>
-                      </label>
-                    ))}
-                  </div>
-                  <label className="settings-field">
-                    <span className="settings-label">Footer note</span>
-                    <input value={editor.options.footerNote || ""} maxLength={200} placeholder="Thank you for shopping with us"
-                      onChange={(e) => setEditor({ ...editor, options: { ...editor.options, footerNote: e.target.value } })} />
-                  </label>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                    {TOGGLES.map(([key, label]) => (
-                      <label key={key} className="flex items-center gap-2.5 cursor-pointer text-sm">
-                        <input type="checkbox" className="w-4 h-4 rounded accent-blue-600"
-                          checked={Boolean(editor.options[key])}
-                          onChange={(e) => setEditor({ ...editor, options: { ...editor.options, [key]: e.target.checked } })} />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                <div style={{ border: "1px solid var(--workspace-border, #e2e8f0)", borderRadius: 14, overflow: "hidden", height: 300 }}>
-                  <MiniPreview template={editor} />
-                </div>
-              </div>
-            </div>
-            <div className="settings-modal-footer">
-              <span />
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className="products-action theme-btn-tertiary" onClick={() => setEditor(null)}>Cancel</button>
-                <button type="button" disabled={saving} onClick={saveEditor}
-                  className="products-action products-action-primary theme-btn-primary">
-                  {saving ? "Saving…" : editor.id ? "Save template" : "Create template"}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <PrintTemplateBuilder editor={editor} setEditor={setEditor}
+          onSave={saveEditor} onClose={() => setEditor(null)}
+          saving={saving} type={type} />
       )}
     </div>
   );

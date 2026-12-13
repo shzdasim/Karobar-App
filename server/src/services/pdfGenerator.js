@@ -25,6 +25,12 @@ const DESIGN_ACCENTS = {
   compact: '#334155',
   bold: '#047857',
   barcode: '#27272a',
+  classic: '#0f172a', advanced: '#1e40af', 'pharmacy-pro': '#047857',
+  'professional-pharmacy': '#0f766e', 'bold-counter': '#047857',
+  'minimal-eco': '#475569', 'fbr-framed': '#1e3a8a',
+  'modern-colour': '#047857', 'pharmacy-a4': '#0f766e',
+  'spreadsheet-dense': '#334155', letterhead: '#1e3a8a',
+  'classic-ledger': '#292524',
 };
 
 function money(sym, n) {

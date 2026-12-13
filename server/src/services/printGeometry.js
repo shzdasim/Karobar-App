@@ -23,7 +23,7 @@
 const { findCustomTemplate } = require('./printTemplates');
 
 const GEOMETRY_SCHEMA_VERSION = 2;
-const INVOICE_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+const INVOICE_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode', 'classic', 'advanced', 'pharmacy-pro', 'professional-pharmacy', 'bold-counter', 'minimal-eco', 'fbr-framed', 'modern-colour', 'pharmacy-a4', 'spreadsheet-dense', 'letterhead', 'classic-ledger'];
 const MM_PER_INCH = 25.4;
 const CSS_PX_PER_INCH = 96;
 
@@ -65,6 +65,14 @@ function resolvePrintGeometry(setting, opts = {}) {
   // Custom template: paper inference follows its base design.
   const customDef = findCustomTemplate(s, rawTemplate);
   const template = customDef ? customDef.base : rawTemplate;
+  // Builder dimensions on a custom template override global calibration
+  // (preset/custom width+height typed by the user). 0 = auto/global.
+  const dims = (customDef && customDef.options && customDef.options.dimensions) || {};
+  const dimPaperMm = Number(dims.paperWidthMm) > 0 ? Number(dims.paperWidthMm) : 0;
+  const dimHeightMm = Number(dims.paperHeightMm) > 0 ? Number(dims.paperHeightMm) : 0;
+  const dimContentMm = Number(dims.contentWidthMm) > 0 ? Number(dims.contentWidthMm) : 0;
+  const hasDimOffset = dims.leftOffsetMm !== undefined && dims.leftOffsetMm !== null
+    && (dimPaperMm > 0 || dimContentMm > 0);
   const warnings = [];
 
   const requestedWidthMm = clampInt(s.print_paper_width_mm, 0, 0, 300);
@@ -87,25 +95,29 @@ function resolvePrintGeometry(setting, opts = {}) {
     // Physical paper: explicit size wins; else infer from template
     // (minimal/compact are 58mm designs) or a small legacy content
     // width (48mm preset meant a 58mm roll).
-    if (requestedPaperMm === 58 || requestedPaperMm === 80) paperWidthMm = requestedPaperMm;
+    if (dimPaperMm > 0) paperWidthMm = dimPaperMm;
+    else if (requestedPaperMm >= 36 && requestedPaperMm <= 130) paperWidthMm = requestedPaperMm;
     else if (['minimal', 'compact'].includes(template)) paperWidthMm = 58;
     else if (requestedWidthMm > 0 && requestedWidthMm <= 52) paperWidthMm = 58;
     else paperWidthMm = 80;
 
-    const autoPrintableMm = paperWidthMm === 58 ? 48 : 68;
-    const headSpanMm = paperWidthMm === 58 ? 48 : 72; // nominal head
-    let wanted = requestedWidthMm > 0 ? requestedWidthMm : autoPrintableMm;
+    // Auto printable: nominal head span minus slack, any roll width.
+    const autoPrintableMm = Math.max(32, Math.round((paperWidthMm - (paperWidthMm <= 60 ? 10 : 12)) * 10) / 10);
+    const headSpanMm = paperWidthMm - 8; // nominal head
+    let wanted = dimContentMm > 0 ? dimContentMm
+      : requestedWidthMm > 0 ? requestedWidthMm : autoPrintableMm;
     if (perPrinter && Number(perPrinter.printableWidthMm) > 0) {
       wanted = clampNum(perPrinter.printableWidthMm, wanted, 32, paperWidthMm - 2);
     }
     printableWidthMm = Math.max(32, Math.min(wanted, paperWidthMm - 2));
     if (wanted > paperWidthMm - 2) warnings.push(`printable width ${wanted}mm exceeds ${paperWidthMm}mm paper; clamped to ${printableWidthMm}mm`);
-    if (printableWidthMm >= headSpanMm && paperWidthMm === 80) {
-      warnings.push(`content ${printableWidthMm}mm is at/over the nominal 72mm head span (zero slack); verify with a ruler slip`);
+    if (printableWidthMm >= headSpanMm) {
+      warnings.push(`content ${printableWidthMm}mm is at/over the nominal ${headSpanMm}mm head span (zero slack); verify with a ruler slip`);
     }
     contentWidthMm = Math.max(30, printableWidthMm - marginLeftMm - marginRightMm);
-    const offset = perPrinter && Number.isFinite(Number(perPrinter.leftOffsetMm))
-      ? Number(perPrinter.leftOffsetMm) : calibrationOffsetMm;
+    const offset = hasDimOffset ? Number(dims.leftOffsetMm)
+      : perPrinter && Number.isFinite(Number(perPrinter.leftOffsetMm))
+        ? Number(perPrinter.leftOffsetMm) : calibrationOffsetMm;
     // Origin = paper left edge. Centre printable area, apply margins
     // and calibration offset, keep content on the paper.
     leftOffsetMm = Math.max(0, Math.min(
@@ -113,9 +125,10 @@ function resolvePrintGeometry(setting, opts = {}) {
       (paperWidthMm - printableWidthMm) / 2 + marginLeftMm + offset,
     ));
   } else {
-    paperWidthMm = 210;
-    printableWidthMm = requestedWidthMm >= 120
-      ? Math.min(requestedWidthMm, 200) : 190;
+    paperWidthMm = dimPaperMm > 0 ? dimPaperMm : 210;
+    printableWidthMm = dimContentMm > 0 ? Math.min(dimContentMm, paperWidthMm - 4)
+      : requestedWidthMm >= 120
+        ? Math.min(requestedWidthMm, paperWidthMm - 10) : paperWidthMm - 20;
     contentWidthMm = Math.max(120, printableWidthMm - marginLeftMm - marginRightMm);
     leftOffsetMm = Math.max(0, (paperWidthMm - printableWidthMm) / 2 + marginLeftMm + calibrationOffsetMm);
   }
@@ -123,6 +136,7 @@ function resolvePrintGeometry(setting, opts = {}) {
   const round2 = (n) => Math.round(n * 100) / 100;
   const effective = {
     paperWidthMm,
+    paperHeightMm: dimHeightMm || null, // null = roll/auto height
     printableWidthMm: round2(printableWidthMm),
     contentWidthMm: round2(contentWidthMm),
     leftOffsetMm: round2(leftOffsetMm),
@@ -138,9 +152,11 @@ function resolvePrintGeometry(setting, opts = {}) {
   // pageSize is the single authority and must agree with this; content
   // width/offset live on body, margins are body padding. No double
   // margins, no competing authorities.
-  const pageCss = isThermal
-    ? `@page{size:${paperWidthMm}mm auto;margin:0;}`
-    : `@page{size:A4 portrait;margin:0;}`;
+  const pageCss = dimHeightMm > 0
+    ? `@page{size:${paperWidthMm}mm ${dimHeightMm}mm;margin:0;}`
+    : isThermal
+      ? `@page{size:${paperWidthMm}mm auto;margin:0;}`
+      : `@page{size:A4 portrait;margin:0;}`;
   // Dim fix (2026-12-13): receipt text is pure #000 at weight >=600 by
   // default (renderer CSS); the contrast setting only pushes further.
   // White-on-band header text (.print-band) must stay white — forcing
@@ -158,7 +174,7 @@ function resolvePrintGeometry(setting, opts = {}) {
     paper, template, isThermal,
     requested, effective, warnings,
     // Flat aliases (existing callers / printCalibration wrapper).
-    paperWidthMm, printableWidthMm: effective.printableWidthMm,
+    paperWidthMm, paperHeightMm: effective.paperHeightMm, printableWidthMm: effective.printableWidthMm,
     contentWidthMm: effective.contentWidthMm, leftOffsetMm: effective.leftOffsetMm,
     widthMm: paperWidthMm,
     widthCss: `${effective.contentWidthMm}mm`,
