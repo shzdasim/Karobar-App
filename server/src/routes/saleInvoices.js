@@ -37,6 +37,7 @@ const {
   ensurePrescriptionsTable, storePrescriptionFile, serializePrescription,
   listPrescriptions, attachStagedPrescriptions, sweepStaleStaged, deletePrescriptionRow,
 } = require('../services/prescriptions');
+const { validateRxRequirements } = require('../services/rxValidation');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -811,6 +812,18 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     const patientCnic = req.body?.patient_cnic !== undefined ? req.body.patient_cnic : inv.patient_cnic;
     const patientAddress = req.body?.patient_address !== undefined ? req.body.patient_address : inv.patient_address;
     const pharmacist = req.body?.pharmacist_name !== undefined ? req.body.pharmacist_name : inv.pharmacist_name;
+    // Gap #3: the meta endpoint writes doctor/patient directly — it must
+    // not strip them (or the prescription number) from an Rx invoice.
+    const [metaItems] = await pool.query(
+      'SELECT product_id FROM sale_invoice_items WHERE sale_invoice_id = ?', [inv.id]);
+    const rxOverride = await validateRxRequirements(pool, {
+      data: {
+        ...(req.body || {}),
+        items: metaItems,
+        doctor_name: doctor, patient_name: patient, prescription_no: rxNo,
+      },
+      user: req.user, existingInvoiceId: inv.id, via: 'meta',
+    });
     const [docCols] = await pool.query(
       `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
@@ -823,8 +836,24 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     if (hasDoc.has('doctor_pmdc')) { setCols.push('doctor_pmdc = ?'); setVals.push(doctorPmdc ?? null); }
     if (hasDoc.has('doctor_hospital')) { setCols.push('doctor_hospital = ?'); setVals.push(doctorHospital ?? null); }
     await pool.query(`UPDATE sale_invoices SET ${setCols.join(', ')} WHERE id = ?`, [...setVals, inv.id]);
-    res.json({ success: true, doctor_name: doctor ?? null, doctor_id: doctorId ?? null, doctor_pmdc: doctorPmdc ?? null, doctor_hospital: doctorHospital ?? null, patient_name: patient ?? null, prescription_no: rxNo ?? null, patient_cnic: patientCnic ?? null, patient_address: patientAddress ?? null, pharmacist_name: pharmacist ?? null });
-  } catch (e) { next(e); }
+    if (rxOverride?.override) {
+      await emitActorEvent(pool, {
+        action: 'rx_override', entityType: 'sale_invoice', entityId: inv.id,
+        detail: {
+          posted_number: inv.posted_number, via: rxOverride.via,
+          reason: rxOverride.reason,
+          authorizing_user_id: rxOverride.authorizingUser.id,
+          authorizing_user_name: rxOverride.authorizingUser.name,
+          products: rxOverride.products.map((p) => p.name),
+          missing_fields: rxOverride.missing,
+        },
+      });
+    }
+    res.json({ success: true, ...(rxOverride?.warning ? { rx_warning: rxOverride } : {}), doctor_name: doctor ?? null, doctor_id: doctorId ?? null, doctor_pmdc: doctorPmdc ?? null, doctor_hospital: doctorHospital ?? null, patient_name: patient ?? null, prescription_no: rxNo ?? null, patient_cnic: patientCnic ?? null, patient_address: patientAddress ?? null, pharmacist_name: pharmacist ?? null });
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 
 // GET /api/sale-invoices
@@ -1091,6 +1120,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           } };
         }
       }
+      // Gap #3: server-side Rx validation on EVERY create path (retail,
+      // wholesale, Barcode POS, API, held-draft convert, booker desk).
+      // Runs after idempotency dedup so a replay answers with the
+      // original invoice instead of re-validating a sale that exists.
+      data._rxOverride = await validateRxRequirements(conn, {
+        data, user: req.user, via: 'create',
+      });
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
       });
@@ -1148,6 +1184,19 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         await emitActorEvent(conn, {
           action: 'credit_override', entityType: 'sale_invoice', entityId: invoiceId,
           detail: { posted_number: posted, customer_id: data.customer_id, total: data.total },
+        });
+      }
+      if (data._rxOverride?.override) {
+        await emitActorEvent(conn, {
+          action: 'rx_override', entityType: 'sale_invoice', entityId: invoiceId,
+          detail: {
+            posted_number: posted, via: data._rxOverride.via,
+            reason: data._rxOverride.reason,
+            authorizing_user_id: data._rxOverride.authorizingUser.id,
+            authorizing_user_name: data._rxOverride.authorizingUser.name,
+            products: data._rxOverride.products.map((p) => p.name),
+            missing_fields: data._rxOverride.missing,
+          },
         });
       }
       const costs = await productCosts(conn, calc.items);
@@ -1215,7 +1264,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (Array.isArray(data.prescription_upload_ids) && data.prescription_upload_ids.length) {
         await attachStagedPrescriptions(conn, invoiceId, data.prescription_upload_ids, req.user.id);
       }
-      return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted } };
+      return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted, ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}) } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
       // taken-skip loop but no lock, and GET_LOCK only serializes identical
@@ -1385,6 +1434,11 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
+    // Gap #3: edits cannot strip doctor/patient/prescription from an Rx
+    // sale (or add Rx items without them) — same server rule as create.
+    data._rxOverride = await validateRxRequirements(pool, {
+      data, user: req.user, existingInvoiceId: id, via: 'update',
+    });
     await validateCreditLimits(pool, data, req.user, invoice);
     const dueDate = await resolveDueDate(pool, data);
 
@@ -1518,6 +1572,19 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           detail: { posted_number: locked.posted_number, discount_amount: data.discount_amount ?? 0, item_discount: data.item_discount ?? 0, total: data.total, via: 'update' },
         });
       }
+      if (data._rxOverride?.override) {
+        await emitActorEvent(conn, {
+          action: 'rx_override', entityType: 'sale_invoice', entityId: id,
+          detail: {
+            posted_number: locked.posted_number, via: data._rxOverride.via,
+            reason: data._rxOverride.reason,
+            authorizing_user_id: data._rxOverride.authorizingUser.id,
+            authorizing_user_name: data._rxOverride.authorizingUser.name,
+            products: data._rxOverride.products.map((p) => p.name),
+            missing_fields: data._rxOverride.missing,
+          },
+        });
+      }
 
       // Per-account delta: each account the invoice's money lives on (or
       // moves to) is settled independently — old money is returned to its
@@ -1580,7 +1647,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              `Inv #${data.posted_number}`, `Payment received on invoice ${data.posted_number}`, req.user.id]);
         }
       }
-      return { status: 200, body: { message: 'Sale Invoice updated', id } };
+      return { status: 200, body: { message: 'Sale Invoice updated', id, ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}) } };
     });
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {

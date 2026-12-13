@@ -267,7 +267,7 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
   };
 
   const toggleCard = (key, title, note) => (
-    <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 flex items-center justify-between gap-4">
+    <div data-settings-toggle={key} className="p-4 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40 flex items-center justify-between gap-4">
       <div>
         <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{title}</div>
         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{note}</div>
@@ -291,21 +291,42 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
               <BeakerIcon />
             </div>
             <div className="min-w-0">
-              <h2 className="settings-block-title">Optional Pharmacy Clinical Add-Ons</h2>
+              <h2 className="settings-block-title">Pharmacy &amp; Compliance</h2>
               <p className="settings-block-note">
-                100% optional tools — enable only the clinical add-ons your pharmacy wants to use.
+                Prescription (Rx) enforcement first — then prescription attachments, interaction warnings, cold chain, and dosage stickers. All optional; enable only what your pharmacy uses.
               </p>
             </div>
           </div>
         </div>
 
         <div className="settings-body">
+          <div data-settings-section="rx-enforcement" className="mb-4 p-5 rounded-2xl border-2 border-blue-600/60 dark:border-blue-500/50 bg-blue-500/5 dark:bg-blue-500/10 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-50">Prescription (Rx) Enforcement</div>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-blue-600 text-white">Start here</span>
+            </div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 mb-3">
+              Your choice — never forced. Busy pharmacies can leave this Off.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2" role="radiogroup" aria-label="Prescription enforcement mode">
+              {[
+                { value: "off", title: "Off (default)", note: "Old behaviour. No server block." },
+                { value: "warn", title: "Warn", note: "Sale completes, staff sees a warning." },
+                { value: "enforce", title: "Enforce", note: "Doctor, patient + prescription required, or manager override." },
+              ].map((opt) => {
+                const active = (form?.rx_enforcement_mode || "off") === opt.value;
+                return (
+                  <button key={opt.value} type="button" role="radio" aria-checked={active} disabled={disableInputs}
+                    onClick={() => setForm((s) => ({ ...s, rx_enforcement_mode: opt.value }))}
+                    className={`text-left p-3 rounded-xl border cursor-pointer ${active ? "border-blue-600 bg-blue-500/10" : "border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40"}`}>
+                    <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{opt.title}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{opt.note}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {toggleCard(
-              "enable_dosage_stickers",
-              "Patient Dosage & Thermal Sticker Printer",
-              "Adds a \"Dosage Stickers\" button on the Sale Invoice view page for printing bilingual Urdu/English patient medicine instructions."
-            )}
             {toggleCard(
               "enable_prescription_attachments",
               "Prescription Photo / Scan Attachment",
@@ -321,13 +342,18 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
               "Cold-Chain Temperature Log",
               "Enables the fridge temperature log for cold-chain products (2°C – 8°C). (Log screen is a future step — this flag gates the feature.)"
             )}
+            {toggleCard(
+              "enable_dosage_stickers",
+              "Patient Dosage & Thermal Sticker Printer",
+              "Adds a \"Dosage Stickers\" button on the Sale Invoice view page for printing bilingual Urdu/English patient medicine instructions."
+            )}
           </div>
         </div>
       </div>
 
-      {/* Dosage Sticker Designer */}
+      {/* Dosage Sticker Designer — deliberately last in this tab */}
       {form?.enable_dosage_stickers !== false && (
-        <div className="settings-block">
+        <div className="settings-block" data-settings-section="dosage-sticker-designer">
           <div className="settings-block-heading">
             <div className="flex items-center justify-between gap-3 flex-wrap w-full">
               <div className="flex items-center gap-3 min-w-0">

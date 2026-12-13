@@ -404,6 +404,7 @@ CREATE TABLE IF NOT EXISTS settings (
   enable_prescription_attachments INTEGER NOT NULL DEFAULT 1,
   enable_drug_interaction_warnings INTEGER NOT NULL DEFAULT 1,
   enable_cold_chain_log INTEGER NOT NULL DEFAULT 1,
+  rx_enforcement_mode VARCHAR(16) NOT NULL DEFAULT 'off',
   dosage_sticker_config TEXT NULL,
   require_operator_pin INTEGER NOT NULL DEFAULT 0,
   operator_pin_auto_submit INTEGER NOT NULL DEFAULT 1,

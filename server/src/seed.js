@@ -128,6 +128,7 @@ const PERMISSIONS = [
   "sale-invoice.delete",
   "sale-invoice.discount-override",
   "sale-invoice.expired-override",
+  "sale-invoice.rx-override",
   "sale-invoice.update",
   "sale-invoice.view",
   "stock-adjustment.create",

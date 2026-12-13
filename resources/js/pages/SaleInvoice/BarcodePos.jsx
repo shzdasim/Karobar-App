@@ -45,6 +45,7 @@ import {
 } from "@/components/GuideBotTrigger.jsx";
 
 const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
+const RxValidationModal = lazy(() => import("@/components/RxValidationModal.jsx"));
 
 export default function BarcodePos() {
   const navigate = useNavigate();
@@ -103,6 +104,7 @@ export default function BarcodePos() {
 
   // Post-checkout success modal
   const [completedSale, setCompletedSale] = useState(null);
+  const [rxPrompt, setRxPrompt] = useState(null);
   const autoOpenedForRef = useRef(null);
 
   // Print the completed sale's receipt through the Settings template.
@@ -746,7 +748,8 @@ export default function BarcodePos() {
   };
 
   // Final Checkout & Sale Submission
-  const handleCompleteSale = async () => {
+  const handleCompleteSale = async (rxFields = {}) => {
+    if (rxFields?.preventDefault) rxFields = {}; // button onClick event
     if (items.length === 0) {
       toast.error("Cart is empty. Scan products first.");
       posSound.playError();
@@ -846,6 +849,7 @@ export default function BarcodePos() {
           item_discount_percentage: it.item_discount_percentage || 0,
           sub_total: it.sub_total,
         })),
+        ...(rxFields || {}),
       };
 
       const { data } = await axios.post("/api/sale-invoices", payload);
@@ -866,6 +870,7 @@ export default function BarcodePos() {
       } else {
         posSound.playSuccess();
         toast.success("Sale completed successfully!");
+        if (data?.rx_warning) toast(data.rx_warning.message, { icon: "⚠️", duration: 6000 });
       }
 
       // Set completed sale modal
@@ -898,6 +903,13 @@ export default function BarcodePos() {
       posIdemKeyRef.current = null;
     } catch (err) {
       posSound.playError();
+      if (err?.response?.status === 422 && err?.response?.data?.requires_rx_override) {
+        // Gap #3: controlled/Rx sale blocked server-side — collect
+        // doctor/patient/prescription (or manager override) and retry
+        // the same cart; nothing was sold yet.
+        setRxPrompt({ isOpen: true, data: err.response.data });
+        return;
+      }
       const msg = err?.response?.data?.message || "Failed to complete sale";
       toast.error(msg);
     } finally {
@@ -2114,6 +2126,16 @@ export default function BarcodePos() {
       {/* ======================================================== */}
       {/* COMPLETED SALE SUMMARY MODAL (RECEIPT PROMPT)             */}
       {/* ======================================================== */}
+      {!!rxPrompt?.isOpen && (
+        <Suspense fallback={null}>
+          <RxValidationModal
+            isOpen={!!rxPrompt?.isOpen}
+            data={rxPrompt?.data}
+            onClose={() => setRxPrompt(null)}
+            onConfirm={(rxFields) => { setRxPrompt(null); handleCompleteSale(rxFields); }}
+          />
+        </Suspense>
+      )}
       {completedSale && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4 animate-in fade-in duration-150">
           <div

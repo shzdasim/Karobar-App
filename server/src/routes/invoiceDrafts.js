@@ -335,6 +335,14 @@ router.post('/:id/post', requirePerm('sale-invoice.view', 'purchase-invoice.view
     parsePayload(draft);
     const payload = { ...(draft.payload || {}) };
     payload.draft_id = draft.id;
+    // Gap #3: Rx details / manager override supplied at post time (the
+    // held payload may predate them) forward into the create call, which
+    // enforces server-side Rx validation like every other sale path.
+    for (const k of ['doctor_name', 'patient_name', 'prescription_no',
+      'prescription_upload_ids', 'rx_override', 'rx_override_reason',
+      'rx_override_pin', 'supervisor_email', 'supervisor_password']) {
+      if (req.body?.[k] !== undefined) payload[k] = req.body[k];
+    }
     const isSale = SALE_TYPES.includes(draft.type);
     if (isSale) {
       if (!payload.date) payload.date = new Date().toISOString().slice(0, 10);

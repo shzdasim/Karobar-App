@@ -35,6 +35,7 @@ const FALLBACK_CONTEXT = {
   isPharmacy: true,
   isGeneralStore: false,
   isSetupCompleted: true,
+  rxEnforcementMode: "off",
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -47,6 +48,7 @@ export function SaleSystemProvider({ children }) {
   const [saleSystem, setSaleSystem] = useState(DEFAULT_SALE_SYSTEM);
   const [shopType, setShopType] = useState(DEFAULT_SHOP_TYPE);
   const [isSetupCompleted, setIsSetupCompleted] = useState(true);
+  const [rxEnforcementMode, setRxEnforcementMode] = useState("off");
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -85,6 +87,7 @@ export function SaleSystemProvider({ children }) {
 
       setSaleSystem(data?.sale_system || DEFAULT_SALE_SYSTEM);
       setShopType(data?.shop_type || DEFAULT_SHOP_TYPE);
+      setRxEnforcementMode(["off", "warn", "enforce"].includes(data?.rx_enforcement_mode) ? data.rx_enforcement_mode : "off");
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -145,10 +148,11 @@ export function SaleSystemProvider({ children }) {
       isPharmacy: shopType === "pharmacy",
       isGeneralStore: shopType === "general_store",
       isSetupCompleted,
+      rxEnforcementMode,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loading, fetchSaleSystem]
   );
 
   return (

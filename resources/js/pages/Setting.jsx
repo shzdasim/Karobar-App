@@ -22,11 +22,11 @@ import {
   Bars3Icon,
   ShoppingCartIcon,
   SparklesIcon,
-  ShareIcon,
   KeyIcon,
   BeakerIcon,
   ServerStackIcon,
   BookOpenIcon,
+  MagnifyingGlassIcon,
 } from "@heroicons/react/24/solid";
 
 // Setting Components
@@ -60,95 +60,58 @@ const getContrastText = (hexColor) => {
   return luminance > 0.5 ? "#1f2937" : "#ffffff";
 };
 
+// Settings tabs live in ONE horizontal bar on top (all screen sizes — no
+// sidebar). Order is deliberate: everyday shop setup first, then documents,
+// compliance/access, then system. Ids are the URL hashes and must never
+// change (old links like #printer, #license keep working via
+// resolveHashDestination below; #whatsapp redirects to the WhatsApp
+// page's Settings tab, where connection setup now lives alone).
+// `keywords` power the settings search.
 const SETTING_GROUPS = [
   {
-    groupLabel: "Store & Operations",
+    groupLabel: "Shop",
     items: [
-      {
-        id: "general",
-        label: "Store Profile",
-        subtitle: "Business identity, contact & logo",
-        icon: CogIcon,
-      },
-      {
-        id: "sale",
-        label: "Sales & Currency",
-        subtitle: "Sale mode, industry & currency",
-        icon: ShoppingCartIcon,
-      },
-      {
-        id: "navigation",
-        label: "Appearance & Theme",
-        subtitle: "Navigation layout, colors & mode",
-        icon: Bars3Icon,
-      },
-      {
-        id: "pharmacy_clinical",
-        label: "Pharmacy & Stickers",
-        subtitle: "Dosage sticker designer & prescription scan",
-        icon: BeakerIcon,
-      },
-      {
-        id: "operator-pin",
-        label: "Operator PINs",
-        subtitle: "4-digit staff codes for sensitive actions",
-        icon: KeyIcon,
-      },
-      {
-        id: "fbr",
-        label: "FBR Fiscalization",
-        subtitle: "FBR Digital Invoicing / POS sync & retry queue",
-        icon: BeakerIcon,
-      },
+      { id: "general", label: "Business Profile", subtitle: "Business identity, contact & logo", icon: CogIcon,
+        keywords: "store shop name logo address phone contact drug licence license ntn strn bank qr profile identity" },
+      { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry & currency", icon: ShoppingCartIcon,
+        keywords: "sales pos retail wholesale currency rupee shop type industry billing counter" },
+      { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
+        keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance" },
     ],
   },
   {
-    groupLabel: "Documents & Communication",
+    groupLabel: "Documents",
     items: [
-      {
-        id: "sharing",
-        label: "Document Sharing",
-        subtitle: "Shared PDF design, WhatsApp & Email",
-        icon: ShareIcon,
-      },
-      {
-        id: "printer",
-        label: "Print & Receipt Layouts",
-        subtitle: "Thermal receipts & A4 print templates",
-        icon: PrinterIcon,
-      },
+      { id: "printer", label: "Printing & PDF Sharing", subtitle: "Receipts, A4 templates & shared PDF design", icon: PrinterIcon,
+        keywords: "print printer thermal receipt a4 template paper width margin calibration label pdf sharing share email smtp whatsapp message closing note document send" },
     ],
   },
   {
-    groupLabel: "Intelligence & System",
+    groupLabel: "Compliance & Access",
     items: [
-      {
-        id: "cube",
-        label: "Cube AI Assistant",
-        subtitle: "AI Co-Pilot & provider configuration",
-        icon: SparklesIcon,
-      },
-      {
-        id: "license",
-        label: "Software License",
-        subtitle: "Activation & machine binding",
-        icon: DocumentTextIcon,
-      },
-      {
-        id: "server-dashboard",
-        label: "Server Dashboard",
-        subtitle: "Diagnostics, sessions & DB backup",
-        icon: ServerStackIcon,
-      },
-      {
-        id: "user-manual",
-        label: "User Manual & Training",
-        subtitle: "In-app documentation & guides",
-        icon: BookOpenIcon,
-      },
+      { id: "fbr", label: "Tax & FBR", subtitle: "FBR Digital Invoicing / POS sync & retry queue", icon: DocumentTextIcon,
+        keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync" },
+      { id: "operator-pin", label: "Users & Security", subtitle: "4-digit staff codes for sensitive actions", icon: KeyIcon,
+        keywords: "users security operator pin staff password code discount void drawer permission" },
+    ],
+  },
+  {
+    groupLabel: "System",
+    items: [
+      { id: "navigation", label: "Appearance", subtitle: "Navigation layout, colors & mode", icon: Bars3Icon,
+        keywords: "appearance theme dark light mode colour color navigation sidebar layout display" },
+      { id: "server-dashboard", label: "Backup & System", subtitle: "Diagnostics, sessions, backup & restore", icon: ServerStackIcon,
+        keywords: "backup restore database system server sessions diagnostics terminals storage import export" },
+      { id: "license", label: "License", subtitle: "Activation & machine binding", icon: DocumentTextIcon,
+        keywords: "license licence activation key machine binding plan expiry" },
+      { id: "cube", label: "AI Assistant", subtitle: "Cube AI Co-Pilot & provider configuration", icon: SparklesIcon,
+        keywords: "ai assistant cube groq gemini provider model api key copilot" },
+      { id: "user-manual", label: "Help", subtitle: "In-app documentation & guides", icon: BookOpenIcon,
+        keywords: "help manual guide training documentation how to tutorial" },
     ],
   },
 ];
+
 
 const ALL_TABS = SETTING_GROUPS.flatMap((g) => g.items);
 
@@ -158,13 +121,14 @@ function resolveHashDestination(rawHash) {
     .trim()
     .toLowerCase();
   if (hash === "whatsapp") {
-    return { tab: "sharing", subTab: "whatsapp" };
+    // Connection setup lives on the WhatsApp page now — old links land there.
+    return { redirect: "/whatsapp?tab=settings" };
   }
   if (hash === "smtp" || hash === "email") {
-    return { tab: "sharing", subTab: "smtp" };
+    return { tab: "printer", subTab: "smtp" };
   }
   if (hash === "sharing" || hash === "pdf") {
-    return { tab: "sharing", subTab: "pdf_design" };
+    return { tab: "printer", subTab: "pdf_design" };
   }
   if (hash === "print-previews") {
     return { tab: "printer", subTab: "pdf_design" };
@@ -180,12 +144,40 @@ export default function Setting() {
   const [saving, setSaving] = useState(false);
   const { isDark, theme } = useTheme();
 
-  const initialDest = resolveHashDestination(
+  const resolvedDest = resolveHashDestination(
     typeof window !== "undefined" ? window.location.hash : ""
-  ) || { tab: "general", subTab: "pdf_design" };
+  );
+  const initialDest =
+    resolvedDest && !resolvedDest.redirect
+      ? resolvedDest
+      : { tab: "general", subTab: "pdf_design" };
 
   const [activeTab, setActiveTab] = useState(initialDest.tab);
   const [sharingSubTab, setSharingSubTab] = useState(initialDest.subTab);
+
+  const [settingsSearch, setSettingsSearch] = useState("");
+
+  const selectSettingsTab = (id, el) => {
+    setActiveTab(id);
+    if (typeof window !== "undefined") {
+      window.history.replaceState(null, "", `#${id}`);
+    }
+    el?.scrollIntoView?.({ behavior: "smooth", inline: "center", block: "nearest" });
+  };
+
+  // Search filters the top tab bar by label, subtitle, group and keywords.
+  const searchQuery = settingsSearch.trim().toLowerCase();
+  const visibleSettingGroups = SETTING_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter(
+      (item) =>
+        !searchQuery ||
+        `${item.label} ${item.subtitle} ${group.groupLabel} ${item.keywords || ""}`
+          .toLowerCase()
+          .includes(searchQuery)
+    ),
+  })).filter((group) => group.items.length > 0);
+  const firstSearchMatch = visibleSettingGroups[0]?.items[0] || null;
 
   const [form, setForm] = useState({
     store_name: "",
@@ -263,6 +255,7 @@ export default function Setting() {
     enable_prescription_attachments: true,
     enable_drug_interaction_warnings: true,
     enable_cold_chain_log: true,
+    rx_enforcement_mode: "off",
     dosage_sticker_config: DEFAULT_STICKER_CONFIG,
     require_operator_pin: false,
     operator_pin_auto_submit: true,
@@ -282,6 +275,9 @@ export default function Setting() {
     fbr_sandbox_url: "",
     fbr_production_url: "",
     fbr_default_hs_code: "3004.9099",
+    fbr_default_sale_type: "Goods at standard rate (default)",
+    fbr_default_rate: "18%",
+    fbr_default_uom: "Numbers, pieces, units",
     fbr_scenario_id: "SN001",
     fbr_pos_fee_enabled: false,
     fbr_pos_fee_amount: 1,
@@ -295,6 +291,10 @@ export default function Setting() {
   useEffect(() => {
     const syncFromHash = () => {
       const dest = resolveHashDestination(window.location.hash);
+      if (dest?.redirect) {
+        window.location.replace(dest.redirect);
+        return;
+      }
       if (dest) {
         setActiveTab(dest.tab);
         setSharingSubTab(dest.subTab);
@@ -532,6 +532,7 @@ export default function Setting() {
         enable_prescription_attachments: data.enable_prescription_attachments !== undefined && data.enable_prescription_attachments !== null ? Boolean(data.enable_prescription_attachments) : true,
         enable_drug_interaction_warnings: data.enable_drug_interaction_warnings !== undefined && data.enable_drug_interaction_warnings !== null ? Boolean(data.enable_drug_interaction_warnings) : true,
         enable_cold_chain_log: data.enable_cold_chain_log !== undefined && data.enable_cold_chain_log !== null ? Boolean(data.enable_cold_chain_log) : true,
+        rx_enforcement_mode: ["off", "warn", "enforce"].includes(data.rx_enforcement_mode) ? data.rx_enforcement_mode : "off",
         dosage_sticker_config: (() => {
           if (!data.dosage_sticker_config) return DEFAULT_STICKER_CONFIG;
           try {
@@ -563,6 +564,9 @@ export default function Setting() {
         fbr_sandbox_url: data.fbr_sandbox_url || "",
         fbr_production_url: data.fbr_production_url || "",
         fbr_default_hs_code: data.fbr_default_hs_code || "3004.9099",
+        fbr_default_sale_type: data.fbr_default_sale_type || "Goods at standard rate (default)",
+        fbr_default_rate: data.fbr_default_rate || "18%",
+        fbr_default_uom: data.fbr_default_uom || "Numbers, pieces, units",
         fbr_scenario_id: data.fbr_scenario_id || "SN001",
         fbr_pos_fee_enabled: Boolean(Number(data.fbr_pos_fee_enabled ?? 0)),
         fbr_pos_fee_amount: Number(data.fbr_pos_fee_amount ?? 1),
@@ -663,33 +667,9 @@ export default function Setting() {
       fd.append("smtp_encryption", form.smtp_encryption || "tls");
       fd.append("smtp_from_address", form.smtp_from_address || "");
       fd.append("smtp_from_name", form.smtp_from_name || "");
-      fd.append("whatsapp_enabled", form.whatsapp_enabled ? "1" : "0");
-      fd.append("whatsapp_provider", form.whatsapp_provider || "local_agent");
-      fd.append("whatsapp_access_token", form.whatsapp_access_token || "");
-      fd.append("whatsapp_phone_number_id", form.whatsapp_phone_number_id || "");
-      fd.append(
-        "whatsapp_business_account_id",
-        form.whatsapp_business_account_id || ""
-      );
-      fd.append("whatsapp_api_version", form.whatsapp_api_version || "v21.0");
-      fd.append("whatsapp_api_url", form.whatsapp_api_url || "");
-      fd.append(
-        "whatsapp_default_country_code",
-        form.whatsapp_default_country_code || "92"
-      );
-      fd.append("whatsapp_template_name", form.whatsapp_template_name || "");
-      fd.append(
-        "whatsapp_template_language",
-        form.whatsapp_template_language || "en_US"
-      );
-      fd.append(
-        "whatsapp_auto_fallback",
-        form.whatsapp_auto_fallback !== false ? "1" : "0"
-      );
-      fd.append(
-        "whatsapp_media_retention_days",
-        String(form.whatsapp_media_retention_days ?? 90)
-      );
+      // WhatsApp connection fields are NOT posted from Settings — they are
+      // edited on the WhatsApp page's Settings tab (posting the copies
+      // loaded here could clobber newer values saved there).
       fd.append("cube_ai_enabled", form.cube_ai_enabled ? "1" : "0");
       fd.append("cube_groq_enabled", form.cube_groq_enabled ? "1" : "0");
       fd.append("cube_groq_api_key", form.cube_groq_api_key || "");
@@ -703,6 +683,7 @@ export default function Setting() {
       fd.append("enable_prescription_attachments", form.enable_prescription_attachments !== false ? "1" : "0");
       fd.append("enable_drug_interaction_warnings", form.enable_drug_interaction_warnings !== false ? "1" : "0");
       fd.append("enable_cold_chain_log", form.enable_cold_chain_log !== false ? "1" : "0");
+      fd.append("rx_enforcement_mode", ["off", "warn", "enforce"].includes(form.rx_enforcement_mode) ? form.rx_enforcement_mode : "off");
       fd.append("dosage_sticker_config", JSON.stringify(form.dosage_sticker_config || DEFAULT_STICKER_CONFIG));
       fd.append("require_operator_pin", form.require_operator_pin ? "1" : "0");
       fd.append("operator_pin_auto_submit", form.operator_pin_auto_submit !== false ? "1" : "0");
@@ -719,6 +700,9 @@ export default function Setting() {
       fd.append("fbr_sandbox_url", form.fbr_sandbox_url || "");
       fd.append("fbr_production_url", form.fbr_production_url || "");
       fd.append("fbr_default_hs_code", form.fbr_default_hs_code || "3004.9099");
+      fd.append("fbr_default_sale_type", form.fbr_default_sale_type || "Goods at standard rate (default)");
+      fd.append("fbr_default_rate", form.fbr_default_rate || "18%");
+      fd.append("fbr_default_uom", form.fbr_default_uom || "Numbers, pieces, units");
       fd.append("fbr_scenario_id", form.fbr_scenario_id || "SN001");
       fd.append("fbr_pos_fee_enabled", form.fbr_pos_fee_enabled ? "1" : "0");
       fd.append("fbr_pos_fee_amount", String(form.fbr_pos_fee_amount ?? 1));
@@ -864,69 +848,61 @@ export default function Setting() {
         </div>
       </div>
 
-      {/* ===== Mobile & Tablet Horizontal Category Bar (< lg) ===== */}
-      <div className="settings-panel lg:hidden">
-        <div
-          className="settings-tabs"
-          role="tablist"
-          aria-label="Settings categories"
-        >
-          {ALL_TABS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                id={`settings-mobile-tab-${item.id}`}
-                aria-selected={isActive}
-                aria-controls={`settings-panel-${item.id}`}
-                onClick={(e) => {
-                  setActiveTab(item.id);
-                  if (typeof window !== "undefined") {
-                    window.history.replaceState(null, "", `#${item.id}`);
-                  }
-                  e.currentTarget.scrollIntoView({
-                    behavior: "smooth",
-                    inline: "center",
-                    block: "nearest",
-                  });
-                }}
-                className="settings-tab cursor-pointer"
-                style={
-                  isActive
-                    ? {
-                        backgroundColor: themeColors.primary,
-                        color: primaryTextColor,
-                        boxShadow: "none",
-                      }
-                    : undefined
+      {/* ===== Settings tabs: ONE horizontal bar on top, all screen sizes.
+              No sidebar. Groups are labelled above their tabs and separated
+              by dividers; the bar scrolls sideways when it overflows. ===== */}
+      <div className="settings-panel" data-settings-top-tabs>
+        <div className="flex flex-wrap items-center gap-3 px-3 pt-3 sm:px-4">
+          <label className="relative flex-1 min-w-[220px] max-w-md">
+            <MagnifyingGlassIcon className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
+            <input
+              type="search"
+              value={settingsSearch}
+              onChange={(e) => setSettingsSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && firstSearchMatch) {
+                  e.preventDefault();
+                  selectSettingsTab(firstSearchMatch.id);
+                  setSettingsSearch("");
+                } else if (e.key === "Escape") {
+                  setSettingsSearch("");
                 }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+              }}
+              placeholder="Search settings… (e.g. Rx, PDF, backup, printer)"
+              aria-label="Search settings"
+              data-settings-search
+              className="g-input w-full pr-3 py-2 rounded-xl text-sm"
+              style={{ paddingLeft: 36 }}
+            />
+          </label>
+          {searchQuery && (
+            <span className="text-xs text-gray-500 dark:text-slate-400" role="status">
+              {firstSearchMatch
+                ? "Press Enter to open the first match"
+                : `No settings match "${settingsSearch.trim()}"`}
+            </span>
+          )}
         </div>
-      </div>
-
-      {/* ===== Two-Column Categorized Settings Workspace ===== */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start min-w-0">
-        {/* Left Categorized Navigation Sidebar (Desktop lg+) */}
         <div
-          className="hidden lg:block lg:col-span-4 xl:col-span-3 lg:sticky lg:top-4 min-w-0"
+          className="settings-tabs items-end"
+          style={{ flexWrap: "nowrap", overflowX: "auto" }}
           role="tablist"
-          aria-orientation="vertical"
+          aria-orientation="horizontal"
           aria-label="Settings categories"
         >
-          <div className="settings-panel p-3 space-y-4">
-            {SETTING_GROUPS.map((group) => (
-              <div key={group.groupLabel} className="space-y-1">
-                <div className="px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-500">
-                  {group.groupLabel}
-                </div>
+          {visibleSettingGroups.map((group, groupIndex) => (
+            <div
+              key={group.groupLabel}
+              className={`flex flex-col gap-1 shrink-0 ${
+                groupIndex > 0
+                  ? "border-l border-gray-200 dark:border-slate-700/80 pl-3 ml-1"
+                  : ""
+              }`}
+            >
+              <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-500 whitespace-nowrap">
+                {group.groupLabel}
+              </div>
+              <div className="flex flex-nowrap gap-1.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
@@ -936,70 +912,46 @@ export default function Setting() {
                       type="button"
                       role="tab"
                       id={`settings-tab-${item.id}`}
+                      data-settings-tab={item.id}
                       aria-selected={isActive}
                       aria-controls={`settings-panel-${item.id}`}
-                      onClick={() => {
-                        setActiveTab(item.id);
-                        if (typeof window !== "undefined") {
-                          window.history.replaceState(null, "", `#${item.id}`);
-                        }
+                      title={item.subtitle}
+                      onClick={(e) => {
+                        selectSettingsTab(item.id, e.currentTarget);
+                        setSettingsSearch("");
                       }}
-                      className={`w-full flex items-start gap-3 px-3 py-2.5 rounded-xl text-left transition-all cursor-pointer ${
-                        isActive
-                          ? "shadow-sm"
-                          : isDark
-                          ? "hover:bg-slate-800/70 text-slate-300"
-                          : "hover:bg-gray-100/80 text-gray-700"
-                      }`}
-                      style={
-                        isActive
+                      className="settings-tab cursor-pointer"
+                      style={{
+                        padding: "8px 10px",
+                        gap: 6,
+                        fontSize: 13,
+                        ...(isActive
                           ? {
                               backgroundColor: themeColors.primary,
                               color: primaryTextColor,
+                              boxShadow: "none",
                             }
-                          : undefined
-                      }
+                          : {}),
+                      }}
                     >
-                      <Icon
-                        className={`w-5 h-5 mt-0.5 shrink-0 ${
-                          isActive
-                            ? ""
-                            : isDark
-                            ? "text-slate-400"
-                            : "text-gray-500"
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-semibold leading-tight truncate">
-                          {item.label}
-                        </div>
-                        <div
-                          className={`text-[11px] mt-0.5 truncate ${
-                            isActive
-                              ? "opacity-85"
-                              : isDark
-                              ? "text-slate-400"
-                              : "text-gray-500"
-                          }`}
-                        >
-                          {item.subtitle}
-                        </div>
-                      </div>
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
                     </button>
                   );
                 })}
               </div>
-            ))}
-          </div>
+            </div>
+          ))}
         </div>
+      </div>
 
-        {/* Right Content Workspace */}
-        <div
-          id={`settings-panel-${activeTab}`}
-          role="tabpanel"
-          aria-labelledby={`settings-tab-${activeTab}`}
-          className="lg:col-span-8 xl:col-span-9 settings-main-col space-y-5"
-        >
+      {/* ===== Full-width settings content ===== */}
+      <div
+        id={`settings-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`settings-tab-${activeTab}`}
+        className="settings-main-col space-y-5 w-full min-w-0"
+      >
           {/* Active Section Header Bar */}
           <div
             className={`px-4 sm:px-5 py-3.5 rounded-2xl border flex items-center justify-between gap-3 sm:gap-4 min-w-0 ${
@@ -1066,21 +1018,6 @@ export default function Setting() {
             />
           )}
 
-          {activeTab === "sharing" && (
-            <DocumentSharingSetting
-              key={sharingSubTab}
-              form={form}
-              setForm={setForm}
-              handleChange={handleChange}
-              handleSave={handleSave}
-              saving={saving}
-              disableInputs={disableInputs}
-              initialSubTab={sharingSubTab}
-              files={files}
-              setFiles={setFiles}
-            />
-          )}
-
           {activeTab === "printer" && (
             <div className="space-y-4">
               <PrinterSetting
@@ -1091,6 +1028,21 @@ export default function Setting() {
                 handleSave={handleSave}
                 themeColors={themeColors}
                 emeraldTextColor={emeraldTextColor}
+              />
+              {/* Shared PDF document design + email delivery live alongside
+                  printing (Malik, 2026-12-14). WhatsApp connection setup is
+                  NOT here — it lives on the WhatsApp page's Settings tab. */}
+              <DocumentSharingSetting
+                key={sharingSubTab}
+                form={form}
+                setForm={setForm}
+                handleChange={handleChange}
+                handleSave={handleSave}
+                saving={saving}
+                disableInputs={disableInputs}
+                initialSubTab={sharingSubTab}
+                files={files}
+                setFiles={setFiles}
               />
             </div>
           )}
@@ -1157,7 +1109,6 @@ export default function Setting() {
               </div>
             </div>
           )}
-        </div>
       </div>
     </div>
   );

@@ -27,6 +27,7 @@ const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawer
 const CreditOverrideModal = lazy(() => import("@/components/CreditOverrideModal.jsx"));
 const DiscountOverrideModal = lazy(() => import("@/components/DiscountOverrideModal.jsx"));
 const ExpiredStockOverrideModal = lazy(() => import("@/components/ExpiredStockOverrideModal.jsx"));
+const RxValidationModal = lazy(() => import("@/components/RxValidationModal.jsx"));
 
 export const PAYMENT_METHOD_OPTIONS = [
   { value: "cash", label: "Cash" },
@@ -238,6 +239,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [creditOverridePrompt, setCreditOverridePrompt] = useState(null);
   const [discountOverridePrompt, setDiscountOverridePrompt] = useState(null);
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
+  const [rxPrompt, setRxPrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
   const orderRequestIdRef = useRef(null);
   const navigate = useNavigate();
@@ -590,7 +592,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   };
 
   const { isDark, theme } = useTheme();
-  const { isPharmacy } = useSaleSystem();
+  const { isPharmacy, rxEnforcementMode } = useSaleSystem();
 
   const themeColors = useMemo(() => {
     if (!theme) {
@@ -1734,7 +1736,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
 
     const hasNarcoticProduct = form.items.some((item) => item.is_narcotic === true);
-    if (isPharmacy && hasNarcoticProduct) {
+    if (isPharmacy && rxEnforcementMode === "off" && hasNarcoticProduct) { // Off = old behaviour; warn/enforce handled server-side
       if (!form.doctor_name || form.doctor_name.trim() === "") {
         return invoiceErrors.showMessage("Doctor name is required for narcotic products");
       }
@@ -1924,6 +1926,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             localStorage.setItem("accounts_sync", String(Date.now()));
           } catch {}
           toast.success("Wholesale invoice updated");
+          if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           if (onSuccess) onSuccess(res.data, id);
           else navigate(`/wholesale-invoices/${id}`);
         } else {
@@ -1963,6 +1966,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             );
           } else {
             toast.success("Wholesale invoice created");
+            if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           }
           // Invoice exists now (created or deduped) — the next invoice gets
           // a fresh idempotency key (SQ4-BUG-01). No id = not saved; keep
@@ -1981,6 +1985,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
+        if (err?.response?.status === 422 && err?.response?.data?.requires_rx_override) {
+          setRxPrompt({
+            isOpen: true,
+            data: err.response.data,
+            execute: (rxFields = {}) => executeSave({ ...dataPayload, ...(rxFields || {}) }, updateDrawer),
+          });
+          return;
+        }
         if (err?.response?.status === 422 && err?.response?.data?.requires_override) {
           setCreditOverridePrompt({
             isOpen: true,
@@ -3622,6 +3634,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         )}
 
         {/* Credit Limit / Status Approval Override Modal */}
+        {!!rxPrompt?.isOpen && (
+          <RxValidationModal
+            isOpen={!!rxPrompt?.isOpen}
+            data={rxPrompt?.data}
+            onClose={() => setRxPrompt(null)}
+            onConfirm={(rxFields) => {
+              const fn = rxPrompt?.execute;
+              setRxPrompt(null);
+              if (fn) fn(rxFields);
+            }}
+          />
+        )}
         {!!creditOverridePrompt?.isOpen && (
           <CreditOverrideModal
             isOpen={!!creditOverridePrompt?.isOpen}

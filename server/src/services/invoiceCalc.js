@@ -482,6 +482,7 @@ module.exports = {
   canOverrideCredit,
   canOverrideExpired,
   resolveAuthorizingUser,
+  loadUserAccess,
   calculateAndValidateSale,
   calculateAndValidatePurchase,
 };
