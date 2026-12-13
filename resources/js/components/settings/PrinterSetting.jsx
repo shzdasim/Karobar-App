@@ -320,6 +320,7 @@ export default function PrinterSetting({
     toast.success(`Applied "${preset.label}" — test print, then Save Calibration to persist.`);
   };
 
+  const isThermal = (form.printer_type || "thermal") !== "a4";
   const activeTemplate = isThermal
     ? (form.thermal_template || "standard")
     : (form.a4_template || "standard");
