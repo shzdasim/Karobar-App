@@ -788,7 +788,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                       </>
                     )}
                     <td className={`no-print px-2 py-1 border-r align-middle ${isDark ? "border-slate-700" : "border-gray-200"}`}>
-                      <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline />
+                      <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline patientName={inv.patient_name} customerName={inv.customer?.name} />
                     </td>
                     <td className="px-3 py-1.5 text-center font-mono font-bold">
                       {(inv.items || []).length}
@@ -965,7 +965,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           isDark ? "border-slate-700" : "border-gray-200"
                         }`}
                       >
-                        <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline />
+                        <PrescriptionUploader invoiceId={Number(id)} canEdit={Boolean(can.update)} inline patientName={inv.patient_name} customerName={inv.customer?.name} />
                       </td>
                       <td className="px-3 py-1.5 text-center font-mono font-bold">
                         <span>

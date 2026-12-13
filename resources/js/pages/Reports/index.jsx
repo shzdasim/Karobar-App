@@ -28,6 +28,7 @@ const ProductComprehensiveReport = lazy(() => import('./ProductComprehensiveRepo
 const NearExpiryProductReport = lazy(() => import('./NearExpiryProductReport.jsx'));
 const StockAdjustmentReport = lazy(() => import('./StockAdjustmentReport.jsx'));
 const NarcoticsReport = lazy(() => import('./NarcoticsReport.jsx'));
+const PrescriptionsReport = lazy(() => import('./PrescriptionsReport.jsx'));
 const MissingReports = lazy(() => import('./MissingReports.jsx'));
 
 const REPORT_CATEGORIES = [
@@ -56,6 +57,7 @@ const REPORTS = [
   { key: 'near-expiry-product', category: 'inventory', label: 'Near Expiry Product', icon: ClockIcon, perms: ['report.near-expiry-product.view'] },
   { key: 'stock-adjustment', category: 'inventory', label: 'Stock Adjustment', icon: ArrowsRightLeftIcon, perms: ['report.stock-adjustment.view'] },
   { key: 'narcotics', category: 'inventory', label: 'Narcotics Register', icon: BeakerIcon, perms: ['report.narcotics.view'] },
+  { key: 'prescriptions', category: 'inventory', label: 'Prescriptions', icon: ClipboardDocumentListIcon, perms: ['report.prescriptions.view'] },
 ];
 
 export default function ReportsCenter({ category = 'financial' }) {
@@ -138,6 +140,7 @@ export default function ReportsCenter({ category = 'financial' }) {
         {activeKey === 'near-expiry-product' && <NearExpiryProductReport />}
         {activeKey === 'stock-adjustment' && <StockAdjustmentReport />}
         {activeKey === 'narcotics' && <NarcoticsReport />}
+        {activeKey === 'prescriptions' && <PrescriptionsReport />}
       </Suspense>
     </div>
   );

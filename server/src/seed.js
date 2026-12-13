@@ -93,6 +93,8 @@ const PERMISSIONS = [
   "report.narcotics.view",
   "report.outstanding-aging.export",
   "report.outstanding-aging.view",
+  "report.prescriptions.export",
+  "report.prescriptions.view",
   "report.product-comprehensive.export",
   "report.product-comprehensive.view",
   "report.purchase-detail.export",

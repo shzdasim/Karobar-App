@@ -2181,6 +2181,8 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                 <PrescriptionUploader
                   invoiceId={saleId ? Number(saleId) : null}
                   inline
+                  patientName={form.patient_name}
+                  customerName={selectedCustomer?.name}
                   onStagedChange={(ids) => { prescriptionIdsRef.current = ids; }}
                 />
               </div>

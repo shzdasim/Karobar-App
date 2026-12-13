@@ -613,7 +613,12 @@ router.post('/prescriptions/stage', requirePerm('sale-invoice.create'), async (r
       source: req.body?.source, whatsappMessageId: req.body?.whatsapp_message_id,
     });
     await auditPrescription('prescription_stage', null, { prescription_id: row.id, name: row.original_name, source: row.source });
-    return res.status(201).json({ prescription: serializePrescription(row) });
+    const [[stagedCnt]] = await pool.query(
+      'SELECT COUNT(*) AS n FROM sale_invoice_prescriptions WHERE sale_invoice_id IS NULL AND staged_by = ?', [req.user.id]);
+    return res.status(201).json({ prescription: serializePrescription(row, {
+      patientName: req.body?.patient_name, customerName: req.body?.customer_name,
+      index: Number(stagedCnt.n || 1),
+    }) });
   } catch (e) {
     if (e.status === 422) return res.status(422).json({ message: e.message });
     return next(e);
@@ -658,9 +663,16 @@ router.post('/:id/prescriptions', requirePerm('sale-invoice.update'), async (req
     });
     await auditPrescription('prescription_upload', Number(req.params.id),
       { prescription_id: row.id, name: row.original_name, source: row.source });
-    const [[withUser]] = await pool.query(
-      `SELECT p.*, u.name AS uploaded_by_name FROM sale_invoice_prescriptions p
-         LEFT JOIN users u ON u.id = p.uploaded_by WHERE p.id = ?`, [row.id]);
+const [[withUser]] = await pool.query(
+      `SELECT p.*, u.name AS uploaded_by_name, si.patient_name AS patient_name,
+              c.name AS customer_name,
+              (SELECT COUNT(*) FROM sale_invoice_prescriptions p2
+                WHERE p2.sale_invoice_id = p.sale_invoice_id AND p2.id <= p.id) AS rx_index
+         FROM sale_invoice_prescriptions p
+         LEFT JOIN users u ON u.id = p.uploaded_by
+         LEFT JOIN sale_invoices si ON si.id = p.sale_invoice_id
+         LEFT JOIN customers c ON c.id = si.customer_id
+        WHERE p.id = ?`, [row.id]);
     return res.status(201).json({ prescription: serializePrescription(withUser || row) });
   } catch (e) {
     if (e.status === 422) return res.status(422).json({ message: e.message });

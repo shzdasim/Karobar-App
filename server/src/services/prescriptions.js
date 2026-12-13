@@ -160,9 +160,34 @@ async function storePrescriptionFile({ file, invoiceId = null, userId, source = 
   return row;
 }
 
-function serializePrescription(row) {
+// Auto-naming (Malik): a prescription is called after the patient —
+// "Malik Asim's prescription", then "... prescription 2", "3", ...
+// Computed at read time (never stored), so filling/changing the patient
+// name after upload renames it everywhere immediately, and existing rows
+// get the name too. Fallback: customer name, else plain "Prescription".
+// original_name stays untouched in the DB.
+function prescriptionDisplayName(patientName, customerName, index = 1) {
+  const who = String(patientName || '').trim() || String(customerName || '').trim();
+  const n = Number(index) || 1;
+  const suffix = n > 1 ? ` ${n}` : '';
+  if (!who) return `Prescription${suffix}`;
+  const poss = /s$/i.test(who) ? `${who}'` : `${who}'s`;
+  return `${poss} prescription${suffix}`;
+}
+function prescriptionDownloadName(row, displayName) {
+  const ext = path.extname(String(row?.original_name || '')).toLowerCase()
+    || ({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif', 'application/pdf': '.pdf' }[row?.mime_type] || '');
+  return `${displayName}${ext}`;
+}
+
+function serializePrescription(row, ctx = {}) {
   if (!row) return null;
+  const displayName = prescriptionDisplayName(
+    ctx.patientName ?? row.patient_name, ctx.customerName ?? row.customer_name,
+    ctx.index ?? row.rx_index ?? 1);
   return {
+    display_name: displayName,
+    download_name: prescriptionDownloadName(row, displayName),
     id: row.id,
     sale_invoice_id: row.sale_invoice_id ?? null,
     original_name: row.original_name,
@@ -183,12 +208,15 @@ function serializePrescription(row) {
 async function listPrescriptions(invoiceId) {
   await ensurePrescriptionsTable();
   const [rows] = await pool.query(
-    `SELECT p.*, u.name AS uploaded_by_name
+    `SELECT p.*, u.name AS uploaded_by_name,
+            si.patient_name AS patient_name, c.name AS customer_name
        FROM sale_invoice_prescriptions p
        LEFT JOIN users u ON u.id = p.uploaded_by
+       LEFT JOIN sale_invoices si ON si.id = p.sale_invoice_id
+       LEFT JOIN customers c ON c.id = si.customer_id
       WHERE p.sale_invoice_id = ?
       ORDER BY p.id ASC`, [invoiceId]);
-  return rows.map(serializePrescription);
+  return rows.map((row, i) => serializePrescription(row, { index: i + 1 }));
 }
 
 // Attach staged uploads to a freshly created invoice. Only the uploader's
@@ -237,6 +265,8 @@ module.exports = {
   ensurePrescriptionsTable,
   storePrescriptionFile,
   serializePrescription,
+  prescriptionDisplayName,
+  prescriptionDownloadName,
   listPrescriptions,
   attachStagedPrescriptions,
   sweepStaleStaged,

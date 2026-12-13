@@ -97,3 +97,20 @@ test('overlay only while physically dragging, never blocks invoicing', () => {
   assert.match(uploader, /e\.key === "Escape"\) clear\(\)/);
   assert.ok(!uploader.includes('dragDepth'), 'no stuck depth counter');
 });
+
+test('auto-naming: patient name, numbering, fallback, live props', () => {
+  assert.match(uploader, /export function prescriptionDisplayName/);
+  assert.match(uploader, /patientName = ""/);
+  assert.match(uploader, /nameOf\(items\[0\]\)/);
+  assert.match(uploader, /download=\{prescriptionDownloadName\(item, displayName\)\}/);
+  for (const src of [retail, wholesale]) assert.match(src, /patientName=\{form\.patient_name\}/);
+  assert.match(show, /patientName=\{inv\.patient_name\}/);
+  // naming logic itself, extracted and evaluated
+  const fn = uploader.match(/export function prescriptionDisplayName[\s\S]*?\n\}/)[0].replace('export ', '');
+  const name = eval(`(${fn.replace('function prescriptionDisplayName', 'function')})`);
+  assert.equal(name('Malik Asim', '', 1), "Malik Asim's prescription");
+  assert.equal(name('Malik Asim', '', 2), "Malik Asim's prescription 2");
+  assert.equal(name('', 'Ahmed Khan', 1), "Ahmed Khan's prescription");
+  assert.equal(name('', '', 1), 'Prescription');
+  assert.equal(name('James', '', 1), "James' prescription");
+});

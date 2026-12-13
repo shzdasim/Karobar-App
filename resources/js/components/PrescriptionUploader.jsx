@@ -24,7 +24,7 @@ import FilePondPluginFileValidateType from "filepond-plugin-file-validate-type";
 import FilePondPluginFileValidateSize from "filepond-plugin-file-validate-size";
 import "filepond/dist/filepond.min.css";
 import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
-import { DocumentIcon, TrashIcon, EyeIcon, XMarkIcon, PlusIcon, ChevronDownIcon, PaperClipIcon } from "@heroicons/react/24/outline";
+import { DocumentIcon, TrashIcon, EyeIcon, ArrowDownTrayIcon, XMarkIcon, PlusIcon, ChevronDownIcon, PaperClipIcon } from "@heroicons/react/24/outline";
 import PdfViewerModal from "./PdfViewerModal.jsx";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType, FilePondPluginFileValidateSize);
@@ -46,7 +46,23 @@ function formatWhen(v) {
   return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 }
 
-export default function PrescriptionUploader({ invoiceId = null, canEdit = true, onStagedChange, compact = false, inline = false }) {
+// Auto-naming (Malik): "Malik Asim's prescription", "... prescription 2".
+// Computed from the live patient/customer props, so typing or changing the
+// patient name after upload renames instantly. Mirrors the server helper.
+export function prescriptionDisplayName(patientName, customerName, index = 1) {
+  const who = String(patientName || "").trim() || String(customerName || "").trim();
+  const suffix = Number(index) > 1 ? ` ${Number(index)}` : "";
+  if (!who) return `Prescription${suffix}`;
+  return `${/s$/i.test(who) ? `${who}'` : `${who}'s`} prescription${suffix}`;
+}
+export function prescriptionDownloadName(item, displayName) {
+  const m = String(item?.original_name || "").match(/\.[a-z0-9]+$/i);
+  const ext = m ? m[0].toLowerCase()
+    : ({ "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "application/pdf": ".pdf" }[item?.mime_type] || "");
+  return `${displayName}${ext}`;
+}
+
+export default function PrescriptionUploader({ invoiceId = null, canEdit = true, onStagedChange, compact = false, inline = false, patientName = "", customerName = "" }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(Boolean(invoiceId));
   const [dragging, setDragging] = useState(false);
@@ -59,6 +75,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
   const rootRef = useRef(null);
   const pondRef = useRef(null);
   const staged = !invoiceId;
+  const nameOf = (item) => prescriptionDisplayName(patientName, customerName, items.findIndex((i) => i.id === item.id) + 1 || 1);
 
   useEffect(() => {
     if (!invoiceId) return undefined;
@@ -88,6 +105,8 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
     const form = new FormData();
     form.append("prescription", file, file.name || "prescription");
     form.append("source", source);
+    if (patientName) form.append("patient_name", patientName);
+    if (customerName) form.append("customer_name", customerName);
     if (whatsappMessageId) form.append("whatsapp_message_id", String(whatsappMessageId));
     const url = staged
       ? "/api/sale-invoices/prescriptions/stage"
@@ -101,7 +120,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
     const rx = data?.prescription;
     if (rx) setItems((prev) => [...prev.filter((i) => i.id !== rx.id), rx]);
     return rx;
-  }, [invoiceId, staged]);
+  }, [invoiceId, staged, patientName, customerName]);
 
   // FilePond custom server: process uploads through axios (Bearer auth),
   // then the file leaves the pond and joins the attachment list below —
@@ -165,7 +184,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
   };
 
   const handleDelete = async (item) => {
-    if (!window.confirm(`Delete prescription "${item.original_name}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete prescription "${nameOf(item)}"? This cannot be undone.`)) return;
     try {
       const url = staged
         ? `/api/sale-invoices/prescriptions/staged/${item.id}`
@@ -271,7 +290,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
       : items.length === 0
         ? (canEdit ? "Drop / browse" : "No prescription")
         : items.length === 1
-          ? items[0].original_name
+          ? nameOf(items[0])
           : `${items.length} files`;
 
   return (
@@ -383,25 +402,25 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
             )}
           </div>
           <ul className="max-h-64 space-y-1 overflow-y-auto">
-            {items.map((item) => (
+            {items.map((item) => { const displayName = nameOf(item); return (
               <li
                 key={item.id}
                 data-testid="prescription-item"
                 className="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900/40"
               >
                 {item.is_image && item.url ? (
-                  <img src={item.url} alt={item.original_name} className="h-9 w-9 shrink-0 rounded object-cover" />
+                  <img src={item.url} alt={displayName} className="h-9 w-9 shrink-0 rounded object-cover" />
                 ) : (
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-red-50 text-red-600 dark:bg-red-900/20">
                     <DocumentIcon className="h-5 w-5" aria-hidden="true" />
                   </span>
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[11px] font-semibold text-gray-800 dark:text-slate-200" title={item.original_name}>
-                    {item.original_name}
+                  <span className="block truncate text-[11px] font-semibold text-gray-800 dark:text-slate-200" title={displayName}>
+                    {displayName}
                   </span>
                   <span className="block truncate text-[10px] text-gray-500 dark:text-slate-400">
-                    {[formatBytes(item.size_bytes), item.source === "whatsapp" ? "WhatsApp" : null,
+                    {[item.original_name, formatBytes(item.size_bytes), item.source === "whatsapp" ? "WhatsApp" : null,
                       item.uploaded_by_name, formatWhen(item.created_at)].filter(Boolean).join(" · ")}
                   </span>
                 </span>
@@ -414,6 +433,15 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
                 >
                   <EyeIcon className="h-4 w-4" aria-hidden="true" />
                 </button>
+                <a
+                  href={item.url}
+                  download={prescriptionDownloadName(item, displayName)}
+                  className="shrink-0 rounded p-1 text-gray-600 hover:bg-gray-200 dark:text-slate-300 dark:hover:bg-slate-700"
+                  title="Download prescription"
+                  aria-label={`Download ${displayName}`}
+                >
+                  <ArrowDownTrayIcon className="h-4 w-4" aria-hidden="true" />
+                </a>
                 {canEdit && (
                   <button
                     type="button"
@@ -426,7 +454,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
                   </button>
                 )}
               </li>
-            ))}
+            ); })}
           </ul>
           {canEdit && (
             <div className="px-1.5 py-1 text-[10px] text-gray-500 dark:text-slate-400">
@@ -456,7 +484,7 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
       {viewing && viewing.is_pdf && (
         <PdfViewerModal
           src={viewing.url}
-          name={viewing.original_name}
+          name={nameOf(viewing)}
           size={formatBytes(viewing.size_bytes)}
           onClose={() => setViewing(null)}
         />
@@ -465,19 +493,19 @@ export default function PrescriptionUploader({ invoiceId = null, canEdit = true,
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Prescription: ${viewing.original_name}`}
+          aria-label={`Prescription: ${nameOf(viewing)}`}
           className="fixed inset-0 z-[130] flex flex-col bg-black/70 p-3 sm:p-6"
           onClick={() => setViewing(null)}
         >
           <div className="flex items-center gap-2 px-1 py-2 text-white">
-            <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{viewing.original_name}</span>
+            <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{nameOf(viewing)}</span>
             <button type="button" onClick={() => setViewing(null)} aria-label="Close" className="rounded p-1 hover:bg-white/20">
               <XMarkIcon className="h-5 w-5" aria-hidden="true" />
             </button>
           </div>
           <img
             src={viewing.url}
-            alt={viewing.original_name}
+            alt={nameOf(viewing)}
             className="min-h-0 flex-1 rounded-xl object-contain"
             onClick={(e) => e.stopPropagation()}
           />
