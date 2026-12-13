@@ -302,6 +302,26 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         updates[bf] = (v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true') ? 1 : 0;
       }
     }
+    // Template/printer values must be real ids — an invalid value used
+    // to save silently and every print fell back to 'standard', which
+    // looked like Settings being ignored.
+    const VALID_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+    for (const f of ['thermal_template', 'a4_template']) {
+      if (updates[f] !== undefined && updates[f] !== null && String(updates[f]).trim() !== '') {
+        const v = String(updates[f]).trim().toLowerCase();
+        if (!VALID_TEMPLATES.includes(v)) {
+          return res.status(422).json({ message: `The ${f} must be one of: ${VALID_TEMPLATES.join(', ')}.`, errors: { [f]: ['Invalid template.'] } });
+        }
+        updates[f] = v;
+      }
+    }
+    if (updates.printer_type !== undefined && updates.printer_type !== null && String(updates.printer_type).trim() !== '') {
+      const v = String(updates.printer_type).trim().toLowerCase();
+      if (!['thermal', 'a4'].includes(v)) {
+        return res.status(422).json({ message: 'The printer_type must be thermal or a4.', errors: { printer_type: ['Invalid printer type.'] } });
+      }
+      updates.printer_type = v;
+    }
     const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
     if (filteredEntries.length) {
       const sets = filteredEntries.map(([k]) => `\`${k}\` = ?`).join(', ');

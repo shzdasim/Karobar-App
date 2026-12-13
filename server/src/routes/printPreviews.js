@@ -247,16 +247,20 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const headerInner = `
     ${logoHtml}
     <div style="font-size:${titleFont};font-weight:900;line-height:1.2;">${esc(storeName)}</div>
-    ${!isMinimal && setting.address ? `<div style="font-size:8.5px;margin-top:2px;">${esc(setting.address)}</div>` : ''}
-    ${setting.phone_number ? `<div style="font-size:8.5px;">Ph: ${esc(setting.phone_number)}</div>` : ''}
+    ${!isMinimal && setting.address ? `<div style="font-size:9.5px;margin-top:2px;color:#222;">${esc(setting.address)}</div>` : ''}
+    ${setting.phone_number ? `<div style="font-size:9.5px;color:#222;">Ph: ${esc(setting.phone_number)}</div>` : ''}
     ${!isMinimal && !isCompact && setting.license_number ? `<div style="font-size:8px;">Lic: ${esc(setting.license_number)}</div>` : ''}
     <div style="margin-top:6px;display:inline-block;background:${isBold || isDetailed ? accent : '#111'};color:#fff;padding:2px 10px;border-radius:3px;font-size:9px;font-weight:800;letter-spacing:.5px;">${esc(doc.title)} &bull; #${esc(doc.docNo)}</div>
     ${isBarcode ? `<div style="margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:9px;letter-spacing:2px;">${esc(doc.docNo)}</div></div>` : ''}`;
 
   const header = (isBold || isDetailed)
-    ? `<div style="background:${accent};color:#fff;margin:-12px -12px 10px;padding:12px 10px;text-align:center;border-bottom:3px solid ${accent};">${headerInner}</div>`
+    ? `<div style="background:${accent};color:#fff;margin:${paper === 'thermal' ? '0 0 10px' : '-12px -12px 10px'};padding:12px 10px;text-align:center;border-bottom:3px solid ${accent};">${headerInner}</div>`
     : `<div style="text-align:center;padding-bottom:8px;border-bottom:${isMinimal ? '1px' : '2px'} solid ${accent};margin-bottom:10px;">${headerInner}</div>`;
 
+  // 58mm paper (48mm printable): Qty/Price/Amount columns squeeze the
+  // item name to a few characters. Stack instead — name full width,
+  // qty x price underneath, amount right-aligned, never clipped.
+  const narrowThermal = paper === 'thermal' && cal.contentWidthMm <= 52;
   const itemRows = doc.items.map((it, i) => {
     const detail = [];
     if (it.batch) detail.push(`Batch: ${esc(it.batch)}`);
@@ -266,13 +270,20 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     const barcodeCell = isBarcode
       ? `<td style="text-align:right;font-family:monospace;font-size:10px;">${esc(it.barcode || it.code || '')}</td>` : '';
     const codeCell = isDetailed ? `<td style="font-size:11px;">${esc(it.code || '')}</td>` : '';
+    if (narrowThermal && !isDetailed && !isBarcode) {
+      return `<tr><td>${i + 1}</td><td style="overflow-wrap:break-word;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}<br><small style="color:#333;">${it.qty} x ${money(it.price)}</small></td>
+      <td style="text-align:right;white-space:nowrap;vertical-align:top;">${money(it.sub)}</td></tr>`;
+    }
     return `<tr>
-      <td>${i + 1}</td><td>${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>${codeCell}
-      <td style="text-align:right">${it.qty}</td><td style="text-align:right">${money(it.price)}</td>
-      <td style="text-align:right">${money(it.sub)}</td>${barcodeCell}</tr>`;
+      <td>${i + 1}</td><td style="overflow-wrap:break-word;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>${codeCell}
+      <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
+      <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td>${barcodeCell}</tr>`;
   }).join('');
 
-  const metaGrid = `
+  const metaGrid = Array.isArray(doc.metaRows) && doc.metaRows.length ? `
+    <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:${paper === 'thermal' ? '10px' : '11px'};">
+      ${doc.metaRows.filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<div><span style="color:#333;">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('')}
+    </div>` : `
     <div style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #ccc;font-size:${paper === 'thermal' ? '10px' : '11px'};">
       <div><span style="color:#555;">Date:</span> <b>${esc(doc.date)}</b></div>
       <div><span style="color:#555;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>
@@ -282,7 +293,9 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       ${doc.patientName ? `<div><span style="color:#555;">Patient:</span> <b>${esc(doc.patientName)}</b></div>` : ''}
     </div>`;
 
-  const totalsRows = [
+  const totalsRows = Array.isArray(doc.totalsRows) && doc.totalsRows.length
+    ? doc.totalsRows.map(([k, v, bold]) => [bold ? `<b>${esc(k)}</b>` : esc(k), bold ? `<b>${esc(v)}</b>` : esc(v)])
+    : [
     ['Gross', money(doc.gross)],
     ['Item discount', `-${money(doc.itemDiscount)}`],
     ['Bill discount', `-${money(doc.billDiscount)}`],
@@ -294,7 +307,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining)]);
     if (doc.totalDueLabel && doc.totalDue) totalsRows.push([doc.totalDueLabel, money(doc.totalDue)]);
   }
-  const totals = `<table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : '260px'};"><tbody>${totalsRows.map(([k, v]) => `<tr><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;">${v}</td></tr>`).join('')}</tbody></table>`;
+  const totals = `<table style="margin-left:auto;width:${paper === 'thermal' ? '100%' : '260px'};"><tbody>${totalsRows.map(([k, v]) => `<tr><td style="border:none;padding:3px 4px;">${k}</td><td style="border:none;padding:3px 4px;text-align:right;white-space:nowrap;">${v}</td></tr>`).join('')}</tbody></table>`;
 
   const footerNote = doc.remarks && !isMinimal && !isCompact
     ? `<p style="color:#555;font-size:11px;">Remarks: ${esc(doc.remarks)}</p>` : '';
@@ -304,8 +317,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
 
   const pageRule = cal.pageCss;
   const pageStyle = colorMode
-    ? `${pageRule}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
-    : `${pageRule}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};padding:${paper === 'thermal' ? '4px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
+    ? `${pageRule}*{box-sizing:border-box;}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};max-width:100%;padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
+    : `${pageRule}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};max-width:100%;padding:${paper === 'thermal' ? '4px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
 
   const docTitle = isSample
     ? `${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})`
@@ -316,24 +329,26 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
 
   const calMeta = esc(JSON.stringify({
     isThermal: paper === 'thermal',
-    paperWidthMm: cal.widthMm || (paper === 'thermal' ? ((isMinimal || isCompact) ? 58 : 80) : 210),
+    paperWidthMm: cal.paperWidthMm || cal.widthMm || (paper === 'thermal' ? ((isMinimal || isCompact) ? 58 : 80) : 210),
     scaleMode: cal.scaleMode || 'noscale',
   }));
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${calMeta}"><title>${docTitle}</title>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${calMeta}"><meta name="karobar-template" content="${esc(template)}"><meta name="karobar-paper" content="${esc(paper)}"><title>${docTitle}</title>
 <style>${pageStyle}
 h1{font-size:18px;margin:0}.muted{color:#555;font-size:12px}
-table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:6px 4px;font-size:${paper === 'thermal' ? '11px' : '13px'};text-align:left}
+table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${paper === 'thermal' ? ((isCompact || isMinimal) ? '9px' : '10.5px') : '13px'};text-align:left}
 th{background:${colorMode ? accent : '#f3f3f3'};${colorMode ? 'color:#fff;' : ''}}
 @media print{.noprint{display:none}}</style></head><body>
 ${bannerHtml}
 ${header}
 <div style="font-size:12px;"><b>${esc(doc.partyName)}</b> <span style="color:#555;">(${esc(doc.partyLabel)})</span></div>
-${doc.partyPhone ? `<div style="color:#555;font-size:11px;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
-${!isMinimal && doc.partyAddress ? `<div style="color:#555;font-size:11px;">${esc(doc.partyAddress)}</div>` : ''}
+${doc.partyPhone ? `<div style="color:#333;font-size:11px;">Ph: ${esc(doc.partyPhone)}</div>` : ''}
+${!isMinimal && doc.partyAddress ? `<div style="color:#333;font-size:11px;">${esc(doc.partyAddress)}</div>` : ''}
 ${doc.statusText ? `<div style="margin-top:4px;"><span style="display:inline-block;background:#dcfce7;color:#166534;font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;">${esc(doc.statusText)}</span></div>` : ''}
 ${metaGrid}
-<table><thead><tr><th>#</th><th>Item</th>${isDetailed ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${isBarcode ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead><tbody>${itemRows}</tbody></table>
+<table><thead>${narrowThermal && !isDetailed && !isBarcode
+  ? '<tr><th>#</th><th>Item</th><th style="text-align:right">Amount</th></tr>'
+  : `<tr><th>#</th><th>Item</th>${isDetailed ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${isBarcode ? '<th style="text-align:right">Barcode</th>' : ''}</tr>`}</thead><tbody>${itemRows}</tbody></table>
 ${totals}
 ${footerNote}${closing}${footerSettingNote}${staff}
 <p class="noprint"><button onclick="window.print()">Print</button></p>

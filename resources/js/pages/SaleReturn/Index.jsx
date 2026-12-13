@@ -27,6 +27,19 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
+// Print through the Settings-selected template (server print-url), never
+// window.print() of the on-screen page.
+async function printDocumentViaSettings(type, id) {
+  try {
+    const { data } = await axios.get("/api/share/print-url", { params: { type, id }, cache: false });
+    if (data?.url) await printUrlViaIframe(data.url);
+    else toast.error("Failed to generate print link.");
+  } catch (err) {
+    toast.error(err?.response?.data?.message || "Failed to generate print link.");
+  }
+}
+
 
 // Reusable components
 import {
@@ -704,7 +717,7 @@ export default function SaleReturnsIndex() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() => printDocumentViaSettings("sale_return", viewingReturn.id)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                         isDark ? "border-slate-600 text-slate-200 hover:bg-slate-700" : "border-gray-300 text-gray-700 hover:bg-gray-100"
                       }`}

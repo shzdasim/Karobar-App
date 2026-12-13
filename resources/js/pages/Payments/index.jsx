@@ -35,6 +35,19 @@ import PaymentReceiptModal from "@/components/PaymentReceiptModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
+// Print through the Settings-selected template (server print-url), never
+// window.print() of the on-screen page.
+async function printDocumentViaSettings(type, id) {
+  try {
+    const { data } = await axios.get("/api/share/print-url", { params: { type, id }, cache: false });
+    if (data?.url) await printUrlViaIframe(data.url);
+    else toast.error("Failed to generate print link.");
+  } catch (err) {
+    toast.error(err?.response?.data?.message || "Failed to generate print link.");
+  }
+}
+
 import CustomerSearch from "@/components/CustomerSearch.jsx";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 
@@ -803,11 +816,7 @@ export default function PaymentsPage() {
 
                           {/* Print (shortcut — loads receipt then auto-prints) */}
                           <button
-                            onClick={async () => {
-                              await handleViewReceipt(payment);
-                              // Small delay to let modal render, then print
-                              setTimeout(() => window.print(), 300);
-                            }}
+                            onClick={() => printDocumentViaSettings("payment", payment.id)}
                             className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400 hover:text-slate-200" : "hover:bg-slate-100 text-slate-500 hover:text-slate-700"}`}
                             title="Print receipt"
                           >

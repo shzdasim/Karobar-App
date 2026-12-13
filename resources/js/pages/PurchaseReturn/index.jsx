@@ -27,6 +27,19 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
+// Print through the Settings-selected template (server print-url), never
+// window.print() of the on-screen page.
+async function printDocumentViaSettings(type, id) {
+  try {
+    const { data } = await axios.get("/api/share/print-url", { params: { type, id }, cache: false });
+    if (data?.url) await printUrlViaIframe(data.url);
+    else toast.error("Failed to generate print link.");
+  } catch (err) {
+    toast.error(err?.response?.data?.message || "Failed to generate print link.");
+  }
+}
+
 
 // Reusable components
 import {
@@ -730,7 +743,7 @@ export default function PurchaseReturnsIndex() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
+                      onClick={() => printDocumentViaSettings("purchase_return", viewingReturn.id)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
                     >
                       <PrinterIcon className="w-4 h-4" />

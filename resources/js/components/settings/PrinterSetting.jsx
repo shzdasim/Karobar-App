@@ -1,5 +1,5 @@
 // resources/js/components/settings/PrinterSetting.jsx
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
@@ -96,6 +96,10 @@ export default function PrinterSetting({
 }) {
   const [selectedThermalTemplate, setSelectedThermalTemplate] = useState(form.thermal_template || "standard");
   const [selectedA4Template, setSelectedA4Template] = useState(form.a4_template || "standard");
+  // Form loads async from /api/settings — keep the highlighted card in
+  // sync with the saved selection, not the initial default.
+  useEffect(() => { if (form.thermal_template) setSelectedThermalTemplate(form.thermal_template); }, [form.thermal_template]);
+  useEffect(() => { if (form.a4_template) setSelectedA4Template(form.a4_template); }, [form.a4_template]);
   const [showPreviewModal, setShowPreviewModal] = useState(false);
   const [previewingTemplate, setPreviewingTemplate] = useState(null);
   const [previewingType, setPreviewingType] = useState('thermal'); // 'thermal' or 'a4'

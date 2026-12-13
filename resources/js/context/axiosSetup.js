@@ -41,6 +41,11 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/customers\/\d+\/whole-sale-prices(\?|$)/,
   // Spendable customer credit at checkout (money, same principle).
   /^\/api\/payments\/available-credits(\?|$)/,
+  // Print URLs bake in the Settings-selected template/paper at mint
+  // time — a cached print-url prints the previous template after a
+  // Settings change.
+  /\/print-url(\?|$)/,
+  /^\/api\/share\/(metadata|pdf)(\?|$)/,
 ];
 
 export function isFreshnessCriticalUrl(url) {

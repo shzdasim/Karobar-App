@@ -11,7 +11,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
-const { signedStorageUrl } = require('../services/signedUrls');
+const { signedStorageUrl, signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const { sendMail } = require('../services/mailer');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
@@ -19,7 +19,68 @@ const { searchFormulationEverywhere } = require('../services/formulationSearch')
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
 
 const router = express.Router();
+
+// Generic Settings-template print page (returns, payments, any share
+// document type). Registered BEFORE authMiddleware: the signed URL is
+// opened by the print iframe/Electron with no bearer header, same
+// precedent as saleInvoices GET /:id/print. Template/paper resolve from
+// Settings (printer_type + thermal_template/a4_template) unless the
+// signed query explicitly overrides them — every print entry point must
+// follow the Settings-selected template, never a hardcoded default.
+function sharePrintScope(query) {
+  const parts = ['type', 'id', 'customer_id', 'supplier_id', 'paper', 'template']
+    .filter((k) => query[k] !== undefined && query[k] !== '')
+    .sort().map((k) => `${k}=${query[k]}`);
+  return `share-print:${parts.join('&')}`;
+}
+router.get('/share/print', requireSignedOrBearer((req) => sharePrintScope(req.query)), async (req, res, next) => {
+  try {
+    const type = resolveEntityType(req.query.type);
+    const params = { type, id: req.query.id, customer_id: req.query.customer_id, supplier_id: req.query.supplier_id };
+    if (!SUPPORTED_TYPES.includes(type)) return res.status(404).send('Document type not supported');
+    if (!(await assertShareDocExists(type, params))) return res.status(404).send('Not found');
+    const ctx = await resolveShareContext(type, params);
+    const setting = ctx.setting || {};
+    const paper = String(req.query.paper || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();
+    const template = SUPPORTED_PDF_DESIGNS.includes(rawTpl) ? rawTpl : 'standard';
+    const pd = ctx.printDoc || {};
+    const doc = {
+      kind: type, title: pd.title || ctx.title, docNo: pd.docNo || String(params.id || ''),
+      date: '', partyLabel: pd.partyLabel || '', partyName: pd.partyName || ctx.recipient_name || '',
+      partyPhone: pd.partyPhone || '', partyAddress: pd.partyAddress || '',
+      statusText: pd.statusText || '', metaRows: pd.meta || [], totalsRows: pd.totals || [],
+      items: pd.items || [], remarks: pd.remarks || '', closing: pd.closing || '',
+      staffLabel: '', staffName: '', showPay: false,
+    };
+    const { renderInvoiceHtml } = require('./printPreviews');
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper, isSample: false }));
+  } catch (e) { next(e); }
+});
+
 router.use(authMiddleware);
+
+// GET /api/share/print-url?type=sale_return&id=123 — mint the signed
+// Settings-template print URL for any document type.
+router.get('/share/print-url', async (req, res, next) => {
+  try {
+    const type = resolveEntityType(req.query.type);
+    if (!SUPPORTED_TYPES.includes(type)) return res.status(422).json({ message: 'Unsupported document type' });
+    const params = { type, id: req.query.id, customer_id: req.query.customer_id, supplier_id: req.query.supplier_id };
+    if (!(await assertShareDocExists(type, params))) return res.status(404).json({ message: 'Not found' });
+    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
+    const s = setRows[0] || {};
+    const paper = String(req.query.paper || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+    const tpl = String(req.query.template || (paper === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+    const q = { type, paper, template: tpl };
+    if (params.id) q.id = params.id;
+    if (params.customer_id) q.customer_id = params.customer_id;
+    if (params.supplier_id) q.supplier_id = params.supplier_id;
+    const qs = new URLSearchParams(q).toString();
+    const url = signedUrl(`${req.protocol}://${req.get('host')}/api/share/print?${qs}`, sharePrintScope(q));
+    res.json({ url, paper, template: tpl });
+  } catch (e) { next(e); }
+});
 
 const SUPPORTED_TYPES = [
   'sale_invoice', 'delivery_challan', 'quotation', 'customer_ledger', 'supplier_ledger',

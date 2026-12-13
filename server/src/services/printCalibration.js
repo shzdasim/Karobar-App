@@ -14,6 +14,14 @@ function getPrintCalibration(setting, paper = 'a4', template = 'standard') {
   const defaultThermalMm = ['minimal', 'compact'].includes(tpl) ? 58 : 80;
   const customWidthMm = clampInt(s.print_paper_width_mm, 0, 0, 300);
 
+  // Thermal paper vs printable area: an 80mm roll prints ~72mm wide and a
+  // 58mm roll ~48mm (the printhead is narrower than the paper). Laying the
+  // receipt out at full paper width clips the right edge (amount column)
+  // on real printers — Malik's SI-055523 photo, 2026-12-13. So the Auto
+  // default lays content out at the safe printable width, centred on the
+  // paper. An explicit custom width (calibration presets, e.g. 72mm safe)
+  // is already a content width and is honoured as-is.
+  const safeContentMm = defaultThermalMm === 58 ? 48 : 72;
   const widthMm = isThermal
     ? (customWidthMm > 0 ? Math.max(36, Math.min(120, customWidthMm)) : defaultThermalMm)
     : (customWidthMm > 0 ? Math.max(120, Math.min(297, customWidthMm)) : 0);
@@ -26,6 +34,10 @@ function getPrintCalibration(setting, paper = 'a4', template = 'standard') {
   const scaleMode = String(s.print_scale_mode || 'noscale').toLowerCase();
   const contrastMode = String(s.print_contrast_mode || 'normal').toLowerCase();
   const showLogo = s.print_show_logo === undefined ? true : Number(s.print_show_logo) !== 0 && s.print_show_logo !== false;
+
+  const contentWidthMm = isThermal
+    ? Math.max(32, (customWidthMm > 0 ? widthMm : safeContentMm) - marginLeftMm - marginRightMm)
+    : widthMm;
 
   const pageCss = isThermal
     ? `@page{size:${widthMm}mm auto;margin:${marginTopMm}mm ${marginRightMm}mm ${marginBottomMm}mm ${marginLeftMm}mm;}`
@@ -41,7 +53,9 @@ function getPrintCalibration(setting, paper = 'a4', template = 'standard') {
   return {
     isThermal,
     widthMm,
-    widthCss: isThermal ? `${widthMm}mm` : (widthMm > 0 ? `${widthMm}mm` : (tpl === 'compact' ? '680px' : '760px')),
+    paperWidthMm: widthMm,
+    contentWidthMm,
+    widthCss: isThermal ? `${contentWidthMm}mm` : (widthMm > 0 ? `${widthMm}mm` : (tpl === 'compact' ? '680px' : '760px')),
     marginTopMm,
     marginRightMm,
     marginBottomMm,

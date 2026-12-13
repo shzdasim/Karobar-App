@@ -443,7 +443,7 @@ export default function PurchaseOrder() {
         @page { size: 80mm auto; margin: 0; }
         * { box-sizing: border-box; }
         body { margin:0; padding:0; color:#000; background:#fff; font-family:'Courier New',monospace; font-weight:700; font-size:12px; line-height:1.35; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-        .receipt { width:80mm; max-width:100%; margin:0 auto; padding:8px 6px; }
+        .receipt { width:72mm; max-width:100%; margin:0 auto; padding:8px 6px; }
         .store { font-size:18px; text-align:center; }
         .meta { text-align:center; font-size:10px; }
         .hr { border-top:1px dashed #000; margin:5px 0; }
