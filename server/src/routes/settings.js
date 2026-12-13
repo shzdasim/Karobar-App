@@ -54,8 +54,12 @@ const SETTING_DEFAULTS = {
   require_operator_pin: 0, operator_pin_auto_submit: 1,
   fbr_enabled: 0, fbr_environment: 'sandbox', fbr_mode: 'digital_invoicing',
   fbr_seller_province: 'Punjab', fbr_default_hs_code: '3004.9099',
+  fbr_default_sale_type: 'Goods at standard rate (default)',
+  fbr_default_rate: '18%', fbr_default_uom: 'Numbers, pieces, units',
   fbr_scenario_id: 'SN001', fbr_pos_fee_enabled: 0, fbr_pos_fee_amount: 1,
   fbr_auto_sync: 1,
+  // FBR DI buyer defaults (null = unset, builder falls back further).
+  fbr_default_buyer_province: null, fbr_default_buyer_registration_type: null,
   // Multi-terminal Phase 1A: server mode default off. Toggled ONLY via
   // POST /api/server-mode (licence + driver gated) — deliberately not
   // in the POST /api/settings allowed list below.
@@ -111,10 +115,15 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['fbr_sandbox_url', 'VARCHAR(255) NULL'],
   ['fbr_production_url', 'VARCHAR(255) NULL'],
   ['fbr_default_hs_code', "VARCHAR(255) NOT NULL DEFAULT '3004.9099'"],
+  ['fbr_default_sale_type', "VARCHAR(255) NOT NULL DEFAULT 'Goods at standard rate (default)'"],
+  ['fbr_default_rate', "VARCHAR(255) NOT NULL DEFAULT '18%'"],
+  ['fbr_default_uom', "VARCHAR(255) NOT NULL DEFAULT 'Numbers, pieces, units'"],
   ['fbr_scenario_id', "VARCHAR(255) NOT NULL DEFAULT 'SN001'"],
   ['fbr_pos_fee_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['fbr_pos_fee_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
   ['fbr_auto_sync', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['fbr_default_buyer_province', 'VARCHAR(255) NULL'],
+  ['fbr_default_buyer_registration_type', 'VARCHAR(50) NULL'],
   // Multi-terminal Phase 1A server-mode flag (see SETTING_DEFAULTS).
   ['server_mode', 'TINYINT(1) NOT NULL DEFAULT 0'],
   // WhatsApp CRM Phase 1: media retention (days) for customer media on the
@@ -199,8 +208,10 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'require_operator_pin', 'operator_pin_auto_submit', 'operator_pin_modules',
       'fbr_enabled', 'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
-      'fbr_default_hs_code', 'fbr_scenario_id', 'fbr_pos_fee_enabled',
+      'fbr_default_hs_code', 'fbr_default_sale_type', 'fbr_default_rate',
+      'fbr_default_uom', 'fbr_scenario_id', 'fbr_pos_fee_enabled',
       'fbr_pos_fee_amount', 'fbr_auto_sync',
+      'fbr_default_buyer_province', 'fbr_default_buyer_registration_type',
       'print_paper_width_mm', 'print_margin_left_mm', 'print_margin_right_mm',
       'print_margin_top_mm', 'print_margin_bottom_mm', 'print_font_scale',
       'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
@@ -222,7 +233,9 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'share_paper_size', 'legal_accepted_version',
       'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
-      'fbr_default_hs_code', 'fbr_scenario_id',
+      'fbr_default_hs_code', 'fbr_default_sale_type', 'fbr_default_rate',
+      'fbr_default_uom', 'fbr_scenario_id',
+      'fbr_default_buyer_province', 'fbr_default_buyer_registration_type',
       'print_scale_mode', 'print_contrast_mode',
       'drug_licence_no', 'ntn_no', 'strn_no',
     ];
@@ -292,6 +305,43 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         });
       }
       updates.fbr_pos_fee_amount = Math.round(fee * 100) / 100;
+    }
+    // FBR DI defaults: buyer defaults clear to NULL when emptied; the
+    // sale-type/rate/UoM defaults are NOT NULL columns, so an empty save
+    // restores the built-in default instead of writing NULL. Buyer
+    // registration type + rate are validated loud (typo never reaches FBR).
+    for (const f of ['fbr_default_buyer_province', 'fbr_default_buyer_registration_type']) {
+      if (updates[f] !== undefined) {
+        const v = updates[f] === null ? '' : String(updates[f]).trim();
+        updates[f] = v === '' ? null : v;
+      }
+    }
+    const fbrDiDefaults = {
+      fbr_default_sale_type: 'Goods at standard rate (default)',
+      fbr_default_rate: '18%',
+      fbr_default_uom: 'Numbers, pieces, units',
+    };
+    for (const [f, dflt] of Object.entries(fbrDiDefaults)) {
+      if (updates[f] !== undefined) {
+        const v = updates[f] === null ? '' : String(updates[f]).trim();
+        updates[f] = v === '' ? dflt : v;
+      }
+    }
+    if (updates.fbr_default_buyer_registration_type) {
+      const v = updates.fbr_default_buyer_registration_type;
+      if (!/^(registered|unregistered)$/i.test(v)) {
+        return res.status(422).json({
+          message: 'The fbr_default_buyer_registration_type must be Registered or Unregistered.',
+          errors: { fbr_default_buyer_registration_type: ['Must be Registered or Unregistered.'] },
+        });
+      }
+      updates.fbr_default_buyer_registration_type = /^registered$/i.test(v) ? 'Registered' : 'Unregistered';
+    }
+    if (updates.fbr_default_rate && !/^\d+(\.\d+)?\s*%?$/.test(updates.fbr_default_rate)) {
+      return res.status(422).json({
+        message: 'The fbr_default_rate must be a percentage like 18 or 18%.',
+        errors: { fbr_default_rate: ['Must be a percentage like 18 or 18%.'] },
+      });
     }
     if (updates.smtp_port !== undefined && updates.smtp_port !== null && updates.smtp_port !== '') {
       const port = Number(updates.smtp_port);

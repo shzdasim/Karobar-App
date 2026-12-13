@@ -13,6 +13,7 @@
 // NEVER dump raw database rows here: a customer receives this file.
 // Only the human-labelled fields in ctx.printDoc may be printed.
 const PDFDocument = require('pdfkit');
+const QRCode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
 const { todayStr } = require('../helpers');
@@ -422,6 +423,46 @@ function buildSharePdfBuffer(meta, ctx) {
         doc.moveDown(0.2);
         doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
           .text(`${printDoc.staffLabel || 'Cashier'}: ${printDoc.staffName}`, margin, doc.y, { width: pageW });
+      }
+
+      // FBR fiscal block (mirrors printPreviews.js): only when FBR has
+      // issued a number. QR is exactly 1 inch = 72pt square and encodes
+      // the FBR invoice number itself.
+      const fbrInvoiceNumber = String(printDoc.fbr_invoice_number || '').trim();
+      if (fbrInvoiceNumber) {
+        ensureSpace(72 + 44);
+        doc.moveDown(0.4);
+        doc.strokeColor('#000000').lineWidth(1.2)
+          .moveTo(margin, doc.y).lineTo(margin + pageW, doc.y).stroke();
+        doc.moveDown(0.3);
+        doc.font('Helvetica-Bold').fontSize(small + 1).fillColor('#000000')
+          .text('FBR Invoice Number', margin, doc.y, { width: pageW, align: 'center' });
+        doc.font('Courier-Bold').fontSize(base).fillColor('#000000')
+          .text(fbrInvoiceNumber, margin, doc.y, { width: pageW, align: 'center' });
+        try {
+          const qr = QRCode.create(fbrInvoiceNumber, { errorCorrectionLevel: 'M' });
+          const n = qr.modules.size; const data = qr.modules.data;
+          const qrSize = 72; // 1 inch in PDF points
+          const cell = qrSize / (n + 4); // 2-module quiet zone each side
+          const qrX = margin + (pageW - qrSize) / 2;
+          const qrY = doc.y + 4;
+          doc.rect(qrX, qrY, qrSize, qrSize).fill('#ffffff');
+          doc.fillColor('#000000');
+          for (let y = 0; y < n; y++) {
+            let x = 0;
+            while (x < n) {
+              if (!data[y * n + x]) { x += 1; continue; }
+              let w = 1;
+              while (x + w < n && data[y * n + x + w]) w += 1;
+              doc.rect(qrX + (x + 2) * cell, qrY + (y + 2) * cell, w * cell, cell).fill('#000000');
+              x += w;
+            }
+          }
+          doc.y = qrY + qrSize + 2;
+        } catch (_) { /* number above still prints; QR failure never breaks the PDF */ }
+        doc.x = margin;
+        doc.font('Helvetica-Bold').fontSize(small).fillColor('#000000')
+          .text('Verify on FBR Tax Asaan', margin, doc.y, { width: pageW, align: 'center' });
       }
 
       doc.end();

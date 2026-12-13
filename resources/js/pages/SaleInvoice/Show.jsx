@@ -45,6 +45,8 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [printerType, setPrinterType] = useState("a4");
+  const [fbrEnabled, setFbrEnabled] = useState(false);
+  const [fbrBusy, setFbrBusy] = useState(""); // '' | 'sync' | 'validate' 
   const popupRef = useRef(null);
 
   // Search modal state
@@ -211,6 +213,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         if (setRes?.data?.printer_type) {
           setPrinterType(String(setRes.data.printer_type).toLowerCase());
         }
+        setFbrEnabled(Boolean(Number(setRes?.data?.fbr_enabled ?? 0)));
       } catch {
         toast.error("Failed to load invoice");
       } finally {
@@ -324,6 +327,46 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
       await printUrlViaIframe(data.url, { mintUrl: `/api/sale-invoices/${id}/print-url`, title: "Sale invoice" });
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to generate print link.");
+    }
+  };
+
+  // FBR: report this invoice to FBR / validate it without reporting.
+  // Sync endpoint exists (/api/fbr/sale-invoices/:id/sync); validate is
+  // called when the backend provides it and reported honestly if not.
+  const refreshInvoice = async () => {
+    const { data } = await axios.get(`/api/sale-invoices/${id}`);
+    setInv(data);
+    return data;
+  };
+  const handleFbrSync = async () => {
+    if (!id || fbrBusy) return;
+    setFbrBusy("sync");
+    try {
+      const { data } = await axios.post(`/api/fbr/sale-invoices/${id}/sync`);
+      await refreshInvoice().catch(() => null);
+      toast.success(data?.message || "Invoice sent to FBR queue.");
+    } catch (err) {
+      await refreshInvoice().catch(() => null);
+      toast.error(err?.response?.data?.message || "FBR sync failed — see FBR status on this invoice.");
+    } finally {
+      setFbrBusy("");
+    }
+  };
+  const handleFbrValidate = async () => {
+    if (!id || fbrBusy) return;
+    setFbrBusy("validate");
+    try {
+      const { data } = await axios.post(`/api/fbr/sale-invoices/${id}/validate`);
+      if (data?.ok === false) toast.error(data?.message || "FBR validation failed.");
+      else toast.success(data?.message || "Invoice passed FBR validation (not reported).");
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        toast.error("FBR validate is not available in this build — use Sync to FBR, or check Settings → FBR.");
+      } else {
+        toast.error(err?.response?.data?.message || "FBR validation failed.");
+      }
+    } finally {
+      setFbrBusy("");
     }
   };
 
@@ -739,6 +782,51 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
             </button>
           </div>
         </div>
+
+        {/* FBR status strip — only when FBR is on or this invoice has
+            FBR data. Number/QR print only after FBR accepts it. */}
+        {(fbrEnabled || inv?.fbr_invoice_number || inv?.fbr_status) && inv?.status !== "reversed" && (
+          <div className={`no-print px-3 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] border-t ${isDark ? "border-slate-700 bg-slate-800/60 text-slate-200" : "border-gray-200 bg-emerald-50/70 text-gray-800"}`}>
+            <span className="font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">FBR</span>
+            <span>
+              Status:{" "}
+              <strong className="uppercase">
+                {inv?.fbr_status || (inv?.fbr_invoice_number ? "synced" : "not synced")}
+              </strong>
+            </span>
+            {inv?.fbr_invoice_number ? (
+              <span>
+                FBR Invoice No: <strong className="font-mono">{inv.fbr_invoice_number}</strong>
+              </span>
+            ) : (
+              <span className="opacity-80">No FBR number yet — receipt prints without FBR QR until FBR accepts it.</span>
+            )}
+            {inv?.fbr_synced_at && <span className="opacity-80">Synced: {String(inv.fbr_synced_at).slice(0, 16).replace("T", " ")}</span>}
+            {(inv?.fbr_error || inv?.fbr_last_error) && (
+              <span className="text-rose-600 dark:text-rose-400 font-semibold">{inv.fbr_error || inv.fbr_last_error}</span>
+            )}
+            <span className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleFbrValidate}
+                disabled={Boolean(fbrBusy)}
+                className="px-2.5 py-1 rounded-lg font-bold bg-white dark:bg-slate-700 border border-emerald-300 dark:border-slate-600 hover:opacity-80 disabled:opacity-50 cursor-pointer"
+                title="Check this invoice against FBR validation without reporting it"
+              >
+                {fbrBusy === "validate" ? "Validating…" : "Validate with FBR"}
+              </button>
+              <button
+                type="button"
+                onClick={handleFbrSync}
+                disabled={Boolean(fbrBusy)}
+                className="px-2.5 py-1 rounded-lg font-bold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 cursor-pointer"
+                title="Report this invoice to FBR now (or queue it if FBR is unreachable)"
+              >
+                {fbrBusy === "sync" ? "Syncing…" : inv?.fbr_invoice_number ? "Re-sync to FBR" : "Sync to FBR"}
+              </button>
+            </span>
+          </div>
+        )}
 
         {/* Retail Fields Card (only for non-wholesale) */}
         {!isWholesale && (

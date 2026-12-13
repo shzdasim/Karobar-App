@@ -32,6 +32,7 @@ const { checkStringLengths } = require('../crud');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { recordEntityTombstone, findEntityTombstone, ensureTable: ensureIdempotencyTable } = require('../services/idempotency');
 const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
+const { maybeTriggerFbrAutoSync } = require('./fbr');
 const {
   ensurePrescriptionsTable, storePrescriptionFile, serializePrescription,
   listPrescriptions, attachStagedPrescriptions, sweepStaleStaged, deletePrescriptionRow,
@@ -199,6 +200,8 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       totalDue: Number(netDue || 0),
       remarks: inv.remarks || '',
       closing: '',
+      // Set only after FBR accepts the invoice; blank prints no FBR block.
+      fbr_invoice_number: inv.fbr_invoice_number || '',
       staffLabel: 'Cashier',
       staffName: '',
       items: itemRows.map((it) => ({
@@ -1301,7 +1304,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         idemResolve(created || { error: true });
       }
     }
-    if (result && result.status === 201) wakeLiveBillingPublisher();
+    if (result && result.status === 201) {
+      wakeLiveBillingPublisher();
+      // FBR auto-sync (enabled + fbr_auto_sync only; fire-and-forget —
+      // the queue row records the outcome, the sale never waits on FBR).
+      maybeTriggerFbrAutoSync(result.body.id).catch(() => {});
+    }
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

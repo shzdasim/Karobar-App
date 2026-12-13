@@ -8,9 +8,11 @@
 // Node adaptations vs .NET:
 // - No guide modal, receipt stamp preview, or sandbox demo-credentials
 //   button: the .NET demo button ships a hard-coded FBR sandbox token, which
-//   is not carried over. The test-connection button validates the saved
-//   (or just-typed) settings shape only — the Node backend makes NO live
-//   FBR call in this phase and always reports live_call_made = false.
+//   is not carried over. Copy here must stay honest about what the backend
+//   actually does: an invoice only gets an FBR number (and the printed
+//   1-inch QR) after FBR accepts it; queued/failed invoices print without
+//   one. The test-connection check reports live_call_made from the backend
+//   (sandbox checks stay local; a production check may contact FBR).
 // - The bearer-token "saved" indicator comes from GET /api/fbr/status-summary
 //   (has_fbr_bearer_token), fetched on mount — the token value itself is
 //   never rendered. Leave the token field blank to keep the saved token;
@@ -34,6 +36,15 @@ import {
 import { GlassInput } from "@/components/Glass.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
+import {
+  FBR_DEFAULT_SALE_TYPE,
+  FBR_DEFAULT_RATE,
+  FBR_DEFAULT_UOM,
+  FBR_SALE_TYPE_OPTIONS,
+  FBR_RATE_OPTIONS,
+  FBR_UOM_SUGGESTIONS,
+  fbrOptionsWithCurrent,
+} from "@/utils/fbrOptions.js";
 
 const FBR_MODE_OPTIONS = [
   { value: "digital_invoicing", label: "FBR Digital Invoicing Cloud API (gw.fbr.gov.pk)" },
@@ -157,6 +168,9 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
         fbr_sandbox_url: form.fbr_sandbox_url,
         fbr_production_url: form.fbr_production_url,
         fbr_default_hs_code: form.fbr_default_hs_code,
+        fbr_default_sale_type: form.fbr_default_sale_type,
+        fbr_default_rate: form.fbr_default_rate,
+        fbr_default_uom: form.fbr_default_uom,
         fbr_scenario_id: form.fbr_scenario_id,
       });
       setTestResult(data);
@@ -224,11 +238,15 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
             <p className="opacity-90 leading-relaxed">
               Connect directly to FBR PRAL Digital Invoicing (<code>gw.fbr.gov.pk</code>) or Tier-1
               Retail POS (<code>esp.fbr.gov.pk</code> / Local IMS) using your own FBR IRIS Bearer
-              Token and POS ID. When enabled, Sale Invoices are queued for FBR fiscalization.
+              Token and POS ID.
             </p>
             <p className="opacity-90 leading-relaxed font-semibold">
-              Note: this build queues invoices for FBR sync but makes no live FBR call yet — sync
-              returns a &ldquo;pending configuration&rdquo; status until live calls are enabled.
+              How it works: when FBR is enabled and configured, sale invoices are sent to FBR
+              (automatically or from the queue, per the sync setting below). Only after FBR
+              accepts an invoice does it get an official FBR Invoice Number, which then prints
+              with a 1-inch QR code on the receipt. If FBR is off, not configured, or rejects /
+              has not yet accepted an invoice, the receipt prints without an FBR number or QR —
+              check the queue and the invoice page for its FBR status.
             </p>
             <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
               {OFFICIAL_FBR_LINKS.map((l) => (
@@ -258,8 +276,8 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
                 1. FBR Fiscalization Master Switch &amp; Mode
               </h3>
               <p className="text-xs text-gray-500 dark:text-slate-400">
-                When enabled, Sale Invoices generate an official FBR Invoice Number and print a
-                scannable Tax Asaan QR Code on receipts (once live sync is enabled).
+                When enabled and configured, sale invoices are reported to FBR; once FBR accepts
+                one, its official FBR Invoice Number and QR code print on the receipt.
               </p>
             </div>
             <label className="inline-flex items-center gap-2.5 select-none shrink-0 cursor-pointer">
@@ -476,6 +494,63 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
                 className="w-full font-mono text-xs h-10"
               />
             </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5 text-gray-700 dark:text-slate-300">
+                Default Sale Type
+              </label>
+              <Select
+                options={fbrOptionsWithCurrent(FBR_SALE_TYPE_OPTIONS, form.fbr_default_sale_type || FBR_DEFAULT_SALE_TYPE)}
+                value={{ value: form.fbr_default_sale_type || FBR_DEFAULT_SALE_TYPE, label: form.fbr_default_sale_type || FBR_DEFAULT_SALE_TYPE }}
+                isDisabled={disableInputs}
+                onChange={(opt) => setForm((s) => ({ ...s, fbr_default_sale_type: opt?.value || FBR_DEFAULT_SALE_TYPE }))}
+                styles={selectStyles}
+                isSearchable
+                classNamePrefix="rs"
+                menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5 text-gray-700 dark:text-slate-300">
+                Default Tax Rate
+              </label>
+              <Select
+                options={fbrOptionsWithCurrent(FBR_RATE_OPTIONS, form.fbr_default_rate || FBR_DEFAULT_RATE)}
+                value={{ value: form.fbr_default_rate || FBR_DEFAULT_RATE, label: form.fbr_default_rate || FBR_DEFAULT_RATE }}
+                isDisabled={disableInputs}
+                onChange={(opt) => setForm((s) => ({ ...s, fbr_default_rate: opt?.value || FBR_DEFAULT_RATE }))}
+                styles={selectStyles}
+                isSearchable
+                classNamePrefix="rs"
+                menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5 text-gray-700 dark:text-slate-300">
+                Default Unit of Measure (UoM)
+              </label>
+              <GlassInput
+                type="text"
+                name="fbr_default_uom"
+                value={form.fbr_default_uom || FBR_DEFAULT_UOM}
+                onChange={handleChange}
+                disabled={disableInputs}
+                placeholder={FBR_DEFAULT_UOM}
+                list="fbr-default-uom-suggestions"
+                autoComplete="off"
+                className="w-full text-xs h-10"
+              />
+              <datalist id="fbr-default-uom-suggestions">
+                {FBR_UOM_SUGGESTIONS.map((u) => (
+                  <option key={u} value={u} />
+                ))}
+              </datalist>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-4">
+              <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                Default HS code, sale type, rate and UoM apply to every product that does not set
+                its own FBR values on the product form.
+              </p>
+            </div>
             <div className="sm:col-span-2">
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-xs font-semibold text-gray-700 dark:text-slate-300">
@@ -546,7 +621,8 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
 
           <div className="pt-3 border-t border-gray-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
             <div className="text-xs text-gray-500 dark:text-slate-400">
-              Verify your FBR configuration shape. No live FBR call is made by this check.
+              Verify your FBR configuration. A sandbox check stays local; a production check may
+              contact the FBR gateway. The result below says whether a live call was made.
             </div>
             <button
               type="button"
@@ -599,8 +675,8 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
                 3. FBR Sync Queue
               </h3>
               <p className="text-xs text-gray-500 dark:text-slate-400">
-                Invoices queued for FBR fiscalization. Until live calls are enabled they stay
-                queued with a &ldquo;not configured&rdquo; note.
+                Invoices waiting to be reported to FBR, or that FBR rejected. Fix the error shown,
+                then retry — an invoice only prints its FBR number and QR after FBR accepts it.
               </p>
             </div>
             <button
@@ -675,6 +751,33 @@ export default function FbrSetting({ form, setForm, handleChange, disableInputs 
               FBR status is unavailable — the /api/fbr routes may not be mounted yet.
             </p>
           )}
+        </div>
+      </div>
+
+      {/* 4. Cancelling / correcting an invoice already reported to FBR */}
+      <div className="settings-panel">
+        <div className="settings-body space-y-2">
+          <h3 className="text-sm font-bold text-gray-900 dark:text-slate-100">
+            4. Cancelling or Correcting an FBR Invoice
+          </h3>
+          <p className="text-xs text-gray-500 dark:text-slate-400 leading-relaxed">
+            Voiding or deleting an invoice in Karobar does <strong>not</strong> cancel it at FBR.
+            A Digital Invoicing invoice reported to FBR can be cancelled in the FBR IRIS portal
+            within <strong>72 hours</strong> of it being reported — log in at{" "}
+            <a
+              href="https://iris.fbr.gov.pk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-bold underline text-emerald-700 dark:text-emerald-300"
+            >
+              iris.fbr.gov.pk
+            </a>{" "}
+            with your NTN/CNIC, open the reported invoice by its FBR Invoice Number, and cancel it
+            there before the 72 hours run out. After 72 hours it can no longer be cancelled in
+            IRIS; correct it with a credit/debit note (sale return) referencing the original FBR
+            invoice instead. Keep the FBR Invoice Number from the invoice page or receipt handy —
+            you will need it in IRIS either way.
+          </p>
         </div>
       </div>
     </div>

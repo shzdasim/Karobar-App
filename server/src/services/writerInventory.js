@@ -84,6 +84,9 @@ const EXCLUDED = [
   ['POST', rx('^/api/(customer|supplier)-ledger/rebuild$'), 'derived', 'recompute derived ledger rows'],
   // FBR connection test only (sync/retry are covered).
   ['POST', rx('^/api/fbr/test-connection$'), 'admin', 'connection test, no submission'],
+  ['POST', rx(`^/api/fbr/sale-invoices/${ID}/validate$`), 'admin', 'FBR DI validate, no submission'],
+  ['POST', rx(`^/api/fbr/sale-returns/${ID}/validate$`), 'admin', 'FBR DI validate, no submission'],
+  ['POST', rx(`^/api/fbr/sale-invoices/${ID}/cancel$`), 'admin', 'FBR cancel guidance only, no write'], 
   // Whole-DB admin — restore/import replaces everything; identity
   // gate would lock out recovery. Admin permission + confirm flows.
   [null, rx('^/api/backups(/.*)?$'), 'whole-db-admin', 'backup/restore admin'],

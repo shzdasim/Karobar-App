@@ -263,6 +263,10 @@ CREATE TABLE IF NOT EXISTS products (
   whole_sale_margin NUMERIC(15,2) NULL,
   expiry_warning_days INTEGER NULL,
   storage_location_id INTEGER NULL,
+  hs_code VARCHAR(50) NULL,
+  fbr_sale_type VARCHAR(255) NULL,
+  fbr_rate VARCHAR(50) NULL,
+  fbr_uom VARCHAR(100) NULL,
   CONSTRAINT products_brand_id_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE,
   CONSTRAINT products_category_id_fk FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE CASCADE,
   CONSTRAINT products_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE SET NULL
@@ -419,6 +423,11 @@ CREATE TABLE IF NOT EXISTS settings (
   fbr_pos_fee_enabled INTEGER NOT NULL DEFAULT 0,
   fbr_pos_fee_amount NUMERIC(15,2) NOT NULL DEFAULT 1,
   fbr_auto_sync INTEGER NOT NULL DEFAULT 1,
+  fbr_default_sale_type VARCHAR(255) NOT NULL DEFAULT 'Goods at standard rate (default)',
+  fbr_default_rate VARCHAR(50) NOT NULL DEFAULT '18%',
+  fbr_default_uom VARCHAR(100) NOT NULL DEFAULT 'Numbers, pieces, units',
+  fbr_default_buyer_province VARCHAR(255) NULL,
+  fbr_default_buyer_registration_type VARCHAR(50) NULL,
   server_mode INTEGER NOT NULL DEFAULT 0
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
@@ -641,6 +650,12 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   idempotency_key VARCHAR(100) NULL,
   idempotency_payload_hash VARCHAR(64) NULL,
   terminal_id INTEGER NULL,
+  fbr_invoice_number VARCHAR(255) NULL,
+  fbr_item_numbers TEXT NULL,
+  fbr_status VARCHAR(50) NULL,
+  fbr_error TEXT NULL,
+  fbr_synced_at TEXT NULL,
+  fbr_response TEXT NULL,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -816,6 +831,12 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   credited_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   remarks TEXT NULL,
   terminal_id INTEGER NULL,
+  fbr_invoice_number VARCHAR(255) NULL,
+  fbr_item_numbers TEXT NULL,
+  fbr_status VARCHAR(50) NULL,
+  fbr_error TEXT NULL,
+  fbr_synced_at TEXT NULL,
+  fbr_response TEXT NULL,
   CONSTRAINT sale_returns_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
@@ -1991,6 +2012,9 @@ CREATE TABLE IF NOT EXISTS fbr_sync_queue (
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT NULL,
   payload TEXT NULL,
+  fbr_invoice_number VARCHAR(255) NULL,
+  response TEXT NULL,
+  synced_at TEXT NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );

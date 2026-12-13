@@ -36,6 +36,12 @@ import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
 
 // glass primitives
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
+import {
+  FBR_SALE_TYPE_OPTIONS,
+  FBR_RATE_OPTIONS,
+  FBR_UOM_SUGGESTIONS,
+  fbrOptionsWithCurrent,
+} from "@/utils/fbrOptions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 
@@ -728,6 +734,97 @@ const ProductFormFields = forwardRef(({
           </div>
         </div>
       </div>
+
+      {/* FBR Digital Invoicing item fields. Blank = use the shop default
+          from Settings → FBR Fiscalization; set per product only when
+          this item differs (e.g. exempt medicine, different HS code). */}
+      <div className="rounded-2xl p-4 ring-1 ring-gray-200/70 dark:ring-slate-600/70 bg-white/60 dark:bg-slate-800/50 backdrop-blur-xs space-y-3">
+        <div className="border-b border-gray-200/60 dark:border-slate-700/60 pb-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-slate-200">
+            FBR Tax (Digital Invoicing)
+          </h3>
+          <p className="text-[11px] text-gray-500 dark:text-slate-400">
+            Leave blank to use the shop defaults from Settings → FBR Fiscalization.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 [&>*]:min-w-0">
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-hs_code">
+              HS / PCT Code
+            </label>
+            <GlassInput
+              id="product-hs_code"
+              type="text"
+              name="hs_code"
+              value={form.hs_code || ""}
+              onChange={handleChange}
+              placeholder="Shop default (e.g. 3004.9099)"
+              autoComplete="off"
+              spellCheck={false}
+              className="w-full text-sm font-mono bg-white/80 dark:bg-slate-700/80 dark:text-slate-200"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-fbr_sale_type">
+              FBR Sale Type
+            </label>
+            <Select
+              inputId="product-fbr_sale_type"
+              isClearable
+              options={fbrOptionsWithCurrent(FBR_SALE_TYPE_OPTIONS, form.fbr_sale_type)}
+              value={
+                form.fbr_sale_type
+                  ? { value: form.fbr_sale_type, label: form.fbr_sale_type }
+                  : null
+              }
+              onChange={(opt) => handleChange({ target: { name: "fbr_sale_type", value: opt?.value || "" } })}
+              placeholder="Shop default"
+              classNamePrefix="rs"
+              isSearchable
+              styles={getSmallSelectStyles(isDark)}
+              menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-fbr_rate">
+              FBR Tax Rate
+            </label>
+            <Select
+              inputId="product-fbr_rate"
+              isClearable
+              options={fbrOptionsWithCurrent(FBR_RATE_OPTIONS, form.fbr_rate)}
+              value={form.fbr_rate ? { value: form.fbr_rate, label: form.fbr_rate } : null}
+              onChange={(opt) => handleChange({ target: { name: "fbr_rate", value: opt?.value || "" } })}
+              placeholder="Shop default"
+              classNamePrefix="rs"
+              isSearchable
+              styles={getSmallSelectStyles(isDark)}
+              menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-fbr_uom">
+              FBR Unit of Measure (UoM)
+            </label>
+            <GlassInput
+              id="product-fbr_uom"
+              type="text"
+              name="fbr_uom"
+              value={form.fbr_uom || ""}
+              onChange={handleChange}
+              placeholder="Shop default"
+              list="fbr-uom-suggestions"
+              autoComplete="off"
+              className="w-full text-sm bg-white/80 dark:bg-slate-700/80 dark:text-slate-200"
+            />
+            <datalist id="fbr-uom-suggestions">
+              {FBR_UOM_SUGGESTIONS.map((u) => (
+                <option key={u} value={u} />
+              ))}
+            </datalist>
+          </div>
+        </div>
+      </div>
     </div>
   );
 });
@@ -744,6 +841,11 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
     drug_schedule: initialData?.drug_schedule || (initialData?.narcotic === "yes" ? "narcotic" : "otc"),
     default_dosage: initialData?.default_dosage || "",
     requires_cold_chain: initialData?.requires_cold_chain ? 1 : 0,
+    // FBR item fields: blank inherits the shop default (Settings → FBR).
+    hs_code: initialData?.hs_code || "",
+    fbr_sale_type: initialData?.fbr_sale_type || "",
+    fbr_rate: initialData?.fbr_rate || "",
+    fbr_uom: initialData?.fbr_uom || "",
   });
 
   const [categories, setCategories] = useState([]);
@@ -1340,7 +1442,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
           });
         }
         toast.success("Product added!");
-        setForm({ narcotic: "no" });
+        setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "" });
         setFiles([]);
         await fetchNewCodes();
         setTimeout(() => formFieldsRef.current?.focusName(), 50);

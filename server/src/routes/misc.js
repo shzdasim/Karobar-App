@@ -55,6 +55,7 @@ router.get('/share/print', requireSignedOrBearer((req) => sharePrintScope(req.qu
       partyPhone: pd.partyPhone || '', partyAddress: pd.partyAddress || '',
       statusText: pd.statusText || '', metaRows: pd.meta || [], totalsRows: pd.totals || [],
       items: pd.items || [], remarks: pd.remarks || '', closing: pd.closing || '',
+      fbr_invoice_number: pd.fbr_invoice_number || '',
       staffLabel: '', staffName: '', showPay: false,
     };
     const { renderInvoiceHtml } = require('./printPreviews');
@@ -355,6 +356,7 @@ async function resolveShareContext(type, params) {
             ...(netDue ? [['Customer total due', fmtMoney(sym, netDue)]] : []),
           ],
           remarks: inv.remarks || '',
+          fbr_invoice_number: inv.fbr_invoice_number || '',
         };
       }
     }
@@ -530,6 +532,7 @@ async function resolveShareContext(type, params) {
             ...(credited ? [[isSale ? 'Refunded / Credited' : 'Credited / Settled', fmtMoney(sym, credited)]] : []),
           ],
           remarks: r.remarks || '',
+          fbr_invoice_number: isSale ? (r.fbr_invoice_number || '') : '',
           closing: isSale ? 'Return processed. Please retain this credit note.' : 'Debit note issued to supplier.',
         };
       }

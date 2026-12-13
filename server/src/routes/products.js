@@ -12,6 +12,7 @@ router.use(authMiddleware);
 
 const SEARCH_COLS = `p.id, p.name, p.product_code, p.barcode, p.formulation, p.rack,
   p.storage_location_id, p.narcotic, p.drug_schedule, p.default_dosage, p.requires_cold_chain, p.pack_size,
+  p.hs_code, p.fbr_sale_type, p.fbr_rate, p.fbr_uom,
   p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price,
   p.whole_sale_pack_price, p.whole_sale_unit_price, p.quantity, p.margin, p.avg_price,
   p.category_id, p.brand_id, p.supplier_id`;
@@ -479,6 +480,7 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       product_code: b.product_code, name: b.name, barcode: b.barcode, image: b.image,
       formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
       rack: b.rack, narcotic: b.narcotic, description: b.description,
+      hs_code: b.hs_code, fbr_sale_type: b.fbr_sale_type, fbr_rate: b.fbr_rate, fbr_uom: b.fbr_uom,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     // Uniqueness
@@ -515,7 +517,9 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
       'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
       'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
-      'rack', 'storage_location_id', 'barcode'];
+      'rack', 'storage_location_id', 'barcode',
+      // FBR Digital Invoicing item fields (blank/null = shop default).
+      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom'];
     const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
     vals[fields.indexOf('requires_cold_chain')] = b.requires_cold_chain ? 1 : 0;
     // Default storage location
@@ -590,6 +594,7 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       product_code: b.product_code, name: b.name, barcode: b.barcode, image: b.image,
       formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
       rack: b.rack, narcotic: b.narcotic, description: b.description,
+      hs_code: b.hs_code, fbr_sale_type: b.fbr_sale_type, fbr_rate: b.fbr_rate, fbr_uom: b.fbr_uom,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
@@ -620,7 +625,9 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       'pack_purchase_price', 'pack_sale_price', 'unit_purchase_price', 'unit_sale_price',
       'whole_sale_pack_price', 'whole_sale_unit_price', 'whole_sale_margin', 'avg_price', 'margin',
       'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
-      'rack', 'storage_location_id', 'barcode'];
+      'rack', 'storage_location_id', 'barcode',
+      // FBR Digital Invoicing item fields (blank/null = shop default).
+      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom'];
     const vals = fields.map((f) => (b[f] === undefined ? existing[0][f] : (b[f] === '' ? null : b[f])));
     if (b.formulation) {
       const norm = String(b.formulation).trim().toLowerCase();

@@ -10,8 +10,11 @@
 // every page carries a visible SAMPLE banner (kept in print too, so a
 // printed sample can never pass as a real invoice).
 //
-// NOT ported: the Win32 raw-printer service, direct thermal printing, the
-// FBR fiscal footer, and the template designer/editor.
+// NOT ported: the Win32 raw-printer service and direct thermal printing.
+// The FBR fiscal footer IS rendered here: when a document carries
+// fbr_invoice_number (set only after FBR accepts it), every template —
+// thermal, A4 and custom — prints the number with a 1-inch (25.4mm) QR
+// encoding that number. No FBR number = no FBR block, never a placeholder.
 //
 // Auth: intentionally PUBLIC, same precedent as the printable invoice page
 // (saleInvoices.js GET /:id/print). Previews are opened in iframes and new
@@ -202,6 +205,7 @@ function sampleDocument(docType) {
     totalDueLabel: 'Customer total due', totalDue: 2484.70,
     remarks: 'Please keep refrigerated (2°C – 8°C).', closing: '',
     staffLabel: 'Cashier', staffName: 'Admin User',
+    fbr_invoice_number: '1234567DI202612130001',
     doctorName: 'Dr. Ahmed Khan', patientName: 'Ali Ahmed',
     items: [
       { name: 'Augmentin 625mg Tablets', code: 'SKU-1042', barcode: '8961102401042', pack: 6, qty: 2, bonus: 0, price: 480, discPct: 10, disc: 96, sub: 864, batch: 'AUG26B', expiry: '08/2027', dosage: '1 + 0 + 1 • کھانے کے بعد (After Meal)' },
@@ -356,10 +360,10 @@ function previousBalanceInfo(doc, remaining) {
   if (previous === null && outstanding === null) return null;
   return { previous, outstanding };
 }
-// Payment QR as inline SVG, generated synchronously from the qrcode
-// lib's module matrix (renderInvoiceHtml is sync for every caller).
+// QR as inline SVG, generated synchronously from the qrcode lib's
+// module matrix (renderInvoiceHtml is sync for every caller).
 // Payload too long / lib error -> '' (print never breaks for a QR).
-function paymentQrSvg(text, px) {
+function qrSvg(text, { dataAttr, width, height, label, style }) {
   try {
     const qr = QRCode.create(String(text), { errorCorrectionLevel: 'M' });
     const size = qr.modules.size; const data = qr.modules.data;
@@ -374,8 +378,23 @@ function paymentQrSvg(text, px) {
         x += w;
       }
     }
-    return `<svg data-payment-qr="1" width="${px}" height="${px}" viewBox="-2 -2 ${size + 4} ${size + 4}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Scan to pay" style="max-width:45%;height:auto;"><rect x="-2" y="-2" width="${size + 4}" height="${size + 4}" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
+    return `<svg ${dataAttr} width="${width}" height="${height}" viewBox="-2 -2 ${size + 4} ${size + 4}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(label)}" style="${style}"><rect x="-2" y="-2" width="${size + 4}" height="${size + 4}" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
   } catch (_) { return ''; }
+}
+function paymentQrSvg(text, px) {
+  return qrSvg(text, {
+    dataAttr: 'data-payment-qr="1"', width: px, height: px,
+    label: 'Scan to pay', style: 'max-width:45%;height:auto;',
+  });
+}
+// FBR fiscal QR: exactly 1 inch (25.4mm) square on thermal and A4,
+// encoding the FBR invoice number itself (nothing else).
+function fbrQrSvg(fbrInvoiceNumber) {
+  return qrSvg(fbrInvoiceNumber, {
+    dataAttr: 'data-fbr-qr="1"', width: '25.4mm', height: '25.4mm',
+    label: `FBR Invoice Number ${fbrInvoiceNumber}`,
+    style: 'width:25.4mm;height:25.4mm;display:block;margin:0 auto;',
+  });
 }
 
 // Renders one invoice document. `paper` is 'thermal' | 'a4';
@@ -625,6 +644,18 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? paymentQrSvg(String(setting.payment_qr_text).trim(), paper === 'thermal' ? 110 : 120) : '';
   const paymentQrHtml = qrSvg
     ? `<div data-payment-qr-block="1" style="text-align:center;margin-top:10px;">${qrSvg}<div style="font-size:11px;font-weight:800;">Scan to pay</div></div>` : '';
+  // FBR fiscal block — statutory, not a template option: printed on
+  // every design/paper (incl. custom templates that drop the footer
+  // section) whenever FBR has issued a number for this document.
+  const fbrInvoiceNumber = String(doc.fbr_invoice_number || doc.fbrInvoiceNumber || '').trim();
+  const fbrQr = fbrInvoiceNumber ? fbrQrSvg(fbrInvoiceNumber) : '';
+  const fbrHtml = fbrInvoiceNumber
+    ? `<div data-fbr-block="1" style="text-align:center;margin-top:10px;padding-top:8px;border-top:2px solid #000;">`
+      + `<div style="font-size:${paper === 'thermal' ? '11px' : '12px'};font-weight:900;letter-spacing:.5px;">FBR Invoice Number</div>`
+      + `<div data-fbr-invoice-number="1" style="font-family:ui-monospace,monospace;font-size:${paper === 'thermal' ? '12px' : '13px'};font-weight:900;overflow-wrap:anywhere;">${esc(fbrInvoiceNumber)}</div>`
+      + (fbrQr ? `<div style="margin-top:4px;">${fbrQr}</div>` : '')
+      + `<div style="font-size:10px;font-weight:700;margin-top:2px;">Verify on FBR Tax Asaan</div></div>`
+    : '';
   const signatureHtml = tpl.showSignature
     ? `<div data-signature="1" style="margin-top:26px;text-align:right;"><div style="display:inline-block;width:${paper === 'thermal' ? '55%' : '220px'};border-top:2px solid ${ink};padding-top:3px;text-align:center;font-size:11px;font-weight:800;">Authorized signature</div></div>` : '';
 
@@ -762,6 +793,7 @@ ${bannerHtml}
 <main data-print-template="${esc(design)}" data-paper="${esc(paper)}" style="position:relative;">
 ${watermarkHtml}
 ${sectionsHtml}
+${fbrHtml}
 ${feedLinesHtml}
 </main>
 <p class="noprint"><button onclick="window.print()">Print</button></p>
@@ -959,5 +991,7 @@ router.get('/preview-url', authMiddleware, (req, res) => {
 router.renderInvoiceHtml = renderInvoiceHtml;
 router.amountInWords = amountInWords;
 router.paymentStatusForDoc = paymentStatusForDoc;
+router.fbrQrSvg = fbrQrSvg;
+router.sampleDocument = sampleDocument;
 router.previousBalanceInfo = previousBalanceInfo;
 module.exports = router;
