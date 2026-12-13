@@ -38,6 +38,7 @@ const {
   listPrescriptions, attachStagedPrescriptions, sweepStaleStaged, deletePrescriptionRow,
 } = require('../services/prescriptions');
 const { validateRxRequirements } = require('../services/rxValidation');
+const loyalty = require('../services/loyalty');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -118,6 +119,7 @@ function idempotencyPayloadHash(d, items) {
     tax_amount: r2(Number(d.tax_amount) || 0),
     total: r2(Number(d.total) || 0),
     total_receive: r2(Number(d.total_receive) || 0),
+    loyalty_redeem_points: Math.trunc(Number(d.loyalty_redeem_points) || 0),
     payment_method: d.payment_method || 'cash',
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -195,6 +197,12 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       tax: Number(inv.tax_amount || 0),
       total: Number(inv.total || 0),
       received: Number(inv.total_receive || 0),
+      loyaltyPointsEarned: Math.trunc(Number(inv.loyalty_points_earned) || 0),
+      loyaltyPointsRedeemed: Math.trunc(Number(inv.loyalty_points_redeemed) || 0),
+      loyaltyRedeemAmount: Number(inv.loyalty_redeem_amount || 0),
+      loyaltyPointsBalance: cust.loyalty_points_balance === undefined
+        || cust.loyalty_points_balance === null
+        ? null : Math.trunc(Number(cust.loyalty_points_balance) || 0),
       paidLabel: 'Received',
       balanceLabel: 'Remaining (this bill)',
       totalDueLabel: 'Customer total due',
@@ -272,6 +280,9 @@ async function loadInvoice(conn, id) {
     customer: custRows[0] || null,
     items,
     remaining,
+    loyalty_points_balance: custRows[0]?.loyalty_points_balance === undefined
+      || custRows[0]?.loyalty_points_balance === null
+      ? null : Math.trunc(Number(custRows[0].loyalty_points_balance) || 0),
     customer_name: custRows[0]?.name ?? inv.customer_id,
   };
 }
@@ -365,6 +376,52 @@ function resolveTotalReceive(data, calc, body) {
   return totalReceive;
 }
 
+// Loyalty tender (2026-12-14): payload total_receive is MONEY only and
+// loyalty_redeem_points is the points tender; stored total_receive is
+// money + loyalty value. parseLoyaltyRedeemPoints validates the shape;
+// prepareLoyaltyReceive converts the resolved money receipt into the
+// stored form using the current point value (authoritative validation
+// re-runs inside the sale transaction via services/loyalty.js).
+function parseLoyaltyRedeemPoints(body, fallback = 0) {
+  const raw = body ? body.loyalty_redeem_points : undefined;
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const pts = Number(raw);
+  if (!Number.isInteger(pts) || pts < 0) {
+    fail(422, {
+      message: 'Loyalty redeem points must be a whole number of points (0 or more).',
+      errors: { loyalty_redeem_points: ['Loyalty redeem points must be a whole number of points (0 or more).'] },
+    });
+  }
+  return pts;
+}
+
+async function prepareLoyaltyReceive(data, body, calc, moneyReceive) {
+  await loyalty.ensureLoyaltySchema();
+  const settings = await loyalty.loadLoyaltySettings(pool);
+  const redeemAmount = r2((data.loyalty_redeem_points || 0) * Number(settings.loyalty_point_value));
+  let money = r2(moneyReceive || 0);
+  const hasExplicitReceive = body.total_receive !== undefined
+    && body.total_receive !== null && body.total_receive !== '';
+  const hasSplit = Array.isArray(data.split_payments) && data.split_payments.length > 0;
+  if (redeemAmount > 0 && !hasSplit && (data.invoice_type || 'debit') === 'debit') {
+    // Omitted total_receive on a debit sale means "paid in full": the
+    // money due is the bill less the loyalty tender, not the full bill.
+    // Same when cash_given covers the money due (change is handed back).
+    const moneyDue = Math.max(0, r2(calc.total - redeemAmount));
+    const cashGiven = body.cash_given !== undefined && body.cash_given !== null
+      && body.cash_given !== '' && !Number.isNaN(Number(body.cash_given))
+      ? r2(Number(body.cash_given)) : null;
+    if ((!hasExplicitReceive || (cashGiven !== null && cashGiven >= moneyDue - 0.009))
+      && money > moneyDue) {
+      money = moneyDue;
+    }
+  }
+  data._money_receive = money;
+  data._loyalty_amount = redeemAmount;
+  data.total_receive = r2(money + redeemAmount);
+  return settings;
+}
+
 // ---------- Sale receipts (2026-12-03, Malik's decision; non-cash wired
 // 2026-12-04, dedicated fix run — same treatment as PIs/payments) ----------
 // A sale's direct receipt, as (account, amount, method) legs. Split sales
@@ -417,7 +474,12 @@ async function resolveSaleReceiptLegs(conn, data, headerAccountId, receivedAmoun
 // (at create, applyPartyCredits runs before this call and total_receive
 // is the direct receipt only).
 async function postSaleReceipt(conn, data, invoiceId, postedNumber, userId) {
-  const legs = await resolveSaleReceiptLegs(conn, data, data.account_id || null, data.total_receive);
+  // Loyalty tender is not money: only the money part deposits. Split legs
+  // already carry money amounts; _money_receive is the single-method sum.
+  const moneyReceive = data._money_receive !== undefined
+    ? data._money_receive
+    : r2(Number(data.total_receive || 0) - Number(data._loyalty_amount || 0));
+  const legs = await resolveSaleReceiptLegs(conn, data, data.account_id || null, moneyReceive);
   for (const leg of legs) {
     await deposit(conn, leg.account, leg.amount, 'sale_invoice', invoiceId, `${piMethodLabel(leg.method)} sale ${postedNumber} received`, userId);
   }
@@ -441,7 +503,7 @@ async function validateCreditLimits(conn, data, user, existingInvoice) {
     const cashCheckTarget = clientTotal !== null && clientTotal !== undefined ? Math.min(total, clientTotal) : total;
     const cashGivenUnderpaid = data._cash_given !== undefined && data._cash_given !== null && data._cash_given !== ''
       && !Number.isNaN(Number(data._cash_given))
-      && r2(Number(data._cash_given) + creditApplied) < (cashCheckTarget - 0.009);
+      && r2(Number(data._cash_given) + creditApplied + Number(data._loyalty_amount || 0)) < (cashCheckTarget - 0.009);
     if (invoiceType === 'credit' || unpaidAmount > 0.009 || cashGivenUnderpaid) {
       const msg = 'Walk-In Customer bills cannot be saved with unpaid credit (Udhar)—select or create a named Customer if the bill is not paid in full.';
       fail(422, { message: msg, errors: { customer_id: [msg], total_receive: [msg] } });
@@ -973,7 +1035,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data.items = calc.items;
     const applyCredit = r2(Number(data.apply_credit_amount || 0));
     if (applyCredit > 0) data.invoice_type = 'credit';
-    data.total_receive = resolveTotalReceive(data, calc, body);
+    data.loyalty_redeem_points = parseLoyaltyRedeemPoints(body, 0);
+    const moneyReceive = resolveTotalReceive(data, calc, body);
+    await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     // SQ5-BUG-01: bind the key to the canonical payload (hash of the
     // server-validated payload). Computed here — after calc + total_receive
     // are final — so every dedup point below compares the same value.
@@ -1144,11 +1208,30 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           }
         }
       }
+      // Loyalty: authoritative redeem validation (enabled, named customer,
+      // balance after expiry sweep, min, max % of bill, value <= total)
+      // and earn calculation, inside the sale tx. Ledger/lots are applied
+      // after the invoice row exists (below); a failure here rolls the
+      // whole sale back, so points can never move without the sale.
+      const loyaltySettings = await loyalty.loadLoyaltySettings(conn);
+      const [loyaltyCustRows] = await conn.query(
+        'SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+      const loyaltyCustomer = loyaltyCustRows[0] || null;
+      const loyaltyRedeem = await loyalty.validateRedeem(conn, loyaltySettings, {
+        customer: loyaltyCustomer, points: data.loyalty_redeem_points || 0,
+        billTotal: data.total, userId: req.user.id,
+      });
+      const loyaltyEarn = await loyalty.calculateEarn(conn, loyaltySettings, loyaltyCustomer, calc.items);
+      data._loyalty_amount = loyaltyRedeem.amount;
+      data.total_receive = r2(Number(data._money_receive || 0) + loyaltyRedeem.amount);
+      data._loyalty_customer = loyaltyCustomer;
+      data._loyalty_settings = loyaltySettings;
       const posted = await nextSalePostedNumber(conn);
       const [docCols] = await conn.query(
         `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
-           AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital')`
+           AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital',
+             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1170,6 +1253,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         data.payment_method || 'cash', data.account_id ? Number(data.account_id) : null,
         data.salesman_id ? Number(data.salesman_id) : null, data.idempotency_key ?? null,
         data.idempotency_payload_hash ?? null, currentTerminalId());
+      if (hasDoc.has('loyalty_points_earned')) {
+        insCols.push('loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount');
+        insVals.push(loyaltyEarn.points, loyaltyRedeem.points, loyaltyRedeem.amount);
+      }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
         insVals);
@@ -1224,6 +1311,15 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const itemsWithType = [...calc.items];
       itemsWithType._saleType = data.sale_type || 'retail';
       await saveWholesalePrices(conn, data.customer_id, itemsWithType, req.user);
+      // Loyalty ledger + lots, same tx as the sale. Unique ledger keys
+      // (earn/redeem:sale:<id>:g<n>) plus the sale idempotency dedup above
+      // make a replayed create move points exactly once.
+      data._loyalty = await loyalty.applySaleLoyalty(conn, {
+        settings: data._loyalty_settings, customer: data._loyalty_customer,
+        invoiceId, postedNumber: posted, items: calc.items,
+        redeemPoints: data.loyalty_redeem_points || 0, billTotal: data.total,
+        userId: req.user.id,
+      });
       if ((data.invoice_type || 'debit') === 'credit') {
         await createCustomerInvoiceLedger(conn, {
           customerId: data.customer_id, invoiceId, entryDate: String(data.date).slice(0, 10),
@@ -1256,6 +1352,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           customer_id: data.customer_id, invoice_type: data.invoice_type || 'debit',
           sale_type: data.sale_type || 'retail', total_receive: data.total_receive ?? 0,
           gross_amount: data.gross_amount,
+          loyalty_points_earned: data._loyalty?.earned ?? 0,
+          loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
+          loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         },
       });
       // Prescriptions staged on the create page attach in the same
@@ -1264,7 +1363,15 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (Array.isArray(data.prescription_upload_ids) && data.prescription_upload_ids.length) {
         await attachStagedPrescriptions(conn, invoiceId, data.prescription_upload_ids, req.user.id);
       }
-      return { status: 201, body: { message: 'Sale Invoice created', id: invoiceId, posted_number: posted, ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}) } };
+      return { status: 201, body: {
+        message: 'Sale Invoice created', id: invoiceId, posted_number: posted,
+        loyalty: data._loyalty || null,
+        loyalty_points_earned: data._loyalty?.earned ?? 0,
+        loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
+        loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
+        loyalty_points_balance: data._loyalty?.balance ?? null,
+        ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
+      } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
       // taken-skip loop but no lock, and GET_LOCK only serializes identical
@@ -1426,11 +1533,20 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data.total = calc.total;
     data.items = calc.items;
     const hasExplicitReceive = body.total_receive !== undefined && body.total_receive !== null && body.total_receive !== '';
+    let moneyReceive;
     if (Array.isArray(data.split_payments) && data.split_payments.length && !hasExplicitReceive) {
-      data.total_receive = r2(data.split_payments.reduce((s, l) => s + (Number(l.amount) || 0), 0));
+      moneyReceive = r2(data.split_payments.reduce((s, l) => s + (Number(l.amount) || 0), 0));
     } else {
-      data.total_receive = resolveTotalReceive(data, calc, body);
+      moneyReceive = resolveTotalReceive(data, calc, body);
     }
+    // Loyalty: an omitted loyalty_redeem_points preserves the points
+    // already redeemed on this invoice (legacy edit forms); an explicit
+    // value (including 0) replaces it. total_receive is money only.
+    data._loyalty_preserve = body.loyalty_redeem_points === undefined
+      || body.loyalty_redeem_points === null || body.loyalty_redeem_points === '';
+    data.loyalty_redeem_points = parseLoyaltyRedeemPoints(
+      body, Math.trunc(Number(invoice.loyalty_points_redeemed) || 0));
+    await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
@@ -1458,6 +1574,42 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
       const [origItemRows] = await conn.query('SELECT * FROM sale_invoice_items WHERE sale_invoice_id = ? ORDER BY id', [id]);
       const originalItems = origItemRows;
+      // Loyalty reverse + reapply, same tx as the edit: linked returns'
+      // clawback/restore are undone first, then the invoice's earn/redeem,
+      // then the new sale loyalty is applied and the returns re-applied
+      // against the edited totals — so an edit never double-claws or
+      // strands points. Any failure rolls the whole edit back.
+      const [loyaltyReturnRows] = await conn.query(
+        'SELECT * FROM sale_returns WHERE sale_invoice_id = ? ORDER BY id ASC', [id])
+        .catch(() => [[]]);
+      for (const ret of loyaltyReturnRows) {
+        await loyalty.reverseReturnLoyalty(conn, { returnId: ret.id, userId: req.user.id });
+      }
+      await loyalty.reverseInvoiceLoyalty(conn, {
+        invoiceId: id, postedNumber: locked.posted_number,
+        reason: 'Invoice edited — loyalty reversed before reapply', userId: req.user.id,
+      });
+      const [loyaltyCustRows] = await conn.query(
+        'SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+      data._loyalty = await loyalty.applySaleLoyalty(conn, {
+        settings: await loyalty.loadLoyaltySettings(conn),
+        customer: loyaltyCustRows[0] || null,
+        invoiceId: id, postedNumber: data.posted_number || locked.posted_number,
+        items: calc.items, redeemPoints: data.loyalty_redeem_points || 0,
+        billTotal: data.total,
+        preserveExisting: !!data._loyalty_preserve
+          && Number(data.customer_id) === Number(locked.customer_id),
+        userId: req.user.id,
+      });
+      data._loyalty_amount = data._loyalty.redeem_amount;
+      data.total_receive = r2(Number(data._money_receive || 0) + data._loyalty.redeem_amount);
+      for (const ret of loyaltyReturnRows) {
+        await loyalty.applyReturnLoyalty(conn, {
+          returnId: ret.id, postedNumber: ret.posted_number,
+          invoice: { id, customer_id: data.customer_id, total: data.total },
+          returnTotal: ret.total, userId: req.user.id,
+        });
+      }
       await validateSaleAvailability(conn, calc.items, originalItems, {
         user: req.user, expiredOverride: body.expired_override === true, canOverrideExpired,
       });
@@ -1476,7 +1628,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       const [docCols] = await conn.query(
         `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
-           AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital')`
+           AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital',
+             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -1508,7 +1661,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         saleHeaderAccountId = data.account_id !== undefined ? data.account_id : locked.account_id;
       }
       const newSaleLegs = (isSplitPut || newSaleMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newSaleMethod))
-        ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null, Math.max(0, r2(submittedReceive - allocated)))
+        ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null,
+          Math.max(0, r2(submittedReceive - allocated - Number(data._loyalty_amount || 0))))
         : [];
       const newSaleMoney = new Map(); // accountId -> { account, amount, method }
       for (const leg of newSaleLegs) {
@@ -1563,8 +1717,14 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         data.discount_percentage ?? 0, data.discount_amount ?? 0,
         data.tax_percentage ?? 0, data.tax_amount ?? 0, data.item_discount ?? 0,
         data.gross_amount, data.total, submittedReceive,
-        data.payment_method || locked.payment_method || 'cash', storedSaleAccountId, id
+        data.payment_method || locked.payment_method || 'cash', storedSaleAccountId
       );
+      if (hasDoc.has('loyalty_points_earned')) {
+        updSets.push('loyalty_points_earned = ?', 'loyalty_points_redeemed = ?', 'loyalty_redeem_amount = ?');
+        updVals.push(data._loyalty?.earned ?? 0, data._loyalty?.redeemed ?? 0,
+          data._loyalty?.redeem_amount ?? 0);
+      }
+      updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
       if (body.discount_override === true) {
         await emitActorEvent(conn, {
@@ -1647,7 +1807,15 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              `Inv #${data.posted_number}`, `Payment received on invoice ${data.posted_number}`, req.user.id]);
         }
       }
-      return { status: 200, body: { message: 'Sale Invoice updated', id, ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}) } };
+      return { status: 200, body: {
+        message: 'Sale Invoice updated', id,
+        loyalty: data._loyalty || null,
+        loyalty_points_earned: data._loyalty?.earned ?? 0,
+        loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
+        loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
+        loyalty_points_balance: data._loyalty?.balance ?? null,
+        ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
+      } };
     });
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
@@ -1674,6 +1842,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
     if (ret) {
       return res.status(422).json({ message: 'Cannot reverse this invoice because linked sale returns exist. Please reverse or remove the returns first.' });
     }
+    await loyalty.ensureLoyaltySchema();
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1724,6 +1893,12 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       if ((locked.invoice_type || 'debit') === 'credit') {
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
       }
+      // Loyalty: earned points clawed back, redeemed points restored to
+      // their lots — same tx as the reversal.
+      const loyaltyReversal = await loyalty.reverseInvoiceLoyalty(conn, {
+        invoiceId: id, postedNumber: locked.posted_number,
+        reason: `Invoice reversed: ${reason}`, userId: req.user.id,
+      });
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       // Correction 2: idempotency_key + hash stay on the reversed row
       // permanently — the row is the tombstone. A delayed retry of the
@@ -1746,7 +1921,10 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         detail: { reason, original_user_id: locked.user_id, original_terminal_id: locked.terminal_id ?? null },
       });
       const fresh = await loadInvoice(conn, id);
-      return { status: 200, body: { message: 'Sale invoice reversed successfully.', invoice: serialize(fresh) } };
+      return { status: 200, body: {
+        message: 'Sale invoice reversed successfully.', invoice: serialize(fresh),
+        loyalty: loyaltyReversal,
+      } };
     });
     if (result) {
       // Correction 2: forget the in-memory dedup entries so a retry is
@@ -1804,7 +1982,10 @@ router.post('/:id/cheque-status', requirePerm('sale-invoice.update'), async (req
       if (blocking.length) {
         return { status: 422, body: { message: `This invoice has posted payment ${blocking.map((b) => b.payment_number).join(', ')} against it. Clear the payment instead of the invoice.` } };
       }
-      const clearAmount = r2(Number(locked.total_receive || 0));
+      // Stored total_receive includes any loyalty tender; a cheque only
+      // ever clears the money part.
+      const clearAmount = r2(Number(locked.total_receive || 0)
+        - Number(locked.loyalty_redeem_amount || 0));
       if (!(clearAmount > 0)) {
         return { status: 422, body: { message: 'There is no received amount to clear on this invoice.' } };
       }
@@ -1846,6 +2027,7 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       ? String(req.query.mode || req.body?.mode || 'none').toLowerCase() : 'none';
     if (invoice.idempotency_key) await ensureIdempotencyTable().catch(() => {});
     await ensureLiveBillingTable();
+    await loyalty.ensureLoyaltySchema();
     let deletedPrescriptionRows = [];
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
@@ -1887,7 +2069,10 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
           await withdraw(conn, delRow, amt, 'sale_invoice_deletion', id, desc, req.user.id);
         }
         if ((locked.invoice_type || 'debit') === 'credit') {
-          const received = Number(locked.total_receive || 0);
+          // Store credit is money the shop kept; loyalty tender is
+          // restored as points below, never converted to credit.
+          const received = r2(Number(locked.total_receive || 0)
+            - Number(locked.loyalty_redeem_amount || 0));
           await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
           if (mode === 'credit' && received > 0) {
             await conn.query(
@@ -1898,6 +2083,13 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
           }
         }
       }
+      // Loyalty: same undo as reversal (earn clawed, redeem restored)
+      // before the invoice row goes; ledger rows survive with
+      // sale_invoice_id SET NULL.
+      await loyalty.reverseInvoiceLoyalty(conn, {
+        invoiceId: id, postedNumber: locked.posted_number,
+        reason: 'Invoice deleted — loyalty reversed', userId: req.user.id,
+      });
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total: locked.total, mode },

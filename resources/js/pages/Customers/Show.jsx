@@ -21,6 +21,7 @@ import {
 } from "@heroicons/react/24/solid";
 import { GlassCard } from "@/components/Glass.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";
+import LoyaltyCustomerCard from "@/components/LoyaltyCustomerCard.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
 
@@ -511,6 +512,8 @@ export default function ShowCustomer() {
           )}
         </GlassCard>
       </div>
+
+      <LoyaltyCustomerCard customer={customer} />
 
       {/* Regular Medicines / Products Table Card */}
       <GlassCard className="p-5 space-y-4">

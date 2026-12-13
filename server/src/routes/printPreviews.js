@@ -604,6 +604,18 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     totalsRows.push([doc.paidLabel || 'Received', money(doc.received), '']);
     if (showDue) totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), '']);
   }
+  // Loyalty points (sale invoices only; absent on every other document).
+  if (Number(doc.loyaltyPointsRedeemed) > 0) {
+    totalsRows.push(['Paid by loyalty points', money(doc.loyaltyRedeemAmount), 'Loyalty redeem amount']);
+    totalsRows.push(['Points redeemed', String(Math.trunc(Number(doc.loyaltyPointsRedeemed))), 'Points redeemed']);
+  }
+  if (Number(doc.loyaltyPointsEarned) > 0) {
+    totalsRows.push(['Points earned', String(Math.trunc(Number(doc.loyaltyPointsEarned))), 'Points earned']);
+  }
+  if ((Number(doc.loyaltyPointsEarned) > 0 || Number(doc.loyaltyPointsRedeemed) > 0)
+    && doc.loyaltyPointsBalance !== null && doc.loyaltyPointsBalance !== undefined) {
+    totalsRows.push(['Points balance', String(Math.trunc(Number(doc.loyaltyPointsBalance))), 'Points balance']);
+  }
   if (prevInfo && prevInfo.previous !== null) {
     totalsRows.push(['Previous balance', money(prevInfo.previous), 'Previous balance']);
   }

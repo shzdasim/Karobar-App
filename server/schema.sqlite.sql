@@ -161,7 +161,8 @@ CREATE TABLE IF NOT EXISTS customers (
   last_refill_collected_at TEXT NULL,
   reminder_language VARCHAR(255) NOT NULL DEFAULT 'english',
   regular_notes TEXT NULL,
-  eligible_for_schemes INTEGER NOT NULL DEFAULT 1
+  eligible_for_schemes INTEGER NOT NULL DEFAULT 1,
+  loyalty_points_balance INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customers_name_unique ON customers ("name");
 CREATE UNIQUE INDEX IF NOT EXISTS customers_email_unique ON customers ("email");
@@ -429,7 +430,16 @@ CREATE TABLE IF NOT EXISTS settings (
   fbr_default_uom VARCHAR(100) NOT NULL DEFAULT 'Numbers, pieces, units',
   fbr_default_buyer_province VARCHAR(255) NULL,
   fbr_default_buyer_registration_type VARCHAR(50) NULL,
-  server_mode INTEGER NOT NULL DEFAULT 0
+  server_mode INTEGER NOT NULL DEFAULT 0,
+  loyalty_enabled INTEGER NOT NULL DEFAULT 0,
+  loyalty_earn_rs_per_point NUMERIC(15,2) NOT NULL DEFAULT 100,
+  loyalty_point_value NUMERIC(15,2) NOT NULL DEFAULT 1,
+  loyalty_expiry_months INTEGER NOT NULL DEFAULT 12,
+  loyalty_min_redeem_points INTEGER NOT NULL DEFAULT 100,
+  loyalty_max_redeem_percent NUMERIC(5,2) NOT NULL DEFAULT 50,
+  loyalty_exclude_controlled INTEGER NOT NULL DEFAULT 1,
+  loyalty_excluded_category_ids TEXT NULL,
+  loyalty_whatsapp_template TEXT NULL
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
   UPDATE settings SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -657,6 +667,9 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   fbr_error TEXT NULL,
   fbr_synced_at TEXT NULL,
   fbr_response TEXT NULL,
+  loyalty_points_earned INTEGER NOT NULL DEFAULT 0,
+  loyalty_points_redeemed INTEGER NOT NULL DEFAULT 0,
+  loyalty_redeem_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -2449,3 +2462,45 @@ CREATE TABLE IF NOT EXISTS live_billing_events (
 CREATE INDEX IF NOT EXISTS idx_live_billing_unpublished ON live_billing_events (published_at, id);
 CREATE INDEX IF NOT EXISTS idx_live_billing_created_at ON live_billing_events (created_at);
 CREATE INDEX IF NOT EXISTS idx_live_billing_terminal ON live_billing_events (terminal_id);
+
+-- Loyalty points ledger + FIFO lots (2026-12-14).
+CREATE TABLE IF NOT EXISTS loyalty_points_ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  customer_id INTEGER NOT NULL,
+  sale_invoice_id INTEGER NULL,
+  sale_return_id INTEGER NULL,
+  entry_type VARCHAR(32) NOT NULL,
+  points INTEGER NOT NULL,
+  amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  balance_after INTEGER NOT NULL DEFAULT 0,
+  idempotency_key VARCHAR(191) NOT NULL,
+  reason TEXT NULL,
+  detail TEXT NULL,
+  created_by INTEGER NULL,
+  terminal_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT loyalty_ledger_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT loyalty_ledger_invoice_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL,
+  CONSTRAINT loyalty_ledger_return_fk FOREIGN KEY (sale_return_id) REFERENCES sale_returns (id) ON DELETE SET NULL,
+  CONSTRAINT loyalty_ledger_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS loyalty_ledger_idem_unique ON loyalty_points_ledger (idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_loyalty_ledger_customer ON loyalty_points_ledger (customer_id, id);
+CREATE INDEX IF NOT EXISTS idx_loyalty_ledger_invoice ON loyalty_points_ledger (sale_invoice_id);
+CREATE INDEX IF NOT EXISTS idx_loyalty_ledger_return ON loyalty_points_ledger (sale_return_id);
+CREATE TABLE IF NOT EXISTS loyalty_points_lots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  customer_id INTEGER NOT NULL,
+  source_ledger_id INTEGER NULL,
+  sale_invoice_id INTEGER NULL,
+  points_total INTEGER NOT NULL,
+  points_remaining INTEGER NOT NULL,
+  expires_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT loyalty_lots_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT loyalty_lots_ledger_fk FOREIGN KEY (source_ledger_id) REFERENCES loyalty_points_ledger (id) ON DELETE SET NULL,
+  CONSTRAINT loyalty_lots_invoice_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_loyalty_lots_customer ON loyalty_points_lots (customer_id, points_remaining, expires_at);
+CREATE INDEX IF NOT EXISTS idx_loyalty_lots_expiry ON loyalty_points_lots (expires_at, points_remaining);

@@ -21,6 +21,12 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import PrescriptionUploader from "@/components/PrescriptionUploader.jsx";
+import LoyaltyRedeem from "@/components/LoyaltyRedeem.jsx";
+import {
+  effectiveLoyaltyRedeemPoints,
+  isWalkInCustomerName,
+  loyaltyRedeemValue,
+} from "@/utils/loyalty.js";
 
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
@@ -592,7 +598,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   };
 
   const { isDark, theme } = useTheme();
-  const { isPharmacy, rxEnforcementMode } = useSaleSystem();
+  const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings } = useSaleSystem();
+  const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
 
   const themeColors = useMemo(() => {
     if (!theme) {
@@ -624,19 +631,45 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
   const { formatCurrency } = useCurrency();
   const billTotal = Math.round(Number(form.total || 0));
+  // Loyalty redemption (new sales only — editing an invoice must not
+  // redeem twice). The redeem value reduces the amount due; total_receive
+  // stays money actually received and never includes points.
+  const loyaltyPoints = saleId
+    ? 0
+    : effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
+        billTotal,
+        settings: loyaltySettings,
+      });
+  const loyaltyRedeemAmount = loyaltyRedeemValue(loyaltyPoints, loyaltySettings);
+  const handleLoyaltyPointsChange = (pts) => {
+    setLoyaltyRedeemPoints(pts);
+    if (form.invoice_type !== "credit") {
+      const amt = loyaltyRedeemValue(
+        effectiveLoyaltyRedeemPoints(pts, { billTotal, settings: loyaltySettings }),
+        loyaltySettings
+      );
+      setForm((prev) => ({
+        ...prev,
+        total_receive: String(
+          Math.max(0, Math.round(Number(prev.total || 0)) - amt)
+        ),
+      }));
+    }
+  };
   const cashGivenNum = form.cash_given !== "" && form.cash_given !== undefined ? Number(form.cash_given) : null;
+  const payableAfterLoyalty = Math.max(0, billTotal - loyaltyRedeemAmount);
   const changeToReturn =
     form.invoice_type === "credit"
       ? cashGivenNum !== null && Number(form.total_receive || 0) < cashGivenNum
         ? cashGivenNum - Number(form.total_receive || 0)
         : 0
-      : cashGivenNum !== null && cashGivenNum > billTotal
-      ? cashGivenNum - billTotal
+      : cashGivenNum !== null && cashGivenNum > payableAfterLoyalty
+      ? cashGivenNum - payableAfterLoyalty
       : 0;
-  const remainingDue = Math.max(0, billTotal - Math.round(Number(form.total_receive || 0)));
+  const remainingDue = Math.max(0, payableAfterLoyalty - Math.round(Number(form.total_receive || 0)));
   const excessCredit =
-    form.invoice_type === "credit" && Math.round(Number(form.total_receive || 0)) > billTotal
-      ? Math.round(Number(form.total_receive || 0)) - billTotal
+    form.invoice_type === "credit" && Math.round(Number(form.total_receive || 0)) > payableAfterLoyalty
+      ? Math.round(Number(form.total_receive || 0)) - payableAfterLoyalty
       : 0;
 
   // Total packs & units summary across the invoice
@@ -677,7 +710,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     setForm((prev) => {
       const next = { ...prev, cash_given: val };
       if (prev.invoice_type !== "credit") {
-        next.total_receive = String(totalNum);
+        next.total_receive = String(Math.max(0, totalNum - loyaltyRedeemAmount));
       } else {
         if (val === "") {
           next.total_receive = "";
@@ -918,7 +951,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         });
         if (!changed) return prev;
         let updated = recalcFooter({ ...prev, items: nextItems }, "items");
-        if (prev.invoice_type !== "credit") updated.total_receive = updated.total ?? "";
+        if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
         return updated;
       });
     } catch (error) {
@@ -945,7 +978,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           next.customer_id = getDefaultCustomerId(customers);
         }
         setReceiveTouched(false);
-        next.total_receive = next.total ?? "";
+        next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
       }
       return next;
     });
@@ -1047,7 +1080,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     const tmp = { ...form, [name]: v };
     let next = recalcFooter(tmp, name);
     next[name] = v;
-    if (form.invoice_type !== "credit") next.total_receive = next.total ?? "";
+    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -1106,7 +1139,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       items[index] = row;
       let updated = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") updated.total_receive = updated.total ?? "";
+      if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
       if (!receiveTouched && prev.invoice_type === "credit") updated.total_receive = "";
       return updated;
     });
@@ -1133,7 +1166,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       if (prev.invoice_type !== "credit" || !receiveTouched) {
         const afterFooter = recalcFooter(next, "items");
         if (prev.invoice_type !== "credit") {
-          afterFooter.total_receive = afterFooter.total ?? "";
+          afterFooter.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(afterFooter.total || 0)) - loyaltyRedeemAmount)) : (afterFooter.total ?? "");
         } else {
           afterFooter.total_receive = "";
         }
@@ -1147,7 +1180,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     if (form.items.length <= 1) return;
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
-    if (form.invoice_type !== "credit") next.total_receive = next.total ?? "";
+    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -1160,7 +1193,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       const items2 = [...prev.items];
       items2[rowIndex] = createEmptyRow();
       let next = recalcFooter({ ...prev, items: items2 }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = next.total ?? "";
+      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1472,7 +1505,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       );
 
       let next = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = next.total ?? "";
+      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1622,7 +1655,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       };
       items[rowIndex] = recalcWholesaleItem(updated, "batch_select");
       let next = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = next.total ?? "";
+      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1813,9 +1846,24 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
     // total_receive & Walk-In Customer unpaid credit (Udhar) validation
     const totalNum = Math.round(Number(form.total || 0));
+    const submitCustomerForLoyalty = (customersRef.current || customers || []).find(
+      (c) => String(c.id) === String(effectiveCustomerId)
+    );
+    const loyaltySubmitPoints =
+      saleId || isWalkInCustomerName(submitCustomerForLoyalty?.name)
+        ? 0
+        : effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
+            billTotal: totalNum,
+            settings: loyaltySettings,
+          });
+    const loyaltySubmitAmount = loyaltyRedeemValue(
+      loyaltySubmitPoints,
+      loyaltySettings
+    );
+    // Money received excludes the loyalty redeem value.
     const recvNum =
       form.invoice_type !== "credit"
-        ? totalNum
+        ? Math.max(0, totalNum - loyaltySubmitAmount)
         : Math.round(Number(form.total_receive || 0));
     {
       if (recvNum < 0) return invoiceErrors.showMessage("Total Receive cannot be negative");
@@ -1829,7 +1877,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       if (
         isWalkInCustomer(resolvedCustomer) &&
-        (form.invoice_type === "credit" || recvNum < totalNum)
+        (form.invoice_type === "credit" || recvNum + loyaltySubmitAmount < totalNum)
       ) {
         setCustomerSearchOpen(true);
         return invoiceErrors.showMessage(WALK_IN_CREDIT_ERROR);
@@ -1842,7 +1890,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       sale_type: "wholesale",
       wholesale_type: "pack",
       invoice_type: form.invoice_type ?? "debit",
-      total_receive: form.invoice_type !== "credit" ? String(totalNum) : form.total_receive,
+      total_receive: form.invoice_type !== "credit" ? String(recvNum) : form.total_receive,
+      loyalty_redeem_points: loyaltySubmitPoints > 0 ? loyaltySubmitPoints : undefined,
       due_date: form.due_date || undefined,
       discount_percentage:
         form.discount_percentage === "-" || form.discount_percentage === "-."
@@ -1966,6 +2015,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             );
           } else {
             toast.success("Wholesale invoice created");
+            if (res?.data?.loyalty && (res.data.loyalty.earned > 0 || res.data.loyalty.redeemed > 0)) {
+              toast.success(
+                `Loyalty: earned ${res.data.loyalty.earned ?? 0} pts` +
+                  (res.data.loyalty.redeemed > 0
+                    ? `, redeemed ${res.data.loyalty.redeemed} pts (Rs. ${Number(res.data.loyalty.redeem_amount || 0).toFixed(2)})`
+                    : "") +
+                  ` · balance ${res.data.loyalty.balance ?? 0} pts`
+              );
+            }
             if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           }
           // Invoice exists now (created or deduped) — the next invoice gets
@@ -3370,6 +3428,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
                   {/* Col 3 (lg:3): Payment Account & Cash Given */}
                   <div className="lg:col-span-3 flex flex-col gap-1.5">
+                    {!saleId && (
+                      <LoyaltyRedeem
+                        compact
+                        customerId={form.customer_id}
+                        customerName={selectedCustomer?.name}
+                        billTotal={billTotal}
+                        points={loyaltyRedeemPoints}
+                        onChange={handleLoyaltyPointsChange}
+                      />
+                    )}
                     <PaymentAccountSelector
                       paymentMethod={form.payment_method || "cash"}
                       accountId={form.account_id || null}
@@ -3396,7 +3464,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                         <input
                           type="text"
                           inputMode="numeric"
-                          placeholder={form.invoice_type === "debit" ? String(billTotal) : "0"}
+                          placeholder={form.invoice_type === "debit" ? String(payableAfterLoyalty) : "0"}
                           value={form.cash_given ?? ""}
                           onChange={(e) => handleCashGivenChange(e.target.value)}
                           onKeyDown={(e) => {
@@ -3417,7 +3485,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => handleCashGivenChange(String(billTotal))}
+                          onClick={() => handleCashGivenChange(String(payableAfterLoyalty))}
                           className="px-1.5 py-1 rounded text-[9.5px] font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
                           title="Exact bill amount"
                         >

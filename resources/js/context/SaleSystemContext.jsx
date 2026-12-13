@@ -9,6 +9,7 @@ import {
 } from "react";
 import axios from "axios";
 import { useAuth } from "./AuthContext.jsx";
+import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
 
 const SaleSystemCtx = createContext(null);
 
@@ -36,6 +37,8 @@ const FALLBACK_CONTEXT = {
   isGeneralStore: false,
   isSetupCompleted: true,
   rxEnforcementMode: "off",
+  loyalty: LOYALTY_DEFAULTS,
+  loyaltyEnabled: false,
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -49,6 +52,7 @@ export function SaleSystemProvider({ children }) {
   const [shopType, setShopType] = useState(DEFAULT_SHOP_TYPE);
   const [isSetupCompleted, setIsSetupCompleted] = useState(true);
   const [rxEnforcementMode, setRxEnforcementMode] = useState("off");
+  const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -88,6 +92,9 @@ export function SaleSystemProvider({ children }) {
       setSaleSystem(data?.sale_system || DEFAULT_SALE_SYSTEM);
       setShopType(data?.shop_type || DEFAULT_SHOP_TYPE);
       setRxEnforcementMode(["off", "warn", "enforce"].includes(data?.rx_enforcement_mode) ? data.rx_enforcement_mode : "off");
+      // Loyalty settings ride on the sale-system response (loyalty_* fields)
+      // so sale screens know whether to show redemption without a second call.
+      setLoyalty(parseLoyaltySettings(data));
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -149,10 +156,12 @@ export function SaleSystemProvider({ children }) {
       isGeneralStore: shopType === "general_store",
       isSetupCompleted,
       rxEnforcementMode,
+      loyalty,
+      loyaltyEnabled: loyalty.enabled,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, loading, fetchSaleSystem]
   );
 
   return (

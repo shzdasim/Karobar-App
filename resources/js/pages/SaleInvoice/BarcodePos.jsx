@@ -37,6 +37,12 @@ import ProductSearchInput from "@/components/ProductSearchInput";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
+import LoyaltyRedeem from "@/components/LoyaltyRedeem.jsx";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import {
+  effectiveLoyaltyRedeemPoints,
+  loyaltyRedeemValue,
+} from "@/utils/loyalty.js";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
 import { getAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import {
@@ -52,6 +58,7 @@ export default function BarcodePos() {
   const { theme, isDark } = useTheme();
   const { formatCurrency, currencySymbol } = useCurrency();
   const { loading: permsLoading, has } = usePermissions();
+  const { loyalty: loyaltySettings } = useSaleSystem();
   const canCreatePosSale = !permsLoading && has("barcode-pos.create");
   const canCreateStandardSale = !permsLoading && has("sale-invoice.create");
   const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
@@ -96,6 +103,7 @@ export default function BarcodePos() {
   const [splitSecondaryAccountId, setSplitSecondaryAccountId] = useState(null);
   const [availableCreditTotal, setAvailableCreditTotal] = useState(0);
   const [applyCreditAmount, setApplyCreditAmount] = useState("");
+  const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
 
   // Parked Carts state (Multi-customer queueing + server-synced /api/invoice-drafts)
   const [parkedCarts, setParkedCarts] = useState([]);
@@ -258,6 +266,7 @@ export default function BarcodePos() {
     if (isWalkIn) {
       setAvailableCreditTotal(0);
       setApplyCreditAmount("");
+    setLoyaltyRedeemPoints(0);
       return;
     }
     (async () => {
@@ -336,8 +345,19 @@ export default function BarcodePos() {
     const grandTotal = Math.max(0, Math.round(gross - itemDiscount - overallDiscount));
     const totalUnits = items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
 
-    const creditApplied = Math.min(grandTotal, availableCreditTotal, Math.max(0, Number(applyCreditAmount) || 0));
-    const netPayableAfterCredit = Math.max(0, grandTotal - creditApplied);
+    // Loyalty redemption reduces the amount due but is NOT money received:
+    // total_receive below stays cash/card/wallet only.
+    const loyaltyPoints = effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
+      billTotal: grandTotal,
+      settings: loyaltySettings,
+    });
+    const loyaltyRedeemAmount = loyaltyRedeemValue(loyaltyPoints, loyaltySettings);
+    const creditApplied = Math.min(
+      Math.max(0, grandTotal - loyaltyRedeemAmount),
+      availableCreditTotal,
+      Math.max(0, Number(applyCreditAmount) || 0)
+    );
+    const netPayableAfterCredit = Math.max(0, grandTotal - creditApplied - loyaltyRedeemAmount);
 
     const cashNum = Number(cashGiven) || 0;
     const changeDue = Math.max(0, cashNum - netPayableAfterCredit);
@@ -348,12 +368,14 @@ export default function BarcodePos() {
       overallDiscount,
       grandTotal,
       creditApplied,
+      loyaltyPoints,
+      loyaltyRedeemAmount,
       netPayableAfterCredit,
       totalUnits,
       totalItems: items.length,
       changeDue,
     };
-  }, [items, discountAmount, cashGiven, availableCreditTotal, applyCreditAmount]);
+  }, [items, discountAmount, cashGiven, availableCreditTotal, applyCreditAmount, loyaltyRedeemPoints, loyaltySettings]);
 
   // Trigger visual scan pulse
   const triggerPulse = (item, action) => {
@@ -567,6 +589,7 @@ export default function BarcodePos() {
       setSplitCashAmount("");
       setSplitCardAmount("");
       setApplyCreditAmount("");
+    setLoyaltyRedeemPoints(0);
       setDiscountAmount(0);
       setRemarks("");
       setLastScanned(null);
@@ -701,6 +724,7 @@ export default function BarcodePos() {
     setSplitCashAmount("");
     setSplitCardAmount("");
     setApplyCreditAmount("");
+    setLoyaltyRedeemPoints(0);
     setDiscountAmount(0);
     setRemarks("");
     setLastScanned(null);
@@ -776,7 +800,7 @@ export default function BarcodePos() {
       const cardLeg = Math.max(0, Number(splitCardAmount) || 0);
       const totalSplitPaid = cashLeg + cardLeg;
 
-      if (totalSplitPaid + creditToApply < totals.grandTotal && isWalkIn) {
+      if (totalSplitPaid + creditToApply + totals.loyaltyRedeemAmount < totals.grandTotal && isWalkIn) {
         toast.error(walkInCreditError);
         return;
       }
@@ -799,7 +823,7 @@ export default function BarcodePos() {
         });
       }
       totalReceive = Math.min(netAfterCredit, totalSplitPaid);
-      if (totalReceive + creditToApply < totals.grandTotal) {
+      if (totalReceive + creditToApply + totals.loyaltyRedeemAmount < totals.grandTotal) {
         invoiceType = "credit";
       }
     } else {
@@ -829,6 +853,7 @@ export default function BarcodePos() {
         account_id: selectedAccountId || undefined,
         split_payments: splitPaymentsPayload,
         apply_credit_amount: creditToApply > 0 ? creditToApply : undefined,
+        loyalty_redeem_points: totals.loyaltyPoints > 0 ? totals.loyaltyPoints : undefined,
         discount_amount: totals.overallDiscount,
         gross_amount: totals.gross,
         total: totals.grandTotal,
@@ -870,6 +895,15 @@ export default function BarcodePos() {
       } else {
         posSound.playSuccess();
         toast.success("Sale completed successfully!");
+        if (data?.loyalty && (data.loyalty.earned > 0 || data.loyalty.redeemed > 0)) {
+          toast.success(
+            `Loyalty: earned ${data.loyalty.earned ?? 0} pts` +
+              (data.loyalty.redeemed > 0
+                ? `, redeemed ${data.loyalty.redeemed} pts (Rs. ${Number(data.loyalty.redeem_amount || 0).toFixed(2)})`
+                : "") +
+              ` · balance ${data.loyalty.balance ?? 0} pts`
+          );
+        }
         if (data?.rx_warning) toast(data.rx_warning.message, { icon: "⚠️", duration: 6000 });
       }
 
@@ -882,6 +916,7 @@ export default function BarcodePos() {
         change_due: paymentMethod === "cash" ? totals.changeDue : 0,
         payment_method: paymentMethod,
         duplicate: isDuplicate,
+        loyalty: data?.loyalty || null,
       });
 
       // Clear current cart
@@ -890,6 +925,7 @@ export default function BarcodePos() {
       setSplitCashAmount("");
       setSplitCardAmount("");
       setApplyCreditAmount("");
+    setLoyaltyRedeemPoints(0);
       setPaymentRef("");
       setDiscountAmount(0);
       setRemarks("");
@@ -1644,8 +1680,15 @@ export default function BarcodePos() {
                   </span>
                 </div>
                 <div className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-blue-600 dark:text-blue-400">
-                  Rs. {totals.grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  Rs. {totals.netPayableAfterCredit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
+                {(totals.loyaltyRedeemAmount > 0 || totals.creditApplied > 0) && (
+                  <div className={`text-xs font-semibold ${isDark ? "text-slate-400" : "text-slate-500"}`}>
+                    Bill total Rs. {totals.grandTotal.toFixed(2)}
+                    {totals.loyaltyRedeemAmount > 0 && <> − loyalty Rs. {totals.loyaltyRedeemAmount.toFixed(2)}</>}
+                    {totals.creditApplied > 0 && <> − credit Rs. {totals.creditApplied.toFixed(2)}</>}
+                  </div>
+                )}
 
                 {/* Sub-breakdown: Gross & Discounts */}
                 <div className={`mt-3 pt-2.5 border-t border-dashed space-y-1 text-xs ${isDark ? "border-slate-700/80" : "border-slate-200"}`}>
@@ -1712,6 +1755,20 @@ export default function BarcodePos() {
                   )}
                 </div>
               </div>
+
+              <LoyaltyRedeem
+                customerId={selectedCustomerId}
+                customerName={selectedCustomer?.name}
+                billTotal={totals.grandTotal}
+                points={loyaltyRedeemPoints}
+                onChange={setLoyaltyRedeemPoints}
+              />
+              {totals.loyaltyRedeemAmount > 0 && (
+                <div className="flex justify-between text-xs font-bold text-amber-700 dark:text-amber-300 px-1">
+                  <span>Payable after loyalty ({totals.loyaltyPoints.toLocaleString()} pts):</span>
+                  <span className="font-mono">Rs. {totals.netPayableAfterCredit.toFixed(2)}</span>
+                </div>
+              )}
 
               {/* Payment Method Selector */}
               <div className="space-y-1.5">
@@ -2200,6 +2257,18 @@ export default function BarcodePos() {
                   Rs. {completedSale.cash_given.toFixed(2)}
                 </span>
               </div>
+              {completedSale.loyalty && (completedSale.loyalty.earned > 0 || completedSale.loyalty.redeemed > 0) && (
+                <div className={`flex justify-between text-xs ${isDark ? "text-amber-300" : "text-amber-700"}`}>
+                  <span>Loyalty points:</span>
+                  <span className="font-bold font-mono">
+                    +{completedSale.loyalty.earned ?? 0} earned
+                    {completedSale.loyalty.redeemed > 0
+                      ? ` · −${completedSale.loyalty.redeemed} redeemed (Rs. ${Number(completedSale.loyalty.redeem_amount || 0).toFixed(2)})`
+                      : ""}
+                    {` · balance ${completedSale.loyalty.balance ?? 0}`}
+                  </span>
+                </div>
+              )}
               {completedSale.payment_method === "cash" && (
                 <div className={`pt-2 border-t flex justify-between items-baseline ${isDark ? "border-slate-700" : "border-slate-200"}`}>
                   <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider">

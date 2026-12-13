@@ -328,6 +328,13 @@ async function resolveShareContext(type, params) {
          FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id WHERE si.id = ? LIMIT 1`, [id]);
       if (rows.length) {
         const inv = rows[0];
+        // Loyalty balance for the printed totals; absent column/table on
+        // an unmigrated DB simply omits the line.
+        try {
+          const [balRows] = await pool.query(
+            'SELECT loyalty_points_balance FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
+          inv.c_loyalty_balance = balRows[0]?.loyalty_points_balance ?? null;
+        } catch { inv.c_loyalty_balance = null; }
         ctx.doc = inv;
         ctx.title = type === 'delivery_challan' ? 'Delivery Challan' : `Sale Invoice ${inv.posted_number || ''}`.trim();
         ctx.filename = `${type}-${inv.posted_number || id}.pdf`;
@@ -371,6 +378,15 @@ async function resolveShareContext(type, params) {
             ['Total', fmtMoney(sym, total), true],
             ['Received', fmtMoney(sym, received)],
             ['Remaining (this bill)', fmtMoney(sym, Math.max(total - received, 0))],
+            ...(num(inv.loyalty_points_redeemed) ? [
+              ['Paid by loyalty points', fmtMoney(sym, inv.loyalty_redeem_amount)],
+              ['Points redeemed', String(Math.trunc(num(inv.loyalty_points_redeemed)))],
+            ] : []),
+            ...(num(inv.loyalty_points_earned)
+              ? [['Points earned', String(Math.trunc(num(inv.loyalty_points_earned)))]] : []),
+            ...((num(inv.loyalty_points_earned) || num(inv.loyalty_points_redeemed))
+              && inv.c_loyalty_balance !== null && inv.c_loyalty_balance !== undefined
+              ? [['Points balance', String(Math.trunc(num(inv.c_loyalty_balance)))]] : []),
             ...(netDue ? [['Customer total due', fmtMoney(sym, netDue)]] : []),
           ],
           remarks: inv.remarks || '',

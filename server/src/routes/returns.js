@@ -34,6 +34,7 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { vfail } = require('../services/invoiceCalc');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
+const loyalty = require('../services/loyalty');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -1157,6 +1158,15 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, sr.id]);
       await applySaleReturnSettlement(conn, sr, req.user);
+      // Loyalty: proportional earn clawback + redeem restore against the
+      // source invoice, same tx as the return (unique ledger keys per
+      // return id make a replay a no-op).
+      sr.loyalty = invoice
+        ? await loyalty.applyReturnLoyalty(conn, {
+          returnId: sr.id, postedNumber: posted, invoice,
+          returnTotal: calc.total, userId: req.user?.id,
+        })
+        : null;
       // Phase 1E outbox: return event in the same tx as the return.
       await emitBillingEvent(conn, {
         type: 'sale_return_created', entityType: 'sale_return', entityId: sr.id,
@@ -1170,7 +1180,9 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
           settlement_mode: sr.settlement_mode,
         },
       });
-      return loadSaleReturn(conn, sr.id);
+      const loaded = await loadSaleReturn(conn, sr.id);
+      if (loaded) loaded.loyalty = sr.loyalty || null;
+      return loaded;
     };
     // R18-BUG-03: two concurrent sale returns against the same sale can
     // deadlock (nextPostedNumber FOR UPDATE + sale/product locks) and 500
@@ -1179,6 +1191,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
     // validation 422 rethrows immediately — the retry only covers
     // transient InnoDB errors.
     await ensureLiveBillingTable();
+    await loyalty.ensureLoyaltySchema();
     let result;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -1213,10 +1226,14 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
     const id = Number(req.params.id);
     const { errors, data } = validateReturnHeader(req.body || {}, 'sale', true);
     if (Object.keys(errors).length) return validationError(res, errors);
+    await loyalty.ensureLoyaltySchema();
     const result = await withTx(async (conn) => {
       const [existingRows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!existingRows.length) return null;
       const existing = existingRows[0];
+      // Loyalty: undo this return's clawback/restore first; re-applied
+      // against the edited return below (whole edit is one tx).
+      await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });
       await validateReturnItemsExist(conn, data.items);
       const calc = await calcSaleReturn(conn, data);
       data.items = calc.items;
@@ -1259,7 +1276,15 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, id]);
       await applySaleReturnSettlement(conn, sr, req.user);
-      return loadSaleReturn(conn, id);
+      const loyaltyResult = invoice
+        ? await loyalty.applyReturnLoyalty(conn, {
+          returnId: id, postedNumber: data.posted_number, invoice,
+          returnTotal: calc.total, userId: req.user?.id,
+        })
+        : null;
+      const loaded = await loadSaleReturn(conn, id);
+      if (loaded) loaded.loyalty = loyaltyResult;
+      return loaded;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });
     res.json(serialize(result));
@@ -1274,6 +1299,7 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
   try {
     const id = Number(req.params.id);
     await ensureLiveBillingTable();
+    await loyalty.ensureLoyaltySchema();
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -1282,6 +1308,8 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
         await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [sr.sale_invoice_id]);
       }
       await revertSaleReturnSettlement(conn, sr);
+      // Loyalty: clawed points back, restored points debited again.
+      await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });
       await revertSaleItems(conn, id);
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_return', entityId: id,

@@ -31,8 +31,17 @@ const SECRET_FIELDS = [
   'fbr_bearer_token',
 ];
 
+// Loyalty fields always leave the API in one shape: numbers as numbers,
+// excluded categories as a JSON array (MySQL JSON returns an object,
+// SQLite TEXT returns a string), template defaulted when unset.
+function normalizeLoyaltyFields(out) {
+  const { normalizeSettings } = require('../services/loyalty');
+  Object.assign(out, normalizeSettings(out));
+  return out;
+}
+
 function maskSecrets(row) {
-  const out = serialize(row);
+  const out = normalizeLoyaltyFields(serialize(row));
   for (const f of SECRET_FIELDS) {
     out[`has_${f}`] = !!out[f];
     out[f] = null;
@@ -88,6 +97,12 @@ const SETTING_DEFAULTS = {
   // header, bank details block, payment QR payload). Empty = not printed.
   drug_licence_no: '', ntn_no: '', strn_no: '',
   bank_details: '', payment_qr_text: '',
+  // Loyalty points (2026-12-14): off by default; see services/loyalty.js.
+  loyalty_enabled: 0, loyalty_earn_rs_per_point: 100, loyalty_point_value: 1,
+  loyalty_expiry_months: 12, loyalty_min_redeem_points: 100,
+  loyalty_max_redeem_percent: 50, loyalty_exclude_controlled: 1,
+  loyalty_excluded_category_ids: '[]',
+  loyalty_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, you earned {points_earned} loyalty points at {store_name}. Your balance is {points_balance} points.',
 };
 
 
@@ -153,6 +168,16 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['strn_no', 'VARCHAR(255) NULL'],
   ['bank_details', 'TEXT NULL'],
   ['payment_qr_text', 'TEXT NULL'],
+  // Loyalty points (migration 2026-12-14-loyalty-points).
+  ['loyalty_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['loyalty_earn_rs_per_point', 'DECIMAL(15,2) NOT NULL DEFAULT 100'],
+  ['loyalty_point_value', 'DECIMAL(15,2) NOT NULL DEFAULT 1'],
+  ['loyalty_expiry_months', 'INT NOT NULL DEFAULT 12'],
+  ['loyalty_min_redeem_points', 'INT NOT NULL DEFAULT 100'],
+  ['loyalty_max_redeem_percent', 'DECIMAL(5,2) NOT NULL DEFAULT 50'],
+  ['loyalty_exclude_controlled', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['loyalty_excluded_category_ids', 'JSON NULL'],
+  ['loyalty_whatsapp_template', 'TEXT NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -219,7 +244,11 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
       'print_paper_size_mm', 'print_left_offset_mm', 'print_geometry_version',
       'print_printer_device', 'print_custom_templates_json',
-      'drug_licence_no', 'ntn_no', 'strn_no', 'bank_details', 'payment_qr_text'];
+      'drug_licence_no', 'ntn_no', 'strn_no', 'bank_details', 'payment_qr_text',
+      'loyalty_enabled', 'loyalty_earn_rs_per_point', 'loyalty_point_value',
+      'loyalty_expiry_months', 'loyalty_min_redeem_points',
+      'loyalty_max_redeem_percent', 'loyalty_exclude_controlled',
+      'loyalty_excluded_category_ids', 'loyalty_whatsapp_template'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -400,6 +429,66 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         delete updates[f];
       }
     }
+    // Loyalty points validation: loud 422, never a silent clamp — a bad
+    // earn rate or point value mis-prices every future sale.
+    const loyaltyNumRanges = {
+      loyalty_earn_rs_per_point: [0.01, 1000000],
+      loyalty_point_value: [0.01, 10000],
+      loyalty_max_redeem_percent: [0, 100],
+    };
+    for (const [f, [min, max]] of Object.entries(loyaltyNumRanges)) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isFinite(v) || v < min || v > max) {
+          return res.status(422).json({
+            message: `The ${f} must be a number between ${min} and ${max}.`,
+            errors: { [f]: ['Out of range.'] },
+          });
+        }
+        updates[f] = Math.round(v * 100) / 100;
+      }
+    }
+    const loyaltyIntRanges = {
+      loyalty_expiry_months: [0, 120], // 0 = points never expire
+      loyalty_min_redeem_points: [0, 1000000],
+    };
+    for (const [f, [min, max]] of Object.entries(loyaltyIntRanges)) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({
+            message: `The ${f} must be an integer between ${min} and ${max}.`,
+            errors: { [f]: ['Out of range.'] },
+          });
+        }
+        updates[f] = v;
+      }
+    }
+    if (updates.loyalty_excluded_category_ids !== undefined) {
+      let cats = updates.loyalty_excluded_category_ids;
+      if (typeof cats === 'string') {
+        try { cats = JSON.parse(cats); } catch (_) { cats = null; }
+      }
+      if (!Array.isArray(cats) || cats.length > 500
+        || cats.some((c) => !Number.isInteger(Number(c)) || Number(c) <= 0)) {
+        return res.status(422).json({
+          message: 'The loyalty_excluded_category_ids must be an array of category ids.',
+          errors: { loyalty_excluded_category_ids: ['Must be an array of category ids.'] },
+        });
+      }
+      updates.loyalty_excluded_category_ids = JSON.stringify(
+        [...new Set(cats.map(Number))]);
+    }
+    if (updates.loyalty_whatsapp_template !== undefined
+      && updates.loyalty_whatsapp_template !== null) {
+      if (typeof updates.loyalty_whatsapp_template !== 'string'
+        || updates.loyalty_whatsapp_template.length > 2000) {
+        return res.status(422).json({
+          message: 'The loyalty_whatsapp_template must be a string of at most 2000 characters.',
+          errors: { loyalty_whatsapp_template: ['Must be a string of at most 2000 characters.'] },
+        });
+      }
+    }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
       'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
@@ -407,6 +496,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'enable_drug_interaction_warnings', 'enable_cold_chain_log',
       'require_operator_pin', 'operator_pin_auto_submit',
       'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
+      'loyalty_enabled', 'loyalty_exclude_controlled',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -544,6 +634,21 @@ router.get('/sale-system', async (req, res, next) => {
       require_operator_pin: Number(s.require_operator_pin ?? 0) === 1,
       operator_pin_auto_submit: Number(s.operator_pin_auto_submit ?? 1) === 1,
       operator_pin_modules: (() => { try { return typeof s.operator_pin_modules === 'string' ? JSON.parse(s.operator_pin_modules) : (s.operator_pin_modules || null); } catch (_) { return null; } })(),
+      ...(() => {
+        const { normalizeSettings } = require('../services/loyalty');
+        const l = normalizeSettings(s);
+        return {
+          loyalty_enabled: l.loyalty_enabled === 1,
+          loyalty_earn_rs_per_point: l.loyalty_earn_rs_per_point,
+          loyalty_point_value: l.loyalty_point_value,
+          loyalty_expiry_months: l.loyalty_expiry_months,
+          loyalty_min_redeem_points: l.loyalty_min_redeem_points,
+          loyalty_max_redeem_percent: l.loyalty_max_redeem_percent,
+          loyalty_exclude_controlled: l.loyalty_exclude_controlled === 1,
+          loyalty_excluded_category_ids: l.loyalty_excluded_category_ids,
+          loyalty_whatsapp_template: l.loyalty_whatsapp_template,
+        };
+      })(),
       fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,
       fbr_environment: s.fbr_environment || 'sandbox',
       fbr_mode: s.fbr_mode || 'digital_invoicing',

@@ -173,6 +173,8 @@ app.use('/api/operator-pins', require('./routes/operatorPins'));
 app.use('/api', require('./routes/license'));
 // Custom print templates CRUD (/api/print-templates), auth mirrors Settings.
 app.use('/api', require('./routes/printTemplates'));
+// Loyalty points (/api/loyalty/*): balance/ledger, liability report, adjust.
+app.use('/api', require('./routes/loyalty'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));

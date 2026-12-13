@@ -47,6 +47,8 @@ import LicenseSetting from "@/components/settings/LicenseSetting.jsx";
 import OperatorPinSetting from "@/components/settings/OperatorPinSetting.jsx";
 import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/settings/PharmacyClinicalSetting.jsx";
 import FbrSetting from "@/components/settings/FbrSetting.jsx";
+import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
+import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 
@@ -73,8 +75,8 @@ const SETTING_GROUPS = [
     items: [
       { id: "general", label: "Business Profile", subtitle: "Business identity, contact & logo", icon: CogIcon,
         keywords: "store shop name logo address phone contact drug licence license ntn strn bank qr profile identity" },
-      { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry & currency", icon: ShoppingCartIcon,
-        keywords: "sales pos retail wholesale currency rupee shop type industry billing counter" },
+      { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry, currency & loyalty points", icon: ShoppingCartIcon,
+        keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer" },
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
         keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance" },
     ],
@@ -282,6 +284,15 @@ export default function Setting() {
     fbr_pos_fee_enabled: false,
     fbr_pos_fee_amount: 1,
     fbr_auto_sync: true,
+    loyalty_enabled: false,
+    loyalty_earn_rs_per_point: 100,
+    loyalty_point_value: 1,
+    loyalty_expiry_months: 12,
+    loyalty_min_redeem_points: 100,
+    loyalty_max_redeem_percent: 50,
+    loyalty_exclude_controlled: true,
+    loyalty_excluded_category_ids: [],
+    loyalty_whatsapp_template: DEFAULT_LOYALTY_WHATSAPP_TEMPLATE,
   });
 
   const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
@@ -571,6 +582,20 @@ export default function Setting() {
         fbr_pos_fee_enabled: Boolean(Number(data.fbr_pos_fee_enabled ?? 0)),
         fbr_pos_fee_amount: Number(data.fbr_pos_fee_amount ?? 1),
         fbr_auto_sync: data.fbr_auto_sync === undefined ? true : Boolean(Number(data.fbr_auto_sync)),
+        ...(() => {
+          const l = parseLoyaltySettings(data);
+          return {
+            loyalty_enabled: l.enabled,
+            loyalty_earn_rs_per_point: l.earnRsPerPoint,
+            loyalty_point_value: l.pointValue,
+            loyalty_expiry_months: l.expiryMonths,
+            loyalty_min_redeem_points: l.minRedeemPoints,
+            loyalty_max_redeem_percent: l.maxRedeemPercent,
+            loyalty_exclude_controlled: l.excludeControlled,
+            loyalty_excluded_category_ids: l.excludedCategoryIds,
+            loyalty_whatsapp_template: l.whatsappTemplate,
+          };
+        })(),
       });
 
       if (data.cube_usage_summary) {
@@ -707,6 +732,15 @@ export default function Setting() {
       fd.append("fbr_pos_fee_enabled", form.fbr_pos_fee_enabled ? "1" : "0");
       fd.append("fbr_pos_fee_amount", String(form.fbr_pos_fee_amount ?? 1));
       fd.append("fbr_auto_sync", form.fbr_auto_sync !== false ? "1" : "0");
+      fd.append("loyalty_enabled", form.loyalty_enabled ? "1" : "0");
+      fd.append("loyalty_earn_rs_per_point", String(form.loyalty_earn_rs_per_point ?? 100));
+      fd.append("loyalty_point_value", String(form.loyalty_point_value ?? 1));
+      fd.append("loyalty_expiry_months", String(form.loyalty_expiry_months ?? 12));
+      fd.append("loyalty_min_redeem_points", String(form.loyalty_min_redeem_points ?? 100));
+      fd.append("loyalty_max_redeem_percent", String(form.loyalty_max_redeem_percent ?? 50));
+      fd.append("loyalty_exclude_controlled", form.loyalty_exclude_controlled ? "1" : "0");
+      fd.append("loyalty_excluded_category_ids", JSON.stringify(parseExcludedCategoryIds(form.loyalty_excluded_category_ids)));
+      fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
 
       if (files.length > 0 && files[0].file) {
         fd.append("logo", files[0].file);
@@ -1001,6 +1035,7 @@ export default function Setting() {
           )}
 
           {activeTab === "sale" && (
+            <div className="space-y-4">
             <SaleSystemSetting
               form={form}
               handleSaleSystemChange={handleSaleSystemChange}
@@ -1008,6 +1043,8 @@ export default function Setting() {
               disableInputs={disableInputs}
               themeColors={themeColors}
             />
+            <LoyaltySetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            </div>
           )}
 
           {activeTab === "navigation" && (

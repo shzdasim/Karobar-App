@@ -57,6 +57,8 @@ const PERMISSIONS = [
   "invoice.delete",
   "invoice.update",
   "invoice.view",
+  "loyalty.adjust",
+  "loyalty.view",
   "live-billing.view",
   "payment.create",
   "payment.delete",

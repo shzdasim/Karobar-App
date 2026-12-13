@@ -14,8 +14,10 @@ import {
   ArrowsRightLeftIcon,
   BeakerIcon,
   ChartBarIcon,
+  GiftIcon,
 } from '@heroicons/react/24/outline';
 import { usePermissions } from '@/api/usePermissions.js';
+import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
 
 const NetProfitReport = lazy(() => import('./NetProfitReport.jsx'));
 const TaxReturnReport = lazy(() => import('./TaxReturnReport.jsx'));
@@ -30,6 +32,7 @@ const StockAdjustmentReport = lazy(() => import('./StockAdjustmentReport.jsx'));
 const NarcoticsReport = lazy(() => import('./NarcoticsReport.jsx'));
 const PrescriptionsReport = lazy(() => import('./PrescriptionsReport.jsx'));
 const MissingReports = lazy(() => import('./MissingReports.jsx'));
+const LoyaltyReport = lazy(() => import('./LoyaltyReport.jsx'));
 
 const REPORT_CATEGORIES = [
   { key: 'financial', label: 'Financial & Tax' },
@@ -44,6 +47,7 @@ const REPORTS = [
   { key: 'cost-of-sale', category: 'sales-purchases', label: 'Cost of Sale', icon: CalculatorIcon, perms: ['report.cost-of-sale.view'] },
   { key: 'cost-of-sale-detail', category: 'sales-purchases', label: 'Cost of Sale Detail', icon: DocumentTextIcon, perms: ['report.cost-of-sale-detail.view'] },
   { key: 'outstanding-aging', category: 'financial', label: 'Outstanding Aging', icon: BanknotesIcon, perms: ['report.outstanding-aging.view'] },
+  { key: 'loyalty', category: 'financial', label: 'Loyalty Points', icon: GiftIcon, perms: ['report.net-profit.view', 'report.sale-detail.view'], loyaltyOnly: true },
   // Sales, Purchases & Returns
   { key: 'sale-detail', category: 'sales-purchases', label: 'Sale Detail', icon: DocumentCurrencyDollarIcon, perms: ['report.sale-detail.view'] },
   { key: 'purchase-detail', category: 'sales-purchases', label: 'Purchase Detail', icon: ClipboardDocumentIcon, perms: ['report.purchase-detail.view'] },
@@ -63,14 +67,17 @@ const REPORTS = [
 export default function ReportsCenter({ category = 'financial' }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { loading: permsLoading, has } = usePermissions();
+  const { loyaltyEnabled } = useSaleSystem();
 
   const categoryMeta = REPORT_CATEGORIES.find((c) => c.key === category) || REPORT_CATEGORIES[0];
 
   const visibleReports = useMemo(() => {
-    const inCat = REPORTS.filter((r) => r.category === categoryMeta.key);
+    const inCat = REPORTS.filter(
+      (r) => r.category === categoryMeta.key && (!r.loyaltyOnly || loyaltyEnabled)
+    );
     if (permsLoading) return inCat;
     return inCat.filter((r) => r.perms.some((p) => has(p)));
-  }, [permsLoading, has, categoryMeta.key]);
+  }, [permsLoading, has, categoryMeta.key, loyaltyEnabled]);
 
   const requestedTab = searchParams.get('tab');
   const activeReport = useMemo(() => {
@@ -141,6 +148,7 @@ export default function ReportsCenter({ category = 'financial' }) {
         {activeKey === 'stock-adjustment' && <StockAdjustmentReport />}
         {activeKey === 'narcotics' && <NarcoticsReport />}
         {activeKey === 'prescriptions' && <PrescriptionsReport />}
+        {activeKey === 'loyalty' && loyaltyEnabled && <LoyaltyReport />}
       </Suspense>
     </div>
   );
