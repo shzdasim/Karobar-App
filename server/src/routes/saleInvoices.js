@@ -162,10 +162,12 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
        LEFT JOIN products p ON p.id = sii.product_id WHERE sii.sale_invoice_id = ? ORDER BY sii.id`, [inv.id]);
     const [setRows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
     const setting = setRows[0] || {};
-    const paper = String(req.query.type || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();
-    const VALID_TPLS = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
-    const template = VALID_TPLS.includes(rawTpl) ? rawTpl : 'standard';
+    // Single resolution service; template resolves from Settings at
+    // RENDER time unless explicitly overridden. Invalid = loud 422.
+    const { resolveOrSend } = require('../services/printResolution');
+    const resolvedPrint = resolveOrSend(res, setting, { paper: req.query.type, template: req.query.template });
+    if (!resolvedPrint) return;
+    const { paper, template } = resolvedPrint;
     const cust = custRows[0] || {};
     const netDue = await customerNetBalance(pool, Number(inv.customer_id)).catch(() => 0);
     const doc = {
@@ -642,13 +644,14 @@ router.get('/:saleInvoice/print-url', requirePerm('sale-invoice.view', 'sale-inv
   try {
     const [rows] = await pool.query('SELECT id FROM sale_invoices WHERE id = ? LIMIT 1', [req.params.saleInvoice]);
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
-    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
-    const s = setRows[0] || {};
-    const type = String(req.query.type || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const tpl = String(req.query.template || (type === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
-    const qs = `?type=${encodeURIComponent(type)}&template=${encodeURIComponent(tpl)}`;
+    // Render-time resolution: only explicit caller overrides are baked
+    // into the signed URL; Settings decide paper/template at print time.
+    const q = {};
+    if (req.query.type) q.type = String(req.query.type).toLowerCase();
+    if (req.query.template) q.template = String(req.query.template).toLowerCase();
+    const qs = Object.keys(q).length ? `?${new URLSearchParams(q).toString()}` : '';
     const url = signedUrl(`${req.protocol}://${req.get('host')}/api/sale-invoices/${req.params.saleInvoice}/print${qs}`,
-      salePrintScope(req.params.saleInvoice, { type, template: tpl }));
+      salePrintScope(req.params.saleInvoice, q));
     res.json({ url });
   } catch (e) { next(e); }
 });

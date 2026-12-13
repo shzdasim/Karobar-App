@@ -28,6 +28,7 @@ const { signedUrl, signedStorageUrl, requireSignedOrBearer } = require('../servi
 const dosageScope = (id, q) => `print:dosage_labels:${id}:width_mm=${q.width_mm||''}:height_mm=${q.height_mm||''}:auto_print=${q.auto_print||''}:printer_mode=${q.printer_mode||''}`;
 const { checkStringLengths } = require('../crud');
 const { serialize } = require('../helpers');
+const { resolvePrintGeometry, printMetaContent } = require('../services/printGeometry');
 
 const router = express.Router();
 
@@ -59,9 +60,7 @@ function esc(s) {
 }
 
 async function loadStickerConfig() {
-  const [rows] = await pool.query(
-    'SELECT dosage_sticker_config, store_name FROM settings WHERE id = 1 LIMIT 1'
-  );
+  const [rows] = await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1');
   const row = rows[0] || {};
   let cfg = row.dosage_sticker_config;
   if (typeof cfg === 'string') {
@@ -70,6 +69,7 @@ async function loadStickerConfig() {
   return {
     config: { ...DEFAULT_STICKER_CONFIG, ...(cfg && typeof cfg === 'object' ? cfg : {}) },
     storeName: row.store_name || 'Karobar Pharmacy',
+    setting: row,
   };
 }
 
@@ -102,9 +102,36 @@ async function loadClinicalInvoice(id) {
 // Render one printable dosage-sticker HTML page for an invoice.
 // Mirrors .NET RenderDosageLabelsHtmlAsync (classic/minimal/bold templates;
 // Urdu-first template renders the same box with a larger dosage area).
-function renderDosageLabelsHtml(invoice, items, config, storeName, opts = {}) {
+function renderDosageLabelsHtml(invoice, items, config, storeName, opts = {}, setting = {}) {
   const wMm = Math.max(25, Math.min(150, Number(opts.width_mm || config.width_mm || 72)));
   const hMm = Math.max(15, Math.min(120, Number(opts.height_mm || config.height_mm || 35)));
+  // Geometry (schema v2): sticker width is the CONTENT width. On a receipt
+  // roll it sits centred on the physical 58/80mm paper (@page = paper,
+  // margin 0); on a die-cut label printer the label IS the paper (exact
+  // W x H @page). Previously: no @page/meta at all and sticker width +
+  // padding overflowed the roll.
+  const isLabelPrinter = String(config.printer_mode || '') === 'label_printer';
+  const paperMm = isLabelPrinter ? wMm : (wMm <= 48 ? 58 : 80);
+  const geometry = resolvePrintGeometry(setting, {
+    paper: 'thermal', template: config.template || 'classic',
+    overrides: {
+      print_paper_width_mm: wMm,
+      print_paper_size_mm: paperMm === 58 || paperMm === 80 ? paperMm : 0,
+      print_margin_left_mm: 0, print_margin_right_mm: 0,
+      print_margin_top_mm: 0, print_margin_bottom_mm: 0,
+      print_scale_mode: config.scale_mode || setting.print_scale_mode,
+      print_contrast_mode: config.contrast_mode || setting.print_contrast_mode,
+    },
+  });
+  // Label printer: geometry clamps content to paper-2; a die-cut label is
+  // exact, so restore exact label width for @page/body/meta.
+  const contentMm = isLabelPrinter ? wMm : geometry.contentWidthMm;
+  const leftOffsetMm = isLabelPrinter ? 0 : geometry.leftOffsetMm;
+  const pageCss = isLabelPrinter ? `@page{size:${wMm}mm ${hMm}mm;margin:0;}` : geometry.pageCss;
+  const meta = esc(printMetaContent(geometry, {
+    effective: { ...geometry.effective, paperWidthMm: paperMm, printableWidthMm: contentMm, contentWidthMm: contentMm, leftOffsetMm },
+    paperWidthMm: paperMm, labelHeightMm: hMm, printerMode: config.printer_mode || 'receipt_roll',
+  }));
   const scaleMult = config.font_scale === 'compact' ? 0.9 : config.font_scale === 'large' ? 1.15 : 1;
   const px = (pt, fb) => {
     const n = Number(pt ?? fb);
@@ -127,7 +154,7 @@ function renderDosageLabelsHtml(invoice, items, config, storeName, opts = {}) {
       config.show_batch && it.batch_number ? `B#: ${esc(it.batch_number)}` : '',
       config.show_expiry && it.expiry ? `Exp: ${esc(String(it.expiry).slice(0, 10))}` : '',
     ].filter(Boolean).join(' • ');
-    return `<div class="sticker" style="width:${wMm}mm;min-height:${hMm}mm">
+    return `<div class="sticker" style="min-height:${hMm}mm">
       ${(config.show_shop_name || config.show_invoice_meta) ? header : ''}
       ${patientLine}
       <div class="product" style="font-size:${px(config.font_size_product, 11)}px;font-weight:${Number(config.font_weight_product || 900)}">${esc(it.product_name || ('#' + it.product_id))}</div>
@@ -137,17 +164,19 @@ function renderDosageLabelsHtml(invoice, items, config, storeName, opts = {}) {
       </div>
     </div>`;
   }).join('\n');
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dosage Stickers ${esc(invoice.posted_number || '')}</title>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${meta}"><title>Dosage Stickers ${esc(invoice.posted_number || '')}</title>
 <style>
-  body{font-family:system-ui,"Noto Nastaliq Urdu",sans-serif;margin:0;padding:8px;color:#111;background:#fff}
-  .sticker{border:1px dashed #888;border-radius:2px;padding:8px 10px;margin:0 auto 8px;display:flex;flex-direction:column;justify-content:space-between;page-break-inside:avoid}
+  ${pageCss}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,"Noto Nastaliq Urdu",sans-serif;margin:0 auto 0 ${leftOffsetMm}mm;width:${contentMm}mm;padding:8px 0;color:#111;background:#fff}
+  .sticker{width:100%;border:1px dashed #888;border-radius:2px;padding:8px 10px;margin:0 0 8px;display:flex;flex-direction:column;justify-content:space-between;page-break-inside:avoid${isLabelPrinter ? ';page-break-after:always;break-after:page' : ''}}
   .hdr{display:flex;justify-content:space-between;gap:8px;text-transform:uppercase;line-height:1.2;border-bottom:1px solid #111;padding-bottom:2px;font-size:${px(config.font_size_header, 9)}px;font-weight:${Number(config.font_weight_header || 800)}}
   .hdr.bold{background:#111;color:#fff;padding:2px 6px;margin:-8px -10px 4px;border-bottom:none}
   .patient{display:flex;justify-content:space-between;gap:8px;margin-top:2px;line-height:1.2}
   .product{margin-top:2px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dosage{text-align:center;border:1px solid #111;background:#f8f8f8;border-radius:4px;padding:4px 6px;margin:4px 0;line-height:1.4}
   .footer{display:flex;justify-content:space-between;gap:8px;line-height:1}
-  @media print{body{padding:0}.sticker{margin:0 auto 4px;border-style:solid} .noprint{display:none}}
+  @media print{body{padding:0}.sticker{margin:0 0 4px;border-style:solid} .noprint{display:none}}${geometry.contrastCss}
 </style></head><body>
 ${stickers}
 ${opts.auto_print ? '<script>window.onload=function(){setTimeout(function(){window.print()},250)}<\/script>' : ''}
@@ -172,11 +201,11 @@ router.get('/:saleInvoice/dosage-labels', requireSignedOrBearer((req) => dosageS
   try {
     const invoice = await loadClinicalInvoice(req.params.saleInvoice);
     if (!invoice) return res.status(404).send('Sale invoice not found');
-    const { config, storeName } = await loadStickerConfig();
+    const { config, storeName, setting } = await loadStickerConfig();
     const html = renderDosageLabelsHtml(invoice, invoice.items, config, storeName, {
       width_mm: req.query.width_mm, height_mm: req.query.height_mm,
       auto_print: String(req.query.auto_print || '') === '1',
-    });
+    }, setting);
     if (String(req.query.json || '') === '1') return res.json({ ok: true, html });
     res.type('html').send(html);
   } catch (e) { next(e); }
@@ -321,14 +350,14 @@ router.get('/:saleInvoice/dosage-labels-url',
       const id = req.params.saleInvoice;
       const invoice = await loadClinicalInvoice(id);
       if (!invoice) return res.status(404).json({ message: 'Sale invoice not found.' });
-      const { config, storeName } = await loadStickerConfig();
+      const { config, storeName, setting } = await loadStickerConfig();
       const q = new URLSearchParams({ silent_print: '1', auto_print: '1' });
       if (req.query.width_mm) q.set('width_mm', String(req.query.width_mm));
       if (req.query.height_mm) q.set('height_mm', String(req.query.height_mm));
       if (req.query.printer_mode) q.set('printer_mode', String(req.query.printer_mode));
       const html = renderDosageLabelsHtml(invoice, invoice.items, config, storeName, {
         width_mm: req.query.width_mm, height_mm: req.query.height_mm, auto_print: true,
-      });
+      }, setting);
       // Phase 0.4: mint a signed API print URL (the old unsigned SPA path
       // never rendered labels); html remains the primary print payload.
       const scopeQ = { auto_print: '1', width_mm: req.query.width_mm || '', height_mm: req.query.height_mm || '', printer_mode: req.query.printer_mode || '' };

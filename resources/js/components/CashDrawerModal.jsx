@@ -19,6 +19,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
+import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
 
 const TRANSACTION_TYPE_OPTIONS = [
   { value: "cash_in", label: "Cash In (Add Money / Float)" },
@@ -216,13 +217,22 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
       `;
     }).join("");
 
+    // A4 document by design (itemized tx table + signatures; the share
+    // cash_drawer_session template is a summary and misc.js print-url
+    // cannot resolve that type yet). Geometry v2 A4: @page physical
+    // A4 margin 0, margins as body padding, meta for Electron.
+    const geometry = resolvePrintGeometry({}, { paper: "a4", template: "cash-drawer-report" });
     const htmlContent = `
       <!DOCTYPE html>
       <html>
       <head>
+        <meta charset="utf-8" />
+        ${printMetaTag(geometry)}
         <title>Cash Drawer Shift Report #${session.id}</title>
         <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 24px; color: #1e293b; line-height: 1.4; }
+          ${geometry.pageCss}
+          * { box-sizing: border-box; }
+          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; width: ${geometry.contentWidthMm}mm; margin: 0 auto; padding: 12mm 0; color: #1e293b; line-height: 1.4; }
           .header { text-align: center; border-bottom: 2px dashed #94a3b8; padding-bottom: 14px; margin-bottom: 16px; }
           .title { font-size: 18px; font-weight: 800; text-transform: uppercase; margin: 0; }
           .subtitle { font-size: 12px; color: #64748b; margin-top: 4px; }
@@ -236,7 +246,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
           .tx-table th { background: #f1f5f9; text-align: left; padding: 6px 8px; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid #cbd5e1; }
           .signatures { margin-top: 40px; display: grid; grid-template-columns: 1fr 1fr; gap: 40px; font-size: 11px; text-align: center; }
           .sig-line { border-top: 1px solid #94a3b8; margin-top: 40px; padding-top: 4px; }
-          @media print { body { margin: 0; } }
+          @media print { body { margin: 0 auto; } }
         </style>
       </head>
       <body>

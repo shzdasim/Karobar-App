@@ -130,8 +130,8 @@ router.get('/print', requireSignedOrBearer((req) => suppLedgerScope(req.query)),
     const { getPrintCalibration } = require('../services/printCalibration');
     const cal = getPrintCalibration(setting, type, type === 'thermal' ? setting.thermal_template : setting.a4_template);
     const pageCss = type === 'thermal'
-      ? `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 auto;width:${cal.widthCss};max-width:100%;padding:4px;color:#111;font-size:${(10 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:${(9.5 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}${cal.contrastCss}`
-      : `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 auto;width:${cal.widthCss};max-width:100%;padding:16px;color:#111;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #999;padding:6px 8px;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}${cal.contrastCss}`;
+      ? `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#111;font-size:${(10 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #ccc;padding:3px 2px;font-size:${(9.5 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:14px;margin:0}h2{font-size:11px;color:#555;margin:4px 0}.summary{margin:6px 0;font-size:10px}${cal.contrastCss}`
+      : `${cal.pageCss}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#111;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border:1px solid #999;padding:6px 8px;font-size:${(13 * cal.fontScale / 100).toFixed(1)}px}th{background:#eee;text-align:left}h1{font-size:20px}h2{font-size:14px;color:#555}.summary{margin:12px 0;font-size:14px}${cal.contrastCss}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
     const { data, summary } = await buildSupplierView(pool, supplierId, from, to);
@@ -155,13 +155,13 @@ router.get('/print', requireSignedOrBearer((req) => suppLedgerScope(req.query)),
         <td style="text-align:right">${creditRemaining.toFixed(2)}</td>
         <td style="text-align:right">${r2(balance).toFixed(2)}</td></tr>`;
     }).join('');
-    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Supplier Ledger — ${esc(supplier.name)}</title>
+    res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${esc(require('../services/printGeometry').printMetaContent(cal.geometry,{document:'ledger'}))}"><meta name="karobar-template" content="${cal.template}"><title>Supplier Ledger — ${esc(supplier.name)}</title>
       <style>${pageCss}</style></head>
       <body><h1>${esc(setting.store_name || setting.name || 'Karobar')}</h1><h2>Supplier Ledger — ${esc(supplier.name)}${from ? ` (${esc(from)} to ${esc(to || '')})` : ''}</h2>
       <div class="summary">Opening: ${summary.opening_balance.toFixed(2)} &nbsp;|&nbsp; Total invoiced: ${summary.total_invoiced.toFixed(2)} &nbsp;|&nbsp; Paid on invoice: ${summary.paid_on_invoice.toFixed(2)} &nbsp;|&nbsp; Payments debited: ${summary.payments_debited.toFixed(2)} &nbsp;|&nbsp; <strong>Net balance: ${summary.net_balance.toFixed(2)}</strong></div>
       <table><thead><tr><th>Date</th><th>Posted #</th><th>Type</th><th>Description</th><th style="text-align:right">Invoiced</th><th style="text-align:right">Paid</th><th style="text-align:right">Debited</th><th style="text-align:right">Credit rem.</th><th style="text-align:right">Running</th></tr></thead>
       <tbody>${rowsHtml}</tbody></table>
-      <script>window.print&&window.print()</script></body></html>`);
+      ${require('../services/printGeometry').OVERFLOW_CHECK_SCRIPT}<script>window.print&&window.print()</script></body></html>`);
   } catch (e) { next(e); }
 });
 

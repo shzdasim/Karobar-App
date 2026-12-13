@@ -34,6 +34,19 @@
 const express = require('express');
 const { pool } = require('../db');
 const { getPrintCalibration } = require('../services/printCalibration');
+const { printMetaContent, OVERFLOW_CHECK_SCRIPT } = require('../services/printGeometry');
+const { resolvePrintRequest } = require('../services/printResolution');
+
+// Unsaved Calibration Studio values arrive as query overrides (native
+// parity: test prints use the form, not the DB). Whitelisted fields only.
+const OVERRIDE_FIELDS = ['print_paper_width_mm', 'print_paper_size_mm', 'print_left_offset_mm',
+  'print_margin_left_mm', 'print_margin_right_mm', 'print_margin_top_mm', 'print_margin_bottom_mm',
+  'print_font_scale', 'print_scale_mode', 'print_contrast_mode', 'print_show_logo', 'print_printer_device'];
+function overridesFromQuery(query) {
+  const out = {};
+  for (const f of OVERRIDE_FIELDS) if (query[f] !== undefined) out[f] = query[f];
+  return Object.keys(out).length ? out : undefined;
+}
 const { signedUrl, signedStorageUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const { authMiddleware } = require('../auth');
 // Phase 0.4 preview scope: the preview path + its render query params
@@ -222,9 +235,10 @@ function sampleBanner() {
 // Renders one sample invoice document. `paper` is 'thermal' | 'a4';
 // `colorMode` is the share-preview look (grey page, white card, accent
 // header) mirroring .NET's colorMode share rendering.
-function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, isSample = true }) {
+function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, isSample = true, overrides }) {
   const sym = setting.currency_symbol || 'Rs.';
   const money = (n) => `${sym} ${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  template = String(template || 'standard').toLowerCase();
   const isMinimal = template === 'minimal';
   const isDetailed = template === 'detailed';
   const isCompact = template === 'compact';
@@ -233,7 +247,11 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const accent = colorMode ? (SHARE_ACCENTS[template] || '#0f172a') : '#111827';
   const remaining = Math.max(Number(doc.total || 0) - Number(doc.received || 0), 0);
 
-  const cal = getPrintCalibration(setting, paper, template);
+  // Single resolution service: invalid template/paper throws loud
+  // (422 at routes), never silently falls back to standard.
+  const resolved = resolvePrintRequest(setting, { paper, template, overrides });
+  paper = resolved.paper; template = resolved.template;
+  const cal = resolved.geometry;
   const width = cal.widthCss;
   const scaleMult = cal.fontScale / 100;
   const basePx = (paper === 'thermal' ? (isCompact ? 9.5 : 10) : (isCompact ? 12 : 13)) * scaleMult;
@@ -247,8 +265,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const headerInner = `
     ${logoHtml}
     <div style="font-size:${titleFont};font-weight:900;line-height:1.2;">${esc(storeName)}</div>
-    ${!isMinimal && setting.address ? `<div style="font-size:9.5px;margin-top:2px;color:#222;">${esc(setting.address)}</div>` : ''}
-    ${setting.phone_number ? `<div style="font-size:9.5px;color:#222;">Ph: ${esc(setting.phone_number)}</div>` : ''}
+    ${!isMinimal && setting.address ? `<div style="font-size:9.5px;margin-top:2px;${isBold || isDetailed ? '' : 'color:#222;'}">${esc(setting.address)}</div>` : ''}
+    ${setting.phone_number ? `<div style="font-size:9.5px;${isBold || isDetailed ? '' : 'color:#222;'}">Ph: ${esc(setting.phone_number)}</div>` : ''}
     ${!isMinimal && !isCompact && setting.license_number ? `<div style="font-size:8px;">Lic: ${esc(setting.license_number)}</div>` : ''}
     <div style="margin-top:6px;display:inline-block;background:${isBold || isDetailed ? accent : '#111'};color:#fff;padding:2px 10px;border-radius:3px;font-size:9px;font-weight:800;letter-spacing:.5px;">${esc(doc.title)} &bull; #${esc(doc.docNo)}</div>
     ${isBarcode ? `<div style="margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:9px;letter-spacing:2px;">${esc(doc.docNo)}</div></div>` : ''}`;
@@ -260,22 +278,37 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   // 58mm paper (48mm printable): Qty/Price/Amount columns squeeze the
   // item name to a few characters. Stack instead — name full width,
   // qty x price underneath, amount right-aligned, never clipped.
-  const narrowThermal = paper === 'thermal' && cal.contentWidthMm <= 52;
+  // Thermal table parity with native: ALWAYS 4 columns
+  // (Item/Qty/Price/Amount). Detailed/barcode are palette/density,
+  // code/barcode/rate detail nests under the item name — extra columns
+  // were the widest layout and clipped first. A4 keeps #/Code/Barcode.
+  const isThermalPaper = paper === 'thermal';
+  const narrowThermal = isThermalPaper && cal.contentWidthMm <= 52;
   const itemRows = doc.items.map((it, i) => {
     const detail = [];
+    if (isDetailed && it.code) detail.push(`Code: ${esc(it.code)}`);
+    if (isBarcode && (it.barcode || it.code)) detail.push(esc(it.barcode || it.code));
     if (it.batch) detail.push(`Batch: ${esc(it.batch)}`);
     if (it.expiry) detail.push(`Exp: ${esc(it.expiry)}`);
     if (isDetailed && it.dosage) detail.push(esc(it.dosage));
-    const sub = detail.length ? `<br><small style="color:#555;">${detail.join(' | ')}</small>` : '';
-    const barcodeCell = isBarcode
-      ? `<td style="text-align:right;font-family:monospace;font-size:10px;">${esc(it.barcode || it.code || '')}</td>` : '';
-    const codeCell = isDetailed ? `<td style="font-size:11px;">${esc(it.code || '')}</td>` : '';
-    if (narrowThermal && !isDetailed && !isBarcode) {
-      return `<tr><td>${i + 1}</td><td style="overflow-wrap:break-word;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}<br><small style="color:#333;">${it.qty} x ${money(it.price)}</small></td>
+    const sub = detail.length ? `<br><small style="color:#555;overflow-wrap:anywhere;">${detail.join(' | ')}</small>` : '';
+    const nameCell = `<td style="overflow-wrap:anywhere;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>`;
+    if (narrowThermal) {
+      // 58mm: stack every template — name full width, qty x price
+      // underneath, amount right, never squeezed or clipped.
+      return `<tr>${nameCell.slice(0, -5)}<br><small style="color:#333;">${it.qty} x ${money(it.price)}</small></td>
       <td style="text-align:right;white-space:nowrap;vertical-align:top;">${money(it.sub)}</td></tr>`;
     }
+    if (isThermalPaper) {
+      return `<tr>${nameCell}
+      <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
+      <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td></tr>`;
+    }
+    const barcodeCell = isBarcode
+      ? `<td style="text-align:right;font-family:monospace;font-size:10px;overflow-wrap:anywhere;">${esc(it.barcode || it.code || '')}</td>` : '';
+    const codeCell = isDetailed ? `<td style="font-size:11px;overflow-wrap:anywhere;">${esc(it.code || '')}</td>` : '';
     return `<tr>
-      <td>${i + 1}</td><td style="overflow-wrap:break-word;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>${codeCell}
+      <td>${i + 1}</td>${nameCell}${codeCell}
       <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
       <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td>${barcodeCell}</tr>`;
   }).join('');
@@ -316,9 +349,14 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const staff = `<p style="color:#555;font-size:11px;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName || '')}</p>`;
 
   const pageRule = cal.pageCss;
+  // Body = content box positioned by leftOffsetMm from the paper edge;
+  // @page is physical paper margin 0 (Electron pageSize agrees).
+  const bodyMargin = colorMode ? '0 auto' : `0 0 0 ${cal.leftOffsetMm}mm`;
+  const bodyPadding = colorMode ? '14px'
+    : `${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px`;
   const pageStyle = colorMode
-    ? `${pageRule}*{box-sizing:border-box;}html{background:#f1f5f9;padding:14px 0;}body{margin:0 auto;width:${width};max-width:100%;padding:14px;background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
-    : `${pageRule}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:0 auto;width:${width};max-width:100%;padding:${paper === 'thermal' ? '4px' : '12px'};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
+    ? `${pageRule}*{box-sizing:border-box;}html{background:#f1f5f9;padding:14px 0;}body{margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};background:#fff;box-shadow:0 6px 20px rgba(15,23,42,.12);border-radius:4px;color:#0f172a;font-family:system-ui,sans-serif;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`
+    : `${pageRule}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:${bodyMargin};width:${width};max-width:100%;padding:${bodyPadding};color:#111;font-size:${baseFont};line-height:1.4;}${cal.contrastCss}`;
 
   const docTitle = isSample
     ? `${esc(doc.title)} ${esc(doc.docNo)} (${esc(template)} ${paper}${colorMode ? ' share' : ''})`
@@ -327,16 +365,12 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     ? sampleBanner().replace('<span class="sample-template-name"></span>', esc(`${template} ${paper}${colorMode ? ' share' : ''}`))
     : '';
 
-  const calMeta = esc(JSON.stringify({
-    isThermal: paper === 'thermal',
-    paperWidthMm: cal.paperWidthMm || cal.widthMm || (paper === 'thermal' ? ((isMinimal || isCompact) ? 58 : 80) : 210),
-    scaleMode: cal.scaleMode || 'noscale',
-  }));
+  const calMeta = esc(printMetaContent(cal));
 
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${calMeta}"><meta name="karobar-template" content="${esc(template)}"><meta name="karobar-paper" content="${esc(paper)}"><title>${docTitle}</title>
 <style>${pageStyle}
 h1{font-size:18px;margin:0}.muted{color:#555;font-size:12px}
-table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border-bottom:1px solid #ddd;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${paper === 'thermal' ? ((isCompact || isMinimal) ? '9px' : '10.5px') : '13px'};text-align:left}
+table{width:100%;border-collapse:collapse;margin-top:8px;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #ddd;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${paper === 'thermal' ? ((isCompact || isMinimal) ? '9px' : '10.5px') : '13px'};text-align:left}
 th{background:${colorMode ? accent : '#f3f3f3'};${colorMode ? 'color:#fff;' : ''}}
 @media print{.noprint{display:none}}</style></head><body>
 ${bannerHtml}
@@ -346,13 +380,15 @@ ${doc.partyPhone ? `<div style="color:#333;font-size:11px;">Ph: ${esc(doc.partyP
 ${!isMinimal && doc.partyAddress ? `<div style="color:#333;font-size:11px;">${esc(doc.partyAddress)}</div>` : ''}
 ${doc.statusText ? `<div style="margin-top:4px;"><span style="display:inline-block;background:#dcfce7;color:#166534;font-size:10px;font-weight:800;padding:2px 8px;border-radius:999px;">${esc(doc.statusText)}</span></div>` : ''}
 ${metaGrid}
-<table><thead>${narrowThermal && !isDetailed && !isBarcode
-  ? '<tr><th>#</th><th>Item</th><th style="text-align:right">Amount</th></tr>'
-  : `<tr><th>#</th><th>Item</th>${isDetailed ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${isBarcode ? '<th style="text-align:right">Barcode</th>' : ''}</tr>`}</thead><tbody>${itemRows}</tbody></table>
+<table>${narrowThermal
+  ? '<colgroup><col style="width:72%"><col style="width:28%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Amount</th></tr></thead>'
+  : isThermalPaper
+    ? '<colgroup><col style="width:46%"><col style="width:12%"><col style="width:19%"><col style="width:23%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead>'
+    : `<thead><tr><th>#</th><th>Item</th>${isDetailed ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${isBarcode ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>
 ${totals}
 ${footerNote}${closing}${footerSettingNote}${staff}
 <p class="noprint"><button onclick="window.print()">Print</button></p>
-</body></html>`;
+${OVERFLOW_CHECK_SCRIPT}</body></html>`;
 }
 
 // Renders one sample dosage sticker. Mirrors .NET RenderStickerPreview:
@@ -373,6 +409,7 @@ function renderStickerHtml({ setting, template, q }) {
     ? String(q.footer_note) : (setting.note || '');
 
   const storeName = setting.store_name || 'Karobar Pharmacy';
+  template = String(template || 'standard').toLowerCase();
   const isMinimal = template === 'minimal';
   const isBold = template === 'bold';
   const isUrdu = template === 'urdu_focus';
@@ -421,7 +458,7 @@ router.get('/thermal-preview/:template', previewGuard, async (req, res, next) =>
     const setting = await loadSetting();
     if (req.query.note !== undefined) setting.note = String(req.query.note);
     const doc = sampleDocument(req.query.doc_type);
-    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'thermal' }));
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'thermal', overrides: overridesFromQuery(req.query) }));
   } catch (e) { next(e); }
 });
 
@@ -433,7 +470,7 @@ router.get('/a4-preview/:template', previewGuard, async (req, res, next) => {
     const setting = await loadSetting();
     if (req.query.note !== undefined) setting.note = String(req.query.note);
     const doc = sampleDocument(req.query.doc_type);
-    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'a4' }));
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: 'a4', overrides: overridesFromQuery(req.query) }));
   } catch (e) { next(e); }
 });
 
@@ -464,8 +501,39 @@ router.get('/share-preview/:size/:template', previewGuard, async (req, res, next
       doc.docNo = 'INV-00104';
       doc.partyName = 'Muhammad Usman';
     }
-    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: size, colorMode: true }));
+    res.type('html').send(renderInvoiceHtml({ doc, setting, template, paper: size, colorMode: true, overrides: overridesFromQuery(req.query) }));
   } catch (e) { next(e); }
+});
+
+// GET /print/ruler-slip — calibration ruler: mm ticks across the full
+// physical paper width with the current content box marked. Print it,
+// measure where ink actually lands, set printable width + offset from
+// the measurement. Accepts the same unsaved-value overrides.
+router.get('/ruler-slip', previewGuard, async (req, res, next) => {
+  try {
+    const setting = await loadSetting();
+    const template = norm(req.query.template || setting.thermal_template || 'standard');
+    const { geometry: cal } = resolvePrintRequest(setting, {
+      paper: 'thermal', template, overrides: overridesFromQuery(req.query),
+    });
+    const ticks = [];
+    for (let mm = 0; mm <= cal.paperWidthMm; mm += 2) {
+      const major = mm % 10 === 0;
+      ticks.push(`<div style="position:absolute;left:${mm}mm;top:0;width:0;border-left:1px solid #000;height:${major ? 8 : 4}mm;">${major ? `<span style="position:absolute;top:8mm;left:-3mm;width:6mm;text-align:center;font-size:7px;">${mm}</span>` : ''}</div>`);
+    }
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="karobar-print-config" content="${esc(printMetaContent(cal, { document: 'ruler-slip' }))}"><meta name="karobar-template" content="${esc(template)}"><title>Printer ruler slip</title>
+<style>${cal.pageCss}*{box-sizing:border-box;}body{font-family:system-ui,sans-serif;margin:0;width:${cal.paperWidthMm}mm;color:#000;font-size:10px;}
+@media print{.noprint{display:none}}</style></head><body>
+<div style="margin-left:${cal.leftOffsetMm}mm;width:${cal.contentWidthMm}mm;border:2px solid #000;padding:4px;text-align:center;font-weight:800;">CONTENT ${cal.contentWidthMm}mm on ${cal.paperWidthMm}mm paper<br><small>offset ${cal.leftOffsetMm}mm &bull; template ${esc(template)} &bull; ${esc(setting.store_name || 'Karobar App')}</small></div>
+<div style="position:relative;height:14mm;margin-top:4mm;">${ticks.join('')}</div>
+<p style="margin:2mm;">Measure the printed ruler: the last visible tick = printable width. If the content box right edge is cut, reduce Printable Width; if shifted, adjust Left Offset. Numbers are mm from the paper left edge.</p>
+<p class="noprint"><button onclick="window.print()">Print ruler slip</button></p>
+${OVERFLOW_CHECK_SCRIPT}</body></html>`;
+    res.type('html').send(html);
+  } catch (e) {
+    if (e && e.code === 'PRINT_RESOLUTION') return res.status(422).type('text').send(e.message);
+    next(e);
+  }
 });
 
 // GET /print/preview-url?path=/print/thermal-preview/standard&... —
@@ -475,7 +543,7 @@ router.get('/preview-url', authMiddleware, (req, res) => {
   const raw = String(req.query.path || '');
   let u;
   try { u = new URL(raw, 'http://localhost'); } catch (_) { return res.status(422).json({ message: 'Invalid preview path' }); }
-  if (!/^\/print\/(thermal-preview|a4-preview|sticker-preview|share-preview)(\/|$)/.test(u.pathname)) {
+  if (!/^\/print\/(thermal-preview|a4-preview|sticker-preview|share-preview|ruler-slip)(\/|$)/.test(u.pathname)) {
     return res.status(422).json({ message: 'Invalid preview path' });
   }
   const query = {};

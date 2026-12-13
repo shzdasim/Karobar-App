@@ -210,6 +210,11 @@ export default function Setting() {
     print_scale_mode: "noscale",
     print_contrast_mode: "normal",
     print_show_logo: true,
+    print_paper_size_mm: 0,
+    print_left_offset_mm: 0,
+    print_geometry_version: 2,
+    print_printer_device: "",
+    print_calibration_json: null,
     share_paper_size: "a4",
     share_show_logo: true,
     logo_url: null,
@@ -441,6 +446,11 @@ export default function Setting() {
           data.print_show_logo !== undefined && data.print_show_logo !== null
             ? Boolean(Number(data.print_show_logo))
             : true,
+        print_paper_size_mm: Number(data.print_paper_size_mm ?? 0),
+        print_left_offset_mm: Number(data.print_left_offset_mm ?? 0),
+        print_geometry_version: Number(data.print_geometry_version ?? 2),
+        print_printer_device: data.print_printer_device || "",
+        print_calibration_json: data.print_calibration_json ?? null,
         share_paper_size: data.share_paper_size || "a4",
         share_show_logo:
           data.share_show_logo !== undefined && data.share_show_logo !== null
@@ -613,6 +623,15 @@ export default function Setting() {
       fd.append("print_scale_mode", form.print_scale_mode || "noscale");
       fd.append("print_contrast_mode", form.print_contrast_mode || "normal");
       fd.append("print_show_logo", form.print_show_logo !== false ? "1" : "0");
+      fd.append("print_paper_size_mm", String(form.print_paper_size_mm ?? 0));
+      fd.append("print_left_offset_mm", String(form.print_left_offset_mm ?? 0));
+      fd.append("print_geometry_version", "2");
+      fd.append("print_printer_device", form.print_printer_device || "");
+      if (form.print_calibration_json !== undefined && form.print_calibration_json !== null) {
+        fd.append("print_calibration_json",
+          typeof form.print_calibration_json === "string"
+            ? form.print_calibration_json : JSON.stringify(form.print_calibration_json));
+      }
       fd.append("share_paper_size", form.share_paper_size || "a4");
       fd.append("share_show_logo", form.share_show_logo !== false ? "1" : "0");
       fd.append("navigation_style", form.navigation_style || "sidebar");

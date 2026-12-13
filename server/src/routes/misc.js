@@ -41,9 +41,10 @@ router.get('/share/print', requireSignedOrBearer((req) => sharePrintScope(req.qu
     if (!(await assertShareDocExists(type, params))) return res.status(404).send('Not found');
     const ctx = await resolveShareContext(type, params);
     const setting = ctx.setting || {};
-    const paper = String(req.query.paper || setting.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const rawTpl = String(req.query.template || (paper === 'thermal' ? setting.thermal_template : setting.a4_template) || 'standard').toLowerCase();
-    const template = SUPPORTED_PDF_DESIGNS.includes(rawTpl) ? rawTpl : 'standard';
+    const { resolveOrSend } = require('../services/printResolution');
+    const resolvedPrint = resolveOrSend(res, setting, { paper: req.query.paper, template: req.query.template });
+    if (!resolvedPrint) return;
+    const { paper, template } = resolvedPrint;
     const pd = ctx.printDoc || {};
     const doc = {
       kind: type, title: pd.title || ctx.title, docNo: pd.docNo || String(params.id || ''),
@@ -68,11 +69,12 @@ router.get('/share/print-url', async (req, res, next) => {
     if (!SUPPORTED_TYPES.includes(type)) return res.status(422).json({ message: 'Unsupported document type' });
     const params = { type, id: req.query.id, customer_id: req.query.customer_id, supplier_id: req.query.supplier_id };
     if (!(await assertShareDocExists(type, params))) return res.status(404).json({ message: 'Not found' });
-    const [setRows] = await pool.query('SELECT printer_type, thermal_template, a4_template FROM settings WHERE id = 1 LIMIT 1');
-    const s = setRows[0] || {};
-    const paper = String(req.query.paper || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
-    const tpl = String(req.query.template || (paper === 'thermal' ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
-    const q = { type, paper, template: tpl };
+    // Render-time resolution: mint carries only explicit overrides, so a
+    // Settings template change applies to the very next print.
+    const q = { type };
+    if (req.query.paper) q.paper = String(req.query.paper).toLowerCase();
+    if (req.query.template) q.template = String(req.query.template).toLowerCase();
+    const paper = q.paper || null; const tpl = q.template || null;
     if (params.id) q.id = params.id;
     if (params.customer_id) q.customer_id = params.customer_id;
     if (params.supplier_id) q.supplier_id = params.supplier_id;
@@ -111,6 +113,14 @@ const ENTITY_TYPES = {
   stocktake_session: { table: 'stocktake_sessions', label: 'Stocktake Session' },
   stocktakesession: { table: 'stocktake_sessions', label: 'Stocktake Session' },
   stocktake: { table: 'stocktake_sessions', label: 'Stocktake Session' },
+  cash_drawer_session: { table: 'cash_drawer_sessions', label: 'Cash Drawer Session' },
+  cashdrawersession: { table: 'cash_drawer_sessions', label: 'Cash Drawer Session' },
+  regular_refill_reminder: { table: 'customers', label: 'Regular Refill Reminder' },
+  delivery_challan: { table: 'sale_invoices', label: 'Delivery Challan' },
+  quotation: { table: 'invoice_drafts', label: 'Quotation' },
+  customer_ledger: { table: 'customers', label: 'Customer Ledger' },
+  supplier_ledger: { table: 'suppliers', label: 'Supplier Ledger' },
+  purchase_order: { table: 'purchase_orders', label: 'Purchase Order' },
 };
 const FQCN_TO_SHORT = {
   'app\\models\\saleinvoice': 'sale_invoice',

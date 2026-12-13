@@ -194,7 +194,9 @@ test('0.4: minted signed print URL works; tampered/expired/id-swapped fail; Bear
 
   const swapped = signedPath.replace(`/sale-invoices/${saleId}/`, `/sale-invoices/${saleId + 1}/`);
   assert.equal((await api(swapped, { auth: null })).status, 403, 'id swap 403');
-  const tampered = signedPath.replace('template=', 'template=x');
+  // Render-time resolution: minted URL carries no template; ADDING one
+  // must break the signature (scope binds template, default standard).
+  const tampered = signedPath + '&template=detailed';
   assert.equal((await api(tampered, { auth: null })).status, 403, 'template tamper 403');
   const expired = signedPath.replace(/exp=\d+/, 'exp=1000000000');
   assert.equal((await api(expired, { auth: null })).status, 403, 'expired 403');

@@ -301,6 +301,7 @@ export default function ShowStockAdjustment() {
             border-radius: 0.75rem;
           }
         }
+        @page { size: A4 portrait; margin: 10mm; }
         @media print {
           body * { visibility: hidden; }
           #stock-adjustment-voucher-root, #stock-adjustment-voucher-root * { visibility: visible; }

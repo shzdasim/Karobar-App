@@ -12,6 +12,7 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { BarcodeSvg, generateBarcodeSvgString } from "@/utils/barcode";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
+import { resolvePrintGeometry, resolveLabelGeometry, printMetaTag } from "@/utils/printGeometry.js";
 import {
   QrCodeIcon,
   PrinterIcon,
@@ -1199,20 +1200,25 @@ export default function BarcodeIndex() {
           .join("");
       }
 
-      const pageSizeCss = isRoll
-        ? `@page { size: ${wMm}mm ${hMm}mm; margin: 0; }`
-        : `@page { size: A4 portrait; margin: 0; }`;
+      // Geometry v2: roll label IS the physical paper (exact W x H);
+      // sheet is A4. Meta lets Electron size the job from the document,
+      // not from receipt-printer settings.
+      const geometry = isRoll
+        ? resolveLabelGeometry({ paperWidthMm: wMm, paperHeightMm: hMm, marginLeftMm: layout.margin_left_mm, marginRightMm: layout.margin_right_mm, template: "barcode-label" })
+        : resolvePrintGeometry({}, { paper: "a4", template: "barcode-label-sheet" });
+      const pageSizeCss = geometry.pageCss;
 
       const fullHtml = `
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="utf-8" />
+          ${printMetaTag(geometry, { labelHeightMm: isRoll ? hMm : null })}
           <title>Print Barcode Labels - Karobar</title>
           <style>
             ${pageSizeCss}
             * { box-sizing: border-box; margin: 0; padding: 0; }
-            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            body { width: ${isRoll ? `${wMm}mm` : "210mm"}; margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #fff; color: #000; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 
             /* Roll container */
             .roll-label {

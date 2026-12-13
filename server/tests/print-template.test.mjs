@@ -20,11 +20,12 @@ const doc = {
 };
 const setting = { store_name: 'City Pharmacy', address: 'Shop #3', phone_number: '0343-5062036', currency_symbol: 'Rs.' };
 
-test('calibration: 80mm auto lays out at 72mm safe content on 80mm paper', () => {
+test('calibration: 80mm auto lays out at 68mm safe content on 80mm paper (v2)', () => {
   const cal = getPrintCalibration({}, 'thermal', 'standard');
   assert.equal(cal.paperWidthMm, 80);
-  assert.equal(cal.contentWidthMm, 72);
-  assert.equal(cal.widthCss, '72mm');
+  assert.equal(cal.contentWidthMm, 68);
+  assert.equal(cal.widthCss, '68mm');
+  assert.equal(cal.leftOffsetMm, 6);
   assert.match(cal.pageCss, /size:80mm/);
 });
 
@@ -38,12 +39,12 @@ test('calibration: 58mm templates lay out at 48mm safe content', () => {
 
 test('calibration: explicit custom width honoured, margins inset content', () => {
   assert.equal(getPrintCalibration({ print_paper_width_mm: 68 }, 'thermal', 'standard').contentWidthMm, 68);
-  assert.equal(getPrintCalibration({ print_margin_left_mm: 2, print_margin_right_mm: 2 }, 'thermal', 'standard').contentWidthMm, 68);
+  assert.equal(getPrintCalibration({ print_margin_left_mm: 2, print_margin_right_mm: 2 }, 'thermal', 'standard').contentWidthMm, 64);
 });
 
 test('renderer: 80mm receipt fits, amounts nowrap, template meta present', () => {
   const html = renderInvoiceHtml({ doc, setting, template: 'standard', paper: 'thermal', isSample: false });
-  assert.match(html, /width:72mm/);
+  assert.match(html, /width:68mm/);
   assert.match(html, /box-sizing:border-box/);
   assert.match(html, /Amount<\/th>/);
   assert.match(html, /white-space:nowrap;">Rs\. 120\.00/);

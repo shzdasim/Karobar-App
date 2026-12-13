@@ -444,6 +444,7 @@ export default function MissingReports({ type }) {
   return (
     <div id="missing-report-printable" className="report-page">
       <style>{`
+        @page { size: A4 portrait; margin: 10mm; }
         @media print {
           body * { visibility: hidden; }
           #missing-report-printable, #missing-report-printable * { visibility: visible; }

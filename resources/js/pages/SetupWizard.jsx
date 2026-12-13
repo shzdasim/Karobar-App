@@ -137,6 +137,20 @@ export default function SetupWizard() {
     printer_type: "thermal",
     thermal_template: "standard",
     a4_template: "standard",
+    print_paper_width_mm: 0,
+    print_paper_size_mm: 0,
+    print_left_offset_mm: 0,
+    print_geometry_version: 2,
+    print_printer_device: "",
+    print_calibration_json: null,
+    print_margin_left_mm: 0,
+    print_margin_right_mm: 0,
+    print_margin_top_mm: 0,
+    print_margin_bottom_mm: 6,
+    print_font_scale: 100,
+    print_scale_mode: "noscale",
+    print_contrast_mode: "normal",
+    print_show_logo: true,
     share_paper_size: "a4",
     share_show_logo: true,
     logo_url: null,
@@ -257,6 +271,21 @@ export default function SetupWizard() {
         printer_type: s.printer_type || "thermal",
         thermal_template: s.thermal_template || "standard",
         a4_template: s.a4_template || "standard",
+        print_paper_width_mm: Number(s.print_paper_width_mm ?? 0),
+        print_paper_size_mm: Number(s.print_paper_size_mm ?? 0),
+        print_left_offset_mm: Number(s.print_left_offset_mm ?? 0),
+        print_geometry_version: Number(s.print_geometry_version ?? 2),
+        print_printer_device: s.print_printer_device || "",
+        print_calibration_json: s.print_calibration_json ?? null,
+        print_margin_left_mm: Number(s.print_margin_left_mm ?? 0),
+        print_margin_right_mm: Number(s.print_margin_right_mm ?? 0),
+        print_margin_top_mm: Number(s.print_margin_top_mm ?? 0),
+        print_margin_bottom_mm: Number(s.print_margin_bottom_mm ?? 6),
+        print_font_scale: Number(s.print_font_scale ?? 100),
+        print_scale_mode: s.print_scale_mode || "noscale",
+        print_contrast_mode: s.print_contrast_mode || "normal",
+        print_show_logo: s.print_show_logo !== undefined && s.print_show_logo !== null
+          ? Boolean(Number(s.print_show_logo)) : true,
         share_paper_size: s.share_paper_size || "a4",
         share_show_logo:
           s.share_show_logo !== undefined && s.share_show_logo !== null
@@ -362,6 +391,24 @@ export default function SetupWizard() {
     fd.append("printer_type", form.printer_type || "thermal");
     fd.append("thermal_template", form.thermal_template || "standard");
     fd.append("a4_template", form.a4_template || "standard");
+    fd.append("print_paper_width_mm", String(form.print_paper_width_mm ?? 0));
+    fd.append("print_paper_size_mm", String(form.print_paper_size_mm ?? 0));
+    fd.append("print_left_offset_mm", String(form.print_left_offset_mm ?? 0));
+    fd.append("print_geometry_version", "2");
+    fd.append("print_printer_device", form.print_printer_device || "");
+    if (form.print_calibration_json !== undefined && form.print_calibration_json !== null) {
+      fd.append("print_calibration_json",
+        typeof form.print_calibration_json === "string"
+          ? form.print_calibration_json : JSON.stringify(form.print_calibration_json));
+    }
+    fd.append("print_margin_left_mm", String(form.print_margin_left_mm ?? 0));
+    fd.append("print_margin_right_mm", String(form.print_margin_right_mm ?? 0));
+    fd.append("print_margin_top_mm", String(form.print_margin_top_mm ?? 0));
+    fd.append("print_margin_bottom_mm", String(form.print_margin_bottom_mm ?? 6));
+    fd.append("print_font_scale", String(form.print_font_scale ?? 100));
+    fd.append("print_scale_mode", form.print_scale_mode || "noscale");
+    fd.append("print_contrast_mode", form.print_contrast_mode || "normal");
+    fd.append("print_show_logo", form.print_show_logo !== false ? "1" : "0");
     fd.append("share_paper_size", form.share_paper_size || "a4");
     fd.append("share_show_logo", form.share_show_logo !== false ? "1" : "0");
     fd.append("navigation_style", form.navigation_style || "sidebar");

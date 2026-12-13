@@ -30,6 +30,7 @@ import BrandSearch from "../components/BrandSearch.jsx";
 import SupplierSearch from "../components/SupplierSearch.jsx";
 import ModernDatePicker, { toISODate } from "@/components/ModernDatePicker.jsx";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
+import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
 import {
   arrangePurchaseOrderRows,
   purchaseOrderArrangements,
@@ -139,6 +140,7 @@ export default function PurchaseOrder() {
 
   // === Printer Type (a4 | thermal) ===
   const [printerType, setPrinterType] = useState("a4");
+  const [printSetting, setPrintSetting] = useState({});
 
   // === Keyboard Navigation State/Refs ===
   // Track selected row by stable _rowId and only move focus/selection when explicitly navigating rows.
@@ -153,6 +155,7 @@ export default function PurchaseOrder() {
     axios
       .get("/api/settings")
       .then(({ data }) => {
+        if (data) setPrintSetting(data);
         if (data?.printer_type) {
           setPrinterType(String(data.printer_type).toLowerCase() === "thermal" ? "thermal" : "a4");
         }
@@ -439,11 +442,16 @@ export default function PurchaseOrder() {
         )
         .join("");
 
+      // Geometry v2 from Settings: @page = physical paper (58/80),
+      // receipt body = content width (68/48 Auto) at left offset.
+      // Was hardcoded 80mm page + 72mm receipt (clipped on 58mm rolls
+      // and at the 72mm head edge on 80mm).
+      const geometry = resolvePrintGeometry(printSetting, { paper: isA4 ? "a4" : "thermal" });
       const thermalCss = `
-        @page { size: 80mm auto; margin: 0; }
+        ${geometry.pageCss}
         * { box-sizing: border-box; }
         body { margin:0; padding:0; color:#000; background:#fff; font-family:'Courier New',monospace; font-weight:700; font-size:12px; line-height:1.35; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
-        .receipt { width:72mm; max-width:100%; margin:0 auto; padding:8px 6px; }
+        .receipt { width:${geometry.contentWidthMm}mm; max-width:100%; margin:0 0 0 ${geometry.leftOffsetMm}mm; padding:8px 6px; }
         .store { font-size:18px; text-align:center; }
         .meta { text-align:center; font-size:10px; }
         .hr { border-top:1px dashed #000; margin:5px 0; }
@@ -459,9 +467,9 @@ export default function PurchaseOrder() {
       `;
 
       const a4Css = `
-        @page { size: A4; margin: 14mm; }
+        ${geometry.pageCss}
         * { box-sizing: border-box; }
-        body { margin:0; padding:0; color:#111; background:#fff; font-family:Arial,Helvetica,sans-serif; }
+        body { margin:0; padding:14mm 10mm; color:#111; background:#fff; font-family:Arial,Helvetica,sans-serif; }
         .page { width:100%; }
         .header { display:flex; align-items:center; gap:14px; border-bottom:1px solid #ccc; padding-bottom:12px; }
         .store h1 { margin:0; font-size:20px; letter-spacing:.4px; }
@@ -485,6 +493,7 @@ export default function PurchaseOrder() {
 <html>
 <head>
 <meta charset="utf-8"/>
+${printMetaTag(geometry)}
 <title>Purchase Order Forecast</title>
 <style>${isA4 ? a4Css : thermalCss}</style>
 </head>
@@ -550,7 +559,7 @@ ${
 </body>
 </html>`;
     },
-    [createOrderPreview, resultBrandKey, availableBrands, appliedBrands, orderRows]
+    [createOrderPreview, resultBrandKey, availableBrands, appliedBrands, orderRows, printSetting]
   );
 
   const doPrint = useCallback(

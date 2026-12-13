@@ -65,6 +65,13 @@ const SETTING_DEFAULTS = {
   print_scale_mode: 'noscale',
   print_contrast_mode: 'normal',
   print_show_logo: 1,
+  // Print geometry schema v2 (2026-12-13 port): physical paper size,
+  // calibration offset, preferred device, per-printer calibration map.
+  print_paper_size_mm: 0,
+  print_left_offset_mm: 0,
+  print_geometry_version: 2,
+  print_printer_device: '',
+  print_calibration_json: null,
 };
 
 
@@ -112,6 +119,11 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['print_scale_mode', "VARCHAR(32) NOT NULL DEFAULT 'noscale'"],
   ['print_contrast_mode', "VARCHAR(32) NOT NULL DEFAULT 'normal'"],
   ['print_show_logo', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['print_paper_size_mm', 'INT NOT NULL DEFAULT 0'],
+  ['print_left_offset_mm', 'DECIMAL(5,2) NOT NULL DEFAULT 0'],
+  ['print_geometry_version', 'INT NOT NULL DEFAULT 2'],
+  ['print_printer_device', "VARCHAR(255) NOT NULL DEFAULT ''"],
+  ['print_calibration_json', 'JSON NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -173,7 +185,9 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_pos_fee_amount', 'fbr_auto_sync',
       'print_paper_width_mm', 'print_margin_left_mm', 'print_margin_right_mm',
       'print_margin_top_mm', 'print_margin_bottom_mm', 'print_font_scale',
-      'print_scale_mode', 'print_contrast_mode', 'print_show_logo'];
+      'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
+      'print_paper_size_mm', 'print_left_offset_mm', 'print_geometry_version',
+      'print_printer_device'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -321,6 +335,47 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         return res.status(422).json({ message: 'The printer_type must be thermal or a4.', errors: { printer_type: ['Invalid printer type.'] } });
       }
       updates.printer_type = v;
+    }
+    // Print geometry v2 validation: loud 422, never silent clamp-and-save
+    // a width the printer cannot ink.
+    const printIntRanges = {
+      print_paper_width_mm: [0, 300], print_paper_size_mm: [0, 300],
+      print_margin_left_mm: [0, 40], print_margin_right_mm: [0, 40],
+      print_margin_top_mm: [0, 40], print_margin_bottom_mm: [0, 50],
+      print_font_scale: [70, 150],
+    };
+    for (const [f, [min, max]] of Object.entries(printIntRanges)) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({ message: `The ${f} must be an integer between ${min} and ${max}.`, errors: { [f]: ['Out of range.'] } });
+        }
+        updates[f] = v;
+      }
+    }
+    if (updates.print_paper_size_mm !== undefined && ![0, 58, 80].includes(updates.print_paper_size_mm)) {
+      return res.status(422).json({ message: 'The print_paper_size_mm must be 0 (Auto), 58, or 80.', errors: { print_paper_size_mm: ['Invalid paper size.'] } });
+    }
+    if (updates.print_left_offset_mm !== undefined && updates.print_left_offset_mm !== null && updates.print_left_offset_mm !== '') {
+      const v = Number(updates.print_left_offset_mm);
+      if (!Number.isFinite(v) || v < -10 || v > 10) {
+        return res.status(422).json({ message: 'The print_left_offset_mm must be between -10 and 10.', errors: { print_left_offset_mm: ['Out of range.'] } });
+      }
+      updates.print_left_offset_mm = Math.round(v * 100) / 100;
+    }
+    if (b.print_calibration_json !== undefined) {
+      try {
+        const parsed = typeof b.print_calibration_json === 'string'
+          ? JSON.parse(b.print_calibration_json) : b.print_calibration_json;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          updates.print_calibration_json = JSON.stringify(parsed);
+        }
+      } catch (_) { /* malformed: keep existing calibration */ }
+    }
+    // Any print-field save stamps the geometry schema version, so legacy
+    // width values are known-reinterpreted from here on.
+    if (Object.keys(updates).some((k) => k.startsWith('print_'))) {
+      updates.print_geometry_version = 2;
     }
     const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
     if (filteredEntries.length) {

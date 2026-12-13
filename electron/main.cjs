@@ -1021,6 +1021,18 @@ async function listPrintersFor(wc) {
 
 async function resolvePrintRouting(wc, fromCounterTerminal) {
   if (!fromCounterTerminal) {
+    const preferred = getPrinterSettingsFromDb().print_printer_device;
+    if (preferred) {
+      const printers = await listPrintersFor(wc);
+      const routing = resolvePrinterRouting({
+        isCounterTerminal: true, choice: { deviceName: preferred }, printers,
+      });
+      if (routing.deviceName) {
+        console.log('[print] preferred printer:', routing.deviceName);
+        return routing;
+      }
+      console.warn('[print] preferred printer unavailable, using system default:', preferred);
+    }
     return resolvePrinterRouting({ isCounterTerminal: false });
   }
   const choice = printerChoiceStore().read();
@@ -1040,6 +1052,8 @@ function getPrinterSettingsFromDb() {
     thermal_template: 'standard',
     a4_template: 'standard',
     print_paper_width_mm: 0,
+    print_paper_size_mm: 0,
+    print_printer_device: '',
     print_margin_top_mm: 0,
     print_margin_right_mm: 0,
     print_margin_bottom_mm: 6,
@@ -1058,6 +1072,8 @@ function getPrinterSettingsFromDb() {
         thermal_template: String(row.thermal_template || 'standard').toLowerCase(),
         a4_template: String(row.a4_template || 'standard').toLowerCase(),
         print_paper_width_mm: Number(row.print_paper_width_mm) || 0,
+        print_paper_size_mm: Number(row.print_paper_size_mm) || 0,
+        print_printer_device: String(row.print_printer_device || ''),
         print_margin_top_mm: Number(row.print_margin_top_mm) || 0,
         print_margin_right_mm: Number(row.print_margin_right_mm) || 0,
         print_margin_bottom_mm: row.print_margin_bottom_mm !== undefined && row.print_margin_bottom_mm !== null ? Number(row.print_margin_bottom_mm) : 6,
@@ -1075,18 +1091,30 @@ async function readDocumentPrintConfig(wc) {
   try {
     return await wc.executeJavaScript(`(function(){
       var m = document.querySelector('meta[name="karobar-print-config"]');
+      var t = document.querySelector('meta[name="karobar-template"]');
       var cfg = null;
       if (m) {
         try { cfg = JSON.parse(m.getAttribute('content') || ''); } catch(_) {}
       }
       var h = Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0);
-      return { cfg: cfg, scrollHeightPx: h };
+      var overflowPx = Number(document.documentElement && document.documentElement.dataset
+        ? document.documentElement.dataset.karobarOverflowPx : 0) || 0;
+      return { cfg: cfg, template: t ? t.getAttribute('content') : null,
+        scrollHeightPx: h, overflowPx: overflowPx, title: document.title || '' };
     })()`);
   } catch (_) {
-    return { cfg: null, scrollHeightPx: 0 };
+    return { cfg: null, template: null, scrollHeightPx: 0, overflowPx: 0, title: '' };
   }
 }
 
+// ONE page authority (print geometry schema v2): Electron pageSize =
+// PHYSICAL paper from the document's resolved geometry meta;
+// preferCSSPageSize is OFF (CSS @page merely agrees, margin 0);
+// margins are marginType none (content offset/margins are in the
+// layout, never double-applied); scaleFactor pinned 1. The shell does
+// NOT re-derive width from settings — that duplicate derivation was
+// the custom-width trap. Settings are only a fallback for documents
+// with no geometry meta (legacy/app pages).
 async function resolvePrintOptions(wc) {
   const settings = getPrinterSettingsFromDb();
   const urlStr = wc.getURL();
@@ -1094,64 +1122,61 @@ async function resolvePrintOptions(wc) {
   try {
     if (urlStr && /^https?:\/\//i.test(urlStr)) {
       const u = new URL(urlStr);
-      const qType = (u.searchParams.get('type') || '').toLowerCase();
+      const qType = (u.searchParams.get('type') || u.searchParams.get('paper') || '').toLowerCase();
       if (qType === 'thermal' || qType === 'a4') type = qType;
     }
   } catch (_) {}
 
-  const { cfg, scrollHeightPx } = await readDocumentPrintConfig(wc);
+  const doc = await readDocumentPrintConfig(wc);
+  const cfg = doc.cfg;
   if (cfg && typeof cfg.isThermal === 'boolean') {
     type = cfg.isThermal ? 'thermal' : 'a4';
   }
-
   const mmToMicrons = (mm) => Math.max(0, Math.round((Number(mm) || 0) * 1000));
-  const hasMargins =
-    settings.print_margin_top_mm ||
-    settings.print_margin_bottom_mm ||
-    settings.print_margin_left_mm ||
-    settings.print_margin_right_mm;
-  const margins = hasMargins
-    ? {
-        marginType: 'custom',
-        top: mmToMicrons(settings.print_margin_top_mm),
-        bottom: mmToMicrons(settings.print_margin_bottom_mm),
-        left: mmToMicrons(settings.print_margin_left_mm),
-        right: mmToMicrons(settings.print_margin_right_mm),
-      }
-    : { marginType: 'none' };
 
+  let opts;
   if (type === 'thermal') {
-    const is58mm = ['minimal', 'compact'].includes(settings.thermal_template);
-    const cfgWidthMm = cfg && Number(cfg.paperWidthMm) >= 36 ? Number(cfg.paperWidthMm) : 0;
-    const widthMm =
-      settings.print_paper_width_mm > 0
-        ? Math.max(36, Math.min(120, settings.print_paper_width_mm))
-        : cfgWidthMm > 0
-        ? Math.max(36, Math.min(120, cfgWidthMm))
-        : is58mm
-        ? 58
-        : 80;
-    const contentMicrons = scrollHeightPx > 0 ? Math.round(scrollHeightPx * 264.583) : 160000;
-    const totalHeightMicrons = Math.max(
-      60000,
-      contentMicrons + mmToMicrons(settings.print_margin_top_mm) + mmToMicrons(settings.print_margin_bottom_mm) + 12000
-    );
-    return {
+    const eff = (cfg && cfg.effective) || {};
+    const paperWidthMm = Number(eff.paperWidthMm) >= 36
+      ? Number(eff.paperWidthMm)
+      : (settings.print_paper_size_mm === 58 || settings.print_paper_size_mm === 80
+        ? settings.print_paper_size_mm
+        : ['minimal', 'compact'].includes(settings.thermal_template) ? 58 : 80);
+    const contentMicrons = doc.scrollHeightPx > 0 ? Math.round(doc.scrollHeightPx * 264.583) : 160000;
+    const totalHeightMicrons = Math.max(60000, contentMicrons + 12000);
+    opts = {
       silent: true,
       printBackground: true,
-      preferCSSPageSize: true,
-      margins,
-      pageSize: { width: widthMm * 1000, height: totalHeightMicrons },
+      preferCSSPageSize: false,
+      margins: { marginType: 'none' },
+      scaleFactor: 100,
+      pageSize: { width: mmToMicrons(paperWidthMm), height: totalHeightMicrons },
+    };
+  } else {
+    opts = {
+      silent: true,
+      printBackground: true,
+      preferCSSPageSize: false,
+      margins: { marginType: 'none' },
+      scaleFactor: 100,
+      pageSize: 'A4',
     };
   }
-
-  return {
-    silent: true,
-    printBackground: true,
-    preferCSSPageSize: true,
-    ...(hasMargins ? { margins } : {}),
-    pageSize: 'A4',
-  };
+  // Per-job diagnostic: requested vs effective geometry, template,
+  // overflow flag. No silent clipping, no guessing after the fact.
+  console.log('[print] job', JSON.stringify({
+    title: doc.title, template: doc.template || (cfg && cfg.template) || null,
+    paper: type, schemaVersion: (cfg && cfg.schemaVersion) || null,
+    requested: (cfg && cfg.requested) || null,
+    effective: (cfg && cfg.effective) || null,
+    warnings: (cfg && cfg.warnings) || [],
+    overflowPx: doc.overflowPx,
+    pageSize: opts.pageSize, preferCSSPageSize: false, scaleFactor: 100,
+  }));
+  if (doc.overflowPx > 1) {
+    console.warn(`[print] OVERFLOW ${doc.overflowPx}px beyond page width — content may clip; check Calibration Studio width/offset`);
+  }
+  return opts;
 }
 
 async function silentPrintWebContents(wc, { fromCounterTerminal } = {}) {

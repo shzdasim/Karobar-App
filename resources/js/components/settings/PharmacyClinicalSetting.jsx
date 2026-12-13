@@ -18,6 +18,7 @@ import Select from "react-select";
 import { GlassInput } from "@/components/Glass.jsx";
 import { BeakerIcon, TagIcon, PrinterIcon } from "@heroicons/react/24/solid";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
+import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
 
 const STICKER_SIZE_PRESETS = [
   { value: "72x35", label: "72 × 35 mm (72mm Thermal Roll)", width_mm: 72, height_mm: 35 },
@@ -118,7 +119,7 @@ export function ClinicalToggle({ checked, onChange, disabled = false, label = ""
 
 // Standalone printable HTML for one sample sticker (Node has no
 // /print/sticker-preview endpoint, so the sample is rendered client-side).
-export function buildSampleStickerHtml(config, storeName) {
+export function buildSampleStickerHtml(config, storeName, setting = {}) {
   const cfg = { ...DEFAULT_STICKER_CONFIG, ...(config || {}) };
   const wMm = Math.max(25, Math.min(150, Number(cfg.width_mm || 72)));
   const hMm = Math.max(15, Math.min(120, Number(cfg.height_mm || 35)));
@@ -133,9 +134,31 @@ export function buildSampleStickerHtml(config, storeName) {
   const header = cfg.template === "bold"
     ? `<div style="background:#111;color:#fff;padding:2px 6px;margin:-8px -10px 4px;display:flex;justify-content:space-between;text-transform:uppercase;font-size:${px(cfg.font_size_header, 9)}px;font-weight:${Number(cfg.font_weight_header || 800)}"><span>${cfg.show_shop_name ? esc(storeName) : ""}</span><span>${cfg.show_invoice_meta ? "SI-00042 • 17/11/26" : ""}</span></div>`
     : `<div style="display:flex;justify-content:space-between;text-transform:uppercase;border-bottom:1px solid #111;padding-bottom:2px;font-size:${px(cfg.font_size_header, 9)}px;font-weight:${Number(cfg.font_weight_header || 800)}"><span>${cfg.show_shop_name ? esc(storeName) : ""}</span><span>${cfg.show_invoice_meta ? "SI-00042 • 17/11/26" : ""}</span></div>`;
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sample Dosage Sticker</title>
-<style>body{font-family:system-ui,sans-serif;margin:0;padding:8px;color:#111;background:#fff}</style></head><body>
-<div style="width:${wMm}mm;min-height:${hMm}mm;border:1px solid #111;border-radius:2px;padding:8px 10px;margin:0 auto;display:flex;flex-direction:column;justify-content:space-between">
+  // Geometry v2, mirroring server renderDosageLabelsHtml: sticker width
+  // is content; receipt roll = centred on 58/80mm paper, label printer
+  // = exact die-cut @page. Was: no @page/meta, width+padding overflow.
+  const isLabelPrinter = String(cfg.printer_mode || "") === "label_printer";
+  const paperMm = isLabelPrinter ? wMm : (wMm <= 48 ? 58 : 80);
+  const geometry = resolvePrintGeometry(setting, {
+    paper: "thermal", template: cfg.template || "classic",
+    overrides: {
+      print_paper_width_mm: wMm,
+      print_paper_size_mm: paperMm === 58 || paperMm === 80 ? paperMm : 0,
+      print_margin_left_mm: 0, print_margin_right_mm: 0,
+      print_margin_top_mm: 0, print_margin_bottom_mm: 0,
+      print_scale_mode: cfg.scale_mode, print_contrast_mode: cfg.contrast_mode,
+    },
+  });
+  const contentMm = isLabelPrinter ? wMm : geometry.contentWidthMm;
+  const leftOffsetMm = isLabelPrinter ? 0 : geometry.leftOffsetMm;
+  const pageCss = isLabelPrinter ? `@page{size:${wMm}mm ${hMm}mm;margin:0;}` : geometry.pageCss;
+  const meta = printMetaTag(geometry, {
+    effective: { ...geometry.effective, paperWidthMm: paperMm, printableWidthMm: contentMm, contentWidthMm: contentMm, leftOffsetMm },
+    paperWidthMm: paperMm, labelHeightMm: hMm, printerMode: cfg.printer_mode || "receipt_roll",
+  });
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${meta}<title>Sample Dosage Sticker</title>
+<style>${pageCss}*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0 auto 0 ${leftOffsetMm}mm;width:${contentMm}mm;padding:8px 0;color:#111;background:#fff}</style></head><body>
+<div style="width:100%;min-height:${hMm}mm;border:1px solid #111;border-radius:2px;padding:8px 10px;margin:0 auto;display:flex;flex-direction:column;justify-content:space-between">
 ${cfg.show_shop_name || cfg.show_invoice_meta ? header : ""}
 ${cfg.show_patient || cfg.show_quantity || cfg.show_doctor ? `<div style="display:flex;justify-content:space-between;font-size:${px(cfg.font_size_patient, 8.5)}px;font-weight:${Number(cfg.font_weight_patient || 700)}"><span>${cfg.show_patient ? "Pt: Ahmed Khan" : ""}${cfg.show_doctor ? " • Dr: Tariq" : ""}</span>${cfg.show_quantity ? "<span>Qty: 20</span>" : ""}</div>` : ""}
 <div style="font-size:${px(cfg.font_size_product, 11)}px;font-weight:${Number(cfg.font_weight_product || 900)}">Tab. Panadol Extra 500mg</div>
@@ -241,7 +264,7 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
   const storeName = form?.store_name || "Karobar Pharmacy";
 
   const printSampleSticker = () => {
-    printHtmlViaIframe(buildSampleStickerHtml(config, storeName));
+    printHtmlViaIframe(buildSampleStickerHtml(config, storeName, form || {}));
   };
 
   const toggleCard = (key, title, note) => (

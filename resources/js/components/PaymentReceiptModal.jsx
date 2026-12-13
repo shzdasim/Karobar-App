@@ -13,6 +13,8 @@ import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import axios from "axios";
+import { printUrlViaIframe } from "@/utils/printHelper.js";
 
 export default function PaymentReceiptModal({
   isOpen,
@@ -46,8 +48,20 @@ export default function PaymentReceiptModal({
 
   if (!isOpen || !payment) return null;
 
-  const handlePrint = () => {
-    window.print();
+  // Print through the Settings template (signed /api/share/print-url,
+  // type=payment — same pattern as Payments), never the on-screen app
+  // page. Fallback: scoped window.print of this voucher only (A4
+  // @page below) if the print-url cannot be minted.
+  const handlePrint = async () => {
+    try {
+      const { data } = await axios.get("/api/share/print-url", {
+        params: { type: "payment", id: payment?.id }, cache: false,
+      });
+      if (data?.url) { await printUrlViaIframe(data.url); return; }
+      throw new Error("no print url");
+    } catch {
+      window.print();
+    }
   };
 
   const isCustomer = payment.party_type === "customer";
@@ -63,6 +77,7 @@ export default function PaymentReceiptModal({
       }}
     >
       <style>{`
+        @page { size: A4 portrait; margin: 10mm; }
         @media print {
           body * {
             visibility: hidden;

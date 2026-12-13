@@ -202,6 +202,7 @@ export default function NetProfitReport() {
     <div className="w-full max-w-full overflow-hidden space-y-4 sm:space-y-6 animate-fadeIn pb-16">
       {/* Print Styles */}
       <style>{`
+        @page { size: A4 portrait; margin: 10mm; }
         @media print {
           body * { visibility: hidden; }
           #pnl-printable, #pnl-printable * { visibility: visible; }

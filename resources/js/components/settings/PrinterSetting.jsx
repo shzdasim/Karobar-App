@@ -1,5 +1,6 @@
 // resources/js/components/settings/PrinterSetting.jsx
 import { useEffect, useState } from "react";
+import axios from "axios";
 import toast from "react-hot-toast";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 import { SignedPrintPreviewFrame, fetchSignedPrintUrl } from "@/components/SignedPrintPreview.jsx";
@@ -14,27 +15,40 @@ import {
   QrCodeIcon,
 } from "@heroicons/react/24/solid";
 
+// Print geometry contract (schema v2): print_paper_width_mm is the
+// PRINTABLE/CONTENT width inside the physical paper — never the paper
+// itself. 0 = Auto: 68mm content centred on 80mm paper (48mm on 58mm).
+// print_paper_size_mm is the physical roll (0 Auto, 58, 80). 72mm is the
+// nominal 80mm head span with zero slack: only after a ruler slip proves
+// this printer really inks the full 72mm.
 const CALIBRATION_PRESETS = [
   {
-    id: "thermal_80_safe_72",
-    label: "Fix Right Cut-Off (80mm Roll → 72mm Safe)",
-    tagline: "Fixes clipped totals/prices on standard 80mm POS printers",
+    id: "thermal_80_safe_68",
+    label: "80mm Roll — Safe Default (68mm content)",
+    tagline: "Recommended: 68mm printable content centred on 80mm paper, fixes clipped totals",
     printerType: "thermal",
-    values: { print_paper_width_mm: 72, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
+    values: { print_paper_size_mm: 80, print_paper_width_mm: 68, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
   },
   {
-    id: "thermal_80_narrow_68",
-    label: "Extra-Narrow 80mm Roll (68mm Safe)",
-    tagline: "For generic POS-80 drivers with wide hardware side margins",
+    id: "thermal_80_wide_70",
+    label: "80mm Roll — Wider (70mm content)",
+    tagline: "Try after the safe default if the ruler slip shows room to spare",
     printerType: "thermal",
-    values: { print_paper_width_mm: 68, print_margin_left_mm: 0, print_margin_right_mm: 2, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 96, print_scale_mode: "noscale" },
+    values: { print_paper_size_mm: 80, print_paper_width_mm: 70, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
+  },
+  {
+    id: "thermal_80_max_72",
+    label: "80mm Roll — Maximum (72mm content, ruler-verified only)",
+    tagline: "Full nominal head span, zero slack — only if a ruler slip proves 72mm inks cleanly",
+    printerType: "thermal",
+    values: { print_paper_size_mm: 80, print_paper_width_mm: 72, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 100, print_scale_mode: "noscale" },
   },
   {
     id: "thermal_58_safe_48",
-    label: "Fix 58mm Roll Cut-Off (48mm Safe)",
-    tagline: "Matches the 48mm active printhead on 58mm thermal printers",
+    label: "58mm Roll — Safe Default (48mm content)",
+    tagline: "48mm printable content centred on 58mm paper, matches the 58mm printhead",
     printerType: "thermal",
-    values: { print_paper_width_mm: 48, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 92, print_scale_mode: "noscale" },
+    values: { print_paper_size_mm: 58, print_paper_width_mm: 48, print_left_offset_mm: 0, print_margin_left_mm: 0, print_margin_right_mm: 0, print_margin_top_mm: 0, print_margin_bottom_mm: 6, print_font_scale: 92, print_scale_mode: "noscale" },
   },
   {
     id: "cutter_feed_fix",
@@ -59,24 +73,26 @@ const CALIBRATION_PRESETS = [
   },
   {
     id: "a4_safe_190",
-    label: "A4 Safe Margins (190mm)",
-    tagline: "Prevents edge clipping on laser/inkjet A4 printers",
+    label: "A4 Page — Safe Content Width (190mm)",
+    tagline: "A4 sheets only: 190mm content width on A4 paper — not a thermal roll width",
     printerType: "a4",
-    values: { print_paper_width_mm: 190, print_margin_top_mm: 8, print_margin_bottom_mm: 8, print_margin_left_mm: 0, print_margin_right_mm: 0, print_scale_mode: "fit" },
+    values: { print_paper_size_mm: 0, print_paper_width_mm: 190, print_left_offset_mm: 0, print_margin_top_mm: 8, print_margin_bottom_mm: 8, print_margin_left_mm: 0, print_margin_right_mm: 0, print_scale_mode: "fit" },
   },
 ];
 
+// Content (printable) width pills — inside the physical paper, so an
+// 80mm roll tops out at 76mm here; there is no 80mm content pill.
 const QUICK_WIDTH_PILLS_THERMAL = [
-  { label: "Auto", value: 0 },
+  { label: "Auto (68 safe)", value: 0 },
   { label: "44mm", value: 44 },
-  { label: "48mm (58 Roll)", value: 48 },
+  { label: "48mm (58 roll)", value: 48 },
   { label: "52mm", value: 52 },
   { label: "58mm", value: 58 },
   { label: "64mm", value: 64 },
-  { label: "68mm", value: 68 },
-  { label: "72mm (80 Roll)", value: 72 },
+  { label: "68mm (safe default)", value: 68 },
+  { label: "70mm", value: 70 },
+  { label: "72mm (ruler only)", value: 72 },
   { label: "76mm", value: 76 },
-  { label: "80mm", value: 80 },
 ];
 
 const QUICK_WIDTH_PILLS_A4 = [
@@ -86,6 +102,63 @@ const QUICK_WIDTH_PILLS_A4 = [
   { label: "200mm", value: 200 },
   { label: "210mm (Full A4)", value: 210 },
 ];
+
+// Physical paper (roll) size — distinct from content width above.
+const PAPER_SIZE_PILLS = [
+  { label: "Auto", value: 0 },
+  { label: "58mm roll", value: 58 },
+  { label: "80mm roll", value: 80 },
+];
+
+const clampLeftOffset = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-10, Math.min(10, n));
+};
+
+// Per-printer calibration map: device name -> { printableWidthMm,
+// leftOffsetMm }. Never edited as raw JSON in the UI; parsed here only
+// to list known printers and to round-trip it unchanged on save.
+function parseCalibrationMap(raw) {
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+// Unsaved-form overrides for test print / preview / ruler slip, so what
+// prints is what is on screen — not the last saved settings.
+function calibrationOverrideParams(form) {
+  const num = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  return {
+    print_paper_width_mm: String(num(form.print_paper_width_mm, 0)),
+    print_paper_size_mm: String(num(form.print_paper_size_mm, 0)),
+    print_left_offset_mm: String(clampLeftOffset(form.print_left_offset_mm ?? 0)),
+    print_margin_top_mm: String(num(form.print_margin_top_mm, 0)),
+    print_margin_bottom_mm: String(num(form.print_margin_bottom_mm, 6)),
+    print_margin_left_mm: String(num(form.print_margin_left_mm, 0)),
+    print_margin_right_mm: String(num(form.print_margin_right_mm, 0)),
+    print_font_scale: String(num(form.print_font_scale, 100)),
+    print_contrast_mode: form.print_contrast_mode || "normal",
+    print_scale_mode: form.print_scale_mode || "noscale",
+    // Server parses this numerically (Number(v) !== 0): "false" would
+    // read as true, so always send 1/0.
+    print_show_logo: form.print_show_logo !== false ? "1" : "0",
+    note: form.note ?? "",
+  };
+}
+
+function withCalibrationOverrides(path, form, extra = {}) {
+  const qs = new URLSearchParams({ ...extra, ...calibrationOverrideParams(form) }).toString();
+  return `${path}?${qs}`;
+}
 
 export default function PrinterSetting({
   form,
@@ -230,28 +303,7 @@ export default function PrinterSetting({
         const IconComponent = getIconComponent(template.icon);
         const isSelected = selectedId === template.id;
 
-        const setField = (name, value) => handleChange({ target: { name, value } });
-
-  const applyCalibrationPreset = (preset) => {
-    if (preset.printerType && preset.printerType !== "any") {
-      setField("printer_type", preset.printerType);
-    }
-    Object.entries(preset.values || {}).forEach(([k, v]) => setField(k, v));
-    toast.success(`Applied "${preset.label}" — click Save Settings to persist.`);
-  };
-
-  const handleTestPrint = () => {
-    const type = isThermal ? "thermal" : "a4";
-    const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
-    fetchSignedPrintUrl(`/print/${type}-preview/${tpl}`)
-      .then((u) => { if (u) printUrlViaIframe(u); })
-      .catch(() => toast.error("Could not open the print preview."));
-  };
-
-  const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
-  const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
-
-  return (
+        return (
           <div
             key={template.id}
             role="button"
@@ -336,26 +388,169 @@ export default function PrinterSetting({
     </div>
   );
 
-  const setField = (name, value) => handleChange({ target: { name, value } });
+  const [savingCalibration, setSavingCalibration] = useState(false);
+
+  const setFieldRaw = (name, value) => handleChange({ target: { name, value } });
+  // Any calibration edit stamps geometry schema v2 into the form, so the
+  // page-level Save Settings persists it too, not just Save Calibration.
+  const setField = (name, value) => {
+    setFieldRaw(name, value);
+    if (name.startsWith("print_") && name !== "print_geometry_version") {
+      setFieldRaw("print_geometry_version", 2);
+    }
+  };
 
   const applyCalibrationPreset = (preset) => {
     if (preset.printerType && preset.printerType !== "any") {
-      setField("printer_type", preset.printerType);
+      setFieldRaw("printer_type", preset.printerType);
     }
     Object.entries(preset.values || {}).forEach(([k, v]) => setField(k, v));
-    toast.success(`Applied "${preset.label}" — click Save Settings to persist.`);
+    toast.success(`Applied "${preset.label}" — test print, then Save Calibration to persist.`);
   };
 
+  const activeTemplate = isThermal
+    ? (form.thermal_template || "standard")
+    : (form.a4_template || "standard");
+  // Test print / preview always carry the unsaved form values.
+  const previewPath = (type, tpl) => withCalibrationOverrides(`/print/${type}-preview/${tpl}`, form);
+
   const handleTestPrint = () => {
-    const type = isThermal ? "thermal" : "a4";
-    const tpl = isThermal ? (form.thermal_template || "standard") : (form.a4_template || "standard");
-    fetchSignedPrintUrl(`/print/${type}-preview/${tpl}`)
+    fetchSignedPrintUrl(previewPath(isThermal ? "thermal" : "a4", activeTemplate))
       .then((u) => { if (u) printUrlViaIframe(u); })
       .catch(() => toast.error("Could not open the print preview."));
   };
 
+  const handleRulerSlip = async () => {
+    const path = withCalibrationOverrides("/print/ruler-slip", form, { template: activeTemplate });
+    try {
+      // Preferred: signed URL via the preview-url mint. The mint
+      // allowlist currently covers *-preview paths only, so until the
+      // server adds ruler-slip this throws and we fall back below.
+      const u = await fetchSignedPrintUrl(path);
+      if (u) { printUrlViaIframe(u); return; }
+      throw new Error("mint returned no url");
+    } catch (_) {
+      window.open(path, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  // Save Calibration posts only printer/calibration fields — the
+  // settings endpoint is a partial update, so nothing else is touched.
+  // This guarantees the new geometry fields persist even though the
+  // page-level save handler lives outside this component.
+  const handleSaveCalibration = async () => {
+    if (disableInputs || savingCalibration) return;
+    const num = (v, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const payload = {
+      printer_type: form.printer_type || "thermal",
+      thermal_template: form.thermal_template || "standard",
+      a4_template: form.a4_template || "standard",
+      print_paper_width_mm: num(form.print_paper_width_mm, 0),
+      print_margin_top_mm: num(form.print_margin_top_mm, 0),
+      print_margin_bottom_mm: num(form.print_margin_bottom_mm, 6),
+      print_margin_left_mm: num(form.print_margin_left_mm, 0),
+      print_margin_right_mm: num(form.print_margin_right_mm, 0),
+      print_font_scale: num(form.print_font_scale, 100),
+      print_scale_mode: form.print_scale_mode || "noscale",
+      print_contrast_mode: form.print_contrast_mode || "normal",
+      print_show_logo: form.print_show_logo !== false ? 1 : 0,
+      print_geometry_version: 2,
+    };
+    // New fields: only send what the form actually knows. If the page
+    // load did not merge them (undefined), omitting preserves the
+    // stored server values instead of clobbering them with defaults —
+    // above all print_calibration_json, whose other printers' entries
+    // must round-trip untouched.
+    if (form.print_paper_size_mm !== undefined) {
+      payload.print_paper_size_mm = num(form.print_paper_size_mm, 0);
+    }
+    if (form.print_left_offset_mm !== undefined) {
+      payload.print_left_offset_mm = clampLeftOffset(form.print_left_offset_mm);
+    }
+    const device = String(form.print_printer_device || "").trim();
+    if (form.print_printer_device !== undefined) {
+      payload.print_printer_device = device;
+    }
+    if (form.print_calibration_json !== undefined) {
+      const map = { ...parseCalibrationMap(form.print_calibration_json) };
+      if (device) {
+        const entry = { leftOffsetMm: clampLeftOffset(form.print_left_offset_mm ?? 0) };
+        // Auto width (0) stores no printableWidthMm, so the printer
+        // keeps following the global Auto/safe width.
+        if (payload.print_paper_width_mm > 0) entry.printableWidthMm = payload.print_paper_width_mm;
+        map[device] = entry;
+      }
+      payload.print_calibration_json = JSON.stringify(map);
+    }
+
+    setSavingCalibration(true);
+    try {
+      const { data } = await axios.post("/api/settings", payload);
+      // Merge the response back into the form and verify every field
+      // we sent actually came back with the same value — a field the
+      // server does not know yet must not silently look saved.
+      const numericKeys = new Set([
+        "print_paper_width_mm", "print_paper_size_mm", "print_left_offset_mm",
+        "print_margin_top_mm", "print_margin_bottom_mm", "print_margin_left_mm",
+        "print_margin_right_mm", "print_font_scale", "print_geometry_version",
+      ]);
+      const unconfirmed = [];
+      Object.entries(payload).forEach(([k, v]) => {
+        if (!data || data[k] === undefined) { unconfirmed.push(k); return; }
+        if (k === "print_calibration_json") {
+          const sent = parseCalibrationMap(v);
+          const got = parseCalibrationMap(data[k]);
+          const same = Object.keys(sent).every((d) =>
+            got[d] &&
+            Number(got[d].leftOffsetMm ?? 0) === Number(sent[d].leftOffsetMm ?? 0) &&
+            Number(got[d].printableWidthMm ?? 0) === Number(sent[d].printableWidthMm ?? 0));
+          if (!same) unconfirmed.push(k);
+          setFieldRaw(k, typeof data[k] === "string" ? data[k] : JSON.stringify(got));
+          return;
+        }
+        if (k === "print_show_logo") {
+          if (Boolean(Number(data[k])) !== Boolean(v)) unconfirmed.push(k);
+          setFieldRaw(k, Boolean(Number(data[k])));
+          return;
+        }
+        if (numericKeys.has(k)) {
+          if (Number(data[k]) !== Number(v)) unconfirmed.push(k);
+          setFieldRaw(k, Number(data[k]));
+          return;
+        }
+        if (String(data[k] ?? "") !== String(v ?? "")) unconfirmed.push(k);
+        setFieldRaw(k, data[k]);
+      });
+      if (unconfirmed.length) {
+        toast.error(`Calibration sent, but the server did not confirm: ${unconfirmed.join(", ")}`);
+      } else {
+        toast.success("Printer calibration saved");
+      }
+      window.dispatchEvent(new CustomEvent("settingsChanged"));
+    } catch (err) {
+      const msg = err?.response?.data?.message || "Failed to save printer calibration";
+      toast.error(msg);
+    } finally {
+      setSavingCalibration(false);
+    }
+  };
+
   const widthPills = isThermal ? QUICK_WIDTH_PILLS_THERMAL : QUICK_WIDTH_PILLS_A4;
   const currentWidthMm = Number(form.print_paper_width_mm ?? 0);
+  const currentPaperSizeMm = Number(form.print_paper_size_mm ?? 0);
+  const calibrationMap = parseCalibrationMap(form.print_calibration_json);
+  const knownPrinters = Object.keys(calibrationMap);
+
+  const applyKnownPrinter = (device) => {
+    const entry = calibrationMap[device] || {};
+    setField("print_printer_device", device);
+    if (Number(entry.printableWidthMm) > 0) setField("print_paper_width_mm", Number(entry.printableWidthMm));
+    if (Number.isFinite(Number(entry.leftOffsetMm))) setField("print_left_offset_mm", clampLeftOffset(entry.leftOffsetMm));
+    toast.success(`Loaded saved calibration for "${device}" — test print, then Save Calibration.`);
+  };
 
   return (
     <>
@@ -507,27 +702,49 @@ export default function PrinterSetting({
           </div>
         </div>
 
-        {/* ===== Printer Calibration & Custom Dimensions ===== */}
+        {/* ===== Calibration Studio ===== */}
         <div className="settings-section-card mt-5">
           <div className="settings-block-heading">
             <div className="settings-block-icon">
               <ScaleIcon />
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="settings-block-title">Printer Calibration &amp; Dimensions</h3>
+              <h3 className="settings-block-title">Printer Calibration Studio</h3>
               <p className="settings-block-note">
-                Fine-tune paper width, hardware margins, font scale, and contrast for your exact printer model.
+                Content width is the printable area inside the physical paper — Auto is
+                68mm content on an 80mm roll (48mm on 58mm). Test prints use the values
+                on screen, saved or not.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleTestPrint}
-              disabled={disableInputs}
-              className="products-action theme-btn-secondary"
-            >
-              <PrinterIcon className="w-4 h-4" />
-              Test Print
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleRulerSlip}
+                disabled={disableInputs}
+                className="products-action theme-btn-secondary"
+                title="Print a ruler slip to measure the true printable width and left offset"
+              >
+                <ScaleIcon className="w-4 h-4" />
+                Ruler Slip
+              </button>
+              <button
+                type="button"
+                onClick={handleTestPrint}
+                disabled={disableInputs}
+                className="products-action theme-btn-secondary"
+              >
+                <PrinterIcon className="w-4 h-4" />
+                Test Print
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCalibration}
+                disabled={disableInputs || savingCalibration}
+                className="products-action products-action-primary theme-btn-primary"
+              >
+                {savingCalibration ? "Saving…" : "Save Calibration"}
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 space-y-4">
@@ -552,10 +769,43 @@ export default function PrinterSetting({
               </div>
             </div>
 
-            {/* Quick Width Pills */}
+            {/* Physical paper size (thermal rolls only) */}
+            {isThermal && (
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
+                  Physical Paper Size (roll in the printer)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PAPER_SIZE_PILLS.map((pill) => {
+                    const active = currentPaperSizeMm === pill.value;
+                    return (
+                      <button
+                        key={pill.value}
+                        type="button"
+                        disabled={disableInputs}
+                        onClick={() => setField("print_paper_size_mm", pill.value)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                          active
+                            ? "bg-blue-600 text-white border-blue-600"
+                            : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="settings-hint">
+                  Auto infers the roll from the template and content width. Set it
+                  explicitly if receipts print off-centre or on the wrong roll.
+                </p>
+              </div>
+            )}
+
+            {/* Content width pills */}
             <div>
               <div className="text-xs font-semibold uppercase tracking-wide opacity-70 mb-2">
-                Printable Width ({isThermal ? "Thermal Roll" : "A4 Page"})
+                Content Width — printable area inside the {isThermal ? "roll" : "A4 page"}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {widthPills.map((pill) => {
@@ -577,12 +827,18 @@ export default function PrinterSetting({
                   );
                 })}
               </div>
+              {isThermal && currentWidthMm >= 72 && (
+                <p className="settings-hint">
+                  {currentWidthMm}mm content leaves no slack on an 80mm roll — keep it
+                  only if a ruler slip shows the full width inks cleanly on this printer.
+                </p>
+              )}
             </div>
 
-            {/* Numeric Dimension & Margin Controls */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {/* Numeric dimension, offset & margin controls */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1">Width (mm, 0=Auto)</label>
+                <label className="block text-xs font-medium mb-1">Content width (mm, 0=Auto)</label>
                 <input
                   type="number"
                   min={0}
@@ -592,6 +848,21 @@ export default function PrinterSetting({
                   onChange={(e) => setField("print_paper_width_mm", Number(e.target.value) || 0)}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Left offset (mm, −10…+10)</label>
+                <input
+                  type="number"
+                  min={-10}
+                  max={10}
+                  step={0.5}
+                  disabled={disableInputs}
+                  value={form.print_left_offset_mm ?? 0}
+                  onChange={(e) => setField("print_left_offset_mm", e.target.value)}
+                  onBlur={(e) => setField("print_left_offset_mm", clampLeftOffset(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                />
+                <p className="settings-hint">+ moves print right, − moves it left. Measure with the ruler slip.</p>
               </div>
               <div>
                 <label className="block text-xs font-medium mb-1">Margin Top (mm)</label>
@@ -655,8 +926,8 @@ export default function PrinterSetting({
               </div>
             </div>
 
-            {/* Contrast + Logo */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            {/* Contrast + scale mode + logo */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
               <div>
                 <label className="block text-xs font-medium mb-1">Print Contrast / Darkness</label>
                 <select
@@ -670,6 +941,18 @@ export default function PrinterSetting({
                   <option value="extra_bold">Extra Dark &amp; Bold (Thermal 203 DPI)</option>
                 </select>
               </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Scale Mode</label>
+                <select
+                  disabled={disableInputs}
+                  value={form.print_scale_mode || "noscale"}
+                  onChange={(e) => setField("print_scale_mode", e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+                >
+                  <option value="noscale">No scale (exact mm, recommended)</option>
+                  <option value="fit">Fit to page</option>
+                </select>
+              </div>
               <label className="flex items-center gap-2.5 pt-4 cursor-pointer text-sm">
                 <input
                   type="checkbox"
@@ -680,6 +963,50 @@ export default function PrinterSetting({
                 />
                 <span>Show Store Logo on Printed Receipts &amp; Invoices</span>
               </label>
+            </div>
+
+            {/* Preferred printer + per-printer calibration */}
+            <div>
+              <label className="block text-xs font-medium mb-1" htmlFor="setting-print-printer-device">
+                Preferred Printer (device name, optional)
+              </label>
+              <input
+                id="setting-print-printer-device"
+                type="text"
+                disabled={disableInputs}
+                value={form.print_printer_device ?? ""}
+                onChange={(e) => setField("print_printer_device", e.target.value)}
+                placeholder="e.g. POS-80"
+                className="w-full sm:max-w-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5 text-sm"
+              />
+              <p className="settings-hint">
+                When a printer name is set, Save Calibration stores this content width
+                and left offset under that printer, so each printer keeps its own
+                calibration. Leave blank to use one calibration for every printer.
+              </p>
+              {knownPrinters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <span className="text-xs opacity-70">Saved printers:</span>
+                  {knownPrinters.map((device) => (
+                    <button
+                      key={device}
+                      type="button"
+                      disabled={disableInputs}
+                      onClick={() => applyKnownPrinter(device)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition ${
+                        String(form.print_printer_device || "").trim() === device
+                          ? "bg-blue-600 text-white border-blue-600"
+                          : "border-slate-300 dark:border-slate-700 hover:border-blue-500/60"
+                      }`}
+                    >
+                      {device}
+                      {Number(calibrationMap[device]?.printableWidthMm) > 0
+                        ? ` · ${calibrationMap[device].printableWidthMm}mm`
+                        : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -736,7 +1063,7 @@ export default function PrinterSetting({
                 }}
               >
                 <SignedPrintPreviewFrame
-                  path={`/print/${previewingType}-preview/${previewingTemplate.id}`}
+                  path={previewPath(previewingType, previewingTemplate.id)}
                   sandbox="allow-same-origin allow-scripts"
                   className="border-0"
                   style={{ minHeight: '400px', width: '100%' }}
@@ -751,7 +1078,7 @@ export default function PrinterSetting({
                 href="#"
                 onClick={async (e) => {
                   e.preventDefault();
-                  const u = await fetchSignedPrintUrl(`/print/${previewingType}-preview/${previewingTemplate.id}`).catch(() => null);
+                  const u = await fetchSignedPrintUrl(previewPath(previewingType, previewingTemplate.id)).catch(() => null);
                   if (u) window.open(u, "_blank", "noopener,noreferrer");
                 }}
                 className="products-action theme-btn-secondary"

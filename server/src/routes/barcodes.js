@@ -6,6 +6,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { validationError, serialize, todayStr } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
+const { resolvePrintGeometry } = require('../services/printGeometry');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -14,6 +15,33 @@ const TEMPLATE_FIELDS = ['name', 'paper_type', 'width_mm', 'height_mm', 'orienta
   'columns', 'rows', 'gap_x_mm', 'gap_y_mm', 'margin_top_mm', 'margin_left_mm',
   'margin_right_mm', 'margin_bottom_mm', 'layout_options', 'is_default'];
 
+// Print geometry (schema v2) for a label template. Roll = die-cut label
+// is the physical paper (exact W x H @page, content = label minus its
+// margins); sheet = A4 with the template margins as body padding. The
+// client label document mirrors this in utils/printGeometry.js.
+function templateGeometry(row) {
+  if (!row) return null;
+  const w = Number(row.width_mm) || 50;
+  const h = Number(row.height_mm) || 30;
+  const ml = Number(row.margin_left_mm) || 0;
+  const mr = Number(row.margin_right_mm) || 0;
+  if (row.paper_type === 'sheet') {
+    const g = resolvePrintGeometry({}, { paper: 'a4', template: 'barcode-label-sheet' });
+    return { ...g, pageCss: '@page{size:A4 portrait;margin:0;}' };
+  }
+  const content = Math.max(10, Math.round((w - ml - mr) * 100) / 100);
+  const effective = { paperWidthMm: w, printableWidthMm: content, contentWidthMm: content, leftOffsetMm: ml };
+  return {
+    schemaVersion: 2, paper: 'thermal', template: 'barcode-label', isThermal: true,
+    requested: { paperWidthMm: w, printableWidthMm: content, leftOffsetMm: ml, device: null },
+    effective, warnings: [],
+    paperWidthMm: w, printableWidthMm: content, contentWidthMm: content, leftOffsetMm: ml,
+    widthCss: `${content}mm`, pageCss: `@page{size:${w}mm ${h}mm;margin:0;}`,
+    margins: { top: Number(row.margin_top_mm) || 0, right: mr, bottom: Number(row.margin_bottom_mm) || 0, left: ml },
+    fontScale: 100, scaleMode: 'noscale', contrastCss: '', showLogo: true,
+  };
+}
+
 function parseTemplate(row) {
   if (!row) return null;
   const out = { ...row };
@@ -21,6 +49,7 @@ function parseTemplate(row) {
     try { out.layout_options = JSON.parse(out.layout_options); } catch { out.layout_options = null; }
   }
   out.is_default = Boolean(out.is_default);
+  out.print_geometry = templateGeometry(row);
   return out;
 }
 

@@ -1,0 +1,189 @@
+'use strict';
+// Print geometry contract (schema v2, 2026-12-13 print-system port).
+//
+// One authoritative model for every print path. Four distinct widths,
+// never conflated (the old bug: custom width was BOTH @page size and
+// content width, so "72mm safe" printed a 72mm page edge-to-edge and
+// still clipped ~2-3mm on Malik's detailed-template receipt):
+//   paperWidthMm     physical roll/sheet (80/58 thermal, 210 A4)
+//   printableWidthMm what the printhead can actually ink (<= paper)
+//   contentWidthMm   what the receipt layout occupies (<= printable)
+//   leftOffsetMm     content origin from the PAPER left edge
+//                    (centred by default + calibration offset)
+//
+// Setting semantics (native-windows parity): print_paper_width_mm is the
+// PRINTABLE/CONTENT width, 0 = Auto. Auto = 68mm content on 80mm paper
+// (48mm on 58mm) — deliberately inside the nominal 72mm head span until
+// a ruler slip on the shop printer proves the true printable width.
+// print_paper_size_mm = physical paper (0 Auto, 58, 80).
+// Legacy values are reinterpreted, never discarded: 72 -> 72mm content
+// centred on 80mm paper; 48 -> 48mm content on 58mm paper; A4 190 ->
+// 190mm content on A4. print_geometry_version records the schema.
+
+const GEOMETRY_SCHEMA_VERSION = 2;
+const INVOICE_TEMPLATES = ['standard', 'minimal', 'detailed', 'compact', 'bold', 'barcode'];
+const MM_PER_INCH = 25.4;
+const CSS_PX_PER_INCH = 96;
+
+const mmToMicrons = (mm) => Math.round((Number(mm) || 0) * 1000);
+const mmToCssPx = (mm) => ((Number(mm) || 0) / MM_PER_INCH) * CSS_PX_PER_INCH;
+const mmToInches = (mm) => (Number(mm) || 0) / MM_PER_INCH;
+
+function clampNum(val, fallback, min, max) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+const clampInt = (v, f, min, max) => Math.round(clampNum(v, f, min, max));
+
+function parseCalibrationJson(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try { const p = JSON.parse(String(raw)); return p && typeof p === 'object' ? p : {}; }
+  catch (_) { return {}; }
+}
+
+// Per-printer calibration: print_calibration_json maps device name ->
+// {printableWidthMm, leftOffsetMm}. Calibration belongs to a printer,
+// not the app; unknown device falls back to the global settings.
+function perPrinterCalibration(setting, deviceName) {
+  const map = parseCalibrationJson(setting && setting.print_calibration_json);
+  const key = String(deviceName !== undefined && deviceName !== null && deviceName !== ''
+    ? deviceName : ((setting && setting.print_printer_device) || '')).trim();
+  if (key && map[key] && typeof map[key] === 'object') return { device: key, ...map[key] };
+  return null;
+}
+
+function resolvePrintGeometry(setting, opts = {}) {
+  const s = { ...(setting || {}), ...(opts.overrides || {}) };
+  const paper = String(opts.paper || s.printer_type || 'a4').toLowerCase() === 'thermal' ? 'thermal' : 'a4';
+  const isThermal = paper === 'thermal';
+  const template = String(opts.template || (isThermal ? s.thermal_template : s.a4_template) || 'standard').toLowerCase();
+  const warnings = [];
+
+  const requestedWidthMm = clampInt(s.print_paper_width_mm, 0, 0, 300);
+  const requestedPaperMm = clampInt(s.print_paper_size_mm, 0, 0, 300);
+  const marginTopMm = clampInt(s.print_margin_top_mm, 0, 0, 40);
+  const marginRightMm = clampInt(s.print_margin_right_mm, 0, 0, 40);
+  const marginBottomMm = clampInt(s.print_margin_bottom_mm, isThermal ? 6 : 10, 0, 50);
+  const marginLeftMm = clampInt(s.print_margin_left_mm, 0, 0, 40);
+  const calibrationOffsetMm = clampNum(s.print_left_offset_mm, 0, -10, 10);
+  const fontScale = clampInt(s.print_font_scale, 100, 70, 150);
+  const scaleMode = String(s.print_scale_mode || 'noscale').toLowerCase();
+  const contrastMode = String(s.print_contrast_mode || 'normal').toLowerCase();
+  const showLogo = s.print_show_logo === undefined ? true
+    : Number(s.print_show_logo) !== 0 && s.print_show_logo !== false;
+
+  let paperWidthMm; let printableWidthMm; let contentWidthMm; let leftOffsetMm;
+  const perPrinter = isThermal ? perPrinterCalibration(s, opts.deviceName) : null;
+
+  if (isThermal) {
+    // Physical paper: explicit size wins; else infer from template
+    // (minimal/compact are 58mm designs) or a small legacy content
+    // width (48mm preset meant a 58mm roll).
+    if (requestedPaperMm === 58 || requestedPaperMm === 80) paperWidthMm = requestedPaperMm;
+    else if (['minimal', 'compact'].includes(template)) paperWidthMm = 58;
+    else if (requestedWidthMm > 0 && requestedWidthMm <= 52) paperWidthMm = 58;
+    else paperWidthMm = 80;
+
+    const autoPrintableMm = paperWidthMm === 58 ? 48 : 68;
+    const headSpanMm = paperWidthMm === 58 ? 48 : 72; // nominal head
+    let wanted = requestedWidthMm > 0 ? requestedWidthMm : autoPrintableMm;
+    if (perPrinter && Number(perPrinter.printableWidthMm) > 0) {
+      wanted = clampNum(perPrinter.printableWidthMm, wanted, 32, paperWidthMm - 2);
+    }
+    printableWidthMm = Math.max(32, Math.min(wanted, paperWidthMm - 2));
+    if (wanted > paperWidthMm - 2) warnings.push(`printable width ${wanted}mm exceeds ${paperWidthMm}mm paper; clamped to ${printableWidthMm}mm`);
+    if (printableWidthMm >= headSpanMm && paperWidthMm === 80) {
+      warnings.push(`content ${printableWidthMm}mm is at/over the nominal 72mm head span (zero slack); verify with a ruler slip`);
+    }
+    contentWidthMm = Math.max(30, printableWidthMm - marginLeftMm - marginRightMm);
+    const offset = perPrinter && Number.isFinite(Number(perPrinter.leftOffsetMm))
+      ? Number(perPrinter.leftOffsetMm) : calibrationOffsetMm;
+    // Origin = paper left edge. Centre printable area, apply margins
+    // and calibration offset, keep content on the paper.
+    leftOffsetMm = Math.max(0, Math.min(
+      paperWidthMm - contentWidthMm,
+      (paperWidthMm - printableWidthMm) / 2 + marginLeftMm + offset,
+    ));
+  } else {
+    paperWidthMm = 210;
+    printableWidthMm = requestedWidthMm >= 120
+      ? Math.min(requestedWidthMm, 200) : 190;
+    contentWidthMm = Math.max(120, printableWidthMm - marginLeftMm - marginRightMm);
+    leftOffsetMm = Math.max(0, (paperWidthMm - printableWidthMm) / 2 + marginLeftMm + calibrationOffsetMm);
+  }
+
+  const round2 = (n) => Math.round(n * 100) / 100;
+  const effective = {
+    paperWidthMm,
+    printableWidthMm: round2(printableWidthMm),
+    contentWidthMm: round2(contentWidthMm),
+    leftOffsetMm: round2(leftOffsetMm),
+  };
+  const requested = {
+    paperWidthMm: requestedPaperMm || null,
+    printableWidthMm: requestedWidthMm || null, // 0/null = Auto
+    leftOffsetMm: calibrationOffsetMm,
+    device: (perPrinter && perPrinter.device) || String(s.print_printer_device || '') || null,
+  };
+
+  // CSS @page declares the PHYSICAL paper only, margin 0 — Electron
+  // pageSize is the single authority and must agree with this; content
+  // width/offset live on body, margins are body padding. No double
+  // margins, no competing authorities.
+  const pageCss = isThermal
+    ? `@page{size:${paperWidthMm}mm auto;margin:0;}`
+    : `@page{size:A4 portrait;margin:0;}`;
+  const contrastCss =
+    contrastMode === 'extra_bold'
+      ? 'body,body *{color:#000!important;font-weight:700!important;border-color:#000!important;}'
+      : contrastMode === 'high_contrast'
+        ? 'body,body *{color:#000!important;border-color:#111!important;}'
+        : '';
+
+  return {
+    schemaVersion: GEOMETRY_SCHEMA_VERSION,
+    paper, template, isThermal,
+    requested, effective, warnings,
+    // Flat aliases (existing callers / printCalibration wrapper).
+    paperWidthMm, printableWidthMm: effective.printableWidthMm,
+    contentWidthMm: effective.contentWidthMm, leftOffsetMm: effective.leftOffsetMm,
+    widthMm: paperWidthMm,
+    widthCss: `${effective.contentWidthMm}mm`,
+    marginTopMm, marginRightMm, marginBottomMm, marginLeftMm,
+    margins: { top: marginTopMm, right: marginRightMm, bottom: marginBottomMm, left: marginLeftMm },
+    fontScale, scaleMode, contrastMode, showLogo,
+    pageCss, contrastCss,
+  };
+}
+
+// Meta payload Electron reads: requested AND effective geometry, so the
+// shell never re-derives width from settings (the old custom-width trap
+// lived in both places).
+function printMetaContent(geometry, extra = {}) {
+  return JSON.stringify({
+    schemaVersion: geometry.schemaVersion,
+    isThermal: geometry.isThermal,
+    paper: geometry.paper,
+    template: geometry.template,
+    paperWidthMm: geometry.effective.paperWidthMm,
+    requested: geometry.requested,
+    effective: geometry.effective,
+    scaleMode: geometry.scaleMode,
+    warnings: geometry.warnings,
+    ...extra,
+  });
+}
+
+// Overflow check script embedded in print pages: no silent clipping.
+// Flags documentElement dataset + console; Electron logs it per job.
+const OVERFLOW_CHECK_SCRIPT = `<script>(function(){function check(){try{var de=document.documentElement;var overflow=Math.max(de.scrollWidth,document.body?document.body.scrollWidth:0)-de.clientWidth;de.dataset.karobarOverflowPx=String(Math.max(0,overflow));if(overflow>1&&window.console)console.warn('[print] content overflow '+overflow+'px beyond page width');}catch(_){}}if(document.readyState==='complete')check();else window.addEventListener('load',check);})();</script>`;
+
+module.exports = {
+  GEOMETRY_SCHEMA_VERSION, INVOICE_TEMPLATES,
+  mmToMicrons, mmToCssPx, mmToInches,
+  resolvePrintGeometry, printMetaContent, perPrinterCalibration,
+  OVERFLOW_CHECK_SCRIPT,
+};
