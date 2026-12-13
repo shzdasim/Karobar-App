@@ -584,7 +584,7 @@ router.put('/theme-settings/active', requirePerm('setting.update'), async (req, 
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
     if (updates.theme_key !== undefined) {
       const tk = String(updates.theme_key);
-      if (tk.length > 64 || !['apothecary-slate', 'neumorphism'].includes(tk)) {
+      if (tk.length > 64 || !['apothecary-slate', 'neumorphism', 'windows'].includes(tk)) {
         return res.status(422).json({
           message: 'The selected theme_key is invalid.',
           errors: { theme_key: ['The selected theme_key is invalid.'] },
@@ -642,7 +642,7 @@ router.put('/theme-settings/:id', requirePerm('setting.update'), async (req, res
     for (const k of allowed) if (b[k] !== undefined) updates[k] = b[k];
     if (updates.theme_key !== undefined) {
       const tk = String(updates.theme_key);
-      if (tk.length > 64 || !['apothecary-slate', 'neumorphism'].includes(tk)) {
+      if (tk.length > 64 || !['apothecary-slate', 'neumorphism', 'windows'].includes(tk)) {
         return res.status(422).json({
           message: 'The selected theme_key is invalid.',
           errors: { theme_key: ['The selected theme_key is invalid.'] },

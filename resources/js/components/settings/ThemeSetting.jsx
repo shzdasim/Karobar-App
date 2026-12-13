@@ -260,7 +260,12 @@ export default function ThemeSetting({ disableInputs }) {
     const nextSettings = {
       ...defaults,
       theme_key: themeKey,
-      name: themeKey === 'neumorphism' ? 'Neumorphism UI' : 'Apothecary Slate',
+      name:
+        themeKey === 'windows'
+          ? 'Windows'
+          : themeKey === 'neumorphism'
+            ? 'Neumorphism UI'
+            : 'Apothecary Slate',
       sidebar_template: theme?.sidebar_template || defaults.sidebar_template,
       topbar_template: theme?.topbar_template || defaults.topbar_template,
     };
@@ -273,9 +278,11 @@ export default function ThemeSetting({ disableInputs }) {
       await saveTheme(nextSettings);
       setHasChanges(false);
       toast.success(
-        themeKey === 'neumorphism'
-          ? 'Switched to Theme 2: Neumorphism UI'
-          : 'Switched to Theme 1: Apothecary Slate'
+        themeKey === 'windows'
+          ? 'Switched to Theme 3: Windows'
+          : themeKey === 'neumorphism'
+            ? 'Switched to Theme 2: Neumorphism UI'
+            : 'Switched to Theme 1: Apothecary Slate'
       );
     } catch (err) {
       toast.error('Failed to switch theme: ' + (err.message || 'Unknown error'));
@@ -427,7 +434,7 @@ export default function ThemeSetting({ disableInputs }) {
             <div className="min-w-0">
               <h2 className="settings-block-title">App Theme</h2>
               <p className="settings-block-note">
-                Choose between Theme 1 (Apothecary Slate, locked) and Theme 2 (Neumorphism UI).
+                Choose between Theme 1 (Apothecary Slate, locked), Theme 2 (Neumorphism UI) and Theme 3 (Windows).
               </p>
             </div>
           </div>
@@ -435,15 +442,15 @@ export default function ThemeSetting({ disableInputs }) {
         </div>
 
         <div className="settings-body">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {/* Option 1: Theme 1 — Apothecary Slate */}
             <button
               type="button"
               onClick={() => handleSelectAppTheme('apothecary-slate')}
               disabled={disableInputs || saving}
-              aria-pressed={themeSettings.theme_key !== 'neumorphism'}
+              aria-pressed={themeSettings.theme_key === 'apothecary-slate'}
               className={`settings-choice-button text-left p-4 flex flex-col gap-3 ${
-                themeSettings.theme_key !== 'neumorphism' ? 'is-active' : ''
+                themeSettings.theme_key === 'apothecary-slate' ? 'is-active' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2 w-full">
@@ -451,7 +458,7 @@ export default function ThemeSetting({ disableInputs }) {
                   <span className="settings-option-title block">Theme 1: Apothecary Slate</span>
                   <span className="settings-option-tagline">Crisp matte surfaces, 1px borders, clinical teal</span>
                 </div>
-                {themeSettings.theme_key !== 'neumorphism' && (
+                {themeSettings.theme_key === 'apothecary-slate' && (
                   <span
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white shrink-0"
                     style={{ backgroundColor: '#0F766E' }}
@@ -579,6 +586,99 @@ export default function ThemeSetting({ disableInputs }) {
                   }}
                 >
                   Recessed inset input…
+                </div>
+              </div>
+            </button>
+
+            {/* Option 3: Theme 3 — Windows (Microsoft Fluent) */}
+            <button
+              type="button"
+              onClick={() => handleSelectAppTheme('windows')}
+              disabled={disableInputs || saving}
+              aria-pressed={themeSettings.theme_key === 'windows'}
+              className={`settings-choice-button text-left p-4 flex flex-col gap-3 ${
+                themeSettings.theme_key === 'windows' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div>
+                  <span className="settings-option-title block">Theme 3: Windows</span>
+                  <span className="settings-option-tagline">Microsoft Fluent — Mica, Acrylic flyouts, Windows controls</span>
+                </div>
+                {themeSettings.theme_key === 'windows' && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white shrink-0"
+                    style={{ backgroundColor: '#0067C0', color: '#FFFFFF' }}
+                  >
+                    <CheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    Active
+                  </span>
+                )}
+              </div>
+
+              {/* Theme 3 Preview — Mica panel, accent/standard buttons, Windows text box */}
+              <div
+                className="w-full p-3 border flex flex-col gap-2"
+                style={{
+                  background: 'linear-gradient(160deg, #EEF3F9 0%, #F3F3F3 55%, #F6F3EF 100%)',
+                  borderColor: 'rgba(0,0,0,0.09)',
+                  borderRadius: '8px',
+                  color: '#1B1B1B',
+                  fontFamily: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+                }}
+              >
+                <div
+                  className="p-2.5 flex flex-col gap-2"
+                  style={{
+                    backgroundColor: '#FBFBFB',
+                    border: '1px solid rgba(0,0,0,0.09)',
+                    borderRadius: '8px',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.04), 0 0 2px rgba(0,0,0,0.06)',
+                  }}
+                >
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className="px-3 py-1.5 text-xs font-semibold"
+                      style={{
+                        backgroundColor: '#0067C0',
+                        color: '#FFFFFF',
+                        borderRadius: '4px',
+                        boxShadow: 'inset 0 -1px 0 rgba(0,0,0,0.18)',
+                      }}
+                    >
+                      Accent
+                    </span>
+                    <span
+                      className="px-3 py-1.5 text-xs font-semibold border"
+                      style={{
+                        backgroundColor: '#FBFBFB',
+                        borderColor: 'rgba(0,0,0,0.09)',
+                        borderRadius: '4px',
+                        color: '#1B1B1B',
+                        boxShadow: 'inset 0 -1px 0 rgba(0,0,0,0.10)',
+                      }}
+                    >
+                      Standard
+                    </span>
+                    <span
+                      className="px-2.5 py-1 text-xs font-medium"
+                      style={{ backgroundColor: '#DFF6DD', color: '#0B5A0B', borderRadius: '4px' }}
+                    >
+                      Badge
+                    </span>
+                  </div>
+                  <div
+                    className="px-2.5 py-1.5 text-xs"
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid rgba(0,0,0,0.22)',
+                      borderBottom: '2px solid #0067C0',
+                      borderRadius: '4px',
+                      color: '#605E5C',
+                    }}
+                  >
+                    Windows text box…
+                  </div>
                 </div>
               </div>
             </button>

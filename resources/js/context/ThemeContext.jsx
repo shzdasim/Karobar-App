@@ -124,10 +124,91 @@ export const NEUMORPHISM_DARK = {
   topbar_template: 'classic',
 };
 
+// Theme 3: Windows (Microsoft Fluent 2) — Light mode defaults.
+// Accent #0067C0 with white ink (5.67:1); Mica base #F3F3F3, layer
+// surfaces near-white. IRON RULE: text readable everywhere — button ink
+// shifts by bg (see --win-on-* in windows.css).
+export const WINDOWS_LIGHT = {
+  theme_key: 'windows',
+  name: 'Windows',
+  primary_color: '#0067C0',
+  primary_hover: '#005A9E',
+  primary_light: '#DEECF9',
+  secondary_color: '#605E5C',
+  secondary_hover: '#44413F',
+  secondary_light: '#F3F2F1',
+  tertiary_color: '#038387',
+  tertiary_hover: '#02686B',
+  tertiary_light: '#E0F2F2',
+  background_color: '#F3F3F3',
+  surface_color: '#FBFBFB',
+  text_primary: '#1B1B1B',
+  text_secondary: '#605E5C',
+  success_color: '#107C10',
+  warning_color: '#8A6100',
+  danger_color: '#C42B1C',
+  border_color: '#E1DFDD',
+  shadow_color: '#000000',
+  button_style: 'rounded-sm',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
+// Theme 3: Windows (Microsoft Fluent 2) — Dark mode defaults.
+// Accent #4CC2FF with BLACK ink (10.47:1) — ink shifts by bg.
+export const WINDOWS_DARK = {
+  theme_key: 'windows',
+  name: 'Windows',
+  primary_color: '#4CC2FF',
+  primary_hover: '#60CDFF',
+  primary_light: '#0A2E4A',
+  secondary_color: '#D2D2D2',
+  secondary_hover: '#FFFFFF',
+  secondary_light: '#333333',
+  tertiary_color: '#4FD8E0',
+  tertiary_hover: '#7FE3EA',
+  tertiary_light: '#0B3236',
+  background_color: '#202020',
+  surface_color: '#2C2C2C',
+  text_primary: '#FFFFFF',
+  text_secondary: '#D2D2D2',
+  success_color: '#6CCB5F',
+  warning_color: '#FFC83D',
+  danger_color: '#FF99A4',
+  border_color: '#3B3B3B',
+  shadow_color: '#000000',
+  button_style: 'rounded-sm',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
 export const APOTHECARY_LIGHT = LIGHT_THEME;
 export const APOTHECARY_DARK = DARK_THEME;
 
+// Windows owns its colours outright: the Fluent palette always wins over
+// any stored brand colour (e.g. a DB primary_color saved under another
+// theme must never tint Windows). Non-colour choices are preserved.
+const WINDOWS_PALETTE_FIELDS = [
+  'primary_color', 'primary_hover', 'primary_light',
+  'secondary_color', 'secondary_hover', 'secondary_light',
+  'tertiary_color', 'tertiary_hover', 'tertiary_light',
+  'background_color', 'surface_color', 'text_primary', 'text_secondary',
+  'success_color', 'warning_color', 'danger_color',
+  'border_color', 'shadow_color',
+];
+
+export function withWindowsPalette(theme, isDark) {
+  if (!theme || theme.theme_key !== 'windows') return theme;
+  const preset = isDark ? WINDOWS_DARK : WINDOWS_LIGHT;
+  const forced = { ...theme, theme_key: 'windows' };
+  for (const field of WINDOWS_PALETTE_FIELDS) forced[field] = preset[field];
+  return forced;
+}
+
 export function getThemePresetDefaults(themeKey, isDark) {
+  if (themeKey === 'windows') {
+    return isDark ? WINDOWS_DARK : WINDOWS_LIGHT;
+  }
   if (themeKey === 'neumorphism') {
     return isDark ? NEUMORPHISM_DARK : NEUMORPHISM_LIGHT;
   }
@@ -137,6 +218,21 @@ export function getThemePresetDefaults(themeKey, isDark) {
 const DEFAULT_THEME = LIGHT_THEME;
 const CURTAIN_DURATION_MS = 2800;
 
+// True when Windows should render its lite variant (solid surfaces, no
+// Acrylic blur): under 4 GB RAM, or no backdrop-filter support.
+export function isWindowsLite() {
+  if (typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory < 4) {
+    return true;
+  }
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function') {
+    return !(
+      CSS.supports('backdrop-filter', 'blur(1px)') ||
+      CSS.supports('-webkit-backdrop-filter', 'blur(1px)')
+    );
+  }
+  return false;
+}
+
 function applyThemeCssVariables(targetTheme, darkFlag) {
   const root = document.documentElement;
   const isDark = typeof darkFlag === 'boolean' ? darkFlag : root.classList.contains('dark');
@@ -144,8 +240,23 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
     root.classList.toggle('dark', darkFlag);
   }
   const themeKey = targetTheme.theme_key || 'apothecary-slate';
+  targetTheme = withWindowsPalette({ ...targetTheme, theme_key: themeKey }, isDark);
   root.setAttribute('data-theme', themeKey);
-  const brand = deriveBrandVariants(targetTheme.primary_color || (themeKey === 'neumorphism' ? '#2D4CC8' : '#0F766E'), isDark);
+  // Windows lite mode: Acrylic blur is expensive on low-memory devices
+  // and pointless where backdrop-filter is unsupported — flag it on <html>
+  // (data-win-lite) so windows.css can swap blur for opaque surfaces.
+  if (themeKey === 'windows' && isWindowsLite()) {
+    root.dataset.winLite = 'true';
+  } else {
+    delete root.dataset.winLite;
+  }
+  const primaryFallback =
+    themeKey === 'windows'
+      ? (isDark ? '#4CC2FF' : '#0067C0')
+      : themeKey === 'neumorphism'
+        ? '#2D4CC8'
+        : '#0F766E';
+  const brand = deriveBrandVariants(targetTheme.primary_color || primaryFallback, isDark);
 
   // Legacy-compatible CSS variables
   root.style.setProperty('--color-primary', brand.base);
@@ -181,6 +292,29 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   root.style.setProperty('--btn-primary-hover', brand.hover);
   root.style.setProperty('--btn-primary-active', brand.active);
   root.style.setProperty('--btn-primary-ink', brand.ink);
+  if (themeKey === 'windows') {
+    // Malik's button-text rule: ink shifts by bg — accent #0067C0 ->
+    // white ink (light); accent #4CC2FF -> black ink (dark). Inline vars
+    // match the --win-on-* tokens in windows.css exactly.
+    root.style.setProperty('--btn-primary-bg', isDark ? '#4CC2FF' : '#0067C0');
+    root.style.setProperty('--btn-primary-hover', isDark ? '#60CDFF' : '#005A9E');
+    root.style.setProperty('--btn-primary-active', isDark ? '#0091F8' : '#004E8C');
+    root.style.setProperty('--btn-primary-ink', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-primary', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-accent', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-success', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-warning', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-error', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-on-info', isDark ? '#000000' : '#FFFFFF');
+    root.style.setProperty('--color-button-text', isDark ? '#000000' : '#FFFFFF');
+    // Readable-text iron rule: inline text vars must not be weaker than CSS.
+    root.style.setProperty('--color-text-tertiary', isDark ? '#D2D2D2' : '#605E5C');
+    root.style.setProperty('--color-text-muted', isDark ? '#D2D2D2' : '#605E5C');
+    root.style.setProperty('--color-text-placeholder', isDark ? '#D2D2D2' : '#605E5C');
+    root.style.setProperty('--color-text-disabled', isDark ? '#D2D2D2' : '#605E5C');
+    root.style.setProperty('--color-brand-primary-ink', isDark ? '#4CC2FF' : '#005A9E');
+    root.style.setProperty('--color-text-link', isDark ? '#4CC2FF' : '#005A9E');
+  }
   root.style.setProperty('--input-focus-ring', brand.focusRing);
   root.style.setProperty('--btn-radius', RADIUS_MAP[targetTheme.button_style] || '6px');
 }
@@ -196,7 +330,7 @@ export function ThemeProvider({ children }) {
           const parsed = JSON.parse(cached);
           const isDarkSaved = localStorage.getItem('theme_mode') === 'dark';
           const base = getThemePresetDefaults(parsed.theme_key || 'apothecary-slate', isDarkSaved);
-          return { ...base, ...parsed };
+          return withWindowsPalette({ ...base, ...parsed }, isDarkSaved);
         }
       } catch {
         /* ignore */
@@ -248,7 +382,7 @@ export function ThemeProvider({ children }) {
     const direction = newIsDark ? 'to-dark' : 'to-light';
     const themeKey = theme.theme_key || 'apothecary-slate';
     const basePreset = getThemePresetDefaults(themeKey, newIsDark);
-    const newTheme = {
+    const newTheme = withWindowsPalette({
       ...basePreset,
       theme_key: themeKey,
       primary_color: theme.primary_color || basePreset.primary_color,
@@ -260,7 +394,7 @@ export function ThemeProvider({ children }) {
       button_style: theme.button_style || basePreset.button_style,
       sidebar_template: theme.sidebar_template || basePreset.sidebar_template,
       topbar_template: theme.topbar_template || basePreset.topbar_template,
-    };
+    }, newIsDark);
 
     const btnEl =
       (triggerElement instanceof Element ? triggerElement : null) ||
@@ -373,10 +507,10 @@ export function ThemeProvider({ children }) {
     const savedMode = localStorage.getItem('theme_mode');
     const initialDark = savedMode === 'dark';
     setIsDark(initialDark);
-    const initialTheme = {
+    const initialTheme = withWindowsPalette({
       ...getThemePresetDefaults(theme.theme_key || 'apothecary-slate', initialDark),
       ...theme,
-    };
+    }, initialDark);
     setTheme(initialTheme);
     applyThemeCssVariables(initialTheme, initialDark);
   }, []);
@@ -391,8 +525,15 @@ export function ThemeProvider({ children }) {
   }, [isDark]);
 
 function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
-  if (data?.theme_key === 'neumorphism' || data?.theme_key === 'apothecary-slate') {
+  if (
+    data?.theme_key === 'neumorphism' ||
+    data?.theme_key === 'windows' ||
+    data?.theme_key === 'apothecary-slate'
+  ) {
     return data.theme_key;
+  }
+  if (typeof data?.name === 'string' && data.name.toLowerCase().includes('windows')) {
+    return 'windows';
   }
   if (typeof data?.name === 'string' && data.name.toLowerCase().includes('neumorphism')) {
     return 'neumorphism';
@@ -417,7 +558,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
         } catch { /* ignore */ }
         const themeKey = resolveThemeKey(data, cachedKey);
         const modeBase = getThemePresetDefaults(themeKey, savedDark);
-        const resolvedTheme = {
+        const resolvedTheme = withWindowsPalette({
           theme_key: themeKey,
           name: data.name || modeBase.name || 'Apothecary Slate',
           primary_color: data.primary_color || modeBase.primary_color,
@@ -441,7 +582,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
           button_style: data.button_style || modeBase.button_style,
           sidebar_template: data.sidebar_template || modeBase.sidebar_template,
           topbar_template: data.topbar_template || modeBase.topbar_template,
-        };
+        }, savedDark);
         setTheme(resolvedTheme);
         applyThemeCssVariables(resolvedTheme, savedDark);
         try {
@@ -477,7 +618,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     // Listen for theme changes from other tabs/windows
     const handleThemeChange = (e) => {
       if (e.detail && e.detail.theme) {
-        setTheme(e.detail.theme);
+        setTheme(withWindowsPalette(e.detail.theme, localStorage.getItem('theme_mode') === 'dark'));
       }
     };
     
@@ -488,53 +629,54 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
   // Apply CSS variables to document
   useEffect(() => {
     const root = document.documentElement;
-    
+    const effectiveTheme = withWindowsPalette(theme, isDark);
+
     // Primary colors
-    root.style.setProperty('--color-primary', theme.primary_color);
-    root.style.setProperty('--color-primary-hover', theme.primary_hover);
-    root.style.setProperty('--color-primary-light', theme.primary_light);
+    root.style.setProperty('--color-primary', effectiveTheme.primary_color);
+    root.style.setProperty('--color-primary-hover', effectiveTheme.primary_hover);
+    root.style.setProperty('--color-primary-light', effectiveTheme.primary_light);
     
     // Secondary colors
-    root.style.setProperty('--color-secondary', theme.secondary_color);
-    root.style.setProperty('--color-secondary-hover', theme.secondary_hover);
-    root.style.setProperty('--color-secondary-light', theme.secondary_light);
+    root.style.setProperty('--color-secondary', effectiveTheme.secondary_color);
+    root.style.setProperty('--color-secondary-hover', effectiveTheme.secondary_hover);
+    root.style.setProperty('--color-secondary-light', effectiveTheme.secondary_light);
     
     // Tertiary colors
-    root.style.setProperty('--color-tertiary', theme.tertiary_color);
-    root.style.setProperty('--color-tertiary-hover', theme.tertiary_hover);
-    root.style.setProperty('--color-tertiary-light', theme.tertiary_light);
+    root.style.setProperty('--color-tertiary', effectiveTheme.tertiary_color);
+    root.style.setProperty('--color-tertiary-hover', effectiveTheme.tertiary_hover);
+    root.style.setProperty('--color-tertiary-light', effectiveTheme.tertiary_light);
     
     // Background & Surface
-    root.style.setProperty('--color-background', theme.background_color);
-    root.style.setProperty('--color-surface', theme.surface_color);
+    root.style.setProperty('--color-background', effectiveTheme.background_color);
+    root.style.setProperty('--color-surface', effectiveTheme.surface_color);
     
     // Text colors
-    root.style.setProperty('--color-text-primary', theme.text_primary);
-    root.style.setProperty('--color-text-secondary', theme.text_secondary);
+    root.style.setProperty('--color-text-primary', effectiveTheme.text_primary);
+    root.style.setProperty('--color-text-secondary', effectiveTheme.text_secondary);
     
     // Status colors
-    root.style.setProperty('--color-success', theme.success_color);
-    root.style.setProperty('--color-warning', theme.warning_color);
-    root.style.setProperty('--color-danger', theme.danger_color);
+    root.style.setProperty('--color-success', effectiveTheme.success_color);
+    root.style.setProperty('--color-warning', effectiveTheme.warning_color);
+    root.style.setProperty('--color-danger', effectiveTheme.danger_color);
     
     // UI elements
-    root.style.setProperty('--color-border', theme.border_color);
-    root.style.setProperty('--color-shadow', theme.shadow_color);
+    root.style.setProperty('--color-border', effectiveTheme.border_color);
+    root.style.setProperty('--color-shadow', effectiveTheme.shadow_color);
     
-    root.style.setProperty('--btn-radius', RADIUS_MAP[theme.button_style] || '6px');
+    root.style.setProperty('--btn-radius', RADIUS_MAP[effectiveTheme.button_style] || '6px');
     
     // Sidebar template
-    root.style.setProperty('--sidebar-template', theme.sidebar_template || 'classic');
+    root.style.setProperty('--sidebar-template', effectiveTheme.sidebar_template || 'classic');
     
     // Topbar template
-    root.style.setProperty('--topbar-template', theme.topbar_template || 'classic');
+    root.style.setProperty('--topbar-template', effectiveTheme.topbar_template || 'classic');
     
     // Also set Tailwind-compatible CSS variables for dynamic styling
-    root.style.setProperty('--tw-color-primary-500', theme.primary_color);
-    root.style.setProperty('--tw-color-primary-600', theme.primary_hover);
-    root.style.setProperty('--tw-color-primary-100', theme.primary_light);
+    root.style.setProperty('--tw-color-primary-500', effectiveTheme.primary_color);
+    root.style.setProperty('--tw-color-primary-600', effectiveTheme.primary_hover);
+    root.style.setProperty('--tw-color-primary-100', effectiveTheme.primary_light);
     
-  }, [theme]);
+  }, [theme, isDark]);
 
   // Button style: <html data-btn-style> + --color-button-text drive the
   // app-wide THEME BUTTON SYSTEM in app.css, so every button in the app follows
@@ -545,14 +687,17 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     root.setAttribute('data-btn-style', theme.button_style || 'modern');
     root.style.setProperty(
       '--color-button-text',
-      getButtonTextColor(theme.primary_color || '#0F766E')
+      // Windows: accent #0067C0 -> white ink; #4CC2FF (dark) -> black ink.
+      theme.theme_key === 'windows'
+        ? (isDark ? '#000000' : '#FFFFFF')
+        : getButtonTextColor(withWindowsPalette(theme, isDark).primary_color || '#0067C0')
     );
-  }, [theme.theme_key, theme.button_style, theme.primary_color]);
+  }, [theme, isDark]);
 
   // Update theme
   const updateTheme = useCallback(async (updates) => {
     try {
-      const newTheme = { ...theme, ...updates };
+      const newTheme = withWindowsPalette({ ...theme, ...updates }, isDark);
       setTheme(newTheme);
       
       // Apply CSS variables immediately for responsive feel
@@ -567,18 +712,18 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       console.error('Failed to update theme locally:', err);
       throw err;
     }
-  }, [theme]);
+  }, [theme, isDark]);
 
   // Save theme to server - updates the active theme
   const saveTheme = useCallback(async (themeData) => {
     try {
       // Immediately update local state & cache for instant feedback
       const nextKey = resolveThemeKey(themeData, theme.theme_key || 'apothecary-slate');
-      const updatedTheme = {
+      const updatedTheme = withWindowsPalette({
         ...theme,
         ...themeData,
         theme_key: nextKey,
-      };
+      }, isDark);
       setTheme(updatedTheme);
       
       // Apply CSS variables immediately
@@ -615,7 +760,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       
       const savedKey = resolveThemeKey(data, nextKey);
       const modeBase = getThemePresetDefaults(savedKey, isDark);
-      const merged = {
+      const merged = withWindowsPalette({
         ...modeBase,
         ...data,
         theme_key: savedKey,
@@ -625,7 +770,7 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
         text_secondary: modeBase.text_secondary,
         border_color: modeBase.border_color,
         shadow_color: modeBase.shadow_color,
-      };
+      }, isDark);
       setTheme(merged);
       applyThemeCssVariables(merged, isDark);
       try {
@@ -667,7 +812,11 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
   // Activate a specific theme
   const activateTheme = useCallback(async (id) => {
     try {
-      const { data } = await axios.put(`/api/theme-settings/${id}/activate`);
+      const { data: rawData } = await axios.put(`/api/theme-settings/${id}/activate`);
+      const data = withWindowsPalette(
+        { ...rawData, theme_key: resolveThemeKey(rawData, theme.theme_key || 'apothecary-slate') },
+        isDark
+      );
       
       // Immediately update local state for instant feedback
       setTheme(data);
@@ -705,13 +854,13 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       console.error('Failed to activate theme:', err);
       throw err;
     }
-  }, []);
+  }, [isDark, theme.theme_key]);
 
   const isTransitioning = Boolean(curtainTransition?.active);
 
   const value = useMemo(
     () => ({
-      theme,
+      theme: withWindowsPalette(theme, isDark),
       loading,
       error,
       fetchTheme,
