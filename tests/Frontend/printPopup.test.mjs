@@ -316,7 +316,7 @@ test('lifecycle: synchronous lock — no close/duplicate/template switch while p
   assert.match(popup, /if \(printingRef\.current\) \{\s*\/\/ Never replace the popup mid-print[\s\S]*?detail\.resolve\?\.\(false\)/);
   // switchTemplate uses refs, not stale state closures.
   assert.match(popup, /next === templateRef\.current/);
-  assert.match(popup, /if \(printingRef\.current \|\| switchingRef\.current\) return;/);
+  assert.match(popup, /if \(printingRef\.current\) return;\s*if \(switchingRef\.current\) \{/); // arrows queue mid-switch
   assert.match(popup, /switchingRef\.current = true;/);
   // printHelper shortcut paths check the shared lock.
   const helper = readSrc('resources/js/utils/printHelper.js');
@@ -347,4 +347,31 @@ test('lifecycle: Electron main structured result, cancel vs error, silent forced
   const preload = readSrc('electron/shell/tab-preload.cjs');
   assert.match(preload, /dialogPrint: \(payload\) => ipcRenderer\.invoke\('tab:dialogPrint', \{/);
   assert.doesNotMatch(preload, /silent:\s*(true|payload)/);
+});
+
+import { cycleTemplateId } from '../../resources/js/utils/printTemplates.js';
+
+test('keyboard: ArrowDown/Up cycle templates with wrap at both ends', () => {
+  const list = [{ id: 'classic' }, { id: 'compact' }, { id: 'advanced' }];
+  assert.equal(cycleTemplateId(list, 'classic', 1), 'compact');
+  assert.equal(cycleTemplateId(list, 'advanced', 1), 'classic'); // wraps down
+  assert.equal(cycleTemplateId(list, 'classic', -1), 'advanced'); // wraps up
+  assert.equal(cycleTemplateId(list, 'compact', -1), 'classic');
+  // Legacy/unknown current enters at first (Down) / last (Up).
+  assert.equal(cycleTemplateId(list, 'standard', 1), 'classic');
+  assert.equal(cycleTemplateId(list, 'standard', -1), 'advanced');
+  assert.equal(cycleTemplateId([], 'classic', 1), 'classic');
+  assert.equal(cycleTemplateId(null, null, 1), null);
+});
+
+test('keyboard: popup wires arrows/Enter/Esc, typing guard, scroll-into-view', () => {
+  const src = readSrc('resources/js/components/PrintPopup.jsx');
+  assert.match(src, /cycleTemplateId\(templatesRef\.current/);
+  assert.match(src, /ArrowDown.*\? 1 : -1/);
+  assert.match(src, /isContentEditable/); // typing guard
+  assert.match(src, /scrollIntoView\(\{ block: "nearest" \}\)/);
+  assert.match(src, /pendingTemplateRef/); // rapid arrows queue, not drop
+  assert.match(src, /↑↓ template · Enter prints/);
+  // Enter still goes through the locked handlePrint (no double print).
+  assert.match(src, /if \(e\.key === "Enter"\) \{[^}]*handlePrint\(\)/s);
 });

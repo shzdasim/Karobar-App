@@ -53,6 +53,19 @@ export const BUILTIN_TEMPLATES = THERMAL_BUILTIN_TEMPLATES;
 export const DEFAULT_THERMAL_TEMPLATE = "classic";
 export const DEFAULT_A4_TEMPLATE = "fbr-framed";
 
+// Keyboard cycling in the print popup picker (Malik 2026-12-13,
+// keyboard-only counter flow): ArrowDown/ArrowUp move through the
+// template list and WRAP at both ends, so holding/repeating Down
+// cycles forever without a mouse. Unknown current (legacy id not in
+// the picker) enters at the first (Down) / last (Up) template.
+export function cycleTemplateId(templates, currentId, delta) {
+  const ids = (templates || []).map((t) => t?.id).filter(Boolean);
+  if (!ids.length) return currentId || null;
+  const idx = ids.indexOf(currentId);
+  if (idx === -1) return delta < 0 ? ids[ids.length - 1] : ids[0];
+  return ids[(idx + delta + ids.length) % ids.length];
+}
+
 export const builtinTemplatesForType = (type) =>
   type === "a4" ? A4_BUILTIN_TEMPLATES : THERMAL_BUILTIN_TEMPLATES;
 

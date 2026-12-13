@@ -7,7 +7,10 @@
 // cancelled: back to preview, still open, resolve NOT called (retry or
 // close manually); error: error banner + preview retained. While
 // printing, Esc/backdrop/X/Cancel/template/Print are all locked out.
-// Esc closes, Enter prints (idle only).
+// Keyboard-only counter flow (Malik 2026-12-13, no mouse):
+// ArrowUp/ArrowDown cycle templates (wrap), preview follows,
+// Enter prints the selected template, Esc closes, Left/Right
+// toggle A4 Fit/100% zoom.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import axios from "axios";
@@ -19,6 +22,7 @@ import {
 } from "@/utils/printHelper.js";
 import {
   builtinTemplatesForType,
+  cycleTemplateId,
   normalizeCustomTemplates,
   templateFromUrl,
   urlWithTemplate,
@@ -78,6 +82,13 @@ export default function PrintPopup() {
   previewUrlRef.current = previewUrl;
   const jobRef = useRef(null);
   jobRef.current = job;
+  // Keyboard handler reads live picker state through refs (capture
+  // listener registered once per job, never stale).
+  const templatesRef = useRef([]);
+  const showPickerRef = useRef(false);
+  const isThermalRef = useRef(true);
+  const pendingTemplateRef = useRef(null); // queued arrow target mid-switch
+  const cardRefs = useRef(new Map());
 
   // Synchronous lock: taken before any await in handlePrint, mirrored
   // into printHelper so Ctrl+P / a second openPrintPopup are ignored.
@@ -166,7 +177,14 @@ export default function PrintPopup() {
     // Refs, not state closures: rapid clicks / a print starting
     // mid-switch must see the current template and guards.
     if (!current?.url || next === templateRef.current) return;
-    if (printingRef.current || switchingRef.current) return;
+    if (printingRef.current) return;
+    if (switchingRef.current) {
+      // Rapid ArrowUp/Down: highlight moves now, preview switch queues
+      // to the latest target instead of dropping keypresses.
+      pendingTemplateRef.current = next;
+      setTemplate(next);
+      return;
+    }
     switchingRef.current = true;
     setPrintError(null);
     setPrintNotice(null);
@@ -192,6 +210,11 @@ export default function PrintPopup() {
     } finally {
       switchingRef.current = false;
       setSwitching(false);
+      const pending = pendingTemplateRef.current;
+      pendingTemplateRef.current = null;
+      if (pending && pending !== next && jobRef.current === current) {
+        switchTemplate(pending);
+      }
     }
   }, []);
 
@@ -291,22 +314,38 @@ export default function PrintPopup() {
   useEffect(() => {
     if (!job) return undefined;
     const onKey = (e) => {
+      const keys = ["Escape", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+      if (!keys.includes(e.key)) return;
       if (printingRef.current) {
-        // No close / no duplicate print while the dialog is open.
-        if (e.key === "Escape" || e.key === "Enter") e.preventDefault();
+        // No close / no duplicate print / no template change while
+        // the printer dialog is open; arrows must not scroll behind.
+        e.preventDefault();
         return;
       }
-      if (e.key === "Escape") { e.preventDefault(); requestClose(); }
+      const tag = String(e.target?.tagName || "").toLowerCase();
+      const typing = ["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable;
+      if (typing) return; // never hijack keys while typing
+      if (e.key === "Escape") { e.preventDefault(); requestClose(); return; }
       if (e.key === "Enter") {
-        const tag = String(e.target?.tagName || "").toLowerCase();
-        if (["input", "textarea", "select"].includes(tag)) return;
+        // Print lock inside handlePrint makes repeat Enter a no-op.
         e.preventDefault();
         handlePrint();
+        return;
+      }
+      // Arrows: stop page-behind scroll, then act.
+      e.preventDefault();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (!showPickerRef.current) return;
+        const base = pendingTemplateRef.current || templateRef.current;
+        const next = cycleTemplateId(templatesRef.current, base, e.key === "ArrowDown" ? 1 : -1);
+        if (next) switchTemplate(next);
+      } else if (!isThermalRef.current) {
+        setZoom(e.key === "ArrowRight" ? "100" : "fit");
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [job, requestClose, handlePrint]);
+  }, [job, requestClose, handlePrint, switchTemplate]);
 
   useEffect(() => {
     const el = previewBoxRef.current;
@@ -316,6 +355,12 @@ export default function PrintPopup() {
     setPreviewBox({ w: el.clientWidth || 0, h: el.clientHeight || 0 });
     return () => ro.disconnect();
   }, [job]);
+
+  // Keep the keyboard-selected template card visible in the picker.
+  useEffect(() => {
+    if (!job) return;
+    cardRefs.current.get(template)?.scrollIntoView({ block: "nearest" });
+  }, [job, template]);
 
   if (!job) return null;
 
@@ -331,6 +376,9 @@ export default function PrintPopup() {
       : isThermal ? (paperMm === 58 ? 48 : 68) : 190);
   const templates = [...builtinTemplatesForType(isThermal ? "thermal" : "a4"), ...customs];
   const showPicker = Boolean(job.url) && job.allowTemplate !== false;
+  templatesRef.current = templates;
+  showPickerRef.current = showPicker;
+  isThermalRef.current = isThermal;
   // A4: full 210x297 page fit into the preview pane (zoom 100% =
   // true size with scroll). Thermal: true width, unscaled.
   const a4Scale = !isThermal && zoom === "fit"
@@ -437,6 +485,8 @@ export default function PrintPopup() {
                 return (
                   <button
                     key={t.id}
+                    ref={(el) => { if (el) cardRefs.current.set(t.id, el); else cardRefs.current.delete(t.id); }}
+                    data-template-id={t.id}
                     type="button"
                     aria-pressed={active}
                     disabled={switching || printing}
@@ -510,7 +560,7 @@ export default function PrintPopup() {
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 18px", borderTop: "1px solid var(--workspace-border, #e2e8f0)" }}>
           <span style={{ fontSize: 12, opacity: 0.7, flex: 1 }}>
-            {printing ? "Printing… wait for the printer dialog" : switching ? "Loading template…" : "Enter prints · Esc closes"}
+            {printing ? "Printing… wait for the printer dialog" : switching ? "Loading template…" : showPicker ? `↑↓ template · Enter prints${isThermal ? "" : " · ←→ zoom"} · Esc closes` : "Enter prints · Esc closes"}
           </span>
           <button type="button" onClick={requestClose} disabled={printing}
             className="products-action theme-btn-secondary">Cancel</button>
