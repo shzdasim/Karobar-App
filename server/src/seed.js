@@ -133,6 +133,8 @@ const PERMISSIONS = [
   "role.view",
   "sale-invoice.credit-override",
   "sale-invoice.create",
+  "sale-invoice.retail",
+  "sale-invoice.wholesale",
   "sale-invoice.delete",
   "sale-invoice.discount-override",
   "sale-invoice.expired-override",

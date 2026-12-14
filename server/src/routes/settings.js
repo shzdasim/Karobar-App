@@ -99,7 +99,7 @@ const SETTING_DEFAULTS = {
   print_custom_templates_json: null,
   // Business identity printed by Vyapar templates (licence/NTN/STRN
   // header, bank details block, payment QR payload). Empty = not printed.
-  drug_licence_no: '', ntn_no: '', strn_no: '',
+  drug_licence_no: '', retail_license_number: '', wholesale_license_number: '', ntn_no: '', strn_no: '',
   bank_details: '', payment_qr_text: '',
   // Loyalty points (2026-12-14): off by default; see services/loyalty.js.
   loyalty_enabled: 0, loyalty_earn_rs_per_point: 100, loyalty_point_value: 1,
@@ -127,6 +127,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['enable_drug_interaction_warnings', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['enable_cold_chain_log', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['rx_enforcement_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
+  ['retail_license_number', 'VARCHAR(255) NULL'],
+  ['wholesale_license_number', 'VARCHAR(255) NULL'],
   ['clinical_check_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
   ['dosage_sticker_config', 'JSON NULL'],
   ['require_operator_pin', 'TINYINT(1) NOT NULL DEFAULT 0'],
@@ -264,7 +266,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'print_scale_mode', 'print_contrast_mode', 'print_show_logo',
       'print_paper_size_mm', 'print_left_offset_mm', 'print_geometry_version',
       'print_printer_device', 'print_custom_templates_json',
-      'drug_licence_no', 'ntn_no', 'strn_no', 'bank_details', 'payment_qr_text',
+      'drug_licence_no', 'retail_license_number', 'wholesale_license_number', 'ntn_no', 'strn_no', 'bank_details', 'payment_qr_text',
       'loyalty_enabled', 'loyalty_earn_rs_per_point', 'loyalty_point_value',
       'loyalty_expiry_months', 'loyalty_min_redeem_points',
       'loyalty_max_redeem_percent', 'loyalty_exclude_controlled',
@@ -317,6 +319,16 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
           });
         }
       }
+    }
+    if (updates.sale_system !== undefined) {
+      const mode = String(updates.sale_system || '').toLowerCase();
+      if (!['retail', 'wholesale', 'retail_wholesale'].includes(mode)) {
+        return res.status(422).json({
+          message: 'The sale_system must be retail, wholesale or retail_wholesale.',
+          errors: { sale_system: ['The sale_system must be retail, wholesale or retail_wholesale.'] },
+        });
+      }
+      updates.sale_system = mode;
     }
     for (const modeField of ['rx_enforcement_mode', 'clinical_check_mode']) {
       if (updates[modeField] !== undefined) {

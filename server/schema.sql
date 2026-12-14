@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS customers (
   loyalty_points_balance INT NOT NULL DEFAULT 0,
   date_of_birth DATE NULL,
   pregnancy_status VARCHAR(32) NULL DEFAULT 'unknown',
+  customer_type VARCHAR(20) NOT NULL DEFAULT 'both',
+  retail_credit_limit NUMERIC(15,2) NULL,
+  retail_credit_days INTEGER NULL,
+  wholesale_credit_limit NUMERIC(15,2) NULL,
+  wholesale_credit_days INTEGER NULL,
   UNIQUE KEY customers_name_unique (name),
   UNIQUE KEY customers_email_unique (email),
   KEY idx_customers_name (name),
@@ -388,6 +393,8 @@ CREATE TABLE IF NOT EXISTS settings (
   loyalty_excluded_category_ids JSON NULL,
   loyalty_whatsapp_template TEXT NULL,
   insurance_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  retail_license_number VARCHAR(255) NULL,
+  wholesale_license_number VARCHAR(255) NULL,
   refill_enabled TINYINT(1) NOT NULL DEFAULT 0,
   refill_exclude_controlled TINYINT(1) NOT NULL DEFAULT 1,
   refill_exclude_antibiotics TINYINT(1) NOT NULL DEFAULT 1,
@@ -1093,6 +1100,7 @@ CREATE TABLE IF NOT EXISTS account_transactions (
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   terminal_id BIGINT UNSIGNED NULL,
+  channel VARCHAR(20) NULL,
   KEY idx_account_transactions_terminal_id (terminal_id),
   KEY account_transactions_type_index (type),
   KEY account_transactions_reference_id_index (reference_id),
@@ -2486,3 +2494,18 @@ CREATE TABLE IF NOT EXISTS refill_events (
   KEY idx_refill_events_plan (plan_id, created_at),
   KEY idx_refill_events_action (action, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Retail/wholesale separation (2026-12-14)
+CREATE TABLE IF NOT EXISTS customer_channel_prices (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  customer_id INT NOT NULL,
+  product_id INT NOT NULL,
+  channel VARCHAR(20) NOT NULL DEFAULT 'wholesale',
+  price DECIMAL(15,2) NOT NULL DEFAULT 0,
+  pack_price DECIMAL(15,2) NULL,
+  discount_percentage DECIMAL(8,2) NOT NULL DEFAULT 0,
+  source_invoice_id INT NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX ccp_unique ON customer_channel_prices (customer_id, product_id, channel);

@@ -346,8 +346,8 @@ export default function AppRoutes() {
               </SaleSystemGuard>
             }
           />
-          <Route path="/sale-invoices/create/retail" element={<CreateSaleInvoiceRetail />} />
-          <Route path="/sale-invoices/create-retail" element={<CreateSaleInvoiceRetail />} />
+          <Route path="/sale-invoices/create/retail" element={<SaleSystemGuard requiredSaleSystem="retail"><CreateSaleInvoiceRetail /></SaleSystemGuard>} />
+          <Route path="/sale-invoices/create-retail" element={<SaleSystemGuard requiredSaleSystem="retail"><CreateSaleInvoiceRetail /></SaleSystemGuard>} />
           <Route
             path="/sale-invoices/create/wholesale"
             element={

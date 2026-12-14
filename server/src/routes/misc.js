@@ -359,6 +359,7 @@ async function resolveShareContext(type, params) {
         ctx.printDoc = {
           title: type === 'delivery_challan' ? 'DELIVERY CHALLAN' : 'SALE INVOICE',
           docNo: inv.posted_number || String(id),
+          channel: inv.sale_type || 'retail',
           partyLabel: 'Customer', partyName: ctx.recipient_name,
           partyPhone: ctx.recipient_phone, partyAddress: inv.c_address || inv.patient_address || '',
           statusText: inv.status === 'reversed' ? 'REVERSED' : '',

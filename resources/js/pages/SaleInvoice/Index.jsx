@@ -285,7 +285,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
   const { isDark } = useTheme();
 
   // Get sale system setting
-  const { hasWholesale, loading: saleSystemLoading } = useSaleSystem();
+  const { hasRetail, hasWholesale, loading: saleSystemLoading } = useSaleSystem();
 
   // Dynamic Button styles using theme colors
   const buttonStyle = theme?.button_style || 'modern';
@@ -380,7 +380,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
 
       if (key === "n" || code === "KeyN") {
         e.preventDefault();
-        if (defaultSaleType === "wholesale" || saleTypeFilter === "wholesale") {
+        if (defaultSaleType === "wholesale" || saleTypeFilter === "wholesale" || !hasRetail) {
           navigate("/sale-invoices/create/wholesale");
         } else {
           navigate("/sale-invoices/create/retail");
@@ -397,7 +397,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigate, can.create, hasWholesale, saleSystemLoading, defaultSaleType, saleTypeFilter]);
+  }, [navigate, can.create, hasRetail, hasWholesale, saleSystemLoading, defaultSaleType, saleTypeFilter]);
 
   // ===== search + pagination =====
   const didMountFiltersRef = useRef(false);
@@ -541,7 +541,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
 
           {/* Actions */}
           <div className="flex items-center gap-2.5 flex-wrap">
-            {hasWholesale && !defaultSaleType && (
+            {!defaultSaleType && (
               <div
                 className="inline-flex items-center rounded-xl bg-black/20 p-1 backdrop-blur-xs border border-white/15"
                 role="radiogroup"
@@ -616,7 +616,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 )}
               </button>
 
-              {defaultSaleType !== "wholesale" && (
+              {defaultSaleType !== "wholesale" && hasRetail && (
                 <Link
                   to="/sale-invoices/create/retail"
                   title="Add Retail Sale Invoice"
@@ -627,14 +627,14 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 </Link>
               )}
 
-              {!saleSystemLoading && hasWholesale && defaultSaleType === "wholesale" && (
+              {!saleSystemLoading && hasWholesale && (defaultSaleType === "wholesale" || !hasRetail) && (
                 <Link
                   to="/sale-invoices/create/wholesale"
                   title="Add Wholesale Sale Invoice"
                   className="products-action products-action-primary theme-btn-primary"
                 >
                   <PlusCircleIcon className="w-4 h-4" />
-                  <span>New Wholesale Invoice</span>
+                  <span>{defaultSaleType === "wholesale" ? "New Wholesale Invoice" : "Wholesale Sale"}</span>
                 </Link>
               )}
             </Guard>

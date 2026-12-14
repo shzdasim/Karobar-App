@@ -80,7 +80,9 @@ const DEFAULT_COA = [
   ['3100', "Owner's Capital & Opening Equity Reserve", 'equity', 'equity', 'credit', 'owners_capital', 1, 'Owner capital contributions and opening inventory/treasury equity reserve'],
   ['3200', "Owner's Drawings & Distributions", 'equity', 'equity', 'debit', 'owners_drawings', 0, 'Personal withdrawals and profit distributions to owners/partners'],
   ['3300', 'Retained Earnings & Cumulative Net Income', 'equity', 'equity', 'credit', 'retained_earnings', 1, 'Accumulated net operating earnings retained in the business'],
-  ['4100', 'Gross Sales Revenue (Retail & Wholesale)', 'revenue', 'sales_revenue', 'credit', 'gross_sales_revenue', 1, 'Gross revenue from retail counter and wholesale distribution sales'],
+  ['4100', 'Gross Sales Revenue (Retail & Wholesale)', 'revenue', 'sales_revenue', 'credit', 'gross_sales_revenue', 1, 'Legacy combined sales revenue (pre channel split)'],
+  ['4110', 'Retail Sales Revenue', 'revenue', 'sales_revenue', 'credit', 'retail_sales_revenue', 1, 'Gross revenue from retail counter sales'],
+  ['4120', 'Wholesale Sales Revenue', 'revenue', 'sales_revenue', 'credit', 'wholesale_sales_revenue', 1, 'Gross revenue from wholesale distribution sales'],
   ['4200', 'Sales Returns & Allowances (Contra-Revenue)', 'revenue', 'contra_revenue', 'debit', 'sales_returns', 1, 'Merchandise returned by customers (net of tax)'],
   ['4300', 'Sales Discounts Allowed (Contra-Revenue)', 'revenue', 'contra_revenue', 'debit', 'sales_discounts', 1, 'Line-item and invoice-level promotional/trade discounts granted to customers'],
   ['4400', 'Other Operating Income & Supplier Rebates', 'revenue', 'other_income', 'credit', 'other_income', 0, 'Purchase trade discounts, supplier rebates, and miscellaneous income'],
@@ -416,7 +418,7 @@ async function getGeneralLedger(conn, filters) {
       if (rawReceived > 0) lines.push({ account_code: '1010', account_name: 'Cash & Bank Equivalents', description: 'Payment received on sale', debit: rawReceived, credit: 0 });
       if (arPortion > 0) lines.push({ account_code: '1200', account_name: 'Accounts Receivable', description: s.customer_name || 'Customer Receivable', debit: arPortion, credit: 0 });
       if (disc > 0) lines.push({ account_code: '4300', account_name: 'Sales Discounts Allowed', description: 'Invoice discount', debit: disc, credit: 0 });
-      lines.push({ account_code: '4100', account_name: 'Gross Sales Revenue', description: `${String(s.sale_type || 'retail')[0].toUpperCase()}${String(s.sale_type || 'retail').slice(1)} sale`, debit: 0, credit: r2(total + disc - tax) });
+      lines.push({ account_code: s.sale_type === 'wholesale' ? '4120' : '4110', account_name: s.sale_type === 'wholesale' ? 'Wholesale Sales Revenue' : 'Retail Sales Revenue', description: `${String(s.sale_type || 'retail')[0].toUpperCase()}${String(s.sale_type || 'retail').slice(1)} sale`, debit: 0, credit: r2(total + disc - tax) });
       if (tax > 0) lines.push({ account_code: '2200', account_name: 'Output Tax Payable (GST/VAT)', description: `Output tax (${s.tax_percentage}%)`, debit: 0, credit: tax });
       if (excessRecv > 0) lines.push({ account_code: '1200', account_name: 'Accounts Receivable', description: `${s.customer_name || 'Customer'} (Excess payment credited to ledger)`, debit: 0, credit: excessRecv });
       const sumDr = r2(lines.reduce((a, l) => a + l.debit, 0));

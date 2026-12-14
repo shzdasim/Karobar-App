@@ -164,7 +164,12 @@ CREATE TABLE IF NOT EXISTS customers (
   eligible_for_schemes INTEGER NOT NULL DEFAULT 1,
   loyalty_points_balance INTEGER NOT NULL DEFAULT 0,
   date_of_birth TEXT NULL,
-  pregnancy_status VARCHAR(32) NULL DEFAULT 'unknown'
+  pregnancy_status VARCHAR(32) NULL DEFAULT 'unknown',
+  customer_type VARCHAR(20) NOT NULL DEFAULT 'both',
+  retail_credit_limit NUMERIC(15,2) NULL,
+  retail_credit_days INTEGER NULL,
+  wholesale_credit_limit NUMERIC(15,2) NULL,
+  wholesale_credit_days INTEGER NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customers_name_unique ON customers ("name");
 CREATE UNIQUE INDEX IF NOT EXISTS customers_email_unique ON customers ("email");
@@ -448,6 +453,8 @@ CREATE TABLE IF NOT EXISTS settings (
   loyalty_excluded_category_ids TEXT NULL,
   loyalty_whatsapp_template TEXT NULL,
   insurance_enabled INTEGER NOT NULL DEFAULT 0,
+  retail_license_number VARCHAR(255) NULL,
+  wholesale_license_number VARCHAR(255) NULL,
   refill_enabled INTEGER NOT NULL DEFAULT 0,
   refill_exclude_controlled INTEGER NOT NULL DEFAULT 1,
   refill_exclude_antibiotics INTEGER NOT NULL DEFAULT 1,
@@ -1241,6 +1248,7 @@ CREATE TABLE IF NOT EXISTS account_transactions (
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   terminal_id INTEGER NULL,
+  channel VARCHAR(20) NULL,
   CONSTRAINT account_transactions_account_id_fk FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE,
   CONSTRAINT account_transactions_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
 );
@@ -2731,3 +2739,18 @@ CREATE TABLE IF NOT EXISTS refill_events (
 );
 CREATE INDEX IF NOT EXISTS idx_refill_events_plan ON refill_events (plan_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_refill_events_action ON refill_events (action, created_at);
+
+-- Retail/wholesale separation (2026-12-14)
+CREATE TABLE IF NOT EXISTS customer_channel_prices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  channel VARCHAR(20) NOT NULL DEFAULT 'wholesale',
+  price NUMERIC(15,2) NOT NULL DEFAULT 0,
+  pack_price NUMERIC(15,2) NULL,
+  discount_percentage NUMERIC(8,2) NOT NULL DEFAULT 0,
+  source_invoice_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ccp_unique ON customer_channel_prices (customer_id, product_id, channel);

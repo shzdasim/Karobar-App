@@ -5864,3 +5864,52 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
   .template-builder-grid { grid-template-columns: 1fr; overflow: auto; }
   .template-builder-pane, .template-builder-preview { overflow: visible; }
 }
+
+/* Wholesale invoice redesign (2026-12-14): professional invoicing
+   hierarchy — 1 customer/details, 2 line items, 3 totals/payment.
+   Scoped to the wholesale form only; retail untouched. Readable text:
+   labels >=11px, inputs >=12.5px, price inputs bold 13px. */
+.wholesale-invoice-redesign .wholesale-section-heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 12px; margin-bottom: 8px; padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-border);
+  font-size: 13px; font-weight: 800; letter-spacing: .01em; color: var(--workspace-ink);
+}
+.wholesale-invoice-redesign .wholesale-section-hint {
+  font-size: 11.5px; font-weight: 600; color: var(--workspace-muted);
+}
+.wholesale-invoice-redesign .sale-entry-details { padding: 12px 14px; border-radius: 14px; }
+.wholesale-invoice-redesign .sale-entry-details label { font-size: 11px; font-weight: 700; }
+.wholesale-invoice-redesign .sale-entry-details input { height: 34px; font-size: 13px; }
+.wholesale-invoice-redesign .wholesale-customer-select { min-height: 36px; font-weight: 700; }
+.wholesale-invoice-redesign .sale-entry-items { border-radius: 14px; }
+.wholesale-invoice-redesign .sale-entry-items th { font-size: 11.5px; padding: 9px 5px; white-space: nowrap; }
+.wholesale-invoice-redesign .sale-entry-items th.wholesale-price-th {
+  background: color-mix(in srgb, var(--workspace-accent) 22%, var(--workspace-surface));
+}
+.wholesale-invoice-redesign .sale-entry-items td { padding: 6px 3px; font-size: 12.5px; }
+.wholesale-invoice-redesign .sale-entry-items input,
+.wholesale-invoice-redesign .sale-entry-items select { height: 32px; font-size: 12.5px; }
+.wholesale-invoice-redesign .sale-entry-items .wholesale-price-input {
+  border-color: color-mix(in srgb, var(--workspace-accent) 65%, var(--workspace-border));
+  background: color-mix(in srgb, var(--workspace-accent) 7%, var(--workspace-surface));
+  cursor: text;
+}
+.wholesale-invoice-redesign .sale-entry-items .wholesale-price-input:hover {
+  border-color: var(--workspace-accent);
+}
+.wholesale-invoice-redesign .sale-entry-items .wholesale-price-input:focus {
+  outline: 2px solid var(--workspace-accent); outline-offset: 1px;
+  background: var(--workspace-surface);
+}
+.wholesale-invoice-redesign .sale-entry-summary { border-radius: 14px; }
+.wholesale-invoice-redesign .sale-entry-summary label { font-size: 11px; font-weight: 700; }
+.wholesale-invoice-redesign .sale-entry-summary input { height: 32px; font-size: 13px; }
+.wholesale-invoice-redesign .wholesale-items-heading,
+.wholesale-invoice-redesign .wholesale-totals-heading {
+  font-size: 13px !important; font-weight: 800; color: var(--workspace-ink) !important;
+  letter-spacing: .01em; text-transform: none;
+}
+.wholesale-invoice-redesign .wholesale-customer-select {
+  justify-content: space-between !important; text-align: left;
+}

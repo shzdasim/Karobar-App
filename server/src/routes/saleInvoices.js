@@ -67,6 +67,7 @@ async function emitClinicalOverride(conn, result, invoiceId, postedNumber) {
   });
 }
 const loyalty = require('../services/loyalty');
+const channelSep = require('../services/channelSeparation');
 const insurance = require('../services/insurance');
 
 const router = express.Router();
@@ -214,6 +215,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       kind: 'sale_invoice',
       title: 'SALE INVOICE',
       docNo: inv.posted_number || String(inv.id),
+      channel: inv.sale_type || 'retail',
       date: String(inv.date || '').slice(0, 10),
       partyLabel: 'Customer',
       partyName: cust.name || 'Walk-in Customer',
@@ -663,8 +665,12 @@ async function postSaleReceipt(conn, data, invoiceId, postedNumber, userId) {
     : r2(Number(data.total_receive || 0) - Number(data._loyalty_amount || 0)
       - Number(data._insurance_amount || 0));
   const legs = await resolveSaleReceiptLegs(conn, data, data.account_id || null, moneyReceive);
+  const channel = channelSep.channelOf(data.sale_type);
   for (const leg of legs) {
-    await deposit(conn, leg.account, leg.amount, 'sale_invoice', invoiceId, `${piMethodLabel(leg.method)} sale ${postedNumber} received`, userId);
+    const txn = await deposit(conn, leg.account, leg.amount, 'sale_invoice', invoiceId, `${piMethodLabel(leg.method)} ${channel} sale ${postedNumber} received`, userId);
+    if (txn?.id) {
+      try { await conn.query('UPDATE account_transactions SET channel = ? WHERE id = ?', [channel, txn.id]); } catch (_) {}
+    }
   }
 }
 
@@ -710,7 +716,8 @@ async function validateCreditLimits(conn, data, user, existingInvoice) {
       fail(403, { message: 'You do not have permission to override customer credit holds.', errors: { credit_override: ['User does not have permission to authorize credit overrides.'] } });
     }
   }
-  if (customer.credit_limit !== null && customer.credit_limit !== undefined && Number(customer.credit_limit) > 0) {
+  const channelTerms = channelSep.creditTermsFor(customer, channelSep.channelOf(data.sale_type || existingInvoice?.sale_type));
+  if (channelTerms.limit !== null && channelTerms.limit !== undefined && Number(channelTerms.limit) > 0) {
     let currentNet = await customerNetBalance(conn, customerId);
     if (existingInvoice && existingInvoice.invoice_type === 'credit') {
       const oldTotal = Number(existingInvoice.total || 0);
@@ -721,7 +728,7 @@ async function validateCreditLimits(conn, data, user, existingInvoice) {
     const newRecv = Math.min(newTotal, Number(data.total_receive || 0));
     const newUnpaid = Math.max(0, newTotal - newRecv);
     const projected = r2(currentNet + newUnpaid);
-    const limit = Number(customer.credit_limit);
+    const limit = Number(channelTerms.limit);
     if (projected > limit) {
       if (!override) {
         const excess = r2(projected - limit);
@@ -742,8 +749,8 @@ async function validateCreditLimits(conn, data, user, existingInvoice) {
 async function resolveDueDate(conn, data) {
   if (data.due_date) return String(data.due_date).slice(0, 10);
   const [rows] = data.customer_id
-    ? await conn.query('SELECT credit_days FROM customers WHERE id = ? LIMIT 1', [data.customer_id]) : [[]];
-  const days = rows.length && rows[0].credit_days !== null && rows[0].credit_days !== undefined ? Number(rows[0].credit_days) : 30;
+    ? await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]) : [[]];
+  const days = rows.length ? channelSep.creditTermsFor(rows[0], channelSep.channelOf(data.sale_type)).days : 30;
   const base = new Date(String(data.date).slice(0, 10) + 'T00:00:00Z');
   base.setUTCDate(base.getUTCDate() + days);
   return base.toISOString().slice(0, 10);
@@ -804,21 +811,22 @@ function itemRow(invoiceId, it, cost) {
 }
 
 // ------------------------------ routes ------------------------------
-async function nextSalePostedNumber(conn) {
+async function nextSalePostedNumber(conn, saleType = 'retail') {
+  const prefix = channelSep.seriesPrefix(channelSep.channelOf(saleType));
   // OPTIMIZATION: allocate from document_sequences (one indexed UPDATE inside
   // the caller's transaction) instead of the old MAX+REGEXP full scan over
   // all sale_invoices (~35 ms typical, 460 ms spikes). Falls back to the MAX
   // scan only when the sequence row is missing and seeding failed.
-  let nextNum = await allocDocumentNumber(conn, 'SI');
+  let nextNum = await allocDocumentNumber(conn, prefix);
   if (nextNum === null) {
     const [[row]] = await conn.query(
-      "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
+      `SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^${prefix}-[0-9]+$'`
     );
     nextNum = (Number(row?.m) || 0) + 1;
   }
   const allocated = nextNum;
   while (true) {
-    const candidate = 'SI-' + String(nextNum).padStart(6, '0');
+    const candidate = prefix + '-' + String(nextNum).padStart(6, '0');
     const [dup] = await conn.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
     if (!dup.length) {
       // Self-heal: numbers imported above the sequence left it behind — fast-
@@ -826,7 +834,7 @@ async function nextSalePostedNumber(conn) {
       if (nextNum > allocated) {
         await conn.query(
           'UPDATE document_sequences SET last_number = ? WHERE prefix = ? AND last_number < ?',
-          [nextNum, 'SI', nextNum]
+          [nextNum, prefix, nextNum]
         );
       }
       return candidate;
@@ -965,11 +973,12 @@ router.get('/new-code', requirePerm('sale-invoice.create'), async (req, res, nex
   try {
     // Preview only — peek at the sequence WITHOUT allocating. Falls back to
     // the allocating path (old MAX scan) when no sequence row exists yet.
-    const peeked = await peekDocumentNumber(pool, 'SI');
+    const prefix = channelSep.seriesPrefix(channelSep.channelOf(req.query.sale_type));
+    const peeked = await peekDocumentNumber(pool, prefix);
     if (peeked !== null) {
       let n = peeked;
       while (true) {
-        const candidate = 'SI-' + String(n).padStart(6, '0');
+        const candidate = prefix + '-' + String(n).padStart(6, '0');
         const [dup] = await pool.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
         if (!dup.length) return res.json({ posted_number: candidate });
         n++;
@@ -978,11 +987,11 @@ router.get('/new-code', requirePerm('sale-invoice.create'), async (req, res, nex
     // No sequence row yet: preview from the MAX scan WITHOUT allocating
     // (a preview must never burn a number).
     const [[row]] = await pool.query(
-      "SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^SI-[0-9]+$'"
+      `SELECT MAX(CAST(SUBSTRING(posted_number, 4) AS UNSIGNED)) AS m FROM sale_invoices WHERE posted_number REGEXP '^${prefix}-[0-9]+$'`
     );
     let n = (Number(row?.m) || 0) + 1;
     while (true) {
-      const candidate = 'SI-' + String(n).padStart(6, '0');
+      const candidate = prefix + '-' + String(n).padStart(6, '0');
       const [dup] = await pool.query('SELECT id FROM sale_invoices WHERE posted_number = ? LIMIT 1', [candidate]);
       if (!dup.length) return res.json({ posted_number: candidate });
       n++;
@@ -1162,8 +1171,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
   try {
     // Gap #6 runtime ensure (outside the sale tx; MySQL DDL implicit-commits).
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
+    await channelSep.ensureChannelSchema().catch(() => {});
     const body = req.body || {};
     const data = { ...body };
+    data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
     // SQ4-BUG-01: idempotency key (body `idempotency_key`, else the
     // `Idempotency-Key` header), following the payments precedent. A fresh
     // key per checkout/invoice; retries reuse it. Empty/absent = no dedup.
@@ -1172,8 +1183,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const rawIdem = body.idempotency_key ?? req.headers['idempotency-key'];
     data.idempotency_key = (rawIdem === undefined || rawIdem === null || String(rawIdem).trim() === '')
       ? null : String(rawIdem).trim().slice(0, 1000);
-    // Auto-fallback to the walk-in customer (or lowest-id) for debit sales.
-    if (!data.customer_id && (data.invoice_type || 'debit') !== 'credit') {
+    // Wholesale: a named customer is mandatory — no walk-in/default
+    // auto-fallback, ever (422 with a clear message). Retail unchanged:
+    // auto-fallback to the walk-in customer (or lowest-id) for debit sales.
+    if (data._channel === 'wholesale') {
+      await channelSep.assertWholesaleNamedCustomer(pool, { channel: data._channel, customerId: data.customer_id });
+    } else if (!data.customer_id && (data.invoice_type || 'debit') !== 'credit') {
       const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
       if (walkIn.length) data.customer_id = walkIn[0].id;
       else {
@@ -1237,6 +1252,8 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
     const dueDate = await resolveDueDate(pool, data);
+    data._channel_warnings = data._channel === 'wholesale'
+      ? await channelSep.wholesalePriceWarnings(pool, { customerId: data.customer_id, items: calc.items }) : [];
 
     const lockKey = `sale_dup:${req.user.id}:${Number(data.customer_id || 0)}:${String(data.date).slice(0, 10)}:${Number(data.total || 0)}`;
     // SQ4-BUG-01: idempotency-key dedup (payments precedent). Phase 0.5:
@@ -1426,7 +1443,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       // Insurance: authoritative split inside the tx (annual cap usage
       // re-read); total_receive gains the insurer receivable share.
       await revalidateInsuranceInTx(conn, data);
-      const posted = await nextSalePostedNumber(conn);
+      const posted = await nextSalePostedNumber(conn, data.sale_type || 'retail');
       const [docCols] = await conn.query(
         `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
@@ -1523,9 +1540,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         expiry: it.expiry ?? it.expiry_date ?? null,
         delta: -((Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0)),
       })));
-      const itemsWithType = [...calc.items];
-      itemsWithType._saleType = data.sale_type || 'retail';
-      await saveWholesalePrices(conn, data.customer_id, itemsWithType, req.user);
+      data._price_memory_updated = await channelSep.saveCustomerPriceMemory(conn, {
+        customerId: data.customer_id, channel: data._channel, items: calc.items, invoiceId,
+      });
       // Loyalty ledger + lots, same tx as the sale. Unique ledger keys
       // (earn/redeem:sale:<id>:g<n>) plus the sale idempotency dedup above
       // make a replayed create move points exactly once.
@@ -1600,6 +1617,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         insurance: data._insurance || null,
+        channel: data._channel,
+        channel_warnings: data._channel_warnings || [],
+        price_memory_updated: data._price_memory_updated || 0,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
       } };
@@ -1708,6 +1728,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
 router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) => {
   try {
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
+    await channelSep.ensureChannelSchema().catch(() => {});
     const id = Number(req.params.id);
     const [existingRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
     if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
@@ -1717,7 +1738,16 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     }
     const body = req.body || {};
     const data = { ...body };
-    if (!data.customer_id && (data.invoice_type || invoice.invoice_type || 'debit') !== 'credit') {
+    if (!data.sale_type) data.sale_type = invoice.sale_type || 'retail';
+    data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type, user: req.user });
+    if (data._channel === 'wholesale') {
+      // Omitted customer_id keeps the invoice's customer (then it must
+      // still be a named one — a legacy walk-in wholesale bill cannot be
+      // re-saved until a named customer is picked); an explicit
+      // null/empty/walk-in/default customer is rejected 422.
+      if (data.customer_id === undefined) data.customer_id = invoice.customer_id;
+      await channelSep.assertWholesaleNamedCustomer(pool, { channel: data._channel, customerId: data.customer_id });
+    } else if (!data.customer_id && (data.invoice_type || invoice.invoice_type || 'debit') !== 'credit') {
       const [walkIn] = await pool.query("SELECT id FROM customers WHERE LOWER(name) LIKE '%walk%' ORDER BY id ASC LIMIT 1");
       if (walkIn.length) data.customer_id = walkIn[0].id;
       else {
@@ -2065,9 +2095,11 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         expiry: it.expiry ?? it.expiry_date ?? null,
         delta: -((Number(it.quantity) || 0) + Math.max(0, Number(it.bonus) || 0)),
       })));
-      const itemsWithType = [...calc.items];
-      itemsWithType._saleType = data.sale_type || locked.sale_type || 'retail';
-      await saveWholesalePrices(conn, data.customer_id, itemsWithType, req.user);
+      data._price_memory_updated = await channelSep.saveCustomerPriceMemory(conn, {
+        customerId: data.customer_id, channel: data._channel, items: calc.items, invoiceId: id,
+      });
+      data._channel_warnings = data._channel === 'wholesale'
+        ? await channelSep.wholesalePriceWarnings(conn, { customerId: data.customer_id, items: calc.items }) : [];
 
       if (newType !== 'credit') {
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
@@ -2099,6 +2131,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         insurance: data._insurance || null,
+        channel: data._channel,
+        channel_warnings: data._channel_warnings || [],
+        price_memory_updated: data._price_memory_updated || 0,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
       } };

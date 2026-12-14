@@ -496,7 +496,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   let licenceHtml = '';
   if (tpl.showLicence) {
     const parts = [];
-    const drugLicence = setting.drug_licence_no || setting.license_number;
+    const drugLicence = (doc.channel === 'wholesale' ? setting.wholesale_license_number : setting.retail_license_number) || setting.drug_licence_no || setting.license_number;
     if (drugLicence) parts.push(`Drug Licence: ${esc(drugLicence)}`);
     const ntn = setting.ntn_no || setting.fbr_seller_ntn;
     if (ntn) parts.push(`NTN: ${esc(ntn)}`);
@@ -505,8 +505,9 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     if (parts.length) {
       licenceHtml = `<div data-licence-line="1" style="font-size:9.5px;font-weight:800;overflow-wrap:anywhere;">${parts.join(' &bull; ')}</div>`;
     }
-  } else if (showStoreInfo && !isMinimal && !isCompact && setting.license_number) {
-    licenceHtml = `<div style="font-size:9.5px;font-weight:700;">Lic: ${esc(setting.license_number)}</div>`;
+  } else if (showStoreInfo && !isMinimal && !isCompact) {
+    const channelLicence = (doc.channel === 'wholesale' ? setting.wholesale_license_number : setting.retail_license_number) || setting.license_number;
+    if (channelLicence) licenceHtml = `<div style="font-size:9.5px;font-weight:700;">Lic: ${esc(channelLicence)}</div>`;
   }
   const barcodeStrip = isBarcode
     ? `<div style="margin-top:6px;">${pseudoBarcodeSvg(doc.docNo, paper === 'thermal' ? 170 : 220, 28)}<div style="font-size:10px;font-weight:700;letter-spacing:2px;">${esc(doc.docNo)}</div></div>` : '';

@@ -129,6 +129,8 @@ export default function SetupWizard() {
     phone_number: "",
     address: "",
     license_number: "",
+    retail_license_number: "",
+    wholesale_license_number: "",
     note: "Thank you for your business!",
     note_en: DEFAULT_CLOSING_NOTE_EN,
     note_ur: DEFAULT_CLOSING_NOTE_UR,
@@ -263,6 +265,8 @@ export default function SetupWizard() {
         phone_number: s.phone_number || "",
         address: s.address || "",
         license_number: s.license_number || lic?.payload?.lid || "",
+        retail_license_number: s.retail_license_number || "",
+        wholesale_license_number: s.wholesale_license_number || "",
         note: s.note ?? "Thank you for your business!",
         note_en: s.note_en ?? DEFAULT_CLOSING_NOTE_EN,
         note_ur: s.note_ur ?? DEFAULT_CLOSING_NOTE_UR,
@@ -383,6 +387,8 @@ export default function SetupWizard() {
     fd.append("phone_number", form.phone_number || "");
     fd.append("address", form.address || "");
     fd.append("license_number", form.license_number || "");
+    fd.append("retail_license_number", form.retail_license_number || "");
+    fd.append("wholesale_license_number", form.wholesale_license_number || "");
     fd.append("note", form.note ?? "");
     fd.append("note_en", form.note_en ?? "");
     fd.append("note_ur", form.note_ur ?? "");
@@ -758,6 +764,7 @@ export default function SetupWizard() {
             form={form}
             handleSaleSystemChange={handleSaleSystemChange}
             handleShopTypeChange={handleShopTypeChange}
+            handleChange={handleChange}
             disableInputs={saving}
             themeColors={themeColors}
           />
@@ -796,6 +803,7 @@ export default function SetupWizard() {
             saving={saving}
             disableInputs={saving}
             initialSubTab={sharingSubTab}
+            showWhatsAppConnection
             files={files}
             setFiles={setFiles}
           />
@@ -958,7 +966,7 @@ export default function SetupWizard() {
                 <div>
                   Sale Mode:{" "}
                   <strong>
-                    {form.sale_system === "retail" ? "Retail Only" : "Retail + Wholesale"}
+                    {form.sale_system === "retail" ? "Retail Only" : form.sale_system === "wholesale" ? "Wholesale Only" : "Retail + Wholesale"}
                   </strong>
                 </div>
                 <div>

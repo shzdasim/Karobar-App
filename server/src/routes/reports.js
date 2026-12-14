@@ -169,10 +169,15 @@ function pageSlice(rows, pageOpts) {
 // Params: from, to (default current month), invoice_type=all|credit|debit.
 // Laravel swaps from/to when reversed.
 // ============================================================================
-async function buildCostOfSale({ from, to, invoiceType }) {
+const channelParam = (req) => {
+  const v = String(req.query.sale_type || req.query.channel || '').toLowerCase();
+  return ['retail', 'wholesale'].includes(v) ? v : null;
+};
+async function buildCostOfSale({ from, to, invoiceType, saleType }) {
   const toP = toPlus1(to);
-  const typeSql = invoiceType !== 'all' ? ' AND si.invoice_type = ?' : '';
+  let typeSql = invoiceType !== 'all' ? ' AND si.invoice_type = ?' : '';
   const typeParams = invoiceType !== 'all' ? [invoiceType] : [];
+  if (saleType) { typeSql += ' AND si.sale_type = ?'; typeParams.push(saleType); }
 
   const [sales] = await pool.query(
     `SELECT si.date AS sale_date,
@@ -187,16 +192,18 @@ async function buildCostOfSale({ from, to, invoiceType }) {
     [from, toP, ...typeParams]
   );
   // Sale returns (per day). Debit invoices include returns with no linked invoice.
-  const retTypeSql = invoiceType === 'all' ? '' : (invoiceType === 'debit'
+  let retTypeSql = invoiceType === 'all' ? '' : (invoiceType === 'debit'
     ? ' AND (rsi.invoice_type = ? OR sr.sale_invoice_id IS NULL)'
     : ' AND rsi.invoice_type = ?');
+  const retParams = invoiceType === 'all' ? [] : [invoiceType];
+  if (saleType) { retTypeSql += ' AND rsi.sale_type = ?'; retParams.push(saleType); }
   const [returns] = await pool.query(
     `SELECT sr.date AS sale_date, COALESCE(SUM(sr.total), 0) AS sale_return
      FROM sale_returns sr
      LEFT JOIN sale_invoices rsi ON rsi.id = sr.sale_invoice_id
      WHERE sr.date >= ? AND sr.date < ?${retTypeSql}
      GROUP BY sr.date ORDER BY sr.date`,
-    [from, toP, ...(invoiceType === 'all' ? [] : [invoiceType])]
+    [from, toP, ...retParams]
   );
   const [cogsSales] = await pool.query(
     `SELECT si.date AS sale_date, COALESCE(SUM(${COGS_SALE}), 0) AS cogs_sales,
@@ -217,7 +224,7 @@ async function buildCostOfSale({ from, to, invoiceType }) {
      JOIN products p ON p.id = sri.product_id
      WHERE sr.date >= ? AND sr.date < ?${retTypeSql}
      GROUP BY sr.date ORDER BY sr.date`,
-    [from, toP, ...(invoiceType === 'all' ? [] : [invoiceType])]
+    [from, toP, ...retParams]
   );
 
   const byDay = new Map();
@@ -270,18 +277,19 @@ async function buildCostOfSale({ from, to, invoiceType }) {
 // Per-invoice rows with per-item cost/profit. Params: invoice_id, customer_id,
 // from, to. Laravel orders date desc, id desc and swaps from/to when reversed.
 // ============================================================================
-function costDetailWhere({ invoiceId, customerId, from, to }) {
+function costDetailWhere({ invoiceId, customerId, from, to, saleType }) {
   const conds = [`(si.status IS NULL OR si.status != 'reversed')`];
   const params = [];
   if (invoiceId) { conds.push('si.id = ?'); params.push(invoiceId); }
   if (customerId) { conds.push('si.customer_id = ?'); params.push(customerId); }
+  if (saleType) { conds.push('si.sale_type = ?'); params.push(saleType); }
   if (from) { conds.push('si.date >= ?'); params.push(from); }
   if (to) { conds.push('si.date < ?'); params.push(toPlus1(to)); }
   return { conds: conds.join(' AND '), params };
 }
 
-async function buildCostOfSaleDetail({ invoiceId, customerId, from, to }, pageOpts) {
-  const { conds, params } = costDetailWhere({ invoiceId, customerId, from, to });
+async function buildCostOfSaleDetail({ invoiceId, customerId, from, to, saleType }, pageOpts) {
+  const { conds, params } = costDetailWhere({ invoiceId, customerId, from, to, saleType });
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
   const limitParams = pageOpts ? [pageOpts.perPage, pageOpts.offset] : [];
   const [invoices] = await pool.query(
@@ -530,10 +538,11 @@ async function attachPurchaseItems(invoices, productId) {
 // Params: from, to (default current month), customer_id, product_id.
 // Filters by date; excludes reversed. Ordered date, id asc.
 // ============================================================================
-function saleDetailWhere({ from, to, customerId, productId }) {
+function saleDetailWhere({ from, to, customerId, productId, saleType }) {
   const conds = [`si.date >= ?`, `si.date < ?`, `(si.status IS NULL OR si.status != 'reversed')`];
   const params = [from, toPlus1(to)];
   if (customerId) { conds.push('si.customer_id = ?'); params.push(customerId); }
+  if (saleType) { conds.push('si.sale_type = ?'); params.push(saleType); }
   if (productId) {
     // OPTIMIZATION: IN (subquery) instead of EXISTS — measured ~4x faster on
     // the COUNT path. Exact because sale_invoice_items.sale_invoice_id is
@@ -544,8 +553,8 @@ function saleDetailWhere({ from, to, customerId, productId }) {
   return { conds: conds.join(' AND '), params };
 }
 
-async function buildSaleDetail({ from, to, customerId, productId }, pageOpts) {
-  const { conds, params } = saleDetailWhere({ from, to, customerId, productId });
+async function buildSaleDetail({ from, to, customerId, productId, saleType }, pageOpts) {
+  const { conds, params } = saleDetailWhere({ from, to, customerId, productId, saleType });
   const limitSql = pageOpts ? ' LIMIT ? OFFSET ?' : ` LIMIT ${PDF_MAX_ROWS}`;
   const limitParams = pageOpts ? [pageOpts.perPage, pageOpts.offset] : [];
   const [invoices] = await pool.query(
@@ -2323,7 +2332,7 @@ router.get('/reports/cost-of-sale', requirePerm('report.cost-of-sale.view'), asy
     const range = swapRange(monthRange(req));
     const invoiceType = ['all', 'credit', 'debit'].includes(req.query.invoice_type) ? req.query.invoice_type : 'all';
     const opts = pageOpts(req);
-    const data = await buildCostOfSale({ ...range, invoiceType });
+    const data = await buildCostOfSale({ ...range, invoiceType, saleType: channelParam(req) });
     paged(res, req, data.total, data.rows.slice(opts.offset, opts.offset + opts.perPage), opts, {
       totals: data.totals, from: range.from, to: range.to, invoice_type: invoiceType,
     });
@@ -2334,7 +2343,7 @@ router.get('/reports/cost-of-sale/pdf', requirePerm('report.cost-of-sale.export'
   try {
     const range = swapRange(monthRange(req));
     const invoiceType = ['all', 'credit', 'debit'].includes(req.query.invoice_type) ? req.query.invoice_type : 'all';
-    const data = await buildCostOfSale({ ...range, invoiceType });
+    const data = await buildCostOfSale({ ...range, invoiceType, saleType: channelParam(req) });
     const rows = data.rows.map((r) => {
       const netSale = r2(r.total_sales - r.sale_return);
       const gp = r2(netSale - r.cost_of_sales);
@@ -2365,6 +2374,7 @@ router.get('/reports/cost-of-sale-detail', requirePerm('report.cost-of-sale-deta
     const data = await buildCostOfSaleDetail({
       invoiceId: intOrNull(req.query.invoice_id),
       customerId: intOrNull(req.query.customer_id),
+      saleType: channelParam(req),
       from, to,
     }, opts);
     res.json({ invoices: paginate(req, data.total, data.rows, opts.perPage, opts.page), summary: data.summary });
@@ -2378,6 +2388,7 @@ router.get('/reports/cost-of-sale-detail/pdf', requirePerm('report.cost-of-sale-
     const data = await buildCostOfSaleDetail({
       invoiceId: intOrNull(req.query.invoice_id),
       customerId: intOrNull(req.query.customer_id),
+      saleType: channelParam(req),
       from, to,
     }, null);
     const rows = flattenItems(data.rows,
@@ -2450,6 +2461,7 @@ router.get('/reports/sale-detail', requirePerm('report.sale-detail.view'), async
       ...range,
       customerId: intOrNull(req.query.customer_id),
       productId: intOrNull(req.query.product_id),
+      saleType: channelParam(req),
     }, opts);
     paged(res, req, data.total, data.rows, opts, {
       summary: data.summary, from: range.from, to: range.to,
@@ -2464,6 +2476,7 @@ router.get('/reports/sale-detail/pdf', requirePerm('report.sale-detail.export', 
       ...range,
       customerId: intOrNull(req.query.customer_id),
       productId: intOrNull(req.query.product_id),
+      saleType: channelParam(req),
     }, null);
     const rows = flattenItems(data.rows,
       (inv) => [inv.posted_number, inv.invoice_date, inv.customer_name, inv.total],

@@ -30,6 +30,12 @@ const TAX_STATUS_OPTIONS = [
   { value: "exempt", label: "Tax Exempt" },
 ];
 
+const CUSTOMER_TYPE_OPTIONS = [
+  { value: "both", label: "Both (Retail + Wholesale)" },
+  { value: "retail", label: "Retail Only" },
+  { value: "wholesale", label: "Wholesale Only" },
+];
+
 const CREDIT_STATUS_OPTIONS = [
   { value: "active", label: "Active (Credit permitted)" },
   { value: "on_hold", label: "On Hold (Requires override)" },
@@ -142,8 +148,13 @@ export default function CustomerForm({
     pregnancy_status: initialData?.pregnancy_status || "",
     tax_status: initialData?.tax_status || "unregistered",
     tax_number: initialData?.tax_number || "",
+    customer_type: initialData?.customer_type || "both",
     credit_limit: initialData?.credit_limit ?? "",
     credit_days: initialData?.credit_days ?? 30,
+    retail_credit_limit: initialData?.retail_credit_limit ?? "",
+    retail_credit_days: initialData?.retail_credit_days ?? "",
+    wholesale_credit_limit: initialData?.wholesale_credit_limit ?? "",
+    wholesale_credit_days: initialData?.wholesale_credit_days ?? "",
     credit_status: initialData?.credit_status || "active",
     opening_balance: "",
     is_regular: Boolean(initialData?.is_regular),
@@ -279,8 +290,13 @@ export default function CustomerForm({
         pregnancy_status: initialData.pregnancy_status || "",
         tax_status: initialData.tax_status || "unregistered",
         tax_number: initialData.tax_number || "",
+        customer_type: initialData.customer_type || "both",
         credit_limit: initialData.credit_limit ?? "",
         credit_days: initialData.credit_days ?? 30,
+        retail_credit_limit: initialData.retail_credit_limit ?? "",
+        retail_credit_days: initialData.retail_credit_days ?? "",
+        wholesale_credit_limit: initialData.wholesale_credit_limit ?? "",
+        wholesale_credit_days: initialData.wholesale_credit_days ?? "",
         credit_status: initialData.credit_status || "active",
         opening_balance: "",
         is_regular: Boolean(initialData.is_regular),
@@ -594,6 +610,26 @@ export default function CustomerForm({
         form.credit_days === "" || form.credit_days === null
           ? 30
           : Number(form.credit_days),
+      customer_type: ["retail", "wholesale", "both"].includes(form.customer_type)
+        ? form.customer_type
+        : "both",
+      // Empty channel credit = fall back to the general credit terms above.
+      retail_credit_limit:
+        form.retail_credit_limit === "" || form.retail_credit_limit === null
+          ? null
+          : Number(form.retail_credit_limit),
+      retail_credit_days:
+        form.retail_credit_days === "" || form.retail_credit_days === null
+          ? null
+          : Number(form.retail_credit_days),
+      wholesale_credit_limit:
+        form.wholesale_credit_limit === "" || form.wholesale_credit_limit === null
+          ? null
+          : Number(form.wholesale_credit_limit),
+      wholesale_credit_days:
+        form.wholesale_credit_days === "" || form.wholesale_credit_days === null
+          ? null
+          : Number(form.wholesale_credit_days),
       is_regular: Boolean(form.is_regular),
       refill_cycle: form.is_regular ? form.refill_cycle || "monthly" : null,
       refill_custom_days:
@@ -781,6 +817,32 @@ export default function CustomerForm({
 
             <div>
               <label
+                htmlFor="customer-type"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Customer Type
+              </label>
+              <Select
+                inputId="customer-type"
+                options={CUSTOMER_TYPE_OPTIONS}
+                value={
+                  CUSTOMER_TYPE_OPTIONS.find(
+                    (o) => o.value === (form.customer_type || "both")
+                  ) || CUSTOMER_TYPE_OPTIONS[0]
+                }
+                onChange={(opt) =>
+                  setForm((p) => ({ ...p, customer_type: opt?.value || "both" }))
+                }
+                isSearchable={false}
+                styles={selectStyles}
+                menuPortalTarget={
+                  typeof document !== "undefined" ? document.body : null
+                }
+              />
+            </div>
+
+            <div>
+              <label
                 htmlFor="customer-credit-status"
                 className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
               >
@@ -857,6 +919,73 @@ export default function CustomerForm({
                 className="w-full h-[38px]"
               />
             </div>
+
+
+            {(form.customer_type || "both") !== "wholesale" && (
+              <>
+                <div>
+                  <label htmlFor="customer-retail-credit-limit" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Retail Credit Limit (Rs.)
+                  </label>
+                  <GlassInput
+                    id="customer-retail-credit-limit"
+                    name="retail_credit_limit"
+                    type="number" min="0" step="any"
+                    placeholder="Empty = general credit limit"
+                    value={form.retail_credit_limit}
+                    onChange={(e) => setForm((p) => ({ ...p, retail_credit_limit: e.target.value }))}
+                    className="w-full h-[38px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="customer-retail-credit-days" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Retail Credit Days
+                  </label>
+                  <GlassInput
+                    id="customer-retail-credit-days"
+                    name="retail_credit_days"
+                    type="number" min="0" max="365"
+                    placeholder="Empty = general credit days"
+                    value={form.retail_credit_days}
+                    onChange={(e) => setForm((p) => ({ ...p, retail_credit_days: e.target.value }))}
+                    className="w-full h-[38px]"
+                  />
+                </div>
+              </>
+            )}
+
+            {(form.customer_type || "both") !== "retail" && (
+              <>
+                <div>
+                  <label htmlFor="customer-wholesale-credit-limit" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Wholesale Credit Limit (Rs.)
+                  </label>
+                  <GlassInput
+                    id="customer-wholesale-credit-limit"
+                    name="wholesale_credit_limit"
+                    type="number" min="0" step="any"
+                    placeholder="Empty = general credit limit"
+                    value={form.wholesale_credit_limit}
+                    onChange={(e) => setForm((p) => ({ ...p, wholesale_credit_limit: e.target.value }))}
+                    className="w-full h-[38px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="customer-wholesale-credit-days" className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                    Wholesale Credit Days
+                  </label>
+                  <GlassInput
+                    id="customer-wholesale-credit-days"
+                    name="wholesale_credit_days"
+                    type="number" min="0" max="365"
+                    placeholder="Empty = general credit days"
+                    value={form.wholesale_credit_days}
+                    onChange={(e) => setForm((p) => ({ ...p, wholesale_credit_days: e.target.value }))}
+                    className="w-full h-[38px]"
+                  />
+                </div>
+              </>
+            )}
 
             {!isEdit && (
               <div>

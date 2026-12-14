@@ -152,6 +152,22 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     ? await pool.query(`SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds)
     : [[]];
   const products = new Map(prodRows.map((p) => [Number(p.id), p]));
+  // Wholesale below-cost guard (Malik, 2026-12-14): batch purchase cost
+  // when a batch is named on the line, else product avg/purchase cost.
+  const batchCosts = new Map();
+  if (data.sale_type === 'wholesale' || items.some((i) => i?.sale_type === 'wholesale')) {
+    try {
+      const [bRows] = productIds.length
+        ? await pool.query(
+          `SELECT product_id, batch_number, unit_purchase_price, pack_purchase_price
+             FROM batches WHERE product_id IN (${productIds.map(() => '?').join(',')})`, productIds)
+        : [[]];
+      for (const b of bRows) {
+        batchCosts.set(`${Number(b.product_id)}::${String(b.batch_number || '').trim()}`, b);
+      }
+    } catch { /* older DB without batches table: product cost fallback */ }
+  }
+  const lineCosts = [];
 
   const calculatedItems = [];
   let grossSum = 0;
@@ -245,18 +261,21 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     const lineDiscAmt = r2((lineGross * discPct) / 100);
     const lineSubTotal = r2(lineGross - lineDiscAmt);
 
-    // Wholesale must not sell below cost (avg_price fallback unit_purchase_price).
-    const unitCost = Number(product.avg_price || 0) > 0
-      ? Number(product.avg_price)
-      : Number(product.unit_purchase_price || ((product.pack_purchase_price && packSize > 0) ? (Number(product.pack_purchase_price) / packSize) : 0));
-    if ((itemSaleType === 'wholesale' || invoiceSaleType === 'wholesale') && unitCost > 0) {
-      const effUnitPrice = price * (1 - discPct / 100);
-      const totalOutUnits = qty + bonusQty;
-      const totalLineCost = r2(totalOutUnits * unitCost);
-      if (effUnitPrice < unitCost - 0.005 || lineSubTotal < totalLineCost - 0.05) {
-        vfail({ [`items.${idx}.price`]: [`Margin for '${product.name}' cannot be less than 0% (Net sale: ${lineSubTotal}, Cost: ${totalLineCost} at avg cost ${r2(unitCost)}/unit).`] });
-      }
-    }
+    // Cost for the wholesale below-purchase guard, enforced after the
+    // bill discount is known (below). Batch purchase price wins when
+    // the line names a batch; else avg_price (weighted purchase cost
+    // incl. bonus stock), else unit/pack purchase price.
+    const batchRow = batchCosts.get(`${productId}::${String(raw.batch_number ?? raw.batch ?? '').trim()}`);
+    const batchUnitCost = batchRow
+      ? (Number(batchRow.unit_purchase_price || 0) > 0
+        ? Number(batchRow.unit_purchase_price)
+        : (Number(batchRow.pack_purchase_price || 0) > 0 ? Number(batchRow.pack_purchase_price) / packSize : 0))
+      : 0;
+    const unitCost = batchUnitCost > 0 ? batchUnitCost
+      : Number(product.avg_price || 0) > 0
+        ? Number(product.avg_price)
+        : Number(product.unit_purchase_price || ((product.pack_purchase_price && packSize > 0) ? (Number(product.pack_purchase_price) / packSize) : 0));
+    lineCosts.push({ unitCost, source: batchUnitCost > 0 ? 'batch purchase' : 'purchase' });
 
     grossSum += lineGross;
     itemDiscSum += lineDiscAmt;
@@ -298,6 +317,41 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
   if (billDiscAmt > maxAllowedBillDisc) {
     billDiscAmt = maxAllowedBillDisc;
     billDiscPct = grossSum > 0 ? r2((billDiscAmt / grossSum) * 100) : 0;
+  }
+
+  // Wholesale below-purchase guard (Malik, 2026-12-14): the open price
+  // field must never save/edit a wholesale line below purchase price.
+  // Effective line net = sub_total less its share of the bill discount;
+  // bonus units count in the cost. Equal to purchase price is allowed.
+  // No manager override. Runs in calculateAndValidateSale, so create,
+  // update, held-draft convert and booker conversion (all POST/PUT
+  // /api/sale-invoices) are covered by this one check.
+  {
+    const netBase = Math.max(0, grossSum - itemDiscSum);
+    for (let idx = 0; idx < calculatedItems.length; idx++) {
+      const ci = calculatedItems[idx];
+      if (!(ci.sale_type === 'wholesale' || invoiceSaleType === 'wholesale')) continue;
+      const { unitCost, source } = lineCosts[idx] || { unitCost: 0, source: 'purchase' };
+      if (!(unitCost > 0)) continue;
+      const billShare = netBase > 0 ? billDiscAmt * (ci.sub_total / netBase) : 0;
+      const lineNet = r2(ci.sub_total - billShare);
+      const outUnits = ci.quantity + ci.bonus;
+      const lineCost = r2(outUnits * unitCost);
+      if (lineNet < lineCost - 0.01) {
+        const product = products.get(ci.product_id);
+        const effUnit = ci.quantity > 0 ? r2(lineNet / ci.quantity) : 0;
+        const msg = `Wholesale price below purchase price for '${product.name}': entered Rs. ${r2(ci.price).toFixed(2)}/unit (Rs. ${r2(ci.pack_price).toFixed(2)}/pack), effective Rs. ${effUnit.toFixed(2)}/unit after discount${ci.bonus > 0 ? ` and ${ci.bonus} bonus units` : ''}, ${source} price Rs. ${r2(unitCost).toFixed(2)}/unit (Rs. ${r2(unitCost * ci.pack_size).toFixed(2)}/pack). Increase the price to at least the purchase price — invoice not saved.`;
+        fail(422, {
+          message: msg,
+          below_purchase_price: true,
+          product_id: ci.product_id, product_name: product.name, item_index: idx,
+          entered_unit_price: r2(ci.price), entered_pack_price: r2(ci.pack_price),
+          effective_unit_price: effUnit, purchase_unit_price: r2(unitCost),
+          purchase_pack_price: r2(unitCost * ci.pack_size),
+          errors: { [`items.${idx}.price`]: [msg], [`items.${idx}.pack_price`]: [msg] },
+        });
+      }
+    }
   }
 
   // Combined (item + bill) discount vs product max_discount.

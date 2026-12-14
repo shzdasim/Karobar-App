@@ -39,6 +39,7 @@ const NEVER_CACHE_PATTERNS = [
   /^\/api\/barcodes\/scan(\?|$)/,
   // Customer-specific wholesale prices shown at the counter.
   /^\/api\/customers\/\d+\/whole-sale-prices(\?|$)/,
+  /^\/api\/customers\/\d+\/channel-prices(\?|$)/,
   // Spendable customer credit at checkout (money, same principle).
   /^\/api\/payments\/available-credits(\?|$)/,
   // Print URLs bake in the Settings-selected template/paper at mint

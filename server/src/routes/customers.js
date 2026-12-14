@@ -5,6 +5,7 @@ const { makeCrud } = require('../crud');
 const { serialize, todayStr, validatePartyContact, validationError, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const clinical = require('../services/clinicalChecks');
+const channelSep = require('../services/channelSeparation');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 
 const router = express.Router();
@@ -15,9 +16,25 @@ router.use(authMiddleware);
 // migrator is the backstop).
 router.use(async (req, res, next) => {
   try { await clinical.ensureClinicalSchema(); } catch { /* see above */ }
+  try { await channelSep.ensureChannelSchema(); } catch { /* migrator backstop */ }
   next();
 });
 
+function validateChannelCustomerFields(data) {
+  const errors = {};
+  if (data.customer_type !== undefined && data.customer_type !== null && data.customer_type !== '') {
+    const t = String(data.customer_type).toLowerCase().trim();
+    if (!['retail', 'wholesale', 'both'].includes(t)) {
+      errors.customer_type = ['The customer_type must be retail, wholesale or both.'];
+    } else data.customer_type = t;
+  }
+  for (const f of ['retail_credit_limit', 'wholesale_credit_limit']) {
+    if (data[f] !== undefined && data[f] !== null && data[f] !== '' && Number(data[f]) < 0) {
+      errors[f] = [`The ${f} must be at least 0.`];
+    }
+  }
+  return errors;
+}
 const PREGNANCY_STATUSES = ['unknown', 'not_pregnant', 'pregnant', 'breastfeeding'];
 function validateClinicalCustomerFields(data) {
   const errors = {};
@@ -45,13 +62,15 @@ function validateClinicalCustomerFields(data) {
 const CUSTOMER_FIELDS = ['name', 'email', 'phone', 'address', 'credit_limit', 'credit_days',
   'credit_status', 'tax_number', 'tax_status', 'is_regular', 'refill_cycle', 'refill_custom_days',
   'reminder_lead_days', 'next_refill_date', 'last_refill_reminded_at', 'last_refill_collected_at',
-  'reminder_language', 'regular_notes', 'date_of_birth', 'pregnancy_status'];
+  'reminder_language', 'regular_notes', 'date_of_birth', 'pregnancy_status',
+  'customer_type', 'retail_credit_limit', 'retail_credit_days',
+  'wholesale_credit_limit', 'wholesale_credit_days'];
 
 const crud = makeCrud({
   table: 'customers',
   perm: 'customer',
   searchCols: ['name', 'phone', 'email'],
-  searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular',
+  searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular, customer_type, retail_credit_limit, retail_credit_days, wholesale_credit_limit, wholesale_credit_days',
   indexSelect: 'customers.*',
   indexOrder: 'name',
   searchOrder: "CASE WHEN LOWER(TRIM(name)) LIKE '%walk%in%' THEN 0 ELSE 1 END, name",
@@ -64,13 +83,13 @@ const crud = makeCrud({
     if (!data.name) return false;
     // SWEEP2-A1-BUG-10: malformed email / negative credit_limit were stored
     // verbatim. Field-specific 422 via the crud hook contract.
-    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data) };
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },
   beforeUpdate: async (b, data) => {
-    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data) };
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
@@ -85,6 +104,25 @@ const crud = makeCrud({
     if (Number(l.n) > 0) return 'Cannot delete: customer has ledger entries.';
     return null;
   },
+});
+
+// Wholesale-only per-customer price memory (Malik): price + discount
+// remembered from saved wholesale bills, auto-picked next bill.
+router.get('/:customer/channel-prices', requirePerm('customer.view', 'sale-invoice.view'), async (req, res, next) => {
+  try {
+    const channel = String(req.query.channel || 'wholesale');
+    if (channel !== 'wholesale') return res.json([]);
+    res.json(await channelSep.listCustomerPrices(pool, Number(req.params.customer), 'wholesale'));
+  } catch (e) { next(e); }
+});
+router.put('/:customer/channel-prices', requirePerm('customer.update'), async (req, res, next) => {
+  try {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    const saved = await channelSep.saveCustomerPriceMemory(pool, {
+      customerId: Number(req.params.customer), channel: 'wholesale', items, invoiceId: null,
+    });
+    res.json({ saved, prices: await channelSep.listCustomerPrices(pool, Number(req.params.customer), 'wholesale') });
+  } catch (e) { next(e); }
 });
 
 // GET /api/customers/:customer/credit-summary
@@ -122,6 +160,9 @@ router.get('/:customer/credit-summary', requirePerm('customer.view'), async (req
       customer_id: c.id, name: c.name, phone: c.phone,
       credit_status: c.credit_status || 'active',
       credit_limit: creditLimit, credit_days: c.credit_days ?? 30,
+      customer_type: c.customer_type || 'both',
+      retail_credit: channelSep.creditTermsFor(c, 'retail'),
+      wholesale_credit: channelSep.creditTermsFor(c, 'wholesale'),
       net_balance: netBalance, current_balance: netBalance,
       available_credit: availableCredit, is_limit_exceeded: isLimitExceeded,
       total_overdue: Math.round(totalOverdue * 100) / 100,

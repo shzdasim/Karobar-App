@@ -11,6 +11,7 @@ import axios from "axios";
 import { useAuth } from "./AuthContext.jsx";
 import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
 import { parseInsuranceSettings } from "@/utils/insurance.js";
+import { saleSystemFlags } from "@/utils/channelPrices.js";
 
 const SaleSystemCtx = createContext(null);
 
@@ -33,6 +34,7 @@ const FALLBACK_CONTEXT = {
   hasRetail: true,
   hasWholesale: true,
   isRetailOnly: false,
+  isWholesaleOnly: false,
   shopType: DEFAULT_SHOP_TYPE,
   isPharmacy: true,
   isGeneralStore: false,
@@ -152,9 +154,8 @@ export function SaleSystemProvider({ children }) {
   const value = useMemo(
     () => ({
       saleSystem,
-      hasRetail: true,
-      hasWholesale: saleSystem === "retail_wholesale" || saleSystem === "wholesale",
-      isRetailOnly: saleSystem === "retail",
+      // retail | wholesale (wholesale-only: hasRetail false) | retail_wholesale
+      ...saleSystemFlags(saleSystem),
       shopType,
       isPharmacy: shopType === "pharmacy",
       isGeneralStore: shopType === "general_store",

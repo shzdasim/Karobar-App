@@ -31,6 +31,26 @@ import {
 } from "@/utils/loyalty.js";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
+import {
+  channelWarningMessages,
+  hasWholesaleCatalogPrice,
+  normalizeChannelPrices,
+  resolveChannelPrice,
+} from "@/utils/channelPrices.js";
+
+// Sale create/update may return channel_warnings + price_memory_updated
+// (per-customer wholesale price memory). Surface both as toasts.
+const showChannelPriceToasts = (data) => {
+  channelWarningMessages(data).forEach((message) =>
+    toast(message, { icon: "⚠️", duration: 8000 })
+  );
+  const updated = Number(data?.price_memory_updated || 0);
+  if (updated > 0) {
+    toast.success(
+      `Customer wholesale price${updated === 1 ? "" : "s"} updated for ${updated} item${updated === 1 ? "" : "s"}.`
+    );
+  }
+};
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
 const CreditOverrideModal = lazy(() => import("@/components/CreditOverrideModal.jsx"));
@@ -136,6 +156,8 @@ const normalizeFormLoaded = (f) => {
           sub_total: it?.sub_total ?? "",
           is_narcotic: it?.is_narcotic ?? it?.narcotic === "yes" ?? false,
           is_custom_price: Boolean(it?.is_custom_price),
+          price_source: it?.price_source || "",
+          missing_wholesale_price: Boolean(it?.missing_wholesale_price),
         });
       })
     : [];
@@ -164,6 +186,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     sub_total: "",
     is_narcotic: false,
     is_custom_price: false,
+    price_source: "",
+    missing_wholesale_price: false,
   });
 
   /* -------- state -------- */
@@ -188,19 +212,21 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     customersRef.current = customers;
   }, [customers]);
 
-  const getDefaultCustomerId = (list = customersRef.current || customers) => {
-    if (!Array.isArray(list) || list.length === 0) return "";
-    const walkIn = list.find((c) => /walk[\s\-_]*in/i.test(String(c?.name || "")));
-    if (walkIn?.id) return walkIn.id;
-    const sorted = [...list].sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0));
-    return sorted[0]?.id || "";
+  // Wholesale bills belong to a named B2B customer (Malik, 2026-12-14):
+  // NO walk-in/default auto-default here, and the server rejects a
+  // wholesale save with a missing/walk-in/default customer (422).
+  const WHOLESALE_CUSTOMER_REQUIRED =
+    "Select a named wholesale customer before saving — wholesale invoices cannot be saved for Walk-In, the default customer, or with no customer.";
+  const [customerError, setCustomerError] = useState(false);
+
+  const isWalkInOrDefaultCustomer = (cust) => {
+    if (!cust) return true;
+    if (cust.is_default === 1 || cust.is_default === true || cust.is_default === "1") return true;
+    const name = String(cust.name || "").trim();
+    return !name || /walk[\s\-_]*in/i.test(name) || /^default(\s+customer)?$/i.test(name);
   };
-
-  const WALK_IN_CREDIT_ERROR =
-    "Walk-In Customer bills cannot be saved with unpaid credit (Udhar)—select or create a named Customer if the bill is not paid in full.";
-
-  const isWalkInCustomer = (cust) =>
-    Boolean(cust && /walk[\s\-_]*in/i.test(String(cust.name || "").trim()));
+  const findCustomer = (id, list = customersRef.current || customers) =>
+    (list || []).find((c) => String(c.id) === String(id));
 
   const [form, setForm] = useState({
     invoice_type: "debit",
@@ -258,7 +284,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
   const handleStartBlank = () => {
     if (draftHook?.resetToNew) draftHook.resetToNew();
-    const defaultCustId = getDefaultCustomerId();
+    setCustomerError(false);
     setReceiveTouched(false);
     setMarginPct("");
     setInvalidPriceRows({});
@@ -268,7 +294,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         invoice_type: "debit",
         sale_type: "wholesale",
         wholesale_type: "pack",
-        customer_id: defaultCustId,
+        customer_id: "",
         posted_number: "",
         date: new Date().toISOString().split("T")[0],
         due_date: "",
@@ -305,8 +331,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         upsertProducts(responseData.products);
       }
       const loaded = normalizeFormLoaded(loadedPayload);
-      if (!loaded.customer_id && loaded.invoice_type !== "credit") {
-        loaded.customer_id = getDefaultCustomerId();
+      if (loaded.customer_id && findCustomer(loaded.customer_id) && isWalkInOrDefaultCustomer(findCustomer(loaded.customer_id))) {
+        loaded.customer_id = "";
+        setCustomerError(true);
       }
       if (loaded.customer_id) {
         fetchCustomerWholesalePrices(loaded.customer_id);
@@ -346,6 +373,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       row.product ||
       {};
     const packSize = Math.max(1, Number(row.pack_size || productObj?.pack_size || 1));
+    // Batch purchase price wins when the line names a batch (mirrors server).
+    const batchList = batchesByProduct[String(row.product_id)] || [];
+    const batchRow = row.batch_number
+      ? batchList.find((b) => String(b.batch_number || "").trim() === String(row.batch_number).trim())
+      : null;
+    const batchUnitCost = batchRow
+      ? Number(batchRow.unit_purchase_price || 0) ||
+        (Number(batchRow.pack_purchase_price || 0) > 0 ? Number(batchRow.pack_purchase_price) / packSize : 0)
+      : 0;
+    if (batchUnitCost > 0) return batchUnitCost;
     const avgPrice = Number(productObj?.avg_price || row.avg_price || 0);
     if (avgPrice > 0) return avgPrice;
     const unitPurchase =
@@ -420,6 +457,17 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const discRefs = useRef([]);
   const focusedOnce = useRef(false);
   const customerSelectRef = useRef(null);
+  const focusCustomerSelector = () => {
+    setTimeout(() => {
+      customerSelectRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      customerSelectRef.current?.focus?.();
+    }, 40);
+  };
+  const showCustomerRequired = () => {
+    setCustomerError(true);
+    focusCustomerSelector();
+    return invoiceErrors.showMessage(WHOLESALE_CUSTOMER_REQUIRED);
+  };
   const itemsScrollRef = useRef(null);
 
   /* -------- effects -------- */
@@ -455,7 +503,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             invoice_type: "credit",
             sale_type: "wholesale",
             wholesale_type: "pack",
-            customer_id: reqData.customer_id || "",
+            customer_id:
+              reqData.customer_id &&
+              !(reqData.customer && isWalkInOrDefaultCustomer(reqData.customer))
+                ? reqData.customer_id
+                : "",
             date: new Date().toISOString().split("T")[0],
             remarks: reqData.notes
               ? `Order ${reqData.reference || ""} — ${reqData.notes}`.trim()
@@ -754,15 +806,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       list = list.slice().sort((a, b) => (a?.id ?? 0) - (b?.id ?? 0));
       setCustomers(list);
       customersRef.current = list;
-      if (!saleId && list.length > 0) {
-        setForm((prev) => {
-          if (!prev.customer_id && prev.invoice_type !== "credit") {
-            const defId = getDefaultCustomerId(list);
-            return defId ? { ...prev, customer_id: defId } : prev;
-          }
-          return prev;
-        });
-      }
+      // Wholesale never auto-picks Walk-In/default. If a resumed draft
+      // carried one before the customer list arrived, clear it so a
+      // named customer must be chosen before saving.
+      setForm((prev) => {
+        if (prev.customer_id && findCustomer(prev.customer_id, list) && isWalkInOrDefaultCustomer(findCustomer(prev.customer_id, list))) {
+          setCustomerError(true);
+          return { ...prev, customer_id: "" };
+        }
+        return prev;
+      });
     } catch {}
   };
 
@@ -788,6 +841,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       pack_sale_price: b?.pack_sale_price != null ? Number(b.pack_sale_price) : null,
       whole_sale_unit_price: b?.whole_sale_unit_price != null ? Number(b.whole_sale_unit_price) : null,
       whole_sale_pack_price: b?.whole_sale_pack_price != null ? Number(b.whole_sale_pack_price) : null,
+      unit_purchase_price: b?.unit_purchase_price != null ? Number(b.unit_purchase_price) : null,
+      pack_purchase_price: b?.pack_purchase_price != null ? Number(b.pack_purchase_price) : null,
       is_expired: Boolean(b?.is_expired || (b?.expiry_date && b?.expiry_date < new Date().toISOString().slice(0, 10))),
       is_fefo_recommended: Boolean(b?.is_fefo_recommended),
       is_unbatched: Boolean(b?.is_unbatched),
@@ -842,6 +897,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       total: res.data.total,
     };
     const loaded = normalizeFormLoaded(res.data);
+    const loadedCustomer = res.data?.customer || findCustomer(loaded.customer_id);
+    if (loaded.customer_id && loadedCustomer && isWalkInOrDefaultCustomer(loadedCustomer)) {
+      loaded.customer_id = "";
+      setCustomerError(true);
+      invoiceErrors.showMessage(WHOLESALE_CUSTOMER_REQUIRED);
+    }
     if (res.data?.customer?.id) {
       setCustomers((prev) => {
         const exists = prev.some((c) => String(c.id) === String(res.data.customer.id));
@@ -939,67 +1000,88 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     setReceiveTouched(!shouldSync);
   };
 
-  // Fetch customer-specific wholesale prices and apply to non-overridden rows
+  // Fetch this customer's remembered wholesale prices (price memory is
+  // wholesale-only) and apply price + discount to rows the user has not
+  // manually overridden on this invoice.
   const fetchCustomerWholesalePrices = async (customerId) => {
     if (!customerId) return;
+    let prices = null;
     try {
-      const res = await axios.get(`/api/customers/${customerId}/whole-sale-prices`);
-      const prices = {};
-      if (Array.isArray(res.data)) {
-        res.data.forEach((item) => {
-          prices[item.product_id] = Number(item.pack_price || 0);
-        });
+      const res = await axios.get(`/api/customers/${customerId}/channel-prices`, {
+        params: { channel: "wholesale" },
+      });
+      prices = normalizeChannelPrices(res.data);
+    } catch {
+      // Older backend without channel-prices: fall back to the legacy
+      // contracted wholesale price list (pack price only, no discount).
+      try {
+        const res = await axios.get(`/api/customers/${customerId}/whole-sale-prices`);
+        prices = normalizeChannelPrices(
+          (Array.isArray(res.data) ? res.data : []).map((item) => ({
+            product_id: item.product_id,
+            pack_price: item.pack_price,
+            source: "customer",
+          }))
+        );
+      } catch (error) {
+        console.error("Failed to fetch customer wholesale prices:", error);
+        setCustomerWholesalePrices({});
+        return;
       }
-      setCustomerWholesalePrices(prices);
+    }
+    setCustomerWholesalePrices(prices);
 
-      // Apply customer contracted pack prices to already-selected products on the form
-      setForm((prev) => {
-        if (!Array.isArray(prev.items) || prev.items.length === 0) return prev;
-        let changed = false;
-        const nextItems = prev.items.map((it) => {
-          if (!it.product_id) return it;
-          const customPackPrice = prices[it.product_id];
-          if (customPackPrice && customPackPrice > 0) {
+    setForm((prev) => {
+      if (!Array.isArray(prev.items) || prev.items.length === 0) return prev;
+      let changed = false;
+      const nextItems = prev.items.map((it) => {
+        if (!it.product_id || it.is_custom_price) return it;
+        const entry = prices[String(it.product_id)];
+        const resolved = resolveChannelPrice(entry, it.pack_size);
+        if (!resolved) {
+          // Previous customer's remembered price no longer applies.
+          if (it.price_source === "customer") {
             changed = true;
-            return recalcWholesaleItem(
-              {
-                ...it,
-                pack_price: customPackPrice,
-                is_custom_price: true,
-              },
-              "pack_price"
-            );
+            return { ...it, price_source: "" };
           }
           return it;
-        });
-        if (!changed) return prev;
-        let updated = recalcFooter({ ...prev, items: nextItems }, "items");
-        if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
-        return updated;
+        }
+        changed = true;
+        return recalcWholesaleItem(
+          {
+            ...it,
+            pack_price: resolved.pack_price,
+            price: resolved.price,
+            item_discount_percentage:
+              entry.discount_percentage != null
+                ? entry.discount_percentage
+                : it.item_discount_percentage,
+            price_source: "customer",
+            missing_wholesale_price: false,
+          },
+          null
+        );
       });
-    } catch (error) {
-      console.error("Failed to fetch customer wholesale prices:", error);
-      setCustomerWholesalePrices({});
-    }
+      if (!changed) return prev;
+      let updated = recalcFooter({ ...prev, items: nextItems }, "items");
+      if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
+      return updated;
+    });
   };
 
   /* -------- handlers -------- */
   const handleInvoiceTypeChange = (type) => {
     setForm((prev) => {
       const next = { ...prev, invoice_type: type };
+      // A walk-in/default customer is never valid on wholesale, cash or credit.
+      if (next.customer_id && findCustomer(next.customer_id) && isWalkInOrDefaultCustomer(findCustomer(next.customer_id))) {
+        next.customer_id = "";
+        setCustomerError(true);
+      }
       if (type === "credit") {
-        const currentCust = (customersRef.current || customers || []).find(
-          (c) => String(c.id) === String(prev.customer_id)
-        );
-        if (isWalkInCustomer(currentCust)) {
-          next.customer_id = "";
-        }
         next.total_receive = "";
         setReceiveTouched(true);
       } else {
-        if (!next.customer_id && customers.length > 0) {
-          next.customer_id = getDefaultCustomerId(customers);
-        }
         setReceiveTouched(false);
         next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
       }
@@ -1009,17 +1091,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
   const handleCustomerChange = (customerId, customerObj = null) => {
     const cust = customerObj || (customers || []).find((c) => String(c.id) === String(customerId));
-    if (form.invoice_type === "credit" && isWalkInCustomer(cust)) {
-      invoiceErrors.showMessage(WALK_IN_CREDIT_ERROR);
+    if (customerId && cust && isWalkInOrDefaultCustomer(cust)) {
+      showCustomerRequired();
       return;
     }
+    if (customerId) setCustomerError(false);
     if (customerObj?.id) {
       setCustomers((prev) => {
         const exists = prev.some((c) => String(c.id) === String(customerObj.id));
         return exists ? prev : [customerObj, ...prev];
       });
     }
-    const creditDays = Number(cust?.credit_days ?? 0);
+    const creditDays = Number(cust?.wholesale_credit_days ?? cust?.credit_days ?? 0);
     let autoDueDate = undefined;
     if (creditDays > 0 && form.date) {
       const d = new Date(form.date);
@@ -1070,7 +1153,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   useEffect(() => {
     if (form.invoice_type === "credit" && form.customer_id && !form.due_date && form.date) {
       const cust = (customers || []).find((c) => String(c.id) === String(form.customer_id));
-      const creditDays = Number(cust?.credit_days ?? 0);
+      const creditDays = Number(cust?.wholesale_credit_days ?? cust?.credit_days ?? 0);
       if (creditDays > 0) {
         const d = new Date(form.date);
         if (!isNaN(d.getTime())) {
@@ -1156,6 +1239,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       if (field === "price" || field === "pack_price") {
         currentRow.is_custom_price = true;
+        if (Number(value) > 0) currentRow.missing_wholesale_price = false;
       }
 
       const row = recalcWholesaleItem(currentRow, field);
@@ -1290,15 +1374,19 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
     const displayAvailableUnits = baseAvailableUnits + currentRowExistingUnits;
 
-    // Resolve Pack Wholesale Price & Unit Wholesale Price (with Customer Custom Price priority + Retail fallback)
+    // Resolve wholesale price: this customer's remembered price first,
+    // then the product's catalog wholesale price. NEVER fall back to the
+    // retail price — if neither exists the price is left blank for the
+    // user to enter, with a warning.
     let packPrice = 0;
     let unitPrice = 0;
-    let isCustomPrice = false;
+    let priceSource = "";
+    let rememberedDiscount = null;
 
-    const customCustomerPackPrice =
-      form.customer_id && customerWholesalePrices[productId]
-        ? Number(customerWholesalePrices[productId])
-        : 0;
+    const customerEntry = form.customer_id
+      ? customerWholesalePrices[String(productId)]
+      : null;
+    const remembered = resolveChannelPrice(customerEntry, packSize);
 
     const catalogWholeSalePack = Number(
       freshProductData?.whole_sale_pack_price ?? selected?.whole_sale_pack_price ?? 0
@@ -1306,17 +1394,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     const catalogWholeSaleUnit = Number(
       freshProductData?.whole_sale_unit_price ?? selected?.whole_sale_unit_price ?? 0
     );
-    const catalogRetailPack = Number(
-      freshProductData?.pack_sale_price ?? selected?.pack_sale_price ?? 0
-    );
-    const catalogRetailUnit = Number(
-      freshProductData?.unit_sale_price ?? selected?.unit_sale_price ?? 0
-    );
 
-    if (customCustomerPackPrice > 0) {
-      packPrice = customCustomerPackPrice;
-      unitPrice = Number((customCustomerPackPrice / packSize).toFixed(2));
-      isCustomPrice = true;
+    if (remembered) {
+      packPrice = remembered.pack_price;
+      unitPrice = remembered.price;
+      priceSource = "customer";
+      rememberedDiscount = customerEntry.discount_percentage;
     } else if (catalogWholeSalePack > 0) {
       packPrice = catalogWholeSalePack;
       unitPrice =
@@ -1326,15 +1409,6 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     } else if (catalogWholeSaleUnit > 0) {
       unitPrice = catalogWholeSaleUnit;
       packPrice = Number((catalogWholeSaleUnit * packSize).toFixed(2));
-    } else if (catalogRetailPack > 0) {
-      packPrice = catalogRetailPack;
-      unitPrice =
-        catalogRetailUnit > 0
-          ? catalogRetailUnit
-          : Number((catalogRetailPack / packSize).toFixed(2));
-    } else if (catalogRetailUnit > 0) {
-      unitPrice = catalogRetailUnit;
-      packPrice = Number((catalogRetailUnit * packSize).toFixed(2));
     }
 
     const batchList = await fetchBatches(productId);
@@ -1467,11 +1541,11 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       const batchAvailableUnits = Number(fefoBatch?.available_units ?? displayAvailableUnits);
       const fefoPackPrice =
-        !isCustomPrice && !allocatedIsUnbatched && fefoBatch && Number(fefoBatch.whole_sale_pack_price) > 0
+        priceSource !== "customer" && !allocatedIsUnbatched && fefoBatch && Number(fefoBatch.whole_sale_pack_price) > 0
           ? Number(fefoBatch.whole_sale_pack_price)
           : 0;
       const fefoUnitPrice =
-        !isCustomPrice && !allocatedIsUnbatched && fefoBatch && Number(fefoBatch.whole_sale_unit_price) > 0
+        priceSource !== "customer" && !allocatedIsUnbatched && fefoBatch && Number(fefoBatch.whole_sale_unit_price) > 0
           ? Number(fefoBatch.whole_sale_unit_price)
           : 0;
 
@@ -1520,9 +1594,14 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           pack_bonus: isSameProd ? items[rowIndex]?.pack_bonus ?? "" : "",
           unit_bonus: isSameProd ? items[rowIndex]?.unit_bonus ?? "" : "",
           bonus: isSameProd ? items[rowIndex]?.bonus ?? "" : "",
-          item_discount_percentage: items[rowIndex]?.item_discount_percentage ?? "",
+          item_discount_percentage:
+            rememberedDiscount != null
+              ? rememberedDiscount
+              : items[rowIndex]?.item_discount_percentage ?? "",
           is_narcotic: isNarcotic,
-          is_custom_price: isCustomPrice,
+          is_custom_price: false,
+          price_source: priceSource,
+          missing_wholesale_price: !(effectivePackPrice > 0) && !(effectiveUnitPrice > 0),
         },
         defaultPackQty ? "pack_quantity" : "unit_quantity"
       );
@@ -1532,6 +1611,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
+
+    const batchHasWholesalePrice =
+      pickedFefoBatch &&
+      !pickedFefoBatch.is_unbatched &&
+      (Number(pickedFefoBatch.whole_sale_pack_price) > 0 ||
+        Number(pickedFefoBatch.whole_sale_unit_price) > 0);
+    if (!(packPrice > 0) && !(unitPrice > 0) && !batchHasWholesalePrice) {
+      toast(
+        `No wholesale price set for "${freshProductData?.name || selected?.name || "this product"}" — enter the wholesale price manually. The retail price is not used.`,
+        { icon: "⚠️", duration: 7000, id: `missing-wholesale-${productId}` }
+      );
+    }
 
     setTimeout(() => {
       if (hasAssignedBatches) {
@@ -1654,7 +1745,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
       let nextPackPrice = currentRow.pack_price;
       let nextUnitPrice = currentRow.price;
-      if (!currentRow.is_custom_price) {
+      if (!currentRow.is_custom_price && currentRow.price_source !== "customer") {
         if (batchPackPrice > 0 && batchUnitPrice > 0) {
           nextPackPrice = batchPackPrice;
           nextUnitPrice = batchUnitPrice;
@@ -1671,6 +1762,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         ...currentRow,
         pack_price: nextPackPrice,
         price: nextUnitPrice,
+        missing_wholesale_price:
+          Number(nextPackPrice) > 0 || Number(nextUnitPrice) > 0
+            ? false
+            : currentRow.missing_wholesale_price,
         batch_number: batchNum,
         is_unbatched: isUnbatched,
         expiry: exp,
@@ -1775,21 +1870,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     e.preventDefault();
     invoiceErrors.clear();
 
-    let effectiveCustomerId = form.customer_id;
-    if (!effectiveCustomerId && form.invoice_type !== "credit") {
-      effectiveCustomerId = getDefaultCustomerId();
-      if (effectiveCustomerId) {
-        setForm((prev) => ({ ...prev, customer_id: effectiveCustomerId }));
-      }
+    const effectiveCustomerId = form.customer_id;
+    const effectiveCustomer = findCustomer(effectiveCustomerId);
+    if (!effectiveCustomerId || (effectiveCustomer && isWalkInOrDefaultCustomer(effectiveCustomer))) {
+      return showCustomerRequired();
     }
-
-    if (!effectiveCustomerId) {
-      return invoiceErrors.showMessage(
-        form.invoice_type === "credit"
-          ? "Please select a customer for credit sale"
-          : "Please select a customer for wholesale sale"
-      );
-    }
+    setCustomerError(false);
 
     const hasNarcoticProduct = form.items.some((item) => item.is_narcotic === true);
     if (isPharmacy && rxEnforcementMode === "off" && hasNarcoticProduct) { // Off = old behaviour; warn/enforce handled server-side
@@ -1824,18 +1910,29 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         );
       }
 
-      // Never allow saving if margin of any product is < 0 (calculated from avg_price with fallback to unit_purchase_price)
+      // Below-purchase guard (Malik): never save/edit a wholesale line
+      // below purchase price — item discount, bill discount share and
+      // bonus units all count; equal to purchase price is allowed.
+      // Server enforces the same rule; this blocks before submit.
       const unitCost = getRowUnitCost(it);
-      const rowMargin = computeRowMargin(it);
-      if (
-        unitCost > 0 &&
-        ((rowMargin !== null && rowMargin < 0) || Number(it.price || 0) < unitCost - 0.005)
-      ) {
-        setInvalidPriceRows((p) => ({ ...p, [i]: true }));
-        return invoiceErrors.showMessage(
-          `Row ${i + 1}: Margin (${rowMargin ?? -100}%) cannot be less than 0%. Sale price after discount/bonus must cover average cost (${unitCost.toFixed(2)}/unit).`,
-          i
-        );
+      if (unitCost > 0) {
+        const packSize = Math.max(1, Number(it.pack_size || 1));
+        const lineNet0 = Number(it.sub_total ?? billedUnits * Number(it.price || 0) * (1 - Number(it.item_discount_percentage || 0) / 100));
+        const netBase = form.items.reduce((sum, r) => sum + Number(r.sub_total || 0), 0);
+        const billDiscAmt = Number(form.discount_amount || 0) > 0
+          ? Number(form.discount_amount)
+          : (netBase * Number(form.discount_percentage || 0)) / 100;
+        const billShare = netBase > 0 ? billDiscAmt * (lineNet0 / netBase) : 0;
+        const lineNet = Math.round((lineNet0 - billShare) * 100) / 100;
+        const lineCost = Math.round((billedUnits + bonusUnits) * unitCost * 100) / 100;
+        if (lineNet < lineCost - 0.01) {
+          setInvalidPriceRows((p) => ({ ...p, [i]: true }));
+          const effUnit = billedUnits > 0 ? lineNet / billedUnits : 0;
+          return invoiceErrors.showMessage(
+            `Row ${i + 1}: Wholesale price below purchase price for "${it.product_name || `Product #${it.product_id}`}": entered Rs. ${Number(it.price || 0).toFixed(2)}/unit (Rs. ${Number(it.pack_price || 0).toFixed(2)}/pack), effective Rs. ${effUnit.toFixed(2)}/unit after discount${bonusUnits > 0 ? ` and ${bonusUnits} bonus units` : ""}, purchase price Rs. ${unitCost.toFixed(2)}/unit (Rs. ${(unitCost * packSize).toFixed(2)}/pack). Increase the price to at least the purchase price — invoice not saved.`,
+            i
+          );
+        }
       }
     }
 
@@ -1864,6 +1961,42 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           }
         }
         seenProductBatches.add(uniqueKey);
+      }
+    }
+
+    // Missing wholesale price: product has no catalog wholesale price and
+    // no remembered customer price, and the user left the price blank.
+    // Warn and confirm — never silently substitute the retail price.
+    {
+      const missingRows = form.items
+        .map((it, i) => ({ it, i }))
+        .filter(({ it }) => {
+          if (!it.product_id || Number(it.price || 0) > 0 || Number(it.pack_price || 0) > 0) return false;
+          if (customerWholesalePrices[String(it.product_id)]) return false;
+          const prod =
+            productDataCache[it.product_id] ||
+            products.find((pr) => eqId(pr.id, it.product_id)) ||
+            it.product;
+          return it.missing_wholesale_price || !hasWholesaleCatalogPrice(prod);
+        });
+      if (missingRows.length > 0) {
+        const names = missingRows
+          .map(({ it, i }) => `Row ${i + 1}: ${it.product_name || `Product #${it.product_id}`}`)
+          .join("\n");
+        toast(
+          `No wholesale price for:\n${names}\nEnter a wholesale price, or confirm to save with the price left blank.`,
+          { icon: "⚠️", duration: 8000 }
+        );
+        if (
+          !window.confirm(
+            `No wholesale price set for:\n${names}\n\nThe retail price will NOT be used. Save with the wholesale price left blank (0)?\n\nCancel to go back and enter a wholesale price.`
+          )
+        ) {
+          return invoiceErrors.showMessage(
+            `Row ${missingRows[0].i + 1}: enter a wholesale price before saving.`,
+            missingRows[0].i
+          );
+        }
       }
     }
 
@@ -1897,17 +2030,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         return invoiceErrors.showMessage("Total Receive cannot exceed Total");
       }
 
-      const resolvedCustomer = (customersRef.current || customers || []).find(
-        (c) => String(c.id) === String(effectiveCustomerId)
-      );
-
-      if (
-        isWalkInCustomer(resolvedCustomer) &&
-        (form.invoice_type === "credit" || recvNum + loyaltySubmitAmount + submitSplit.insurer_amount < totalNum)
-      ) {
-        setCustomerSearchOpen(true);
-        return invoiceErrors.showMessage(WALK_IN_CREDIT_ERROR);
-      }
+      // Named-customer rule already enforced above (cash and credit alike).
     }
 
     const payload = {
@@ -1963,7 +2086,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             : Number((unitPrice * packSize).toFixed(2));
 
         const isNewItem = String(it.id).startsWith("row_") || !it.id;
-        const { id, ...itemWithoutId } = it;
+        const { id, price_source, missing_wholesale_price, ...itemWithoutId } = it;
         return {
           ...itemWithoutId,
           ...(isNewItem ? {} : { id: parseInt(it.id, 10) }),
@@ -2006,6 +2129,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             localStorage.setItem("accounts_sync", String(Date.now()));
           } catch {}
           toast.success("Wholesale invoice updated");
+          showChannelPriceToasts(res?.data);
           if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
           if (onSuccess) onSuccess(res.data, id);
@@ -2047,6 +2171,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             );
           } else {
             toast.success("Wholesale invoice created");
+            showChannelPriceToasts(res?.data);
             if (res?.data?.loyalty && (res.data.loyalty.earned > 0 || res.data.loyalty.redeemed > 0)) {
               toast.success(
                 `Loyalty: earned ${res.data.loyalty.earned ?? 0} pts` +
@@ -2318,7 +2443,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   return (
     <>
       <form
-        className={`sale-entry sale-entry-form wholesale-entry-form flex flex-col flex-1 h-auto lg:h-[calc(100dvh-130px)] min-h-0 overflow-y-auto lg:overflow-hidden ${
+        className={`sale-entry sale-entry-form wholesale-entry-form wholesale-invoice-redesign flex flex-col flex-1 h-auto lg:h-[calc(100dvh-130px)] min-h-0 overflow-y-auto lg:overflow-hidden ${
           isDark ? "bg-slate-900" : "bg-white"
         }`}
         autoComplete="off"
@@ -2385,8 +2510,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                     {saleId ? "EDIT" : "CREATE"}
                   </span>
                 </div>
-                <p className="text-[10px] text-white/80 mt-0.5">
-                  Alt+S save · Enter=next field · ↑/↓ rows · Pack & Loose Units supported on every line
+                <p className="text-[11px] text-white/85 mt-0.5">
+                  Named customer required · Pack &amp; Unit price editable on every line · Alt+S save · Enter = next field
                 </p>
               </div>
             </div>
@@ -2456,6 +2581,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   : "bg-white border-gray-200 shadow-2xs"
               }`}
             >
+              <div className="wholesale-section-heading">
+                <span>1 · Customer &amp; invoice details</span>
+                <span className="wholesale-section-hint">Prices you enter are remembered for this customer</span>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-[repeat(14,minmax(0,1fr))] gap-2 items-end">
                 <div className="col-span-1 sm:col-span-2 lg:col-span-2">
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
@@ -2491,7 +2620,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   }`}
                 >
                   <label className="flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-0.5">
-                    <span>Wholesale Customer *</span>
+                    <span>Wholesale Customer * — named (no Walk-In)</span>
                     {customPricesCount > 0 && (
                       <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
                         {customPricesCount} Contracted Rate{customPricesCount === 1 ? "" : "s"}
@@ -2501,11 +2630,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   <button
                     ref={customerSelectRef}
                     type="button"
+                    data-testid="wholesale-customer-select"
+                    aria-invalid={customerError || undefined}
                     onClick={() => setCustomerSearchOpen(true)}
-                    className={`w-full h-7 px-2.5 rounded-md border text-left text-xs flex items-center justify-between transition-all ${
-                      selectedCustomer
+                    className={`wholesale-customer-select w-full h-9 px-3 rounded-lg border-2 text-left text-[13px] flex items-center justify-between transition-all ${
+                      customerError
+                        ? "border-red-500 bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-200 ring-2 ring-red-300/60"
+                        : selectedCustomer
                         ? "border-blue-500 bg-blue-50/80 dark:bg-blue-900/30 text-blue-700 dark:text-blue-200"
-                        : "border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-gray-700 dark:text-gray-300 hover:border-blue-400"
+                        : "border-amber-400 bg-amber-50/70 dark:bg-amber-950/30 text-gray-800 dark:text-gray-200 hover:border-blue-400"
                     }`}
                     title={
                       selectedCustomer?.name ||
@@ -2531,13 +2664,22 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                         {selectedCustomer?.name ||
                           (form.customer_id
                             ? `Customer #${form.customer_id}`
-                            : "Select customer...")}
+                            : "Select named wholesale customer…")}
                       </span>
                     </span>
-                    <span className="text-[10px] text-gray-400 dark:text-slate-400 shrink-0 font-normal">
-                      Search
+                    <span className="text-[11px] font-semibold shrink-0">
+                      {selectedCustomer ? "Change" : "Search / Add"}
                     </span>
                   </button>
+                  {customerError || !form.customer_id ? (
+                    <p role="alert" className={`mt-1 text-[11px] font-semibold leading-snug ${customerError ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-300"}`}>
+                      Required: wholesale cannot be saved for Walk-In, the default customer, or with no customer.
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300">
+                      Line prices are saved for {selectedCustomer?.name || "this customer"} and auto-filled on the next bill.
+                    </p>
+                  )}
                 </div>
 
                 {isPharmacy && (
@@ -2612,16 +2754,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       <span className="text-gray-600 dark:text-gray-300">
                         Terms:{" "}
                         <strong>
-                          {selectedCustomer?.credit_days
-                            ? `${selectedCustomer.credit_days} days`
+                          {(selectedCustomer?.wholesale_credit_days ?? selectedCustomer?.credit_days)
+                            ? `${selectedCustomer.wholesale_credit_days ?? selectedCustomer.credit_days} days`
                             : "Immediate"}
                         </strong>
                       </span>
                       <span className="text-gray-600 dark:text-gray-300">
                         Credit Limit:{" "}
                         <strong>
-                          {Number(selectedCustomer?.credit_limit) > 0
-                            ? `Rs. ${Number(selectedCustomer.credit_limit).toLocaleString()}`
+                          {Number(selectedCustomer?.wholesale_credit_limit ?? selectedCustomer?.credit_limit) > 0
+                            ? `Rs. ${Number(selectedCustomer.wholesale_credit_limit ?? selectedCustomer.credit_limit).toLocaleString()}`
                             : "Unlimited"}
                         </strong>
                       </span>
@@ -2633,7 +2775,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                               Rs. {Number(customerCreditSummary.current_balance || 0).toLocaleString()}
                             </strong>
                           </span>
-                          {Number(selectedCustomer?.credit_limit) > 0 && (
+                          {Number(selectedCustomer?.wholesale_credit_limit ?? selectedCustomer?.credit_limit) > 0 && (
                             <span
                               className={`font-semibold ${
                                 customerCreditSummary.available_credit <= 0
@@ -2718,13 +2860,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             <div className="flex flex-col min-h-0 flex-1">
               <div className="flex items-center justify-between mb-1 px-0.5">
                 <div
-                  className={`text-[11px] font-bold tracking-wide uppercase ${
+                  className={`wholesale-items-heading text-[11px] font-bold tracking-wide uppercase ${
                     isDark ? "text-slate-300" : "text-gray-700"
                   }`}
                 >
-                  Wholesale Line Items (Packs + Loose Units + Bonus Scheme)
+                  2 · Line items — packs, loose units &amp; bonus
                 </div>
-                <div className="flex items-center gap-3 text-[10px]">
+                <div className="flex items-center gap-3 text-[11px]">
+                  <span className="font-semibold text-blue-700 dark:text-blue-300">
+                    ✎ Pack Price &amp; Unit Price are editable — type your own rate for this customer
+                  </span>
                   <span className="inline-flex items-center gap-1.5 font-medium text-gray-600 dark:text-slate-300">
                     <span className="w-2.5 h-2.5 rounded-xs border border-blue-500 bg-white dark:bg-slate-700 inline-block" />
                     <span>Editable Field</span>
@@ -2813,16 +2958,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                         Tot.U
                       </th>
                       <th
-                        className="w-16 text-center sale-th-editable"
-                        title="Wholesale Pack Price (Synced with Unit Price)"
+                        className="w-24 text-center sale-th-editable wholesale-price-th"
+                        title="Editable wholesale pack price — type your own rate; saved for this customer on save"
                       >
-                        Pack.P *
+                        Pack Price ✎ *
                       </th>
                       <th
-                        className="w-16 text-center sale-th-editable"
-                        title="Wholesale Unit Price (Synced with Pack Price)"
+                        className="w-24 text-center sale-th-editable wholesale-price-th"
+                        title="Editable wholesale unit price — type your own rate; saved for this customer on save"
                       >
-                        Unit.P *
+                        Unit Price ✎ *
                       </th>
                       <th
                         className="w-14 text-center sale-th-readonly"
@@ -2901,6 +3046,21 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 }}
                               />
                             </div>
+                            {it.price_source === "customer" && !it.is_custom_price && (
+                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
+                                Customer price
+                              </span>
+                            )}
+                            {it.is_custom_price && Number(it.price) > 0 && (
+                              <span className="mt-1 ml-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-blue-100 text-blue-900 dark:bg-blue-900/60 dark:text-blue-200">
+                                Your price — saved for this customer
+                              </span>
+                            )}
+                            {it.missing_wholesale_price && !(Number(it.price) > 0) && (
+                              <span className="mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-900/60 dark:text-red-200">
+                                No wholesale price — enter price
+                              </span>
+                            )}
                           </td>
 
                           {/* Pack Size */}
@@ -3152,6 +3312,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 ref={(el) => (packPriceRefs.current[i] = el)}
                                 type="text"
                                 name="pack_price"
+                                aria-label={`Row ${i + 1} pack price (editable)`}
+                                data-testid="wholesale-pack-price"
                                 inputMode="decimal"
                                 placeholder="0.00"
                                 value={zeroToEmpty(it.pack_price)}
@@ -3169,11 +3331,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 }}
                                 autoComplete="off"
                                 title={
-                                  it.is_custom_price
-                                    ? "Custom Wholesale Rate (saved for this customer)"
-                                    : "Wholesale Pack Price"
+                                  it.price_source === "customer" && !it.is_custom_price
+                                    ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
+                                    : it.is_custom_price
+                                      ? "Your wholesale pack rate — will be saved for this customer on save"
+                                      : "Editable wholesale pack price — type your own rate; saved for this customer on save"
                                 }
-                                className={`w-full h-7 border rounded-md px-1.5 text-right font-mono font-semibold ${
+                                className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
                                   it.is_custom_price
                                     ? isDark
                                       ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
@@ -3189,15 +3353,26 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 onKeyDown={(e) => onKeyNav(e, i, "pack_price")}
                                 onFocus={(e) => e.target.select()}
                               />
+                              <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
                             </div>
                           </td>
 
                           {/* Unit Wholesale Price (Editable) */}
                           <td data-label="Unit Price *" className="text-center">
+                            <div className="relative">
                             <input
                               ref={(el) => (priceRefs.current[i] = el)}
                               type="text"
                               name="price"
+                              aria-label={`Row ${i + 1} unit price (editable)`}
+                              data-testid="wholesale-unit-price"
+                              title={
+                                it.price_source === "customer" && !it.is_custom_price
+                                  ? "Customer price — remembered rate for this customer. Click and type to change it; the new rate is saved for this customer."
+                                  : it.is_custom_price
+                                    ? "Your wholesale unit rate — will be saved for this customer on save"
+                                    : "Editable wholesale unit price — type your own rate; saved for this customer on save"
+                              }
                               inputMode="decimal"
                               placeholder="0.00"
                               value={zeroToEmpty(it.price)}
@@ -3212,8 +3387,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                                 }
                               }}
                               autoComplete="off"
-                              className={`w-full h-7 border rounded-md px-1.5 text-right font-mono ${
-                                isDark
+                              className={`wholesale-price-input w-full h-8 border-2 rounded-md pl-1.5 pr-5 text-right font-mono text-[13px] font-bold ${
+                                it.is_custom_price
+                                  ? isDark
+                                    ? "bg-amber-950/40 border-amber-500/80 text-amber-200"
+                                    : "bg-amber-50/70 border-amber-400 text-amber-900"
+                                  : isDark
                                   ? "bg-slate-700 border-slate-500 text-slate-100"
                                   : "bg-white border-gray-300 text-gray-900"
                               } ${
@@ -3222,6 +3401,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                               onKeyDown={(e) => onKeyNav(e, i, "price")}
                               onFocus={(e) => e.target.select()}
                             />
+                            <span aria-hidden="true" className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[11px] opacity-60">✎</span>
+                            </div>
                           </td>
 
                           {/* Live Margin % (Read-Only) */}
@@ -3300,8 +3481,8 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   {/* Col 1 (lg:4): Adjustments & Focused Row Margin */}
                   <div className="lg:col-span-4 flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-400">
-                        Wholesale Summary & Adjustments
+                      <span className="wholesale-totals-heading text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-slate-400">
+                        3 · Totals &amp; payment
                       </span>
                       <div className="flex items-center gap-2">
                         <span

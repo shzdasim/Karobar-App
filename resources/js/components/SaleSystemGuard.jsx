@@ -4,7 +4,7 @@ import PageSkeleton from "./PageSkeleton.jsx";
 import toast from "react-hot-toast";
 
 export default function SaleSystemGuard({ children, requiredSaleSystem = "wholesale" }) {
-  const { hasWholesale, isRetailOnly, loading } = useSaleSystem();
+  const { hasWholesale, hasRetail, isRetailOnly, isWholesaleOnly, loading } = useSaleSystem();
   
   // Show skeleton state while fetching settings
   if (loading) {
@@ -20,6 +20,11 @@ export default function SaleSystemGuard({ children, requiredSaleSystem = "wholes
     return <Navigate to="/sale-invoices/create/retail" replace />;
   }
   
+  if (requiredSaleSystem === "retail" && isWholesaleOnly) {
+    toast.error("Retail sales are disabled. Please use Wholesale sales.");
+    return <Navigate to="/sale-invoices/create/wholesale" replace />;
+  }
+
   return children;
 }
 

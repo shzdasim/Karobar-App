@@ -119,7 +119,8 @@ function buildSharePdfBuffer(meta, ctx) {
       const headerLines = [];
       if (showStoreInfo && !isMinimal && setting.address) headerLines.push(String(setting.address));
       if (showStoreInfo && setting.phone_number) headerLines.push(`Ph: ${setting.phone_number}`);
-      if (showStoreInfo && !isMinimal && !isCompact && setting.license_number) headerLines.push(`Lic: ${setting.license_number}`);
+      const channelLicence = (printDoc?.channel === 'wholesale' ? setting.wholesale_license_number : setting.retail_license_number) || setting.license_number;
+      if (showStoreInfo && !isMinimal && !isCompact && channelLicence) headerLines.push(`Lic: ${channelLicence}`);
       const logo = logoFile(setting, meta?.show_logo !== false && (!opts || opts.showLogo));
 
       const drawHeaderText = (fg, sub) => {

@@ -189,6 +189,8 @@ export default function Setting() {
     phone_number: "",
     address: "",
     license_number: "",
+    retail_license_number: "",
+    wholesale_license_number: "",
     note: "",
     note_en: DEFAULT_CLOSING_NOTE_EN,
     note_ur: DEFAULT_CLOSING_NOTE_UR,
@@ -446,6 +448,8 @@ export default function Setting() {
         phone_number: data.phone_number || "",
         address: data.address || "",
         license_number: data.license_number || "",
+        retail_license_number: data.retail_license_number || "",
+        wholesale_license_number: data.wholesale_license_number || "",
         note: rawNote,
         note_en: resolvedNoteEn,
         note_ur: resolvedNoteUr,
@@ -665,6 +669,8 @@ export default function Setting() {
       fd.append("phone_number", form.phone_number || "");
       fd.append("address", form.address || "");
       fd.append("license_number", form.license_number || "");
+      fd.append("retail_license_number", form.retail_license_number || "");
+      fd.append("wholesale_license_number", form.wholesale_license_number || "");
       fd.append("note", form.note ?? "");
       fd.append("note_en", form.note_en ?? "");
       fd.append("note_ur", form.note_ur ?? "");
@@ -1069,6 +1075,7 @@ export default function Setting() {
               form={form}
               handleSaleSystemChange={handleSaleSystemChange}
               handleShopTypeChange={handleShopTypeChange}
+              handleChange={handleChange}
               disableInputs={disableInputs}
               themeColors={themeColors}
             />
