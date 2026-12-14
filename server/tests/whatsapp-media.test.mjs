@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3401;
+const SERVER_PORT = 3403; // unique: documentShare owns 3401/3400
 const AGENT_KEY = 'wa-media-test-key-0123456789abcdef';
 const TEST_RUN = `wa-media-${process.pid}`;
 

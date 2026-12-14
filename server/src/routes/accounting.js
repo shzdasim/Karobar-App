@@ -64,6 +64,21 @@ async function tableExists(conn, name) {
   return exists;
 }
 
+// Same caching for columns added by feature ensures (loyalty/insurance
+// tender columns): an unmigrated DB must read them as 0, not 500.
+const columnExistsCache = new Map();
+async function columnExists(conn, table, column) {
+  const key = `${table}.${column}`;
+  if (columnExistsCache.has(key)) return columnExistsCache.get(key);
+  let exists = false;
+  try {
+    const [rows] = await conn.query(`SHOW COLUMNS FROM ${table}`);
+    exists = rows.some((r) => r.Field === column);
+  } catch { exists = false; }
+  columnExistsCache.set(key, exists);
+  return exists;
+}
+
 // Standard Chart of Accounts + Tax Rates (migration 2026_10_29_000001).
 // AccountingService::ensureDefaults re-seeds these when the CoA is empty.
 const DEFAULT_COA = [
@@ -726,6 +741,23 @@ async function computeCumulativeMetrics(conn, to, memo) {
     'SELECT COALESCE(SUM(COALESCE(tax_amount, 0)), 0) AS v FROM purchase_returns WHERE date <= ?',
     [endOfDayStr(to)]
   );
+  // Advance tax 236H cumulative balances (ledger is source of truth):
+  // receivable = paid on purchases net of purchase returns; payable =
+  // collected on wholesale net of sale returns and FBR deposits. This
+  // is a to-only figure, so it belongs in the cumulative half — it
+  // previously lived in computeOperationalMetrics while this function
+  // referenced the variables, so /accounting/overview 500'd with a
+  // ReferenceError and the TB 1450/2300 rows could never populate.
+  let advanceTaxReceivable = 0;
+  let advanceTaxPayable = 0;
+  if (await tableExists(conn, 'advance_tax_entries')) {
+    const [[adv]] = await conn.query(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'paid' THEN amount ELSE 0 END), 0) AS receivable,
+              COALESCE(SUM(CASE WHEN direction = 'collected' THEN amount - COALESCE(deposited_amount, 0) ELSE 0 END), 0) AS payable
+       FROM advance_tax_entries WHERE entry_date <= ?`, [to]);
+    advanceTaxReceivable = r2(num(adv.receivable));
+    advanceTaxPayable = r2(num(adv.payable));
+  }
   const out = {
     treasury_accounts: treasuryAccounts.map((a) => accounts.serializeAccount(a)),
     cash_and_banks: totalCashAndBanks,
@@ -816,20 +848,8 @@ async function computeOperationalMetrics(conn, from, to, memo) {
   }
 
   // Same key order as before the split (the overview response is compared
-  // byte-for-byte in testing).
-  // Advance tax 236H cumulative balances (ledger is source of truth):
-  // receivable = paid on purchases net of purchase returns; payable =
-  // collected on wholesale net of sale returns and FBR deposits.
-  let advanceTaxReceivable = 0;
-  let advanceTaxPayable = 0;
-  if (await tableExists(conn, 'advance_tax_entries')) {
-    const [[adv]] = await conn.query(
-      `SELECT COALESCE(SUM(CASE WHEN direction = 'paid' THEN amount ELSE 0 END), 0) AS receivable,
-              COALESCE(SUM(CASE WHEN direction = 'collected' THEN amount - COALESCE(deposited_amount, 0) ELSE 0 END), 0) AS payable
-       FROM advance_tax_entries WHERE entry_date <= ?`, [to]);
-    advanceTaxReceivable = r2(num(adv.receivable));
-    advanceTaxPayable = r2(num(adv.payable));
-  }
+  // byte-for-byte in testing). Advance-tax balances come from the
+  // cumulative half above (cum.advance_tax_*).
   const out = {
     treasury_accounts: cum.treasury_accounts,
     cash_and_banks: cum.cash_and_banks,
@@ -1015,8 +1035,16 @@ async function getBalanceSheet(conn, asOf, memo) {
 }
 
 async function getCashFlowStatement(conn, from, to, ops) {
+  // Stored total_receive INCLUDES non-money tender: loyalty points
+  // redeemed and the insurer share of an insured bill. Cash flow is
+  // money only, so both come off (the insurer share arrives later as
+  // a claim payment, counted below; points never arrive as cash).
+  const loyaltyExpr = await columnExists(conn, 'sale_invoices', 'loyalty_redeem_amount')
+    ? 'COALESCE(loyalty_redeem_amount, 0)' : '0';
+  const insurerExpr = await columnExists(conn, 'sale_invoices', 'insurance_insurer_amount')
+    ? 'COALESCE(insurance_insurer_amount, 0)' : '0';
   const [[rawSales]] = await conn.query(
-    `SELECT COALESCE(SUM(CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_receive, 0) <= 0 THEN COALESCE(total, 0) ELSE COALESCE(total_receive, 0) END), 0) AS v
+    `SELECT COALESCE(SUM(CASE WHEN COALESCE(invoice_type, 'debit') = 'debit' AND COALESCE(total_receive, 0) <= 0 THEN COALESCE(total, 0) ELSE COALESCE(total_receive, 0) END - ${loyaltyExpr} - ${insurerExpr}), 0) AS v
      FROM sale_invoices WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')`,
     [from, to]
   );
@@ -1067,10 +1095,37 @@ async function getCashFlowStatement(conn, from, to, ops) {
        AND (cheque_status IS NULL OR cheque_status = 'cleared')`,
     [from, endOfDayStr(to)]
   );
+  // Actual cash refunded on a sale return is the goods total minus
+  // the insurer claim reduction (patient co-pay only) and minus the
+  // loyalty tender restored as points — neither leaves the drawer.
+  const claimReductionExpr = await columnExists(conn, 'sale_returns', 'insurance_claim_reduction')
+    ? 'COALESCE(insurance_claim_reduction, 0)' : '0';
+  const loyaltyRestoreExpr = await columnExists(conn, 'sale_returns', 'loyalty_restore_amount')
+    ? 'COALESCE(loyalty_restore_amount, 0)' : '0';
   const [[srRefunds]] = await conn.query(
-    "SELECT COALESCE(SUM(total), 0) AS v FROM sale_returns WHERE date BETWEEN ? AND ? AND settlement_mode = 'cash_refund'",
+    `SELECT COALESCE(SUM(COALESCE(total, 0) - ${claimReductionExpr} - ${loyaltyRestoreExpr}), 0) AS v
+     FROM sale_returns WHERE date BETWEEN ? AND ? AND settlement_mode = 'cash_refund'`,
     [from, to]
   );
+  // Insurance claim payments are operating cash in (the insurer share
+  // excluded from cash_from_sales above); advance-tax deposits are
+  // operating cash out (the collected 236H sat in sale receipts).
+  let insuranceClaimPayments = 0;
+  if (await tableExists(conn, 'insurance_claim_payments')) {
+    const [[icp]] = await conn.query(
+      'SELECT COALESCE(SUM(amount), 0) AS v FROM insurance_claim_payments WHERE payment_date BETWEEN ? AND ?',
+      [from, endOfDayStr(to)]
+    );
+    insuranceClaimPayments = r2(num(icp.v));
+  }
+  let advanceTaxDeposits = 0;
+  if (await tableExists(conn, 'advance_tax_deposits')) {
+    const [[atd]] = await conn.query(
+      'SELECT COALESCE(SUM(amount), 0) AS v FROM advance_tax_deposits WHERE deposit_date BETWEEN ? AND ?',
+      [from, endOfDayStr(to)]
+    );
+    advanceTaxDeposits = r2(num(atd.v));
+  }
   let operatingExpensesPaid = 0;
   if (ops) {
     // OPTIMIZATION: the overview handler already computed this exact query
@@ -1107,8 +1162,8 @@ async function getCashFlowStatement(conn, from, to, ops) {
      WHERE je.status = 'posted' AND je.entry_date BETWEEN ? AND ? AND coa.system_key = 'owners_drawings'`,
     [from, to]
   );
-  const totalOperatingIn = r2(cashOnSales + num(custPay.v) + num(prRefunds.v));
-  const totalOperatingOut = r2(cashOnPurchases + num(suppPay.v) + num(srRefunds.v) + operatingExpensesPaid);
+  const totalOperatingIn = r2(cashOnSales + num(custPay.v) + num(prRefunds.v) + insuranceClaimPayments);
+  const totalOperatingOut = r2(cashOnPurchases + num(suppPay.v) + num(srRefunds.v) + operatingExpensesPaid + advanceTaxDeposits);
   const netOperatingCashFlow = r2(totalOperatingIn - totalOperatingOut);
   const netInvestingCashFlow = r2(-num(investing.v));
   const netFinancingCashFlow = r2(num(capital.v) - num(drawings.v));
@@ -1120,10 +1175,12 @@ async function getCashFlowStatement(conn, from, to, ops) {
       cash_from_sales: r2(cashOnSales),
       customer_payment_vouchers: r2(custPay.v),
       purchase_return_refunds: r2(prRefunds.v),
+      insurance_claim_payments: insuranceClaimPayments,
       cash_paid_for_purchases: r2(cashOnPurchases),
       supplier_payment_vouchers: r2(suppPay.v),
       sale_return_refunds: r2(srRefunds.v),
       operating_expenses_paid: r2(operatingExpensesPaid),
+      advance_tax_deposits: advanceTaxDeposits,
       net_operating_cash_flow: netOperatingCashFlow,
     },
     investing: {

@@ -71,6 +71,12 @@ const SALE_INVOICE_COLUMNS = [
   ['loyalty_points_redeemed', 'INT NOT NULL DEFAULT 0'],
   ['loyalty_redeem_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 0'],
 ];
+const SALE_RETURN_COLUMNS = [
+  // Money value of the points a return restored: the settlement
+  // (cash refund / credit note) is the goods total minus this, so the
+  // loyalty tender is never paid out twice (points + full cash).
+  ['loyalty_restore_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 0'],
+];
 
 let schemaReady = null;
 // Runtime ensure for DBs the migrator has not touched yet (same pattern as
@@ -92,6 +98,7 @@ function ensureLoyaltySchema() {
       await addColumns('settings', SETTINGS_COLUMNS);
       await addColumns('customers', CUSTOMER_COLUMNS);
       await addColumns('sale_invoices', SALE_INVOICE_COLUMNS);
+      await addColumns('sale_returns', SALE_RETURN_COLUMNS);
       if (isSqlite) {
         await pool.query(`CREATE TABLE IF NOT EXISTS loyalty_points_ledger (
           id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
@@ -619,30 +626,34 @@ async function reverseInvoiceLoyalty(conn, { invoiceId, postedNumber = null, rea
 // cumulative over all returns against the invoice (floor), so several
 // partial returns sum to the full earn/redeem exactly on a full return
 // and never overshoot. Unique keys per return id make a replay a no-op.
-async function applyReturnLoyalty(conn, {
-  returnId, postedNumber = null, invoice, returnTotal, userId = null,
-}) {
-  const none = { clawed_back: 0, redeem_restored: 0, balance: null };
-  if (!invoice || !invoice.id) return none;
+// Cumulative-target plan for the returns currently on an invoice
+// (the return being created/edited is already in sale_returns, and an
+// edit has already undone its own prior movements). Shared by the
+// settlement preview and the apply step so the cash/credit leg and
+// the points leg can never disagree.
+async function returnLoyaltyPlan(conn, invoice) {
+  const empty = {
+    customerId: null, settings: null, earn: [], redeem: [],
+    earnedTotal: 0, redeemedTotal: 0, invoiceTotal: 0, ratio: 0,
+    priorClawed: 0, priorRestored: 0, clawNow: 0, restoreNow: 0,
+    restoreAmount: 0,
+  };
+  if (!invoice || !invoice.id) return empty;
   const customerId = Number(invoice.customer_id);
   const [custRows] = await conn.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
   const customer = custRows[0] || null;
-  if (!customer || isWalkInName(customer.name)) return none;
+  if (!customer || isWalkInName(customer.name)) return empty;
   const settings = await loadLoyaltySettings(conn);
-  await expireLots(conn, customerId, userId);
-
   const { earn, redeem } = await activeInvoiceEntries(conn, invoice.id);
   const earnedTotal = earn.reduce((s, e) => s + Math.abs(Math.trunc(Number(e.points))), 0);
   const redeemedTotal = redeem.reduce((s, e) => s + Math.abs(Math.trunc(Number(e.points))), 0);
-  if (!earnedTotal && !redeemedTotal) return none;
-
+  if (!earnedTotal && !redeemedTotal) return { ...empty, customerId, settings };
   const [[retSum]] = await conn.query(
     'SELECT COALESCE(SUM(total), 0) AS t FROM sale_returns WHERE sale_invoice_id = ?',
     [invoice.id]);
   const invoiceTotal = r2(Number(invoice.total) || 0);
   const returnedCumulative = Math.min(r2(Number(retSum.t) || 0), invoiceTotal > 0 ? invoiceTotal : r2(Number(retSum.t) || 0));
   const ratio = invoiceTotal > 0 ? returnedCumulative / invoiceTotal : 0;
-
   const [prior] = await conn.query(
     `SELECT entry_type, COALESCE(SUM(points), 0) AS pts FROM loyalty_points_ledger
       WHERE sale_invoice_id = ? AND entry_type IN
@@ -653,11 +664,40 @@ async function applyReturnLoyalty(conn, {
   // the full cumulative target again.
   const priorClawed = Math.max(0, Math.abs(priorPts('return_clawback')) - priorPts('return_clawback_reversal'));
   const priorRestored = Math.max(0, priorPts('return_redeem_restore') - Math.abs(priorPts('return_redeem_restore_reversal')));
+  const clawNow = Math.max(0, Math.floor(earnedTotal * ratio) - priorClawed);
+  const restoreNow = Math.max(0, Math.floor(redeemedTotal * ratio) - priorRestored);
+  // Money value of the restored tender at the rate the invoice was
+  // redeemed at (ledger amount / points), exact to the paisa.
+  const redeemedAmount = redeem.reduce((s, e) => s + Math.abs(Number(e.amount) || 0), 0);
+  const restoreAmount = redeemedTotal > 0
+    ? r2(redeemedAmount * restoreNow / redeemedTotal) : 0;
+  return {
+    customerId, settings, earn, redeem, earnedTotal, redeemedTotal,
+    invoiceTotal, ratio, priorClawed, priorRestored, clawNow,
+    restoreNow, restoreAmount,
+  };
+}
 
+// Settlement preview: how much of this return's total is loyalty
+// tender coming back as points (so cash/credit is total minus this).
+async function previewReturnRestore(conn, invoice) {
+  const plan = await returnLoyaltyPlan(conn, invoice);
+  return { points: plan.restoreNow, amount: plan.restoreAmount };
+}
+
+async function applyReturnLoyalty(conn, {
+  returnId, postedNumber = null, invoice, returnTotal, userId = null,
+}) {
+  const none = { clawed_back: 0, redeem_restored: 0, restore_amount: 0, balance: null };
+  const plan = await returnLoyaltyPlan(conn, invoice);
+  if (!plan.customerId) return none;
+  const {
+    customerId, settings, earn, redeem, invoiceTotal, ratio,
+    priorRestored, clawNow, restoreNow, restoreAmount,
+  } = plan;
+  await expireLots(conn, customerId, userId);
   let clawed = 0;
   let restored = 0;
-  const clawTarget = Math.floor(earnedTotal * ratio);
-  const clawNow = Math.max(0, clawTarget - priorClawed);
   if (clawNow > 0) {
     // Generation suffix: a return edited/re-applied after an undo gets a
     // fresh key; a replayed create never reaches here twice.
@@ -696,8 +736,6 @@ async function applyReturnLoyalty(conn, {
       clawed = clawNow;
     }
   }
-  const restoreTarget = Math.floor(redeemedTotal * ratio);
-  const restoreNow = Math.max(0, restoreTarget - priorRestored);
   if (restoreNow > 0) {
     const [[restoreCnt]] = await conn.query(
       "SELECT COUNT(*) AS n FROM loyalty_points_ledger WHERE sale_return_id = ? AND entry_type = 'return_redeem_restore'",
@@ -758,7 +796,7 @@ async function applyReturnLoyalty(conn, {
       },
     });
   }
-  return { clawed_back: clawed, redeem_restored: restored, balance };
+  return { clawed_back: clawed, redeem_restored: restored, restore_amount: restored ? restoreAmount : 0, balance };
 }
 
 // Undo a return's loyalty movements (return edit/delete): clawed points go
@@ -880,6 +918,7 @@ module.exports = {
   applySaleLoyalty,
   reverseInvoiceLoyalty,
   applyReturnLoyalty,
+  previewReturnRestore,
   reverseReturnLoyalty,
   adjustPoints,
   isWalkInName,

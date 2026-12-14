@@ -141,8 +141,13 @@ test('wiring: main routes counter prints, preload exposes boolean-only bridge', 
   // Print IPCs derive counter-ness from the sender, never the renderer.
   assert.match(main, /isCounterTerminalSender\(event\.sender\)/);
   assert.match(main, /ipcMain\.on\('terminal:isCounterTerminal'/);
-  // Counter window intercepts print URLs like standalone tabs.
-  assert.match(main, /silentPrintUrl\(url, \{ fromCounterTerminal: true \}\)/);
+  // Counter window intercepts print URLs like standalone tabs: silent
+  // printing was deleted (2026-12-13 print redesign) — print documents
+  // open the print popup on THIS counter, and the dialog-print IPC
+  // derives counter-ness from the sender for printer routing.
+  assert.match(main, /karobar:open-print-popup/);
+  assert.match(main, /dialogPrintUrl\(safePayload\.url, \{ fromCounterTerminal \}\)/);
+  assert.doesNotMatch(main, /silentPrintUrl/);
   // Bridge: boolean flag + printer IPCs, no credential surface.
   assert.match(preload, /exposeInMainWorld\('karobarTerminalInfo'/);
   assert.match(preload, /sendSync\('terminal:isCounterTerminal'\)/);

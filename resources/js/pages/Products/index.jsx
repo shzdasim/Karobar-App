@@ -15,6 +15,7 @@ import {
   ExclamationTriangleIcon,
   XMarkIcon,
   QrCodeIcon,
+  HomeIcon,
 } from "@heroicons/react/24/solid";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 
@@ -27,6 +28,7 @@ import {
   TextSearch,
 } from "@/components";
 import { useTheme } from "@/context/ThemeContext";
+import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 
 /** ---- helpers ---- */
@@ -85,6 +87,7 @@ export default function ProductsIndex() {
 
   // Delete modal state
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [homeUseProduct, setHomeUseProduct] = useState(null);
   const [deletingProduct, setDeletingProduct] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -808,6 +811,17 @@ useEffect(() => {
                             <QrCodeIcon className="h-4 w-4" />
                           </Link>
 
+                          {/* Issue to Home (HU-, not a sale) */}
+                          <button
+                            type="button"
+                            onClick={() => setHomeUseProduct(p)}
+                            title={`Issue ${p.name} to home / personal use`}
+                            aria-label={`Issue ${p.name} to home`}
+                            className="products-row-action text-slate-500 hover:text-emerald-600"
+                          >
+                            <HomeIcon className="h-4 w-4" />
+                          </button>
+
                           {/* Edit */}
                           <Guard when={can.update}>
                             <Link
@@ -998,6 +1012,12 @@ useEffect(() => {
           }}
         />
       )}
+      <HomeUseQuickIssue
+        open={Boolean(homeUseProduct)}
+        initialProduct={homeUseProduct}
+        onClose={() => setHomeUseProduct(null)}
+        onSaved={() => { if (controllerRef.current) fetchProducts(controllerRef.current.signal); }}
+      />
     </div>
   );
 }

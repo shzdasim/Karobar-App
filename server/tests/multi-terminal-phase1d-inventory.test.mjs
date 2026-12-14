@@ -46,6 +46,29 @@ test('1D gap writers are covered', () => {
   }
 });
 
+test('post-1D feature writers are classified with their own guards', () => {
+  // Regression (2026-12-14 full-suite run): loyalty/insurance/refill/
+  // zakat/clinical routes shipped after 1D were unclassified (28).
+  for (const [method, path, category] of [
+    ['PUT', '/api/customers/123/channel-prices', 'master-data'],
+    ['PUT', '/api/customers/123/allergies', 'metadata'],
+    ['POST', '/api/loyalty/customers/123/adjust', 'own-mechanism'],
+    ['POST', '/api/insurance/payers', 'master-data'],
+    ['POST', '/api/insurance/preview', 'admin'],
+    ['POST', '/api/insurance/claims/123/transition', 'admin'],
+    ['POST', '/api/insurance/claims/123/payments', 'own-mechanism'],
+    ['POST', '/api/refills/sync', 'derived'],
+    ['POST', '/api/refills/plans/123/action', 'metadata'],
+    ['POST', '/api/refills/plans/123/reorder', 'draft'],
+    ['POST', '/api/zakat/snapshots/123/payments', 'admin'],
+    ['DELETE', '/api/clinical/interaction-rules/123', 'master-data'],
+  ]) {
+    const c = w.classifyRoute(method, path);
+    assert.equal(c.kind, 'excluded', `${method} ${path}`);
+    assert.equal(c.category, category, `${method} ${path}`);
+  }
+});
+
 test('browser back-office master data stays excluded, POS covered', () => {
   assert.equal(w.classifyRoute('PUT', '/api/products/123').kind, 'excluded');
   assert.equal(w.classifyRoute('POST', '/api/sale-invoices').kind, 'covered');

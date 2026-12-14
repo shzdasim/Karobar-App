@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SERVER_PORT = 3899;
-const STUB_PORT = 3698;
+const STUB_PORT = 3898; // unique: lid-send owns 3698 (server 3899)
 const AGENT_KEY = 'wa-histsync-test-key-0123456789abcdef';
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `wa-histsync-${process.pid}-`));
 process.env.KAROBAR_STORAGE_DIR = path.join(scratchDir, 'agent-storage');

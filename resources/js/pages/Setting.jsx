@@ -49,6 +49,7 @@ import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/se
 import FbrSetting from "@/components/settings/FbrSetting.jsx";
 import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
 import InsuranceSetting from "@/components/settings/InsuranceSetting.jsx";
+import HomeUseSetting from "@/components/settings/HomeUseSetting.jsx";
 import AdvanceTaxSetting from "@/components/settings/AdvanceTaxSetting.jsx";
 import ZakatSetting from "@/components/settings/ZakatSetting.jsx";
 import { parseZakatSettings } from "@/utils/zakat.js";
@@ -83,7 +84,7 @@ const SETTING_GROUPS = [
       { id: "general", label: "Business Profile", subtitle: "Business identity, contact & logo", icon: CogIcon,
         keywords: "store shop name logo address phone contact drug licence license ntn strn bank qr profile identity" },
       { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry, currency & loyalty points", icon: ShoppingCartIcon,
-        keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer insurance tpa claim copay payer policy" },
+        keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer insurance tpa claim copay payer policy home personal use drawings family staff sample hu" },
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
         keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy refill reminder chronic repeat medicine" },
     ],
@@ -304,6 +305,7 @@ export default function Setting() {
     loyalty_excluded_category_ids: [],
     loyalty_whatsapp_template: DEFAULT_LOYALTY_WHATSAPP_TEMPLATE,
     insurance_enabled: false,
+    home_issue_pin_threshold: 2000,
     advance_tax_enabled: false,
     advance_tax_shop_atl: false,
     advance_tax_atl_rate: 0.5,
@@ -633,6 +635,7 @@ export default function Setting() {
             loyalty_excluded_category_ids: l.excludedCategoryIds,
             loyalty_whatsapp_template: l.whatsappTemplate,
             insurance_enabled: data.insurance_enabled === true || data.insurance_enabled === 1 || data.insurance_enabled === "1",
+            home_issue_pin_threshold: Number(data.home_issue_pin_threshold ?? 2000),
             ...(() => { const a = parseAdvanceTaxSettings(data); return {
               advance_tax_enabled: a.enabled,
               advance_tax_shop_atl: a.shopAtl,
@@ -814,6 +817,7 @@ export default function Setting() {
       fd.append("loyalty_excluded_category_ids", JSON.stringify(parseExcludedCategoryIds(form.loyalty_excluded_category_ids)));
       fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
       fd.append("insurance_enabled", form.insurance_enabled ? "1" : "0");
+      fd.append("home_issue_pin_threshold", String(form.home_issue_pin_threshold ?? 2000));
       fd.append("advance_tax_enabled", form.advance_tax_enabled ? "1" : "0");
       fd.append("advance_tax_shop_atl", form.advance_tax_shop_atl ? "1" : "0");
       fd.append("advance_tax_atl_rate", String(form.advance_tax_atl_rate ?? 0.5));
@@ -1143,6 +1147,7 @@ export default function Setting() {
             />
             <LoyaltySetting form={form} setForm={setForm} disableInputs={disableInputs} />
             <InsuranceSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            <HomeUseSetting form={form} setForm={setForm} disableInputs={disableInputs} />
             </div>
           )}
 

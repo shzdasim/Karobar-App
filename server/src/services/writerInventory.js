@@ -102,6 +102,22 @@ const EXCLUDED = [
   // Advance tax 236H back-office: CPR metadata; FBR deposit is
   // payable-capped in its own transaction (over-deposit rejected).
   [null, rx('^/api/advance-tax(/.*)?$'), 'admin', 'advance-tax ledger admin; deposit payable-capped'],
+  // Post-1D features (loyalty/insurance/refill/zakat/clinical, Dec 14):
+  // back-office writers with their own guards; none is a counter POS
+  // writer, so browser back-office keeps working in server mode.
+  ['PUT', rx(`^/api/customers/${ID}/channel-prices$`), 'master-data', 'wholesale channel price memory, absolute values'],
+  ['PUT', rx(`^/api/customers/${ID}/allergies$`), 'metadata', 'customer allergy list, clinical metadata'],
+  ['POST', rx(`^/api/loyalty/customers/${ID}/adjust$`), 'own-mechanism', 'points adjust: ledger idempotency key + balance guard, reason required'],
+  [null, rx(`^/api/insurance/(payers(/${ID})?|customers/${ID}/policies|policies/${ID})$`), 'master-data', 'payer/policy definitions; split applied at covered sale create'],
+  ['POST', rx('^/api/insurance/preview$'), 'admin', 'co-pay split preview, no writes'],
+  ['POST', rx(`^/api/insurance/claims/${ID}/transition$`), 'admin', 'claim status workflow, no account movement'],
+  ['POST', rx(`^/api/insurance/claims/${ID}/payments$`), 'own-mechanism', 'insurer payment: idempotency-key column + outstanding cap, deposit in same tx'],
+  ['POST', rx('^/api/refills/sync$'), 'derived', 'refill detection sync from sale history'],
+  [null, rx(`^/api/refills/plans(/${ID}(/action)?)?$`), 'metadata', 'refill plan workflow (pause/snooze/remind); no money/stock'],
+  ['POST', rx(`^/api/refills/plans/${ID}/reorder$`), 'draft', 'creates held invoice draft; post covered'],
+  [null, rx('^/api/zakat(/.*)?$'), 'admin', 'zakat snapshot/payment recording; no account movement'],
+  [null, rx(`^/api/home-issues/categories(/${ID})?$`), 'master-data', 'home-use category definitions; issue/reverse/migration covered'],
+  [null, rx(`^/api/clinical/interaction-rules(/${ID})?$`), 'master-data', 'interaction rule definitions; checked at sale time'],
   // Notifications / preferences / demands.
   [null, rx('^/api/(notifications|preferences|user-demands)(/.*)?$'), 'metadata', 'UI state/demands'],
 ];

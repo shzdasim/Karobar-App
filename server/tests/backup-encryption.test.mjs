@@ -89,6 +89,7 @@ after(async () => {
   try { server?.closeAllConnections?.(); } catch { /* ignore */ }
   try { await new Promise((r) => server?.close(r)); } catch { /* ignore */ }
   await pool.end().catch(() => {});
+  try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
 test('default OFF: plain backup, status unconfigured', async () => {

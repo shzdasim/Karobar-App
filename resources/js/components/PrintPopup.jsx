@@ -389,6 +389,13 @@ export default function PrintPopup() {
     try {
       const doc = iframeRef.current?.contentDocument;
       if (!doc) return;
+      // The print HTML carries a standalone-page "Print" button (.noprint,
+      // hidden only in @media print). Inside this popup it showed as a
+      // stray button inside the receipt preview — hide it here too; the
+      // popup has its own Print button and print output is unchanged.
+      const hideNoPrint = doc.createElement("style");
+      hideNoPrint.textContent = ".noprint{display:none!important}";
+      doc.head?.appendChild(hideNoPrint);
       const meta = doc.querySelector('meta[name="karobar-print-config"]');
       if (meta) {
         const cfg = JSON.parse(meta.getAttribute("content") || "{}");

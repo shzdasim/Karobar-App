@@ -834,6 +834,29 @@ async function applySaleReturnSettlement(conn, saleReturn, user) {
       }
     }
   }
+  // Loyalty tender: points redeemed on the source invoice come back
+  // as points (proportional restore in applyReturnLoyalty, same
+  // cumulative plan), so the cash/credit leg is the total minus the
+  // restored tender value — refunding the full total in cash AND
+  // restoring the points paid the tender twice. Stored on the row
+  // for edit/delete reversal and cash-flow reporting.
+  saleReturn.loyalty_restore_amount = 0;
+  if (saleReturn.sale_invoice_id) {
+    const [invRows] = await conn.query(
+      'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [saleReturn.sale_invoice_id]);
+    const invoice = invRows[0] || null;
+    if (invoice && Number(invoice.loyalty_points_redeemed || 0) > 0) {
+      const preview = await loyalty.previewReturnRestore(conn, invoice);
+      if (preview.amount > 0) {
+        saleReturn.loyalty_restore_amount = r2(Math.min(preview.amount, amount));
+        amount = r2(amount - saleReturn.loyalty_restore_amount);
+      }
+    }
+  }
+  await conn.query(
+    'UPDATE sale_returns SET loyalty_restore_amount = ? WHERE id = ?',
+    [saleReturn.loyalty_restore_amount, saleReturn.id]
+  ).catch(() => {}); // column absent on an unmigrated DB: ensure runs first
   saleReturn._settlement_amount = amount;
   if (['credit_note', 'invoice_offset'].includes(mode)) {
     await conn.query('UPDATE sale_returns SET settlement_mode = ?, credited_amount = ?, account_id = NULL WHERE id = ?',

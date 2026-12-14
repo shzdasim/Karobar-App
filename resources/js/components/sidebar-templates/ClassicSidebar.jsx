@@ -248,6 +248,12 @@ export default function ClassicSidebar({
             permAny: ["refill.view", "refill.manage", "customer.view"],
           },
           {
+            name: "Home / Personal Use",
+            path: "/home-use",
+            icon: <HomeIcon className="w-5 h-5" />,
+            permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"],
+          },
+          {
             name: "Bookers",
             path: "/bookers",
             icon: <QrCodeIcon className="w-5 h-5" />,

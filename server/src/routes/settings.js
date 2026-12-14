@@ -130,6 +130,8 @@ const SETTING_DEFAULTS = {
   zakat_doubtful_percent: 0, zakat_liabilities_mode: 'due_12m',
   zakat_include_advance_tax: 0, zakat_anniversary_type: 'hijri',
   zakat_anniversary_date: null,
+  // Home use HU-: manager PIN above this cost (owner exempt).
+  home_issue_pin_threshold: 2000,
 };
 
 
@@ -237,6 +239,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['zakat_include_advance_tax', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['zakat_anniversary_type', "VARCHAR(16) NOT NULL DEFAULT 'hijri'"],
   ['zakat_anniversary_date', 'TEXT NULL'],
+  // Home use HU- (migration 2026-12-14-home-use).
+  ['home_issue_pin_threshold', 'DECIMAL(15,2) NOT NULL DEFAULT 2000'],
 ];
 
 let cachedSettingsCols = null;
@@ -320,7 +324,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'zakat_metal_price_date', 'zakat_metal_price_source',
       'zakat_doubtful_percent', 'zakat_liabilities_mode',
       'zakat_include_advance_tax', 'zakat_anniversary_type',
-      'zakat_anniversary_date'];
+      'zakat_anniversary_date', 'home_issue_pin_threshold'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];

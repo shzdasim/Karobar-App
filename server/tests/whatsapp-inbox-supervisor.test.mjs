@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3499;
-const STUB_PORT = 3498;
+const SERVER_PORT = 3495; // unique: history-sync owns 3499/3498
+const STUB_PORT = 3494;
 const AGENT_KEY = 'wa-inbox-test-key-0123456789abcdef';
 const ZOMBIE_KEY = 'wa-zombie-old-key-0123456789abcdef';
 const TEST_RUN = `wa-inbox-${process.pid}`;

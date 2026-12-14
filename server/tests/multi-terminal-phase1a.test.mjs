@@ -27,6 +27,8 @@ process.env.KAROBAR_STORAGE_DIR = path.join(scratchDir, 'storage');
 process.env.DB_DRIVER = 'sqlite';
 process.env.SQLITE_PATH = SQLITE_PATH;
 process.env.PORT = String(SERVER_PORT);
+process.env.KAROBAR_TLS_PORT = '3426'; // unique: default 3443 is loyalty test's server port
+process.env.KAROBAR_DISCOVERY_PORT = '15354';
 process.env.no_proxy = '127.0.0.1,localhost';
 process.env.NO_PROXY = '127.0.0.1,localhost';
 delete process.env.BOOKER_FIREBASE_KEY_PATH;

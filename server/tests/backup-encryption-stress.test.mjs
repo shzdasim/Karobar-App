@@ -52,6 +52,9 @@ after(async () => {
   try{server?.closeAllConnections?.()}catch{}
   try{await new Promise(r=>server?.close(r))}catch{}
   await pool.end().catch(()=>{});
+  // Large-DB test leaves ~130MB in tmpfs; without cleanup repeated
+  // full-suite runs fill /tmp and restores fail 'disk is full'.
+  try{fs.rmSync(scratch,{recursive:true,force:true})}catch{}
 });
 test('plain old backup, then enable encryption', async () => {
   const plain = await api('/api/backups',{method:'POST',body:{type:'database'}});

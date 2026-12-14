@@ -78,8 +78,8 @@ test('clampOnDemandCount bounds one page to 1..50', () => {
 // --- integration ------------------------------------------------------------
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const SERVER_PORT = 3599;
-const STUB_PORT = 3598;
+const SERVER_PORT = 3597; // unique: exit0-recovery owns 3599/3598
+const STUB_PORT = 3596;
 const AGENT_KEY = 'wa-sync-test-key-0123456789abcdef';
 const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `wa-sync-${process.pid}-`));
 process.env.KAROBAR_STORAGE_DIR = path.join(scratchDir, 'agent-storage');

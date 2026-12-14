@@ -207,6 +207,10 @@ const OPERATIONS = [
   { method: 'POST', pattern: new RegExp(`^/api/stock-disposals/${ID}/dispose$`), name: 'POST /api/stock-disposals/:id/dispose' },
   { method: 'POST', pattern: new RegExp(`^/api/stock-disposals/${ID}/restore$`), name: 'POST /api/stock-disposals/:id/restore' },
   { method: 'POST', pattern: new RegExp(`^/api/stocktake-sessions/${ID}/finalize$`), name: 'POST /api/stocktake-sessions/:id/finalize' },
+  // Home use HU-: stock + journal writer, serialized like adjustments.
+  { method: 'POST', pattern: /^\/api\/home-issues$/, name: 'POST /api/home-issues' },
+  { method: 'POST', pattern: new RegExp(`^/api/home-issues/${ID}/reverse$`), name: 'POST /api/home-issues/:id/reverse' },
+  { method: 'POST', pattern: /^\/api\/home-issues\/migration\/convert$/, name: 'POST /api/home-issues/migration/convert' },
   // Party ledgers: manual entries + settle-invoice (records a payment).
   // /rebuild is excluded — it recomputes derived rows and is idempotent
   // by construction.

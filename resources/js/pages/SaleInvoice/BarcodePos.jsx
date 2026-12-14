@@ -27,6 +27,7 @@ import {
   ShareIcon,
   ArrowsRightLeftIcon,
   ScaleIcon,
+  HomeIcon,
 } from "@heroicons/react/24/solid";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
@@ -38,6 +39,7 @@ import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
 import LoyaltyRedeem from "@/components/LoyaltyRedeem.jsx";
+import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import InsuranceSplitSelect, { EMPTY_INSURANCE_SELECTION } from "@/components/InsuranceSplitSelect.jsx";
 import { insuranceSplit } from "@/utils/insurance.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -113,6 +115,7 @@ export default function BarcodePos() {
   // Parked Carts state (Multi-customer queueing + server-synced /api/invoice-drafts)
   const [parkedCarts, setParkedCarts] = useState([]);
   const [showParkedModal, setShowParkedModal] = useState(false);
+  const [showHomeUse, setShowHomeUse] = useState(false);
   const [shareQuoteDraftId, setShareQuoteDraftId] = useState(null);
 
   // Post-checkout success modal
@@ -1152,6 +1155,21 @@ export default function BarcodePos() {
             isOpen={guideBotOpen}
             pageTitle="POS Terminal"
           />
+
+          {/* Home / Personal Use quick issue (HU-, not a sale) */}
+          <button
+            type="button"
+            onClick={() => setShowHomeUse(true)}
+            className={`px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
+              isDark
+                ? "border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200"
+                : "border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700"
+            }`}
+            title="Issue items to home / staff / sample at cost (not a sale)"
+          >
+            <HomeIcon className="w-4 h-4 text-emerald-600" />
+            <span>Home Use</span>
+          </button>
 
           {/* Parked Carts Button */}
           <button
@@ -2525,6 +2543,8 @@ export default function BarcodePos() {
         onSelectSubstitute={handleSelectSubstitute}
         allowSwap={true}
       />
+
+      <HomeUseQuickIssue open={showHomeUse} onClose={() => setShowHomeUse(false)} />
 
       <Suspense fallback={null}>
         <FeatureGuideBot
