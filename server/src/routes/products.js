@@ -6,12 +6,20 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm, isAdmin, can } = require('../auth');
 const { paginate, pageParams, validationError, validateBody, sendCsv, serialize, allocDocumentNumber, peekDocumentNumber } = require('../helpers');
 const { checkStringLengths } = require('../crud');
+const clinical = require('../services/clinicalChecks');
 
 const router = express.Router();
 router.use(authMiddleware);
+// Gap #6: drug_class / pregnancy_warning / min-max age may not exist on
+// an unmigrated DB yet — runtime ensure (cached, best-effort).
+router.use(async (req, res, next) => {
+  try { await clinical.ensureClinicalSchema(); } catch { /* migrator is the backstop */ }
+  next();
+});
 
 const SEARCH_COLS = `p.id, p.name, p.product_code, p.barcode, p.formulation, p.rack,
   p.storage_location_id, p.narcotic, p.drug_schedule, p.default_dosage, p.requires_cold_chain, p.pack_size,
+  p.drug_class, p.pregnancy_warning, p.min_age_years, p.max_age_years,
   p.hs_code, p.fbr_sale_type, p.fbr_rate, p.fbr_uom,
   p.unit_purchase_price, p.unit_sale_price, p.pack_purchase_price, p.pack_sale_price,
   p.whole_sale_pack_price, p.whole_sale_unit_price, p.quantity, p.margin, p.avg_price,
@@ -69,11 +77,34 @@ function validateProductRanges(res, b, data) {
       if (!Number.isFinite(v) || v < 0) errors[f] = [`The ${f.replace(/_/g, ' ')} must be greater than or equal to 0.`];
     }
   }
+  // Gap #6 clinical age limits: years, fractional allowed (infants).
+  const ageVals = {};
+  for (const f of ['min_age_years', 'max_age_years']) {
+    if (b?.[f] !== undefined && b[f] !== null && b[f] !== '') {
+      const v = Number(b[f]);
+      if (!Number.isFinite(v) || v < 0 || v > 150) {
+        errors[f] = [`The ${f.replace(/_/g, ' ')} must be a number between 0 and 150.`];
+      } else ageVals[f] = v;
+    }
+  }
+  if (ageVals.min_age_years !== undefined && ageVals.max_age_years !== undefined
+    && ageVals.min_age_years > ageVals.max_age_years) {
+    errors.max_age_years = ['The max age years must be greater than or equal to min age years.'];
+  }
   if (Object.keys(errors).length) {
     validationError(res, errors);
     return true;
   }
   return false;
+}
+
+// Gap #6: pregnancy_warning accepts a level (none/caution/avoid/
+// contraindicated), free text, or a boolean (true = caution).
+function normalizePregnancyWarning(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (v === true || v === 1 || v === '1') return 'caution';
+  if (v === false || v === 0 || v === '0') return 'none';
+  return String(v).trim();
 }
 
 // GET /api/products/search
@@ -481,6 +512,8 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
       rack: b.rack, narcotic: b.narcotic, description: b.description,
       hs_code: b.hs_code, fbr_sale_type: b.fbr_sale_type, fbr_rate: b.fbr_rate, fbr_uom: b.fbr_uom,
+      drug_class: b.drug_class,
+      pregnancy_warning: typeof b.pregnancy_warning === 'string' ? b.pregnancy_warning : undefined,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     // Uniqueness
@@ -519,9 +552,14 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
       'rack', 'storage_location_id', 'barcode',
       // FBR Digital Invoicing item fields (blank/null = shop default).
-      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom'];
+      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom',
+      // Gap #6 clinical-check fields.
+      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years'];
     const vals = fields.map((f) => (b[f] === undefined || b[f] === '' ? null : b[f]));
     vals[fields.indexOf('requires_cold_chain')] = b.requires_cold_chain ? 1 : 0;
+    if (b.pregnancy_warning !== undefined) {
+      vals[fields.indexOf('pregnancy_warning')] = normalizePregnancyWarning(b.pregnancy_warning);
+    }
     // Default storage location
     if (!vals[fields.indexOf('storage_location_id')]) {
       const [sl] = await pool.query('SELECT id FROM storage_locations WHERE is_default = 1 LIMIT 1');
@@ -595,6 +633,8 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       formulation: b.formulation, drug_schedule: b.drug_schedule, default_dosage: b.default_dosage,
       rack: b.rack, narcotic: b.narcotic, description: b.description,
       hs_code: b.hs_code, fbr_sale_type: b.fbr_sale_type, fbr_rate: b.fbr_rate, fbr_uom: b.fbr_uom,
+      drug_class: b.drug_class,
+      pregnancy_warning: typeof b.pregnancy_warning === 'string' ? b.pregnancy_warning : undefined,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
@@ -627,8 +667,13 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       'narcotic', 'drug_schedule', 'default_dosage', 'requires_cold_chain', 'max_discount', 'expiry_warning_days', 'category_id', 'brand_id', 'supplier_id',
       'rack', 'storage_location_id', 'barcode',
       // FBR Digital Invoicing item fields (blank/null = shop default).
-      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom'];
+      'hs_code', 'fbr_sale_type', 'fbr_rate', 'fbr_uom',
+      // Gap #6 clinical-check fields.
+      'drug_class', 'pregnancy_warning', 'min_age_years', 'max_age_years'];
     const vals = fields.map((f) => (b[f] === undefined ? existing[0][f] : (b[f] === '' ? null : b[f])));
+    if (b.pregnancy_warning !== undefined) {
+      vals[fields.indexOf('pregnancy_warning')] = normalizePregnancyWarning(b.pregnancy_warning);
+    }
     if (b.formulation) {
       const norm = String(b.formulation).trim().toLowerCase();
       await pool.query(

@@ -78,7 +78,7 @@ const SETTING_GROUPS = [
       { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry, currency & loyalty points", icon: ShoppingCartIcon,
         keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer" },
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
-        keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance" },
+        keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy" },
     ],
   },
   {
@@ -258,6 +258,7 @@ export default function Setting() {
     enable_drug_interaction_warnings: true,
     enable_cold_chain_log: true,
     rx_enforcement_mode: "off",
+    clinical_check_mode: "off",
     dosage_sticker_config: DEFAULT_STICKER_CONFIG,
     require_operator_pin: false,
     operator_pin_auto_submit: true,
@@ -544,6 +545,7 @@ export default function Setting() {
         enable_drug_interaction_warnings: data.enable_drug_interaction_warnings !== undefined && data.enable_drug_interaction_warnings !== null ? Boolean(data.enable_drug_interaction_warnings) : true,
         enable_cold_chain_log: data.enable_cold_chain_log !== undefined && data.enable_cold_chain_log !== null ? Boolean(data.enable_cold_chain_log) : true,
         rx_enforcement_mode: ["off", "warn", "enforce"].includes(data.rx_enforcement_mode) ? data.rx_enforcement_mode : "off",
+        clinical_check_mode: ["off", "warn", "enforce"].includes(data.clinical_check_mode) ? data.clinical_check_mode : "off",
         dosage_sticker_config: (() => {
           if (!data.dosage_sticker_config) return DEFAULT_STICKER_CONFIG;
           try {
@@ -709,6 +711,7 @@ export default function Setting() {
       fd.append("enable_drug_interaction_warnings", form.enable_drug_interaction_warnings !== false ? "1" : "0");
       fd.append("enable_cold_chain_log", form.enable_cold_chain_log !== false ? "1" : "0");
       fd.append("rx_enforcement_mode", ["off", "warn", "enforce"].includes(form.rx_enforcement_mode) ? form.rx_enforcement_mode : "off");
+      fd.append("clinical_check_mode", ["off", "warn", "enforce"].includes(form.clinical_check_mode) ? form.clinical_check_mode : "off");
       fd.append("dosage_sticker_config", JSON.stringify(form.dosage_sticker_config || DEFAULT_STICKER_CONFIG));
       fd.append("require_operator_pin", form.require_operator_pin ? "1" : "0");
       fd.append("operator_pin_auto_submit", form.operator_pin_auto_submit !== false ? "1" : "0");

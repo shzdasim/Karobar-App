@@ -425,7 +425,7 @@ const ProductFormFields = forwardRef(({
 
       {/* Pharmacy Clinical Metadata (Drug Schedule, Default Dosage & Cold-Chain) — full-width row below image/code, never squeezed beside them */}
         {isPharmacy && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 [&>*]:min-w-0">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 [&>*]:min-w-0" data-product-section="clinical-checks">
           <div>
             <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-drug_schedule">Drug Schedule (Optional)</label>
             <Select
@@ -486,6 +486,75 @@ const ProductFormFields = forwardRef(({
               classNamePrefix="rs" isSearchable={false} styles={getSmallSelectStyles(isDark)}
               menuPortalTarget={typeof document !== "undefined" ? document.body : null}
             />
+          </div>
+          {/* Clinical checks (gap #6): matched against interaction rules,
+              customer allergies, pregnancy status and age at sale time. */}
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-drug_class">Drug Class (Optional)</label>
+            <GlassInput
+              type="text"
+              id="product-drug_class"
+              name="drug_class"
+              value={form.drug_class || ""}
+              onChange={handleChange}
+              placeholder="e.g. NSAID, Penicillin, Statin"
+              list="drug-class-suggestions"
+              autoComplete="off"
+              className="w-full text-sm h-8 dark:bg-slate-700/70 dark:text-slate-200"
+            />
+            <datalist id="drug-class-suggestions">
+              {["NSAID", "Penicillin", "Cephalosporin", "Macrolide", "Fluoroquinolone", "Statin", "ACE Inhibitor", "ARB", "Beta Blocker", "Anticoagulant", "Antiplatelet", "Opioid", "Benzodiazepine", "SSRI", "Corticosteroid", "Antidiabetic", "PPI", "Antihistamine"].map((cls) => (
+                <option key={cls} value={cls} />
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-pregnancy_warning">Pregnancy Warning</label>
+            <Select
+              inputId="product-pregnancy_warning"
+              options={[
+                { value: "0", label: "No pregnancy warning" },
+                { value: "1", label: "Warn in pregnancy / breastfeeding" },
+              ]}
+              value={form.pregnancy_warning && String(form.pregnancy_warning) !== "0"
+                ? { value: "1", label: "Warn in pregnancy / breastfeeding" }
+                : { value: "0", label: "No pregnancy warning" }}
+              onChange={(opt) => handleChange({ target: { name: "pregnancy_warning", value: opt?.value === "1" ? 1 : 0 } })}
+              classNamePrefix="rs" isSearchable={false} styles={getSmallSelectStyles(isDark)}
+              menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-min_age_years">Min Age (Years)</label>
+              <GlassInput
+                type="number"
+                id="product-min_age_years"
+                name="min_age_years"
+                min="0"
+                max="150"
+                step="1"
+                value={form.min_age_years ?? ""}
+                onChange={handleChange}
+                placeholder="Any"
+                className="w-full text-sm h-8 dark:bg-slate-700/70 dark:text-slate-200"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1 dark:text-slate-300" htmlFor="product-max_age_years">Max Age (Years)</label>
+              <GlassInput
+                type="number"
+                id="product-max_age_years"
+                name="max_age_years"
+                min="0"
+                max="150"
+                step="1"
+                value={form.max_age_years ?? ""}
+                onChange={handleChange}
+                placeholder="Any"
+                className="w-full text-sm h-8 dark:bg-slate-700/70 dark:text-slate-200"
+              />
+            </div>
           </div>
         </div>
         )}
@@ -841,6 +910,14 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
     drug_schedule: initialData?.drug_schedule || (initialData?.narcotic === "yes" ? "narcotic" : "otc"),
     default_dosage: initialData?.default_dosage || "",
     requires_cold_chain: initialData?.requires_cold_chain ? 1 : 0,
+    drug_class: initialData?.drug_class || "",
+    pregnancy_warning:
+      initialData?.pregnancy_warning &&
+      String(initialData.pregnancy_warning) !== "0"
+        ? 1
+        : 0,
+    min_age_years: initialData?.min_age_years ?? "",
+    max_age_years: initialData?.max_age_years ?? "",
     // FBR item fields: blank inherits the shop default (Settings → FBR).
     hs_code: initialData?.hs_code || "",
     fbr_sale_type: initialData?.fbr_sale_type || "",
@@ -1406,7 +1483,32 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
       const payloadForm =
         flushedFormulation !== undefined
           ? { ...form, formulation: flushedFormulation }
-          : form;
+          : { ...form };
+
+      const minAge =
+        payloadForm.min_age_years === "" || payloadForm.min_age_years == null
+          ? null
+          : Number(payloadForm.min_age_years);
+      const maxAge =
+        payloadForm.max_age_years === "" || payloadForm.max_age_years == null
+          ? null
+          : Number(payloadForm.max_age_years);
+      if (
+        (minAge != null && (!Number.isFinite(minAge) || minAge < 0 || minAge > 150)) ||
+        (maxAge != null && (!Number.isFinite(maxAge) || maxAge < 0 || maxAge > 150))
+      ) {
+        toast.error("Min/max age must be between 0 and 150 years.");
+        return;
+      }
+      if (minAge != null && maxAge != null && minAge > maxAge) {
+        toast.error("Min age cannot be greater than max age.");
+        return;
+      }
+      payloadForm.drug_class = String(payloadForm.drug_class || "").trim();
+      payloadForm.pregnancy_warning = payloadForm.pregnancy_warning ? 1 : 0;
+      // Blank age = no limit; sent as "" so an edit can clear a limit.
+      payloadForm.min_age_years = minAge == null ? "" : minAge;
+      payloadForm.max_age_years = maxAge == null ? "" : maxAge;
 
       const formData = new FormData();
       Object.keys(payloadForm).forEach((key) => {
@@ -1442,7 +1544,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
           });
         }
         toast.success("Product added!");
-        setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "" });
+        setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "", drug_class: "", pregnancy_warning: 0, min_age_years: "", max_age_years: "" });
         setFiles([]);
         await fetchNewCodes();
         setTimeout(() => formFieldsRef.current?.focusName(), 50);

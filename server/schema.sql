@@ -131,6 +131,8 @@ CREATE TABLE IF NOT EXISTS customers (
   regular_notes TEXT NULL,
   eligible_for_schemes TINYINT(1) NOT NULL DEFAULT 1,
   loyalty_points_balance INT NOT NULL DEFAULT 0,
+  date_of_birth DATE NULL,
+  pregnancy_status VARCHAR(32) NULL DEFAULT 'unknown',
   UNIQUE KEY customers_name_unique (name),
   UNIQUE KEY customers_email_unique (email),
   KEY idx_customers_name (name),
@@ -220,6 +222,10 @@ CREATE TABLE IF NOT EXISTS products (
   fbr_sale_type VARCHAR(255) NULL,
   fbr_rate VARCHAR(50) NULL,
   fbr_uom VARCHAR(100) NULL,
+  drug_class VARCHAR(255) NULL,
+  pregnancy_warning VARCHAR(255) NULL,
+  min_age_years DECIMAL(5,2) NULL,
+  max_age_years DECIMAL(5,2) NULL,
   UNIQUE KEY products_product_code_unique (product_code),
   UNIQUE KEY products_barcode_unique (barcode),
   KEY products_storage_location_id_index (storage_location_id),
@@ -346,6 +352,7 @@ CREATE TABLE IF NOT EXISTS settings (
   enable_drug_interaction_warnings TINYINT(1) NOT NULL DEFAULT 1,
   enable_cold_chain_log TINYINT(1) NOT NULL DEFAULT 1,
   rx_enforcement_mode VARCHAR(16) NOT NULL DEFAULT 'off',
+  clinical_check_mode VARCHAR(16) NOT NULL DEFAULT 'off',
   dosage_sticker_config JSON NULL,
   require_operator_pin TINYINT(1) NOT NULL DEFAULT 0,
   operator_pin_auto_submit TINYINT(1) NOT NULL DEFAULT 1,
@@ -2251,4 +2258,44 @@ CREATE TABLE IF NOT EXISTS loyalty_points_lots (
   CONSTRAINT loyalty_lots_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT loyalty_lots_ledger_fk FOREIGN KEY (source_ledger_id) REFERENCES loyalty_points_ledger (id) ON DELETE SET NULL,
   CONSTRAINT loyalty_lots_invoice_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Clinical checks (gap #6, 2026-12-14): customer allergies + editable
+-- drug interaction rules (seeded by the migration / runtime ensure with a
+-- limited list of common major pairs — not a complete clinical database).
+CREATE TABLE IF NOT EXISTS customer_allergies (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  customer_id BIGINT UNSIGNED NOT NULL,
+  allergen VARCHAR(255) NOT NULL,
+  allergen_type VARCHAR(32) NOT NULL DEFAULT 'drug',
+  severity VARCHAR(32) NOT NULL DEFAULT 'moderate',
+  reaction TEXT NULL,
+  notes TEXT NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY customer_allergies_unique (customer_id, allergen, allergen_type),
+  KEY idx_customer_allergies_customer (customer_id),
+  CONSTRAINT customer_allergies_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS drug_interaction_rules (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  drug_a VARCHAR(255) NOT NULL,
+  drug_a_type VARCHAR(16) NOT NULL DEFAULT 'drug',
+  drug_b VARCHAR(255) NOT NULL,
+  drug_b_type VARCHAR(16) NOT NULL DEFAULT 'drug',
+  severity VARCHAR(32) NOT NULL DEFAULT 'major',
+  message TEXT NULL,
+  recommendation TEXT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  source VARCHAR(16) NOT NULL DEFAULT 'custom',
+  created_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY drug_interaction_rules_unique (drug_a, drug_a_type, drug_b, drug_b_type),
+  KEY idx_drug_interaction_rules_active (is_active),
+  CONSTRAINT drug_interaction_rules_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

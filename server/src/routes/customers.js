@@ -2,17 +2,50 @@
 const express = require('express');
 const { pool } = require('../db');
 const { makeCrud } = require('../crud');
-const { serialize, todayStr, validatePartyContact } = require('../helpers');
+const { serialize, todayStr, validatePartyContact, validationError, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const clinical = require('../services/clinicalChecks');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 
 const router = express.Router();
 router.use(authMiddleware);
+// Gap #6: date_of_birth / pregnancy_status / customer_allergies may not
+// exist on an unmigrated DB yet — runtime ensure (cached, best-effort so
+// a restricted ALTER never takes the whole customers API down; the
+// migrator is the backstop).
+router.use(async (req, res, next) => {
+  try { await clinical.ensureClinicalSchema(); } catch { /* see above */ }
+  next();
+});
+
+const PREGNANCY_STATUSES = ['unknown', 'not_pregnant', 'pregnant', 'breastfeeding'];
+function validateClinicalCustomerFields(data) {
+  const errors = {};
+  if (data.date_of_birth !== undefined && data.date_of_birth !== null && data.date_of_birth !== '') {
+    const dob = String(data.date_of_birth).slice(0, 10);
+    if (!isCalendarDate(dob)) {
+      errors.date_of_birth = ['The date_of_birth must be a valid date (YYYY-MM-DD).'];
+    } else if (dob > todayStr()) {
+      errors.date_of_birth = ['The date_of_birth must not be in the future.'];
+    } else {
+      data.date_of_birth = dob;
+    }
+  }
+  if (data.pregnancy_status !== undefined && data.pregnancy_status !== null && data.pregnancy_status !== '') {
+    const status = String(data.pregnancy_status).toLowerCase().trim().replace(/[\s-]+/g, '_');
+    if (!PREGNANCY_STATUSES.includes(status)) {
+      errors.pregnancy_status = [`The pregnancy_status must be one of: ${PREGNANCY_STATUSES.join(', ')}.`];
+    } else {
+      data.pregnancy_status = status;
+    }
+  }
+  return errors;
+}
 
 const CUSTOMER_FIELDS = ['name', 'email', 'phone', 'address', 'credit_limit', 'credit_days',
   'credit_status', 'tax_number', 'tax_status', 'is_regular', 'refill_cycle', 'refill_custom_days',
   'reminder_lead_days', 'next_refill_date', 'last_refill_reminded_at', 'last_refill_collected_at',
-  'reminder_language', 'regular_notes'];
+  'reminder_language', 'regular_notes', 'date_of_birth', 'pregnancy_status'];
 
 const crud = makeCrud({
   table: 'customers',
@@ -31,13 +64,13 @@ const crud = makeCrud({
     if (!data.name) return false;
     // SWEEP2-A1-BUG-10: malformed email / negative credit_limit were stored
     // verbatim. Field-specific 422 via the crud hook contract.
-    const errors = validatePartyContact(data);
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },
   beforeUpdate: async (b, data) => {
-    const errors = validatePartyContact(data);
+    const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
@@ -160,6 +193,111 @@ router.post('/send-bulk-refill-reminders', requirePerm('customer.update'), async
       } catch { failed++; }
     }
     res.json({ message: `Refill reminders processed: ${sent} sent, ${failed} failed.`, sent, failed });
+  } catch (e) { next(e); }
+});
+
+// --- Customer allergies (gap #6 clinical checks) ---
+// GET  /api/customers/:customer/allergies
+// PUT  /api/customers/:customer/allergies  { allergies: [{ allergen,
+//        allergen_type: drug|class|other, severity, reaction, notes }] }
+// PUT replaces the customer's whole allergy set atomically.
+const ALLERGY_TYPES = ['drug', 'class', 'other'];
+const ALLERGY_SEVERITIES = ['mild', 'moderate', 'severe', 'anaphylaxis', 'unknown'];
+function serializeAllergy(row) {
+  return {
+    id: Number(row.id),
+    customer_id: Number(row.customer_id),
+    allergen: row.allergen,
+    allergen_type: row.allergen_type,
+    severity: row.severity,
+    reaction: row.reaction ?? null,
+    notes: row.notes ?? null,
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? null,
+  };
+}
+async function loadAllergies(customerId) {
+  const [rows] = await pool.query(
+    'SELECT * FROM customer_allergies WHERE customer_id = ? ORDER BY id', [customerId]);
+  return rows.map(serializeAllergy);
+}
+router.get('/:customer/allergies',
+  requirePerm('customer.view', 'sale-invoice.view', 'sale-invoice.create', 'barcode-pos.create'),
+  async (req, res, next) => {
+    try {
+      const [rows] = await pool.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [req.params.customer]);
+      if (!rows.length) return res.status(404).json({ message: 'Customer not found' });
+      res.json({ customer_id: Number(req.params.customer), allergies: await loadAllergies(req.params.customer) });
+    } catch (e) { next(e); }
+  });
+router.put('/:customer/allergies', requirePerm('customer.update'), async (req, res, next) => {
+  try {
+    const [rows] = await pool.query('SELECT id FROM customers WHERE id = ? LIMIT 1', [req.params.customer]);
+    if (!rows.length) return res.status(404).json({ message: 'Customer not found' });
+    const list = req.body?.allergies;
+    if (!Array.isArray(list)) {
+      return validationError(res, { allergies: ['The allergies field must be an array.'] });
+    }
+    if (list.length > 100) {
+      return validationError(res, { allergies: ['At most 100 allergies per customer.'] });
+    }
+    const errors = {};
+    const cleaned = [];
+    const seen = new Set();
+    list.forEach((entry, i) => {
+      const e = entry || {};
+      const allergen = String(e.allergen || '').trim();
+      const rawAllergenType = String(e.allergen_type || 'drug').toLowerCase().trim();
+      const allergenType = rawAllergenType === 'drug_class' ? 'class'
+        : ['food', 'environment'].includes(rawAllergenType) ? 'other' : rawAllergenType;
+      const severity = String(e.severity || 'moderate').toLowerCase().trim();
+      if (!allergen) errors[`allergies.${i}.allergen`] = ['The allergen field is required.'];
+      else if (allergen.length > 255) errors[`allergies.${i}.allergen`] = ['The allergen must not be greater than 255 characters.'];
+      if (!ALLERGY_TYPES.includes(allergenType)) {
+        errors[`allergies.${i}.allergen_type`] = [`The allergen_type must be one of: ${ALLERGY_TYPES.join(', ')}.`];
+      }
+      if (!ALLERGY_SEVERITIES.includes(severity)) {
+        errors[`allergies.${i}.severity`] = [`The severity must be one of: ${ALLERGY_SEVERITIES.join(', ')}.`];
+      }
+      for (const f of ['reaction', 'notes']) {
+        if (e[f] !== undefined && e[f] !== null && String(e[f]).length > 2000) {
+          errors[`allergies.${i}.${f}`] = [`The ${f} must not be greater than 2000 characters.`];
+        }
+      }
+      const key = `${allergenType}:${allergen.toLowerCase()}`;
+      if (allergen && !seen.has(key)) {
+        seen.add(key);
+        cleaned.push({
+          allergen,
+          allergen_type: allergenType,
+          severity,
+          reaction: e.reaction ? String(e.reaction).trim() : null,
+          notes: e.notes ? String(e.notes).trim() : null,
+        });
+      }
+    });
+    if (Object.keys(errors).length) return validationError(res, errors);
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query('DELETE FROM customer_allergies WHERE customer_id = ?', [req.params.customer]);
+      for (const a of cleaned) {
+        // eslint-disable-next-line no-await-in-loop
+        await conn.query(
+          `INSERT INTO customer_allergies
+             (customer_id, allergen, allergen_type, severity, reaction, notes, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [req.params.customer, a.allergen, a.allergen_type, a.severity,
+            a.reaction, a.notes, req.user.id]);
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    res.json({ customer_id: Number(req.params.customer), allergies: await loadAllergies(req.params.customer) });
   } catch (e) { next(e); }
 });
 

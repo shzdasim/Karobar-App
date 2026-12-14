@@ -162,7 +162,9 @@ CREATE TABLE IF NOT EXISTS customers (
   reminder_language VARCHAR(255) NOT NULL DEFAULT 'english',
   regular_notes TEXT NULL,
   eligible_for_schemes INTEGER NOT NULL DEFAULT 1,
-  loyalty_points_balance INTEGER NOT NULL DEFAULT 0
+  loyalty_points_balance INTEGER NOT NULL DEFAULT 0,
+  date_of_birth TEXT NULL,
+  pregnancy_status VARCHAR(32) NULL DEFAULT 'unknown'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customers_name_unique ON customers ("name");
 CREATE UNIQUE INDEX IF NOT EXISTS customers_email_unique ON customers ("email");
@@ -268,6 +270,10 @@ CREATE TABLE IF NOT EXISTS products (
   fbr_sale_type VARCHAR(255) NULL,
   fbr_rate VARCHAR(50) NULL,
   fbr_uom VARCHAR(100) NULL,
+  drug_class VARCHAR(255) NULL,
+  pregnancy_warning VARCHAR(255) NULL,
+  min_age_years NUMERIC(5,2) NULL,
+  max_age_years NUMERIC(5,2) NULL,
   CONSTRAINT products_brand_id_fk FOREIGN KEY (brand_id) REFERENCES brands (id) ON DELETE CASCADE,
   CONSTRAINT products_category_id_fk FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE CASCADE,
   CONSTRAINT products_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE SET NULL
@@ -406,6 +412,7 @@ CREATE TABLE IF NOT EXISTS settings (
   enable_drug_interaction_warnings INTEGER NOT NULL DEFAULT 1,
   enable_cold_chain_log INTEGER NOT NULL DEFAULT 1,
   rx_enforcement_mode VARCHAR(16) NOT NULL DEFAULT 'off',
+  clinical_check_mode VARCHAR(16) NOT NULL DEFAULT 'off',
   dosage_sticker_config TEXT NULL,
   require_operator_pin INTEGER NOT NULL DEFAULT 0,
   operator_pin_auto_submit INTEGER NOT NULL DEFAULT 1,
@@ -2504,3 +2511,41 @@ CREATE TABLE IF NOT EXISTS loyalty_points_lots (
 );
 CREATE INDEX IF NOT EXISTS idx_loyalty_lots_customer ON loyalty_points_lots (customer_id, points_remaining, expires_at);
 CREATE INDEX IF NOT EXISTS idx_loyalty_lots_expiry ON loyalty_points_lots (expires_at, points_remaining);
+
+-- Clinical checks (gap #6, 2026-12-14): customer allergies + editable
+-- drug interaction rules (seeded by the migration / runtime ensure with a
+-- limited list of common major pairs — not a complete clinical database).
+CREATE TABLE IF NOT EXISTS customer_allergies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  customer_id INTEGER NOT NULL,
+  allergen VARCHAR(255) NOT NULL,
+  allergen_type VARCHAR(32) NOT NULL DEFAULT 'drug',
+  severity VARCHAR(32) NOT NULL DEFAULT 'moderate',
+  reaction TEXT NULL,
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT customer_allergies_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT customer_allergies_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS customer_allergies_unique ON customer_allergies (customer_id, allergen, allergen_type);
+CREATE INDEX IF NOT EXISTS idx_customer_allergies_customer ON customer_allergies (customer_id);
+CREATE TABLE IF NOT EXISTS drug_interaction_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  drug_a VARCHAR(255) NOT NULL,
+  drug_a_type VARCHAR(16) NOT NULL DEFAULT 'drug',
+  drug_b VARCHAR(255) NOT NULL,
+  drug_b_type VARCHAR(16) NOT NULL DEFAULT 'drug',
+  severity VARCHAR(32) NOT NULL DEFAULT 'major',
+  message TEXT NULL,
+  recommendation TEXT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  source VARCHAR(16) NOT NULL DEFAULT 'custom',
+  created_by INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT drug_interaction_rules_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS drug_interaction_rules_unique ON drug_interaction_rules (drug_a, drug_a_type, drug_b, drug_b_type);
+CREATE INDEX IF NOT EXISTS idx_drug_interaction_rules_active ON drug_interaction_rules (is_active);

@@ -38,6 +38,34 @@ const {
   listPrescriptions, attachStagedPrescriptions, sweepStaleStaged, deletePrescriptionRow,
 } = require('../services/prescriptions');
 const { validateRxRequirements } = require('../services/rxValidation');
+const clinicalChecks = require('../services/clinicalChecks');
+
+// Gap #6: clinical_warning spread for warn-mode sale responses, and the
+// critical actor-event audit for a used manager override (same tx as the
+// sale; detail kept compact — actor_events detail is capped at 2000 chars).
+function clinicalWarningFields(result) {
+  return result?.warning
+    ? { clinical_warning: result, clinical_findings: result.findings }
+    : {};
+}
+async function emitClinicalOverride(conn, result, invoiceId, postedNumber) {
+  if (!result?.override) return;
+  await emitActorEvent(conn, {
+    action: 'clinical_override', entityType: 'sale_invoice', entityId: invoiceId,
+    detail: {
+      posted_number: postedNumber, via: result.via,
+      reason: result.reason,
+      authorizing_user_id: result.authorizingUser.id,
+      authorizing_user_name: result.authorizingUser.name,
+      findings: result.findings.slice(0, 10).map((f) => ({
+        type: f.type, severity: f.severity,
+        products: f.products.map((x) => x.name),
+        message: String(f.message).slice(0, 200),
+      })),
+      findings_total: result.findings.length,
+    },
+  });
+}
 const loyalty = require('../services/loyalty');
 
 const router = express.Router();
@@ -976,6 +1004,8 @@ router.get('/:id', requirePerm('sale-invoice.view'), async (req, res, next) => {
 // POST /api/sale-invoices
 router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async (req, res, next) => {
   try {
+    // Gap #6 runtime ensure (outside the sale tx; MySQL DDL implicit-commits).
+    await clinicalChecks.ensureClinicalSchema().catch(() => {});
     const body = req.body || {};
     const data = { ...body };
     // SQ4-BUG-01: idempotency key (body `idempotency_key`, else the
@@ -1191,6 +1221,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data._rxOverride = await validateRxRequirements(conn, {
         data, user: req.user, via: 'create',
       });
+      // Gap #6: clinical checks on EVERY create path (retail, wholesale,
+      // Barcode POS, API, held-draft convert). After idempotency dedup,
+      // like Rx, so a replay answers with the original invoice.
+      data._clinical = await clinicalChecks.validateClinicalChecks(conn, {
+        data, user: req.user, via: 'create',
+      });
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
       });
@@ -1286,6 +1322,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           },
         });
       }
+      await emitClinicalOverride(conn, data._clinical, invoiceId, posted);
       const costs = await productCosts(conn, calc.items);
       for (const it of calc.items) {
         if (it.batch_number && !it.expiry && !it.expiry_date) {
@@ -1371,6 +1408,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
+        ...clinicalWarningFields(data._clinical),
       } };
       };
       // R17-BUG-02 (allocator scan): nextSalePostedNumber is MAX+1 with a
@@ -1476,6 +1514,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
 // PUT /api/sale-invoices/:id
 router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) => {
   try {
+    await clinicalChecks.ensureClinicalSchema().catch(() => {});
     const id = Number(req.params.id);
     const [existingRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
     if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
@@ -1554,6 +1593,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     // sale (or add Rx items without them) — same server rule as create.
     data._rxOverride = await validateRxRequirements(pool, {
       data, user: req.user, existingInvoiceId: id, via: 'update',
+    });
+    // Gap #6: edits run the same clinical checks as create.
+    data._clinical = await clinicalChecks.validateClinicalChecks(pool, {
+      data, user: req.user, via: 'update',
     });
     await validateCreditLimits(pool, data, req.user, invoice);
     const dueDate = await resolveDueDate(pool, data);
@@ -1746,6 +1789,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         });
       }
 
+      await emitClinicalOverride(conn, data._clinical, id, locked.posted_number);
+
       // Per-account delta: each account the invoice's money lives on (or
       // moves to) is settled independently — old money is returned to its
       // account first when the method/account changes, the withdraw guard
@@ -1815,6 +1860,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
+        ...clinicalWarningFields(data._clinical),
       } };
     });
     if (result) return res.status(result.status).json(result.body);

@@ -43,6 +43,7 @@ const CRITICAL_ACTIONS = new Set([
   'discount_override',
   'credit_override',
   'rx_override',
+  'clinical_override',
   'drawer_payout',
   'drawer_deposit',
   'drawer_open',

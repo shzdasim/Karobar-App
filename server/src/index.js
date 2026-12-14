@@ -175,6 +175,8 @@ app.use('/api', require('./routes/license'));
 app.use('/api', require('./routes/printTemplates'));
 // Loyalty points (/api/loyalty/*): balance/ledger, liability report, adjust.
 app.use('/api', require('./routes/loyalty'));
+// Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
+app.use('/api', require('./routes/clinical'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));

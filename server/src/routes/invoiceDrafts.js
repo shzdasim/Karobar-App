@@ -340,7 +340,9 @@ router.post('/:id/post', requirePerm('sale-invoice.view', 'purchase-invoice.view
     // enforces server-side Rx validation like every other sale path.
     for (const k of ['doctor_name', 'patient_name', 'prescription_no',
       'prescription_upload_ids', 'rx_override', 'rx_override_reason',
-      'rx_override_pin', 'supervisor_email', 'supervisor_password']) {
+      'rx_override_pin', 'clinical_override', 'clinical_override_reason',
+      'clinical_override_pin', 'patient_age_years', 'is_pregnant',
+      'supervisor_email', 'supervisor_password']) {
       if (req.body?.[k] !== undefined) payload[k] = req.body[k];
     }
     const isSale = SALE_TYPES.includes(draft.type);

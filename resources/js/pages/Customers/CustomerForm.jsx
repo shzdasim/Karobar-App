@@ -15,6 +15,14 @@ import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { getReactSelectStyles } from "@/components/ExpiryReturnPolicyFields.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import { useTheme } from "@/context/ThemeContext";
+import {
+  ALLERGEN_TYPES,
+  ALLERGY_SEVERITIES,
+  PREGNANCY_STATUSES,
+  allergiesFromResponse,
+  cleanAllergyRows,
+  emptyAllergyRow,
+} from "@/utils/clinicalChecks.js";
 
 const TAX_STATUS_OPTIONS = [
   { value: "unregistered", label: "Unregistered" },
@@ -130,6 +138,8 @@ export default function CustomerForm({
     phone: initialData?.phone || "",
     email: initialData?.email || "",
     address: initialData?.address || "",
+    date_of_birth: (initialData?.date_of_birth || "").slice(0, 10),
+    pregnancy_status: initialData?.pregnancy_status || "",
     tax_status: initialData?.tax_status || "unregistered",
     tax_number: initialData?.tax_number || "",
     credit_limit: initialData?.credit_limit ?? "",
@@ -151,6 +161,54 @@ export default function CustomerForm({
       initialData?.regular_items || initialData?.regularItems || []
     )
   );
+
+  // Allergy profile (clinical checks, gap #6). Loaded from
+  // GET /api/customers/:id/allergies when editing; saved by the
+  // Create/Edit pages via PUT after the customer itself is saved.
+  const [allergyRows, setAllergyRows] = useState(() => {
+    const embedded = allergiesFromResponse(initialData?.allergies || []);
+    return embedded.length ? embedded : [emptyAllergyRow()];
+  });
+  const [allergiesLoading, setAllergiesLoading] = useState(false);
+
+  useEffect(() => {
+    const customerId = initialData?.id;
+    if (!customerId) return;
+    let cancelled = false;
+    (async () => {
+      setAllergiesLoading(true);
+      try {
+        const { data } = await axios.get(`/api/customers/${customerId}/allergies`);
+        if (cancelled) return;
+        const rows = allergiesFromResponse(data);
+        setAllergyRows(rows.length ? rows : [emptyAllergyRow()]);
+      } catch {
+        // Keep whatever was embedded; the profile can still be edited and
+        // will be saved on submit. Never block the customer form on this.
+        if (!cancelled && initialData?.allergies) {
+          const rows = allergiesFromResponse(initialData.allergies);
+          if (rows.length) setAllergyRows(rows);
+        }
+      } finally {
+        if (!cancelled) setAllergiesLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialData?.id]);
+
+  const updateAllergyRow = (index, field, value) =>
+    setAllergyRows((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, [field]: value } : row))
+    );
+  const addAllergyRow = () =>
+    setAllergyRows((prev) => [...prev, emptyAllergyRow()]);
+  const removeAllergyRow = (index) =>
+    setAllergyRows((prev) =>
+      prev.length <= 1 ? [emptyAllergyRow()] : prev.filter((_, i) => i !== index)
+    );
 
   // Products catalog for ProductSearchInput repeater
   const [productsCatalog, setProductsCatalog] = useState([]);
@@ -217,6 +275,8 @@ export default function CustomerForm({
         phone: initialData.phone || "",
         email: initialData.email || "",
         address: initialData.address || "",
+        date_of_birth: (initialData.date_of_birth || "").slice(0, 10),
+        pregnancy_status: initialData.pregnancy_status || "",
         tax_status: initialData.tax_status || "unregistered",
         tax_number: initialData.tax_number || "",
         credit_limit: initialData.credit_limit ?? "",
@@ -506,8 +566,26 @@ export default function CustomerForm({
         };
       });
 
+    const { allergies, incomplete } = cleanAllergyRows(allergyRows);
+    if (incomplete) {
+      toast.error(
+        "An allergy row has a reaction/notes but no allergen name — add the allergen or clear the row."
+      );
+      return;
+    }
+    if (
+      form.date_of_birth &&
+      Number.isNaN(Date.parse(form.date_of_birth))
+    ) {
+      toast.error("Date of birth is not a valid date.");
+      return;
+    }
+
     const payload = {
       ...form,
+      date_of_birth: form.date_of_birth || null,
+      pregnancy_status: form.pregnancy_status || null,
+      allergies,
       credit_limit:
         form.credit_limit === "" || form.credit_limit === null
           ? null
@@ -804,6 +882,201 @@ export default function CustomerForm({
                 />
               </div>
             )}
+          </div>
+        </fieldset>
+
+        {/* =============================================================== */}
+        {/* SECTION 1B: CLINICAL PROFILE (ALLERGIES / AGE / PREGNANCY)    */}
+        {/* =============================================================== */}
+        <fieldset
+          data-customer-section="clinical-profile"
+          className="rounded-2xl border border-red-200 dark:border-red-900/60 bg-red-50/40 dark:bg-red-950/10 p-5 space-y-4"
+        >
+          <div>
+            <legend className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Clinical Profile — Allergies, Age &amp; Pregnancy
+            </legend>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Used by Clinical Checks at sale time (Settings → Pharmacy &amp;
+              Compliance). Only what is entered here can be checked — an
+              empty profile does not mean no allergies.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor="customer-date-of-birth"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Date of Birth (for age checks)
+              </label>
+              <ModernDatePicker
+                size="h38"
+                value={form.date_of_birth || ""}
+                onChange={(v) =>
+                  setForm((p) => ({ ...p, date_of_birth: v || "" }))
+                }
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="customer-pregnancy-status"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1"
+              >
+                Pregnancy Status
+              </label>
+              <select
+                id="customer-pregnancy-status"
+                name="pregnancy_status"
+                value={form.pregnancy_status || ""}
+                onChange={(e) =>
+                  setForm((p) => ({ ...p, pregnancy_status: e.target.value }))
+                }
+                className="w-full h-[38px] px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-red-500"
+              >
+                {PREGNANCY_STATUSES.map((opt) => (
+                  <option key={opt.value || "none"} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                Allergy Profile
+                {allergiesLoading ? " (loading…)" : ""}
+              </span>
+              <button
+                type="button"
+                onClick={addAllergyRow}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+              >
+                <PlusIcon className="w-3.5 h-3.5" />
+                Add Allergy
+              </button>
+            </div>
+
+            {allergyRows.map((row, index) => (
+              <div
+                key={row.id ?? `allergy-${index}`}
+                className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_0.9fr_1.2fr_1.2fr_auto] gap-2 items-end rounded-xl border border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 p-2.5"
+              >
+                <div>
+                  <label
+                    htmlFor={`allergy-name-${index}`}
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Allergen
+                  </label>
+                  <GlassInput
+                    id={`allergy-name-${index}`}
+                    type="text"
+                    placeholder="e.g. Penicillin, NSAID, Peanuts"
+                    value={row.allergen}
+                    onChange={(e) =>
+                      updateAllergyRow(index, "allergen", e.target.value)
+                    }
+                    className="w-full h-[38px]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`allergy-type-${index}`}
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Type
+                  </label>
+                  <select
+                    id={`allergy-type-${index}`}
+                    value={row.allergen_type}
+                    onChange={(e) =>
+                      updateAllergyRow(index, "allergen_type", e.target.value)
+                    }
+                    className="w-full h-[38px] px-2 text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    {ALLERGEN_TYPES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`allergy-severity-${index}`}
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Severity
+                  </label>
+                  <select
+                    id={`allergy-severity-${index}`}
+                    value={row.severity}
+                    onChange={(e) =>
+                      updateAllergyRow(index, "severity", e.target.value)
+                    }
+                    className="w-full h-[38px] px-2 text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  >
+                    {ALLERGY_SEVERITIES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor={`allergy-reaction-${index}`}
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Reaction
+                  </label>
+                  <GlassInput
+                    id={`allergy-reaction-${index}`}
+                    type="text"
+                    placeholder="e.g. Rash, swelling, breathing difficulty"
+                    value={row.reaction}
+                    onChange={(e) =>
+                      updateAllergyRow(index, "reaction", e.target.value)
+                    }
+                    className="w-full h-[38px]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={`allergy-notes-${index}`}
+                    className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1"
+                  >
+                    Notes
+                  </label>
+                  <GlassInput
+                    id={`allergy-notes-${index}`}
+                    type="text"
+                    placeholder="Optional"
+                    value={row.notes}
+                    onChange={(e) =>
+                      updateAllergyRow(index, "notes", e.target.value)
+                    }
+                    className="w-full h-[38px]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeAllergyRow(index)}
+                  aria-label={`Remove allergy row ${index + 1}`}
+                  className="h-[38px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-300 cursor-pointer"
+                >
+                  <TrashIcon className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Leave the row blank for no recorded allergies. Drug-class
+              allergies (e.g. NSAID) match products with that Drug Class.
+            </p>
           </div>
         </fieldset>
 

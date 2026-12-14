@@ -61,6 +61,7 @@ const SETTING_DEFAULTS = {
   enable_dosage_stickers: 1, enable_prescription_attachments: 1,
   enable_drug_interaction_warnings: 1, enable_cold_chain_log: 1,
   rx_enforcement_mode: 'off',
+  clinical_check_mode: 'off',
   require_operator_pin: 0, operator_pin_auto_submit: 1,
   fbr_enabled: 0, fbr_environment: 'sandbox', fbr_mode: 'digital_invoicing',
   fbr_seller_province: 'Punjab', fbr_default_hs_code: '3004.9099',
@@ -117,6 +118,7 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['enable_drug_interaction_warnings', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['enable_cold_chain_log', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['rx_enforcement_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
+  ['clinical_check_mode', "VARCHAR(16) NOT NULL DEFAULT 'off'"],
   ['dosage_sticker_config', 'JSON NULL'],
   ['require_operator_pin', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['operator_pin_auto_submit', 'TINYINT(1) NOT NULL DEFAULT 1'],
@@ -231,7 +233,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'whatsapp_message_ur', 'share_paper_size', 'share_show_logo', 'is_setup_completed',
       'setup_completed_at', 'terms_accepted_at', 'privacy_accepted_at', 'legal_accepted_version',
       'enable_dosage_stickers', 'enable_prescription_attachments',
-      'enable_drug_interaction_warnings', 'enable_cold_chain_log', 'rx_enforcement_mode',
+      'enable_drug_interaction_warnings', 'enable_cold_chain_log', 'rx_enforcement_mode', 'clinical_check_mode',
       'require_operator_pin', 'operator_pin_auto_submit', 'operator_pin_modules',
       'fbr_enabled', 'fbr_environment', 'fbr_mode', 'fbr_pos_id', 'fbr_seller_ntn',
       'fbr_seller_strn', 'fbr_seller_province', 'fbr_sandbox_url', 'fbr_production_url',
@@ -294,15 +296,17 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         }
       }
     }
-    if (updates.rx_enforcement_mode !== undefined) {
-      const mode = String(updates.rx_enforcement_mode || '').toLowerCase();
-      if (!['off', 'warn', 'enforce'].includes(mode)) {
-        return res.status(422).json({
-          message: 'The rx_enforcement_mode must be off, warn or enforce.',
-          errors: { rx_enforcement_mode: ['The rx_enforcement_mode must be off, warn or enforce.'] },
-        });
+    for (const modeField of ['rx_enforcement_mode', 'clinical_check_mode']) {
+      if (updates[modeField] !== undefined) {
+        const mode = String(updates[modeField] || '').toLowerCase();
+        if (!['off', 'warn', 'enforce'].includes(mode)) {
+          return res.status(422).json({
+            message: `The ${modeField} must be off, warn or enforce.`,
+            errors: { [modeField]: [`The ${modeField} must be off, warn or enforce.`] },
+          });
+        }
+        updates[modeField] = mode;
       }
-      updates.rx_enforcement_mode = mode;
     }
     if (updates.currency_decimal_places !== undefined && updates.currency_decimal_places !== null && updates.currency_decimal_places !== '') {
       const dec = Number(updates.currency_decimal_places);
@@ -630,6 +634,7 @@ router.get('/sale-system', async (req, res, next) => {
       enable_drug_interaction_warnings: Number(s.enable_drug_interaction_warnings ?? 1) === 1,
       enable_cold_chain_log: Number(s.enable_cold_chain_log ?? 1) === 1,
       rx_enforcement_mode: ['off', 'warn', 'enforce'].includes(String(s.rx_enforcement_mode || 'off').toLowerCase()) ? String(s.rx_enforcement_mode).toLowerCase() : 'off',
+      clinical_check_mode: ['off', 'warn', 'enforce'].includes(String(s.clinical_check_mode || 'off').toLowerCase()) ? String(s.clinical_check_mode).toLowerCase() : 'off',
       dosage_sticker_config: (() => { try { return typeof s.dosage_sticker_config === 'string' ? JSON.parse(s.dosage_sticker_config) : (s.dosage_sticker_config || null); } catch (_) { return null; } })(),
       require_operator_pin: Number(s.require_operator_pin ?? 0) === 1,
       operator_pin_auto_submit: Number(s.operator_pin_auto_submit ?? 1) === 1,

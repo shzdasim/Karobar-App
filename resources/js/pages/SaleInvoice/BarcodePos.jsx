@@ -50,8 +50,10 @@ import {
   useGuideBotOpenState,
 } from "@/components/GuideBotTrigger.jsx";
 
+import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
 const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
 const RxValidationModal = lazy(() => import("@/components/RxValidationModal.jsx"));
+const ClinicalCheckModal = lazy(() => import("@/components/ClinicalCheckModal.jsx"));
 
 export default function BarcodePos() {
   const navigate = useNavigate();
@@ -113,6 +115,8 @@ export default function BarcodePos() {
   // Post-checkout success modal
   const [completedSale, setCompletedSale] = useState(null);
   const [rxPrompt, setRxPrompt] = useState(null);
+  const [clinicalPrompt, setClinicalPrompt] = useState(null);
+  const [clinicalWarning, setClinicalWarning] = useState(null);
   const autoOpenedForRef = useRef(null);
 
   // Print the completed sale's receipt through the Settings template.
@@ -148,7 +152,10 @@ export default function BarcodePos() {
           // Auto-print repurposed: auto-OPEN the preview popup after a
           // sale (Settings > Printer toggle). Nothing prints until the
           // cashier presses Print in the popup.
-          if (getAutoOpenPrintPopup() && autoOpenedForRef.current !== completedSale.invoice_id) {
+          // Clinical warning (warn mode) must be reviewed first: the
+          // auto-open print popup must not cover it. This effect re-runs
+          // when the warning is acknowledged, then the popup opens.
+          if (!clinicalWarning && getAutoOpenPrintPopup() && autoOpenedForRef.current !== completedSale.invoice_id) {
             autoOpenedForRef.current = completedSale.invoice_id;
             printUrlViaIframe(data.url, { mintUrl, title: "Sale receipt" });
           }
@@ -161,7 +168,7 @@ export default function BarcodePos() {
       cancelled = true;
       clearDocumentPrintUrl();
     };
-  }, [completedSale?.invoice_id]);
+  }, [completedSale?.invoice_id, clinicalWarning]);
   // SQ4-BUG-01: idempotency key for this cart's checkout (payments precedent:
   // RecordPaymentModal generates `pay-…` per payment). One fresh key per
   // cart; a retry of the same cart reuses it so the server dedups it, while
@@ -905,6 +912,10 @@ export default function BarcodePos() {
           );
         }
         if (data?.rx_warning) toast(data.rx_warning.message, { icon: "⚠️", duration: 6000 });
+        if (data?.clinical_warning) {
+          toast(clinicalWarningText(data), { icon: "⚠️", duration: 9000 });
+          setClinicalWarning(data);
+        }
       }
 
       // Set completed sale modal
@@ -939,6 +950,12 @@ export default function BarcodePos() {
       posIdemKeyRef.current = null;
     } catch (err) {
       posSound.playError();
+      if (isClinicalOverrideBlock(err)) {
+        // Gap #6: clinical checks (enforce) blocked the sale — manager
+        // override retries the same cart/payload; nothing was sold yet.
+        setClinicalPrompt({ isOpen: true, data: err.response.data });
+        return;
+      }
       if (err?.response?.status === 422 && err?.response?.data?.requires_rx_override) {
         // Gap #3: controlled/Rx sale blocked server-side — collect
         // doctor/patient/prescription (or manager override) and retry
@@ -2183,6 +2200,26 @@ export default function BarcodePos() {
       {/* ======================================================== */}
       {/* COMPLETED SALE SUMMARY MODAL (RECEIPT PROMPT)             */}
       {/* ======================================================== */}
+      {!!clinicalPrompt?.isOpen && (
+        <Suspense fallback={null}>
+          <ClinicalCheckModal
+            isOpen={!!clinicalPrompt?.isOpen}
+            data={clinicalPrompt?.data}
+            onClose={() => setClinicalPrompt(null)}
+            onConfirm={(clinicalFields) => { setClinicalPrompt(null); handleCompleteSale(clinicalFields); }}
+          />
+        </Suspense>
+      )}
+      {!!clinicalWarning && (
+        <Suspense fallback={null}>
+          <ClinicalCheckModal
+            isOpen
+            warningOnly
+            data={clinicalWarning}
+            onClose={() => setClinicalWarning(null)}
+          />
+        </Suspense>
+      )}
       {!!rxPrompt?.isOpen && (
         <Suspense fallback={null}>
           <RxValidationModal

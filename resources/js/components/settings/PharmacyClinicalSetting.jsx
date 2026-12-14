@@ -19,6 +19,8 @@ import { GlassInput } from "@/components/Glass.jsx";
 import { BeakerIcon, TagIcon, PrinterIcon } from "@heroicons/react/24/solid";
 import { printHtmlViaIframe } from "@/utils/printHelper.js";
 import { resolvePrintGeometry, printMetaTag } from "@/utils/printGeometry.js";
+import ClinicalInteractionRules from "./ClinicalInteractionRules.jsx";
+import { normalizeClinicalCheckMode } from "@/utils/clinicalChecks.js";
 
 const STICKER_SIZE_PRESETS = [
   { value: "72x35", label: "72 × 35 mm (72mm Thermal Roll)", width_mm: 72, height_mm: 35 },
@@ -293,7 +295,7 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
             <div className="min-w-0">
               <h2 className="settings-block-title">Pharmacy &amp; Compliance</h2>
               <p className="settings-block-note">
-                Prescription (Rx) enforcement first — then prescription attachments, interaction warnings, cold chain, and dosage stickers. All optional; enable only what your pharmacy uses.
+                Prescription (Rx) enforcement first — then prescription attachments, clinical checks, cold chain, and dosage stickers. All optional; enable only what your pharmacy uses.
               </p>
             </div>
           </div>
@@ -326,17 +328,46 @@ export default function PharmacyClinicalSetting({ form, setForm, disableInputs =
               })}
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="mb-4">
             {toggleCard(
               "enable_prescription_attachments",
               "Prescription Photo / Scan Attachment",
               "Adds a \"Prescription Scan\" button on the Sale Invoice view page to attach and view doctor prescription images or PDFs."
             )}
-            {toggleCard(
-              "enable_drug_interaction_warnings",
-              "Drug Interaction Warnings",
-              "Warns at sale time when medicines on the same invoice are known to interact. (Warning rules are a future step — this flag gates the feature.)"
-            )}
+          </div>
+          <div data-settings-section="clinical-checks" className="mb-4 p-5 rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/60 dark:bg-slate-800/40">
+            <div className="text-base font-extrabold text-slate-900 dark:text-slate-50">Clinical Checks</div>
+            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 mb-3">
+              At sale time, checks the interaction rules below plus each
+              customer&apos;s allergy profile, age and pregnancy status
+              against the products&apos; drug class, pregnancy warning and
+              age limits. Your choice — never forced.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4" role="radiogroup" aria-label="Clinical check mode">
+              {[
+                { value: "off", title: "Off (default)", note: "Old behaviour. No clinical checks at sale time." },
+                { value: "warn", title: "Warn", note: "Sale completes, staff sees the findings as a warning." },
+                { value: "enforce", title: "Enforce", note: "Sale is blocked until items change or a manager overrides (audited)." },
+              ].map((opt) => {
+                const active = normalizeClinicalCheckMode(form?.clinical_check_mode) === opt.value;
+                return (
+                  <button key={opt.value} type="button" role="radio" aria-checked={active} disabled={disableInputs}
+                    onClick={() => setForm((s) => ({
+                      ...s,
+                      clinical_check_mode: opt.value,
+                      // Legacy flag kept in step for older screens/builds.
+                      "enable_drug_interaction_warnings": opt.value !== "off",
+                    }))}
+                    className={`text-left p-3 rounded-xl border cursor-pointer ${active ? "border-blue-600 bg-blue-500/10" : "border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40"}`}>
+                    <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{opt.title}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{opt.note}</div>
+                  </button>
+                );
+              })}
+            </div>
+            <ClinicalInteractionRules disableInputs={disableInputs} />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {toggleCard(
               "enable_cold_chain_log",
               "Cold-Chain Temperature Log",

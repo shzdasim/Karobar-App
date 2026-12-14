@@ -28,12 +28,14 @@ import {
   loyaltyRedeemValue,
 } from "@/utils/loyalty.js";
 
+import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
 const PreShiftDrawerPromptModal = lazy(() => import("@/components/PreShiftDrawerPromptModal.jsx"));
 const CreditOverrideModal = lazy(() => import("@/components/CreditOverrideModal.jsx"));
 const DiscountOverrideModal = lazy(() => import("@/components/DiscountOverrideModal.jsx"));
 const ExpiredStockOverrideModal = lazy(() => import("@/components/ExpiredStockOverrideModal.jsx"));
 const RxValidationModal = lazy(() => import("@/components/RxValidationModal.jsx"));
+const ClinicalCheckModal = lazy(() => import("@/components/ClinicalCheckModal.jsx"));
 
 export const PAYMENT_METHOD_OPTIONS = [
   { value: "cash", label: "Cash" },
@@ -246,6 +248,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [discountOverridePrompt, setDiscountOverridePrompt] = useState(null);
   const [expiredOverridePrompt, setExpiredOverridePrompt] = useState(null);
   const [rxPrompt, setRxPrompt] = useState(null);
+  const [clinicalPrompt, setClinicalPrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
   const orderRequestIdRef = useRef(null);
   const navigate = useNavigate();
@@ -1976,6 +1979,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           } catch {}
           toast.success("Wholesale invoice updated");
           if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
+          if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
           if (onSuccess) onSuccess(res.data, id);
           else navigate(`/wholesale-invoices/${id}`);
         } else {
@@ -2025,6 +2029,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
               );
             }
             if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
+          if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
           }
           // Invoice exists now (created or deduped) — the next invoice gets
           // a fresh idempotency key (SQ4-BUG-01). No id = not saved; keep
@@ -2043,6 +2048,17 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
+        if (isClinicalOverrideBlock(err)) {
+          // Gap #6: clinical checks (enforce) blocked the sale — manager
+          // override retries the same payload; nothing was sold yet.
+          setClinicalPrompt({
+            isOpen: true,
+            data: err.response.data,
+            execute: (clinicalFields = {}) =>
+              executeSave({ ...dataPayload, ...(clinicalFields || {}) }, updateDrawer),
+          });
+          return;
+        }
         if (err?.response?.status === 422 && err?.response?.data?.requires_rx_override) {
           setRxPrompt({
             isOpen: true,
@@ -3702,6 +3718,18 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         )}
 
         {/* Credit Limit / Status Approval Override Modal */}
+        {!!clinicalPrompt?.isOpen && (
+          <ClinicalCheckModal
+            isOpen={!!clinicalPrompt?.isOpen}
+            data={clinicalPrompt?.data}
+            onClose={() => setClinicalPrompt(null)}
+            onConfirm={(clinicalFields) => {
+              const fn = clinicalPrompt?.execute;
+              setClinicalPrompt(null);
+              if (fn) fn(clinicalFields);
+            }}
+          />
+        )}
         {!!rxPrompt?.isOpen && (
           <RxValidationModal
             isOpen={!!rxPrompt?.isOpen}
