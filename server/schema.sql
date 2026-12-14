@@ -1692,6 +1692,24 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- ---------- backup_encryption (Phase 1 encrypted backups, opt-in) ----------
+CREATE TABLE IF NOT EXISTS backup_encryption (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  enabled TINYINT(1) NOT NULL DEFAULT 0,
+  pending TINYINT(1) NOT NULL DEFAULT 0,
+  key_id VARCHAR(64) NULL,
+  mk_by_password TEXT NULL,
+  mk_by_recovery TEXT NULL,
+  mk_by_machine TEXT NULL,
+  password_set_at TEXT NULL,
+  recovery_created_at TEXT NULL,
+  confirmed_at TEXT NULL,
+  last_encrypted_backup_at TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ---------- Barcode templates (with Laravel's 7 seeded presets, inserted only when empty) ----------
 CREATE TABLE IF NOT EXISTS barcode_templates (
   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

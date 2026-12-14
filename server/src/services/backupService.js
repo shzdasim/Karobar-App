@@ -30,6 +30,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
+const backupCrypto = require('./backupCrypto');
 
 const DRIVER = (process.env.DB_DRIVER || 'sqlite').toLowerCase();
 const TYPE_LABELS = { full: 'Full Backup', database: 'Database Only', settings: 'Settings Only' };
@@ -260,6 +261,279 @@ async function getScheduleRow(pool) {
   return parseSchedule(fresh[0]);
 }
 
+// --- backup encryption config (Phase 1, opt-in, default OFF) ----------
+// Singleton row in backup_encryption. The master key is wrapped three
+// ways: backup password, recovery key (both copies also ride inside
+// every encrypted file header, so files are self-contained), and a
+// machine key file in the storage dir so scheduled backups can encrypt
+// unattended. Threat model, honestly: protects backup files copied to
+// USB/offsite/cloud or a stolen backup folder. It does NOT protect
+// against someone with full access to this PC's storage (live DB is
+// still plaintext until SQLCipher Phase 2) — the UI says so.
+let encryptionTableEnsured = false;
+async function ensureEncryptionTable(pool) {
+  if (encryptionTableEnsured) return;
+  await pool.query(`CREATE TABLE IF NOT EXISTS backup_encryption (
+    id INTEGER PRIMARY KEY ${DRIVER === 'mysql' ? 'AUTO_INCREMENT' : 'AUTOINCREMENT'} NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    pending INTEGER NOT NULL DEFAULT 0,
+    key_id VARCHAR(64) NULL,
+    mk_by_password TEXT NULL,
+    mk_by_recovery TEXT NULL,
+    mk_by_machine TEXT NULL,
+    password_set_at TEXT NULL,
+    recovery_created_at TEXT NULL,
+    confirmed_at TEXT NULL,
+    last_encrypted_backup_at TEXT NULL,
+    created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+  encryptionTableEnsured = true;
+}
+
+function machineKeyPath() {
+  const dir = process.env.KAROBAR_STORAGE_DIR
+    || (DRIVER === 'mysql' ? defaultBackupDir() : path.dirname(sqlitePath()));
+  return path.join(dir, '.karobar-backup-machine-key');
+}
+
+async function readOrCreateMachineKey() {
+  const file = machineKeyPath();
+  try {
+    const hex = (await fs.promises.readFile(file, 'utf8')).trim();
+    if (/^[0-9a-f]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
+    throw new Error('Machine key file is damaged.');
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  const key = crypto.randomBytes(32);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, key.toString('hex'), { mode: 0o600, flag: 'wx' });
+  return key;
+}
+
+async function readMachineKey() {
+  try {
+    const hex = (await fs.promises.readFile(machineKeyPath(), 'utf8')).trim();
+    return /^[0-9a-f]{64}$/i.test(hex) ? Buffer.from(hex, 'hex') : null;
+  } catch { return null; }
+}
+
+function parseWrap(value) {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+async function getEncryptionConfig(pool) {
+  await ensureEncryptionTable(pool);
+  const [rows] = await pool.query('SELECT * FROM backup_encryption ORDER BY id LIMIT 1');
+  if (!rows.length) return null;
+  const row = rows[0];
+  return {
+    ...row,
+    enabled: Boolean(row.enabled),
+    pending: Boolean(row.pending),
+    mk_by_password: parseWrap(row.mk_by_password),
+    mk_by_recovery: parseWrap(row.mk_by_recovery),
+    mk_by_machine: parseWrap(row.mk_by_machine),
+  };
+}
+
+async function encryptionStatus(pool) {
+  const config = await getEncryptionConfig(pool);
+  const machineKey = await readMachineKey();
+  if (!config) {
+    return {
+      configured: false, enabled: false, pending: false,
+      algorithm: 'AES-256-GCM', machine_key_available: Boolean(machineKey),
+    };
+  }
+  return {
+    configured: true,
+    enabled: config.enabled,
+    pending: config.pending,
+    key_id: config.key_id,
+    algorithm: 'AES-256-GCM',
+    password_set_at: config.password_set_at,
+    recovery_created_at: config.recovery_created_at,
+    confirmed_at: config.confirmed_at,
+    last_encrypted_backup_at: config.last_encrypted_backup_at,
+    machine_key_available: Boolean(machineKey && config.mk_by_machine),
+  };
+}
+
+async function upsertEncryptionConfig(pool, fields) {
+  const existing = await getEncryptionConfig(pool);
+  const cols = Object.keys(fields);
+  if (existing) {
+    await pool.query(
+      `UPDATE backup_encryption SET ${cols.map((c) => `${c} = ?`).join(', ')},
+         updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+      [...cols.map((c) => fields[c]), existing.id]);
+  } else {
+    await pool.query(
+      `INSERT INTO backup_encryption (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+      cols.map((c) => fields[c]));
+  }
+  return getEncryptionConfig(pool);
+}
+
+// Step 1: choose password -> recovery key shown ONCE. Backups stay
+// plain until confirmEncryption proves the recovery key on a real
+// encrypted backup. Abandoning setup is harmless (redo replaces it).
+async function setupEncryption(pool, password) {
+  if (!password || String(password).length < 10) {
+    throw new Error('Backup encryption password must be at least 10 characters.');
+  }
+  const existing = await getEncryptionConfig(pool);
+  if (existing && existing.enabled) {
+    throw new Error('Backup encryption is already enabled. Use change password instead.');
+  }
+  const masterKey = crypto.randomBytes(32);
+  const keyId = crypto.randomBytes(8).toString('hex');
+  const recoveryKey = backupCrypto.generateRecoveryKey();
+  const machineKey = await readOrCreateMachineKey();
+  const now = new Date().toISOString();
+  await upsertEncryptionConfig(pool, {
+    enabled: 0,
+    pending: 1,
+    key_id: keyId,
+    mk_by_password: JSON.stringify(await backupCrypto.wrapMasterKeyWithSecret(
+      masterKey, String(password), 'mk:password')),
+    mk_by_recovery: JSON.stringify(await backupCrypto.wrapMasterKeyWithSecret(
+      masterKey, backupCrypto.normalizeRecoveryKey(recoveryKey), 'mk:recovery')),
+    mk_by_machine: JSON.stringify(backupCrypto.wrapKey(machineKey, masterKey, 'mk:machine')),
+    password_set_at: now,
+    recovery_created_at: now,
+    confirmed_at: null,
+  });
+  return { recovery_key: recoveryKey, status: await encryptionStatus(pool) };
+}
+
+// Step 2: re-enter recovery key -> create a real encrypted backup and
+// prove it decrypts with that recovery key -> only then enable.
+async function confirmEncryption(pool, { recoveryKey, userId = null } = {}) {
+  const config = await getEncryptionConfig(pool);
+  if (!config || !config.pending) {
+    throw new Error('No pending encryption setup. Set a backup password first.');
+  }
+  const masterKey = await backupCrypto.unwrapMasterKeyWithSecret(
+    config.mk_by_recovery, backupCrypto.normalizeRecoveryKey(recoveryKey), 'mk:recovery');
+  if (!masterKey) {
+    throw new Error('That recovery key does not match. Encryption stays OFF and backups stay plain.');
+  }
+  const backup = await createBackup(pool, { type: 'full', userId, encrypt: true });
+  const test = await testRestoreBackup(pool, backup, { secret: recoveryKey });
+  if (!test.ok) {
+    throw new Error('Encrypted test backup failed verification. Encryption stays OFF.');
+  }
+  const now = new Date().toISOString();
+  await upsertEncryptionConfig(pool, {
+    enabled: 1, pending: 0, confirmed_at: now, last_encrypted_backup_at: now,
+  });
+  return { backup, restore_test: test, status: await encryptionStatus(pool) };
+}
+
+async function disableEncryption(pool) {
+  const config = await getEncryptionConfig(pool);
+  if (!config) throw new Error('Backup encryption is not configured.');
+  // Keys are retained: existing encrypted backups must stay restorable.
+  await upsertEncryptionConfig(pool, { enabled: 0, pending: 0 });
+  return encryptionStatus(pool);
+}
+
+async function unwrapConfigMasterKey(config, secret) {
+  if (!config || !secret) return null;
+  return (await backupCrypto.unwrapMasterKeyWithSecret(
+    config.mk_by_password, String(secret), 'mk:password'))
+    || backupCrypto.unwrapMasterKeyWithSecret(
+      config.mk_by_recovery, backupCrypto.normalizeRecoveryKey(secret), 'mk:recovery');
+}
+
+async function changeEncryptionPassword(pool, { secret, newPassword } = {}) {
+  const config = await getEncryptionConfig(pool);
+  if (!config) throw new Error('Backup encryption is not configured.');
+  if (!newPassword || String(newPassword).length < 10) {
+    throw new Error('New backup encryption password must be at least 10 characters.');
+  }
+  const masterKey = await unwrapConfigMasterKey(config, secret);
+  if (!masterKey) throw new Error('Current backup password / recovery key is incorrect.');
+  await upsertEncryptionConfig(pool, {
+    mk_by_password: JSON.stringify(await backupCrypto.wrapMasterKeyWithSecret(
+      masterKey, String(newPassword), 'mk:password')),
+    password_set_at: new Date().toISOString(),
+  });
+  return encryptionStatus(pool);
+}
+
+async function rotateRecoveryKey(pool, { secret } = {}) {
+  const config = await getEncryptionConfig(pool);
+  if (!config) throw new Error('Backup encryption is not configured.');
+  const masterKey = await unwrapConfigMasterKey(config, secret);
+  if (!masterKey) throw new Error('Backup password / recovery key is incorrect.');
+  const recoveryKey = backupCrypto.generateRecoveryKey();
+  await upsertEncryptionConfig(pool, {
+    mk_by_recovery: JSON.stringify(await backupCrypto.wrapMasterKeyWithSecret(
+      masterKey, backupCrypto.normalizeRecoveryKey(recoveryKey), 'mk:recovery')),
+    recovery_created_at: new Date().toISOString(),
+  });
+  return { recovery_key: recoveryKey, status: await encryptionStatus(pool) };
+}
+
+// Master key for unattended creation via the machine key file. Loud
+// failure (never silent plain) when encryption is on but key is gone.
+async function masterKeyForCreation(pool, config) {
+  const machineKey = await readMachineKey();
+  if (!machineKey || !config.mk_by_machine) {
+    throw new Error('Backup encryption is ON but the machine key file is missing, '
+      + 'so no backup was created (refusing to silently create a plain backup). '
+      + 'Restore the key file, or disable encryption in Backups settings.');
+  }
+  try {
+    return backupCrypto.unwrapKey(machineKey, config.mk_by_machine, 'mk:machine');
+  } catch {
+    throw new Error('Backup encryption machine key does not match. No backup was created.');
+  }
+}
+
+// Decrypt an encrypted backup to a temp plaintext file for restore /
+// restore-test. Plain files pass through untouched. Caller must run
+// cleanup() — the temp file is a plaintext copy of the database.
+async function decryptBackupToTemp(pool, filepath, secret = null) {
+  const header = await backupCrypto.readHeader(filepath).catch(() => null);
+  if (!header) return { path: filepath, encrypted: false, header: null, cleanup: async () => {} };
+  let masterKey = null;
+  const config = await getEncryptionConfig(pool).catch(() => null);
+  // A supplied secret must be correct — never fall back to the machine
+  // key behind a wrong password. Machine key is only for no-secret
+  // restore-test verification on this PC.
+  if (!secret && config && config.key_id === header.header.key_id) {
+    const machineKey = await readMachineKey();
+    if (machineKey && config.mk_by_machine) {
+      try { masterKey = backupCrypto.unwrapKey(machineKey, config.mk_by_machine, 'mk:machine'); }
+      catch { masterKey = null; }
+    }
+  }
+  const dir = process.env.KAROBAR_STORAGE_DIR || os.tmpdir();
+  await fs.promises.mkdir(dir, { recursive: true });
+  const ext = header.header.original_ext || 'sqlite';
+  const tmp = path.join(dir,
+    `.karobar-decrypt-${process.pid}-${crypto.randomBytes(4).toString('hex')}.${ext}`);
+  try {
+    await backupCrypto.decryptBackupFile(filepath, tmp, { secret, masterKey });
+  } catch (e) {
+    try { await fs.promises.unlink(tmp); } catch { /* gone */ }
+    throw e;
+  }
+  return {
+    path: tmp,
+    encrypted: true,
+    header: header.header,
+    cleanup: async () => { try { await fs.promises.unlink(tmp); } catch { /* gone */ } },
+  };
+}
+
 function publicBackup(row) {
   if (!row) return null;
   const out = { ...row };
@@ -272,6 +546,8 @@ function publicBackup(row) {
   out.formatted_size = formatBytes(Number(out.size || 0));
   out.is_automated = Boolean(out.is_automated);
   out.remote_status = out.remote_status || 'skipped';
+  out.encrypted = Boolean(
+    (out.metadata && out.metadata.encrypted) || /\.enc$/i.test(out.filename || ''));
   return out;
 }
 
@@ -329,7 +605,7 @@ async function writeDatabaseSnapshot(pool, type, filepath) {
 
 // Create a backup row + file. Throws (with err.backup = failed row) on error.
 async function createBackup(pool, { type = 'full', userId = null, isAutomated = false,
-  customBackupPath = null, offsitePath = null, retentionDays = null } = {}) {
+  customBackupPath = null, offsitePath = null, retentionDays = null, encrypt = null } = {}) {
   const dir = customBackupPath || defaultBackupDir();
   const ext = type === 'settings' ? 'json' : (DRIVER === 'mysql' ? 'sql' : 'sqlite');
   const filename = `backup-${stamp()}-${crypto.randomBytes(2).toString('hex')}-${type}.${ext}`;
@@ -349,6 +625,40 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
     } else {
       metadata = { type, ...(await writeDatabaseSnapshot(pool, type, filepath)) };
     }
+    // Encryption (opt-in): encrypt the verified snapshot, delete the
+    // plaintext, keep only the .enc container. Explicit encrypt:false
+    // is the one-time plain override; scheduled runs follow the toggle
+    // and fail loudly if the machine key is gone (never silent plain).
+    const encConfig = await getEncryptionConfig(pool).catch(() => null);
+    const wantEncrypt = encrypt === true
+      || (encrypt === null && Boolean(encConfig && encConfig.enabled));
+    if (wantEncrypt) {
+      if (!encConfig) throw new Error('Backup encryption is not configured.');
+      const masterKey = await masterKeyForCreation(pool, encConfig);
+      const encPath = await uniqueFilepath(dir, `${path.basename(filepath)}.enc`);
+      const header = await backupCrypto.encryptBackupFile(filepath, encPath, {
+        masterKey,
+        keyId: encConfig.key_id,
+        wraps: {
+          mk_by_password: encConfig.mk_by_password,
+          mk_by_recovery: encConfig.mk_by_recovery,
+        },
+        originalFilename: path.basename(filepath),
+      });
+      await fs.promises.unlink(filepath);
+      filepath = encPath;
+      metadata.encrypted = true;
+      metadata.encryption = {
+        alg: 'AES-256-GCM', key_id: encConfig.key_id,
+        plaintext_sha256: header.plaintext_sha256,
+        plaintext_size: header.plaintext_size,
+      };
+      await upsertEncryptionConfig(pool, {
+        last_encrypted_backup_at: new Date().toISOString(),
+      }).catch(() => {});
+    } else if (encrypt === false && encConfig && encConfig.enabled) {
+      metadata.plain_override = true;
+    }
     metadata.sha256 = await sha256File(filepath);
     const finalFilename = path.basename(filepath);
     const finalStoredPath = dir === defaultBackupDir() ? finalFilename : filepath;
@@ -363,7 +673,7 @@ async function createBackup(pool, { type = 'full', userId = null, isAutomated = 
       try {
         assertSafeBackupDirectory(offsitePath);
         await fs.promises.mkdir(offsitePath, { recursive: true });
-        const target = await uniqueFilepath(offsitePath, filename);
+        const target = await uniqueFilepath(offsitePath, finalFilename);
         await fs.promises.copyFile(filepath, target);
         const copiedHash = await sha256File(target);
         if (copiedHash !== metadata.sha256) throw new Error('Offsite copy checksum mismatch.');
@@ -514,11 +824,20 @@ function stopBackupScheduler() {
 
 // Restore-test: prove a backup file opens and is healthy WITHOUT touching
 // the live database. Result is stored on the backup row's metadata.
-async function testRestoreBackup(pool, backupRow) {
+async function testRestoreBackup(pool, backupRow, { secret = null } = {}) {
   const backup = publicBackup(backupRow);
-  const filepath = resolveBackupPath(backup.path);
-  await fs.promises.access(filepath, fs.constants.R_OK);
+  const storedPath = resolveBackupPath(backup.path);
+  await fs.promises.access(storedPath, fs.constants.R_OK);
+  // Encrypted backups decrypt to a temp plaintext first (machine key on
+  // this PC, or the supplied password/recovery key). Wrong secret or
+  // tamper throws here; the live database is never touched.
+  const decrypted = await decryptBackupToTemp(pool, storedPath, secret);
+  const filepath = decrypted.path;
+  const effectiveName = decrypted.encrypted
+    ? (decrypted.header.original_filename || backup.filename.replace(/\.enc$/i, ''))
+    : backup.filename;
   let result;
+  try {
   if (backup.type === 'settings') {
     const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
     result = {
@@ -526,7 +845,7 @@ async function testRestoreBackup(pool, backupRow) {
       kind: 'settings-json',
       settings_count: Array.isArray(payload.settings) ? payload.settings.length : 0,
     };
-  } else if (DRIVER === 'mysql' || /\.sql$/i.test(backup.filename)) {
+  } else if (DRIVER === 'mysql' || /\.sql$/i.test(effectiveName)) {
     const sql = await fs.promises.readFile(filepath, 'utf8');
     const check = validateSqlDump(sql);
     result = { ok: check.valid, kind: 'mysql-dump', errors: check.errors,
@@ -536,7 +855,7 @@ async function testRestoreBackup(pool, backupRow) {
     try {
       await fs.promises.copyFile(filepath, tmp);
       const info = inspectSqliteBackup(tmp);
-      const sha256 = await sha256File(filepath);
+      const sha256 = await sha256File(storedPath);
       result = {
         ok: info.integrity === 'ok',
         kind: 'sqlite',
@@ -549,6 +868,10 @@ async function testRestoreBackup(pool, backupRow) {
       try { await fs.promises.unlink(tmp); } catch { /* gone */ }
     }
   }
+  } finally {
+    await decrypted.cleanup();
+  }
+  result.encrypted = decrypted.encrypted;
   result.tested_at = new Date().toISOString();
   const metadata = { ...(backup.metadata || {}), restore_test: result };
   await pool.query('UPDATE backup_logs SET metadata = ? WHERE id = ?',
@@ -571,21 +894,33 @@ async function restoreSqliteBackup(pool, filepath) {
   const [schedules] = await pool.query('SELECT * FROM backup_schedules');
   let licenses = [];
   try { [licenses] = await pool.query('SELECT * FROM licenses'); } catch { /* older DB */ }
+  let encConfigs = [];
+  try { [encConfigs] = await pool.query('SELECT * FROM backup_encryption'); } catch { /* older DB */ }
 
   const safety = `${target}.pre-restore-${stamp()}-${crypto.randomBytes(3).toString('hex')}`;
   const raw = pool.__sqlite && pool.__sqlite.raw();
   if (!raw) throw new Error('SQLite driver handle unavailable for restore.');
   raw.exec(`VACUUM INTO '${safety.replace(/'/g, "''")}'`);
 
-  await pool.end(); // closes the DatabaseSync; next query reopens
+  // Pause queries during the swap: a background query reopening the DB
+  // mid-copy reads a half-written file and its WAL can corrupt the
+  // restored image ("database disk image is malformed", stress-found).
+  if (pool.__sqlite && pool.__sqlite.pause) pool.__sqlite.pause();
   try {
+    try { raw.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
+    await pool.end(); // closes the DatabaseSync; next query reopens
     for (const suffix of ['-wal', '-shm']) {
       try { await fs.promises.unlink(`${target}${suffix}`); } catch { /* none */ }
     }
     await fs.promises.copyFile(filepath, target);
+    for (const suffix of ['-wal', '-shm']) {
+      try { await fs.promises.unlink(`${target}${suffix}`); } catch { /* none */ }
+    }
   } catch (e) {
     await fs.promises.copyFile(safety, target).catch(() => {});
     throw e;
+  } finally {
+    if (pool.__sqlite && pool.__sqlite.resume) pool.__sqlite.resume();
   }
 
   const jsonVal = (v) => (v === null || v === undefined || typeof v === 'string' ? v : JSON.stringify(v));
@@ -632,7 +967,28 @@ async function restoreSqliteBackup(pool, filepath) {
     } catch { /* restored DB without licenses table */ }
   }
   columnsEnsured = false; // restored DB may predate the new columns
+  encryptionTableEnsured = false;
   await ensureScheduleColumns(pool);
+  // Current encryption config survives restore (like the schedule), so
+  // restoring an old plain backup never silently turns encryption off.
+  if (encConfigs.length) {
+    try {
+      await ensureEncryptionTable(pool);
+      await pool.query('DELETE FROM backup_encryption');
+      for (const c of encConfigs) {
+        await pool.query(
+          `INSERT INTO backup_encryption
+             (id, enabled, pending, key_id, mk_by_password, mk_by_recovery, mk_by_machine,
+              password_set_at, recovery_created_at, confirmed_at, last_encrypted_backup_at,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [c.id, c.enabled, c.pending, c.key_id, jsonVal(c.mk_by_password),
+           jsonVal(c.mk_by_recovery), jsonVal(c.mk_by_machine), c.password_set_at,
+           c.recovery_created_at, c.confirmed_at, c.last_encrypted_backup_at,
+           c.created_at, c.updated_at]);
+      }
+    } catch { /* restored DB without the table */ }
+  }
   for (const s of schedules) {
     await pool.query(
       `INSERT INTO backup_schedules
@@ -680,4 +1036,14 @@ module.exports = {
   stopBackupScheduler,
   testRestoreBackup,
   restoreSqliteBackup,
+  ensureEncryptionTable,
+  getEncryptionConfig,
+  encryptionStatus,
+  setupEncryption,
+  confirmEncryption,
+  disableEncryption,
+  changeEncryptionPassword,
+  rotateRecoveryKey,
+  decryptBackupToTemp,
+  machineKeyPath,
 };

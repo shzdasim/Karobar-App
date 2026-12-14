@@ -1903,6 +1903,23 @@ CREATE TRIGGER IF NOT EXISTS trg_backup_schedules_updated_at AFTER UPDATE ON bac
   UPDATE backup_schedules SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
 END;
 
+-- ---------- backup_encryption (Phase 1 encrypted backups, opt-in) ----------
+CREATE TABLE IF NOT EXISTS backup_encryption (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  pending INTEGER NOT NULL DEFAULT 0,
+  key_id VARCHAR(64) NULL,
+  mk_by_password TEXT NULL,
+  mk_by_recovery TEXT NULL,
+  mk_by_machine TEXT NULL,
+  password_set_at TEXT NULL,
+  recovery_created_at TEXT NULL,
+  confirmed_at TEXT NULL,
+  last_encrypted_backup_at TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ---------- Barcode templates (with Laravel's 7 seeded presets, inserted only when empty) ----------
 -- ---------- barcode_templates (from schema.sql) ----------
 CREATE TABLE IF NOT EXISTS barcode_templates (

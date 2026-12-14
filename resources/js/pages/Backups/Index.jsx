@@ -9,6 +9,7 @@ import "filepond/dist/filepond.min.css";
 import { usePermissions, Guard } from "@/api/usePermissions";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import BackupEncryptionCard from "@/components/settings/BackupEncryptionCard.jsx";
 import {
   ServerIcon,
   CloudArrowDownIcon,
@@ -34,6 +35,7 @@ import {
   ArrowUpIcon,
   MagnifyingGlassIcon,
   PlusIcon,
+  LockClosedIcon,
 } from "@heroicons/react/24/solid";
 
 registerPlugin(FilePondPluginImagePreview);
@@ -196,6 +198,7 @@ export default function BackupsIndex() {
   const [showRestoreModal, setShowRestoreModal] = useState(false);
   const [backupToRestore, setBackupToRestore] = useState(null);
   const [restorePassword, setRestorePassword] = useState("");
+  const [encryptionSecret, setEncryptionSecret] = useState("");
   const [restoring, setRestoring] = useState(false);
   const [deletingBackupId, setDeletingBackupId] = useState(null);
 
@@ -366,8 +369,7 @@ export default function BackupsIndex() {
       const url = window.URL.createObjectURL(new Blob([response.data]));
       const link = document.createElement("a");
       link.href = url;
-      const ext = backup.type === "full" ? "zip" : backup.type === "settings" ? "json" : "sql.gz";
-      const filename = `${backup.filename}.${ext}`;
+      const filename = backup.filename;
       link.setAttribute("download", filename);
       document.body.appendChild(link);
       link.click();
@@ -383,6 +385,7 @@ export default function BackupsIndex() {
   const openRestoreModal = (backup) => {
     setBackupToRestore(backup);
     setRestorePassword("");
+    setEncryptionSecret("");
     setShowRestoreModal(true);
   };
 
@@ -395,11 +398,13 @@ export default function BackupsIndex() {
       setRestoring(true);
       await axios.post(`/api/backups/${backupToRestore.id}/restore`, {
         password: restorePassword,
+        encryption_secret: encryptionSecret || undefined,
       });
       toast.success("Backup restored successfully! Please refresh the page.");
       setShowRestoreModal(false);
       setBackupToRestore(null);
       setRestorePassword("");
+      setEncryptionSecret("");
       await fetchBackups();
       await fetchStatsAndSchedule();
     } catch (error) {
@@ -1058,6 +1063,11 @@ export default function BackupsIndex() {
                                 <span className="text-[11px] text-slate-400 block mt-0.5">
                                   {b.created_at_formatted}
                                 </span>
+                                {b.encrypted && (
+                                  <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                    <LockClosedIcon className="w-3 h-3" /> Encrypted
+                                  </span>
+                                )}
                                 {b.metadata?.integrity && (
                                   <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                                     <ShieldCheckIcon className="w-3 h-3" /> Integrity {b.metadata.integrity}
@@ -1409,6 +1419,12 @@ export default function BackupsIndex() {
             </button>
           </div>
         </form>
+      )}
+
+      {activeTab === "schedule" && (
+        <div className="mt-6">
+          <BackupEncryptionCard onChanged={() => { fetchBackups(); fetchStatsAndSchedule(); }} />
+        </div>
       )}
 
       {/* ======================================================== */}
@@ -2036,6 +2052,25 @@ export default function BackupsIndex() {
                 />
               </div>
 
+              {backupToRestore.encrypted && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Backup password or recovery key *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    placeholder="Password / recovery key for this encrypted backup"
+                    value={encryptionSecret}
+                    onChange={(e) => setEncryptionSecret(e.target.value)}
+                    className="w-full text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Wrong key = nothing is restored. Plain backups never ask for this.
+                  </p>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
@@ -2046,7 +2081,7 @@ export default function BackupsIndex() {
                 </button>
                 <button
                   type="submit"
-                  disabled={restoring || !restorePassword}
+                  disabled={restoring || !restorePassword || (backupToRestore.encrypted && !encryptionSecret)}
                   className="products-action theme-btn-danger"
                 >
                   <span>{restoring ? "Restoring Database…" : "Proceed with Restore"}</span>

@@ -38,7 +38,10 @@ const {
   runScheduledBackup, testRestoreBackup, restoreSqliteBackup,
   validateSqlDump, assertSafeBackupDirectory, inspectSqliteBackup,
   defaultBackupDir, resolveBackupPath, nextRunAfter,
+  encryptionStatus, setupEncryption, confirmEncryption, disableEncryption,
+  changeEncryptionPassword, rotateRecoveryKey, decryptBackupToTemp,
 } = backupService;
+const backupCrypto = require('../services/backupCrypto');
 const { paginate, pageParams, validationError, serialize } = require('../helpers');
 const { authMiddleware, requirePerm, bcrypt } = require('../auth');
 
@@ -153,6 +156,109 @@ async function restoreSqlFile(filepath) {
   }
 }
 
+// Restore any backup file (plain or encrypted). Encrypted files decrypt
+// to a temp plaintext first — wrong backup password/recovery key or a
+// tampered file throws before anything is touched.
+async function restoreBackupFile(backup, filepath, secret) {
+  const header = await backupCrypto.readHeader(filepath).catch(() => null);
+  if (header && !secret) {
+    throw new Error('This backup is encrypted. Enter the backup password or recovery key to restore it.');
+  }
+  const decrypted = await decryptBackupToTemp(pool, filepath, secret || null);
+  try {
+    const effectiveName = decrypted.encrypted
+      ? (decrypted.header.original_filename || backup.filename.replace(/\.enc$/i, ''))
+      : backup.filename;
+    if (backup.type === 'settings' || /\.json$/i.test(effectiveName)) {
+      const payload = JSON.parse(await fs.promises.readFile(decrypted.path, 'utf8'));
+      await restoreSettingsPayload(payload);
+    } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(effectiveName)) {
+      await restoreSqliteBackup(pool, decrypted.path);
+    } else {
+      await restoreSqlFile(decrypted.path);
+    }
+  } finally {
+    await decrypted.cleanup();
+  }
+}
+
+// --- Backup encryption (Phase 1, opt-in) ---
+router.get('/backups/encryption', requirePerm('backup.view'), async (req, res, next) => {
+  try {
+    res.json({ encryption: await encryptionStatus(pool) });
+  } catch (e) { next(e); }
+});
+
+router.post('/backups/encryption/setup', requirePerm('backup.create'), async (req, res, next) => {
+  try {
+    const { password, password_confirmation } = req.body || {};
+    if (!password || String(password).length < 10) {
+      return validationError(res, { password: ['Backup encryption password must be at least 10 characters.'] });
+    }
+    if (password_confirmation !== undefined && password_confirmation !== password) {
+      return validationError(res, { password_confirmation: ['Passwords do not match.'] });
+    }
+    const out = await setupEncryption(pool, String(password));
+    res.json({
+      message: 'Save the recovery key now — it is shown only once. '
+        + 'Encryption turns ON only after you confirm it.',
+      ...out,
+    });
+  } catch (e) { return res.status(422).json({ message: e.message, error: e.message }); }
+});
+
+router.post('/backups/encryption/confirm', requirePerm('backup.create'), async (req, res, next) => {
+  try {
+    const out = await confirmEncryption(pool, {
+      recoveryKey: (req.body || {}).recovery_key, userId: req.user.id,
+    });
+    res.json({
+      message: 'Backup encryption is ON. A test encrypted backup was created and verified.',
+      ...out,
+    });
+  } catch (e) { return res.status(422).json({ message: e.message, error: e.message }); }
+});
+
+router.post('/backups/encryption/disable', requirePerm('backup.create'), async (req, res, next) => {
+  try {
+    const { password } = req.body || {};
+    if (!password || !(await verifyPassword(req, String(password)))) {
+      return res.status(422).json({ message: 'Invalid account password.', error: 'Invalid password' });
+    }
+    const encryption = await disableEncryption(pool);
+    res.json({
+      message: 'Backup encryption is OFF for new backups. Existing encrypted backups '
+        + 'stay encrypted and restorable with the backup password / recovery key.',
+      encryption,
+    });
+  } catch (e) { return res.status(422).json({ message: e.message, error: e.message }); }
+});
+
+router.post('/backups/encryption/change-password', requirePerm('backup.create'), async (req, res, next) => {
+  try {
+    const { secret, new_password } = req.body || {};
+    const encryption = await changeEncryptionPassword(pool, {
+      secret, newPassword: new_password,
+    });
+    res.json({
+      message: 'Backup encryption password changed for new backups. '
+        + 'Older encrypted backups still open with the old password or the recovery key.',
+      encryption,
+    });
+  } catch (e) { return res.status(422).json({ message: e.message, error: e.message }); }
+});
+
+router.post('/backups/encryption/rotate-recovery', requirePerm('backup.create'), async (req, res, next) => {
+  try {
+    const out = await rotateRecoveryKey(pool, { secret: (req.body || {}).secret });
+    res.json({
+      message: 'New recovery key generated — shown only once. The old recovery key '
+        + 'still opens older encrypted backups.',
+      ...out,
+    });
+  } catch (e) { return res.status(422).json({ message: e.message, error: e.message }); }
+});
+
 // GET /api/backups/stats
 router.get('/backups/stats', requirePerm('backup.view'), async (req, res, next) => {
   try {
@@ -171,6 +277,7 @@ router.get('/backups/stats', requirePerm('backup.view'), async (req, res, next) 
       formatted_total_size: formatBytes(Number(sz.s)),
       last_backup_at: last.length ? last[0].created_at : null,
       schedule,
+      encryption: await encryptionStatus(pool).catch(() => null),
     });
   } catch (e) { next(e); }
 });
@@ -448,6 +555,7 @@ router.post('/backups', requirePerm('backup.create'), async (req, res, next) => 
         type: data.type, userId: req.user.id, isAutomated: false,
         customBackupPath: customPath,
         offsitePath: schedule ? schedule.offsite_path : null,
+        encrypt: typeof data.encrypt === 'boolean' ? data.encrypt : null,
       });
       const warning = backup.remote_status === 'failed'
         ? ` Offsite copy failed: ${backup.remote_error || 'unknown error'}` : '';
@@ -523,14 +631,7 @@ router.post('/backups/:id/restore', requirePerm('backup.restore'), async (req, r
       return res.status(422).json({ message: 'Restore failed: Backup file not found', error: 'Backup file not found' });
     }
     try {
-      if (backup.type === 'settings') {
-        const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
-        await restoreSettingsPayload(payload);
-      } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(backup.filename)) {
-        await restoreSqliteBackup(pool, filepath);
-      } else {
-        await restoreSqlFile(filepath);
-      }
+      await restoreBackupFile(backup, filepath, data.encryption_secret);
       await pool.query("UPDATE backup_logs SET status = 'restored' WHERE id = ?", [backup.id]);
       return res.json({ message: 'Backup restored successfully. Please refresh the page.' });
     } catch (e) {
@@ -547,7 +648,7 @@ router.post('/backups/:id/test-restore', requirePerm('backup.view'), async (req,
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [req.params.id]);
     if (!rows.length) return res.status(404).json({ message: 'Backup not found' });
     try {
-      const result = await testRestoreBackup(pool, rows[0]);
+      const result = await testRestoreBackup(pool, rows[0], { secret: (req.body || {}).encryption_secret || null });
       return res.json({
         message: result.ok ? 'Restore test passed — backup file is healthy.' : 'Restore test FAILED.',
         result,
@@ -583,6 +684,32 @@ router.post('/backups/upload/validate', requirePerm('backup.upload'), async (req
     const buffer = data.content_base64 ? Buffer.from(String(data.content_base64), 'base64') : null;
     const sql = data.sql || (buffer ? buffer.toString('utf8') : null);
     if (!sql && !buffer) return validationError(res, { file: ['The file field is required.'] });
+    if (buffer && buffer.subarray(0, backupCrypto.MAGIC.length).equals(backupCrypto.MAGIC)) {
+      const tmp = path.join(os.tmpdir(), `karobar-upload-validate-${process.pid}-${Date.now()}.enc`);
+      try {
+        await fs.promises.writeFile(tmp, buffer);
+        const parsed = await backupCrypto.readHeader(tmp);
+        if (!parsed) return res.json({ valid: false, kind: 'encrypted', errors: ['Encrypted backup header is damaged.'] });
+        const out = { valid: true, kind: 'encrypted', encrypted: true,
+          original_filename: parsed.header.original_filename, errors: [] };
+        if (data.encryption_secret) {
+          const dec = await decryptBackupToTemp(pool, tmp, data.encryption_secret);
+          try {
+            if (/\.sqlite$/i.test(parsed.header.original_filename || '')) {
+              const info = inspectSqliteBackup(dec.path);
+              out.integrity = info.integrity;
+              out.valid = info.integrity === 'ok';
+            }
+            out.decrypt_verified = true;
+          } finally { await dec.cleanup(); }
+        }
+        return res.json(out);
+      } catch (e) {
+        return res.json({ valid: false, kind: 'encrypted', errors: [e.message] });
+      } finally {
+        try { await fs.promises.unlink(tmp); } catch { /* gone */ }
+      }
+    }
     if (buffer && buffer.subarray(0, 15).toString('utf8').startsWith('SQLite format 3')) {
       if (DRIVER === 'mysql') {
         return res.json({ valid: false, errors: ['SQLite backup cannot be restored into MySQL.'] });
@@ -615,19 +742,38 @@ router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, ne
     if (byteLength > 512 * 1024 * 1024) {
       return res.status(422).json({ message: 'Validation failed', errors: ['The file must not be greater than 512000 kilobytes.'] });
     }
+    const isEncrypted = Boolean(buffer
+      && buffer.subarray(0, backupCrypto.MAGIC.length).equals(backupCrypto.MAGIC));
     const isSqlite = Boolean(buffer && buffer.subarray(0, 15).toString('utf8').startsWith('SQLite format 3'));
     if (isSqlite && DRIVER === 'mysql') {
       return res.status(422).json({ message: 'Invalid backup file', errors: ['SQLite backup cannot be restored into MySQL.'] });
     }
-    if (!isSqlite) {
+    if (!isSqlite && !isEncrypted) {
       const check = validateSqlDump(sql);
       if (!check.valid) return res.status(422).json({ message: 'Invalid backup file', errors: check.errors });
     }
     await ensureBackupDir();
-    const filename = `upload-${stamp()}-database.${isSqlite ? 'sqlite' : 'sql'}`;
+    const filename = `upload-${stamp()}-database.${isEncrypted ? 'sqlite.enc' : isSqlite ? 'sqlite' : 'sql'}`;
     const filepath = backupFilePath(filename);
-    await fs.promises.writeFile(filepath, isSqlite ? buffer : sql, isSqlite ? undefined : 'utf8');
+    await fs.promises.writeFile(filepath, (isSqlite || isEncrypted) ? buffer : sql,
+      (isSqlite || isEncrypted) ? undefined : 'utf8');
     let uploadMeta = {};
+    let uploadType = 'database';
+    if (isEncrypted) {
+      try {
+        const parsed = await backupCrypto.readHeader(filepath);
+        if (!parsed) throw new Error('Encrypted backup header is damaged.');
+        uploadMeta = {
+          encrypted: true,
+          encryption: { alg: 'AES-256-GCM', key_id: parsed.header.key_id },
+          original_filename: parsed.header.original_filename,
+        };
+        if ((parsed.header.original_ext || '') === 'json') uploadType = 'settings';
+      } catch (e) {
+        try { await fs.promises.unlink(filepath); } catch { /* gone */ }
+        return res.status(422).json({ message: 'Invalid backup file', errors: [e.message] });
+      }
+    }
     if (isSqlite) {
       try {
         const info = inspectSqliteBackup(filepath);
@@ -644,8 +790,8 @@ router.post('/backups/upload', requirePerm('backup.upload'), async (req, res, ne
       `INSERT INTO backup_logs
          (filename, type, size, path, metadata, created_by, is_automated, storage_destination,
           remote_status, status, error_message)
-       VALUES (?, 'database', ?, ?, ?, ?, 0, 'local', 'skipped', 'completed', NULL)`,
-      [filename, size, filename, JSON.stringify({ original_name: originalName, ...uploadMeta }), req.user.id ? String(req.user.id) : null]);
+       VALUES (?, ?, ?, ?, ?, ?, 0, 'local', 'skipped', 'completed', NULL)`,
+      [filename, uploadType, size, filename, JSON.stringify({ original_name: originalName, ...uploadMeta }), req.user.id ? String(req.user.id) : null]);
     const [rows] = await pool.query('SELECT * FROM backup_logs WHERE id = ? LIMIT 1', [ins.insertId]);
     const backup = publicBackup(rows[0]);
     res.status(201).json({
@@ -678,14 +824,7 @@ router.post('/backups/upload/restore', requirePerm('backup.restore'), async (req
       return res.status(404).json({ message: 'Backup file not found on server' });
     }
     try {
-      if (backup.type === 'settings') {
-        const payload = JSON.parse(await fs.promises.readFile(filepath, 'utf8'));
-        await restoreSettingsPayload(payload);
-      } else if (DRIVER !== 'mysql' && /\.sqlite$/i.test(backup.filename)) {
-        await restoreSqliteBackup(pool, filepath);
-      } else {
-        await restoreSqlFile(filepath);
-      }
+      await restoreBackupFile(backup, filepath, data.encryption_secret);
       await pool.query("UPDATE backup_logs SET status = 'restored' WHERE id = ?", [backup.id]);
       return res.json({ message: 'Backup restored successfully. Please refresh the page.' });
     } catch (e) {

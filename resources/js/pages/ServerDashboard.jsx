@@ -74,6 +74,7 @@ export default function ServerDashboard() {
   const [identity, setIdentity] = useState(null);
   const [pairingRequests, setPairingRequests] = useState([]);
   const [pairingCode, setPairingCode] = useState(null);
+  const [backupEncryption, setBackupEncryption] = useState(null);
   const fileInputRef = useRef(null);
 
   const isMigrationFile = (file) =>
@@ -98,6 +99,10 @@ export default function ServerDashboard() {
         setIdentity(idRes.data);
         setPairingRequests(Array.isArray(reqRes.data.requests) ? reqRes.data.requests : []);
       } catch { /* identity section simply stays hidden */ }
+      try {
+        const encRes = await axios.get("/api/backups/encryption", { cache: false });
+        setBackupEncryption(encRes.data.encryption);
+      } catch { /* no backup permission — status tile stays hidden */ }
     } catch (e) {
       toast.error(e?.response?.data?.message || "Failed to load server dashboard.");
     }
@@ -649,6 +654,18 @@ export default function ServerDashboard() {
                 <div><div className="text-gray-500 dark:text-slate-400">Database Size</div><div className="font-semibold text-gray-900 dark:text-white">{diagnostics.database?.size_formatted}</div></div>
                 <div><div className="text-gray-500 dark:text-slate-400">Disk Free</div><div className="font-semibold text-gray-900 dark:text-white">{diagnostics.disk?.free_formatted || "—"}</div></div>
                 <div><div className="text-gray-500 dark:text-slate-400">Last Backup</div><div className="font-semibold text-gray-900 dark:text-white">{diagnostics.last_backup ? formatDateTime(diagnostics.last_backup.created_at) : "None yet"}</div></div>
+                {backupEncryption && (
+                  <div>
+                    <div className="text-gray-500 dark:text-slate-400">Backup Encryption</div>
+                    <div className={`font-semibold ${backupEncryption.enabled ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+                      {backupEncryption.enabled ? "ON (AES-256-GCM)" : backupEncryption.pending ? "Setup pending — backups plain" : "OFF — backups plain"}
+                    </div>
+                    <button type="button" onClick={() => navigate("/backups")}
+                      className="mt-0.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+                      Manage in Backups →
+                    </button>
+                  </div>
+                )}
               </div>
               <p className="mt-3 text-xs text-gray-500 dark:text-slate-400">
                 Checked at {formatDateTime(diagnostics.checked_at)} • Data directory: {diagnostics.disk?.path}

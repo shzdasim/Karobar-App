@@ -36,6 +36,14 @@ const SQLITE_PATH =
   process.env.SQLITE_PATH || path.join(__dirname, '..', 'karobar.sqlite');
 
 let db = null;
+// Restore gate: while the live DB file is being swapped, queries wait
+// instead of reopening a half-copied file (malformed-image race).
+let gatePromise = null;
+let gateResolve = null;
+function gatedQuery(sql, params) {
+  if (gatePromise) return gatePromise.then(() => runQuery(sql, params));
+  return runQuery(sql, params);
+}
 
 function openDb() {
   if (db) return db;
@@ -864,8 +872,8 @@ let txDepth = 0;
 function createConnection() {
   const database = openDb();
   return {
-    query: (sql, params) => runQuery(sql, params),
-    execute: (sql, params) => runQuery(sql, params),
+    query: (sql, params) => gatedQuery(sql, params),
+    execute: (sql, params) => gatedQuery(sql, params),
     beginTransaction: async () => {
       if (txDepth === 0) database.exec('BEGIN IMMEDIATE');
       else database.exec(`SAVEPOINT sp${txDepth}`);
@@ -896,8 +904,8 @@ function createConnection() {
 }
 
 const pool = {
-  query: (sql, params) => runQuery(sql, params),
-  execute: (sql, params) => runQuery(sql, params),
+  query: (sql, params) => gatedQuery(sql, params),
+  execute: (sql, params) => gatedQuery(sql, params),
   getConnection: async () => createConnection(),
   end: async () => {
     if (db) {
@@ -905,12 +913,15 @@ const pool = {
         db.close();
       } catch (_) {}
       db = null;
+      uniqueIndexCache.clear();
     }
   },
   // Test/debug hooks (not part of the mysql2 interface).
   __sqlite: {
     path: () => SQLITE_PATH,
     raw: () => openDb(),
+    pause: () => { if (!gatePromise) gatePromise = new Promise((r) => { gateResolve = r; }); },
+    resume: () => { const r = gateResolve; gatePromise = null; gateResolve = null; if (r) r(); },
     translateSql,
   },
 };
