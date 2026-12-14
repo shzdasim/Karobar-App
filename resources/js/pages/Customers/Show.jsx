@@ -22,6 +22,7 @@ import {
 import { GlassCard } from "@/components/Glass.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";
 import LoyaltyCustomerCard from "@/components/LoyaltyCustomerCard.jsx";
+import InsurancePoliciesCard from "@/components/InsurancePoliciesCard.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
 
@@ -514,6 +515,7 @@ export default function ShowCustomer() {
       </div>
 
       <LoyaltyCustomerCard customer={customer} />
+      <InsurancePoliciesCard customer={customer} />
 
       {/* Regular Medicines / Products Table Card */}
       <GlassCard className="p-5 space-y-4">

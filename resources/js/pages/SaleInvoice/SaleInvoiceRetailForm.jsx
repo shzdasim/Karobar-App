@@ -22,6 +22,8 @@ import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import PrescriptionUploader from "@/components/PrescriptionUploader.jsx";
 import LoyaltyRedeem from "@/components/LoyaltyRedeem.jsx";
+import InsuranceSplitSelect, { EMPTY_INSURANCE_SELECTION } from "@/components/InsuranceSplitSelect.jsx";
+import { insuranceSplit } from "@/utils/insurance.js";
 import {
   effectiveLoyaltyRedeemPoints,
   isWalkInCustomerName,
@@ -450,6 +452,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   const { isDark, theme } = useTheme();
   const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings } = useSaleSystem();
   const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
+  const [insuranceSelection, setInsuranceSelection] = useState(EMPTY_INSURANCE_SELECTION);
   const [substituteModalTarget, setSubstituteModalTarget] = useState(null);
 
   // Memoize theme colors for performance
@@ -561,13 +564,37 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   // Loyalty redemption (new sales only — editing an invoice must not
   // redeem twice). The redeem value reduces the amount due; total_receive
   // stays money actually received and never includes points.
+  // Insurance split (gap #7): patient pays the co-pay share only; the
+  // insurer share is a claim receivable. Loyalty points can only pay
+  // the patient's share.
+  const insuranceSplitNow = insuranceSelection.policy_id
+    ? insuranceSplit(billTotal, insuranceSelection.policy)
+    : { patient_amount: billTotal, insurer_amount: 0, copay_percent: 0, capped_by: null };
+  const patientAmount = insuranceSplitNow.patient_amount;
+  const insurerAmount = insuranceSplitNow.insurer_amount;
+  const moneyDueForTotal = (totalNum, loyaltyAmt = loyaltyRedeemAmount) =>
+    Math.max(0, (insuranceSelection.policy_id
+      ? insuranceSplit(Math.round(Number(totalNum) || 0), insuranceSelection.policy).patient_amount
+      : Math.round(Number(totalNum) || 0)) - loyaltyAmt);
+  const handleInsuranceChange = (selection) => {
+    setInsuranceSelection(selection);
+    if (form.invoice_type !== "credit") {
+      setForm((prev) => ({
+        ...prev,
+        total_receive: String(Math.max(0, (selection.policy_id
+          ? insuranceSplit(Math.round(Number(prev.total || 0)), selection.policy).patient_amount
+          : Math.round(Number(prev.total || 0))) - loyaltyRedeemAmount)),
+      }));
+    }
+  };
   const loyaltyPoints = saleId
     ? 0
     : effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
-        billTotal,
+        billTotal: patientAmount,
         settings: loyaltySettings,
       });
-  const loyaltyRedeemAmount = loyaltyRedeemValue(loyaltyPoints, loyaltySettings);
+  const loyaltyRedeemAmount = Math.min(
+    patientAmount, loyaltyRedeemValue(loyaltyPoints, loyaltySettings));
   const handleLoyaltyPointsChange = (pts) => {
     setLoyaltyRedeemPoints(pts);
     if (form.invoice_type !== "credit") {
@@ -577,14 +604,12 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       );
       setForm((prev) => ({
         ...prev,
-        total_receive: String(
-          Math.max(0, Math.round(Number(prev.total || 0)) - amt)
-        ),
+        total_receive: String(moneyDueForTotal(prev.total, amt)),
       }));
     }
   };
   const cashGivenNum = form.cash_given !== "" && form.cash_given !== undefined ? Number(form.cash_given) : null;
-  const payableAfterLoyalty = Math.max(0, billTotal - loyaltyRedeemAmount);
+  const payableAfterLoyalty = Math.max(0, patientAmount - loyaltyRedeemAmount);
   const changeToReturn = form.invoice_type === "credit"
     ? (cashGivenNum !== null && Number(form.total_receive || 0) < cashGivenNum ? cashGivenNum - Number(form.total_receive || 0) : 0)
     : (cashGivenNum !== null && cashGivenNum > payableAfterLoyalty ? cashGivenNum - payableAfterLoyalty : 0);
@@ -601,7 +626,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     setForm((prev) => {
       const next = { ...prev, cash_given: val };
       if (prev.invoice_type !== "credit") {
-        next.total_receive = String(Math.max(0, totalNum - loyaltyRedeemAmount));
+        next.total_receive = String(moneyDueForTotal(totalNum));
       } else {
         if (val === "") {
           next.total_receive = "";
@@ -913,7 +938,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
             "items"
           );
           if (prev.invoice_type !== "credit") {
-            next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+            next.total_receive = String(moneyDueForTotal(next.total));
           }
           return next;
         });
@@ -1041,7 +1066,20 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       });
     }
     setOriginalItems(originalItemsMap);
-    
+    if (res.data?.insurance_policy_id) {
+      setInsuranceSelection({
+        policy_id: Number(res.data.insurance_policy_id),
+        policy: null,
+        pre_auth_no: res.data.insurance_pre_auth_no || "",
+        claim_no: res.data.insurance_claim_no || "",
+      });
+      // Stored total_receive includes the insurer share (+ loyalty);
+      // the form edits patient money only.
+      loaded.total_receive = String(Math.max(0, Math.round(
+        Number(loaded.total_receive || 0)
+        - Number(res.data.insurance_insurer_amount || 0)
+        - Number(res.data.loyalty_redeem_amount || 0))));
+    }
     setForm(loaded);
     setReceiveTouched(!shouldSync);
   };
@@ -1063,7 +1101,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         }
         // For debit, always sync total_receive with total and reset receiveTouched
         setReceiveTouched(false);
-        next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+        next.total_receive = String(moneyDueForTotal(next.total));
       }
       return next;
     });
@@ -1162,7 +1200,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     let next = recalcFooter(tmp, name);
     next[name] = v;
     // For debit sales, always keep total_receive synced to total; for credit, keep empty if untouched
-    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+    if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -1187,7 +1225,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       if (field === "item_discount_percentage") row.item_discount_percentage = value;
       items[index] = row;
       let updated = recalcFooter({ ...prev, items }, "items");
-      if (prev.invoice_type !== "credit") updated.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(updated.total || 0)) - loyaltyRedeemAmount)) : (updated.total ?? "");
+      if (prev.invoice_type !== "credit") updated.total_receive = String(moneyDueForTotal(updated.total));
       if (!receiveTouched && prev.invoice_type === "credit") updated.total_receive = "";
       return updated;
     });
@@ -1218,7 +1256,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       if (prev.invoice_type !== "credit" || !receiveTouched) {
         const afterFooter = recalcFooter(next, "items");
         if (prev.invoice_type !== "credit") {
-          afterFooter.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(afterFooter.total || 0)) - loyaltyRedeemAmount)) : (afterFooter.total ?? "");
+          afterFooter.total_receive = String(moneyDueForTotal(afterFooter.total));
         } else {
           afterFooter.total_receive = "";
         }
@@ -1233,7 +1271,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     if (form.items.length <= 1) return;
     const items = form.items.filter((_, idx) => idx !== i);
     let next = recalcFooter({ ...form, items }, "items");
-    if (form.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+    if (form.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
     if (!receiveTouched && form.invoice_type === "credit") next.total_receive = "";
     setForm(next);
   };
@@ -1261,7 +1299,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         "revert_duplicate_product"
       );
       let next = recalcFooter({ ...prev, items: items2 }, "items");
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1452,7 +1490,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       );
       let next = recalcFooter({ ...prev, items }, "items");
       // For credit sales, total_receive stays at 0 if untouched; for debit, always sync with total
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1563,7 +1601,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       items[rowIndex] = recalcItem(updated, "batch_select");
       let next = recalcFooter({ ...prev, items }, "items");
       // For credit sales, total_receive stays at 0 if untouched; for debit, always sync with total
-      if (prev.invoice_type !== "credit") next.total_receive = loyaltyRedeemAmount > 0 ? String(Math.max(0, Math.round(Number(next.total || 0)) - loyaltyRedeemAmount)) : (next.total ?? "");
+      if (prev.invoice_type !== "credit") next.total_receive = String(moneyDueForTotal(next.total));
       if (!receiveTouched && prev.invoice_type === "credit") next.total_receive = "";
       return next;
     });
@@ -1709,21 +1747,24 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     const submitCustomerForLoyalty = (customersRef.current || customers || []).find(
       (c) => String(c.id) === String(effectiveCustomerId)
     );
+    const submitSplit = insuranceSelection.policy_id
+      ? insuranceSplit(totalNum, insuranceSelection.policy)
+      : { patient_amount: totalNum, insurer_amount: 0 };
     const loyaltySubmitPoints =
       saleId || isWalkInCustomerName(submitCustomerForLoyalty?.name)
         ? 0
         : effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
-            billTotal: totalNum,
+            billTotal: submitSplit.patient_amount,
             settings: loyaltySettings,
           });
-    const loyaltySubmitAmount = loyaltyRedeemValue(
-      loyaltySubmitPoints,
-      loyaltySettings
+    const loyaltySubmitAmount = Math.min(
+      submitSplit.patient_amount,
+      loyaltyRedeemValue(loyaltySubmitPoints, loyaltySettings)
     );
-    // Money received excludes the loyalty redeem value.
+    // Money received excludes loyalty value and the insurer share.
     const recvNum =
       form.invoice_type !== "credit"
-        ? Math.max(0, totalNum - loyaltySubmitAmount)
+        ? Math.max(0, submitSplit.patient_amount - loyaltySubmitAmount)
         : Math.round(Number(form.total_receive || 0));
     {
       if (recvNum < 0) return invoiceErrors.showMessage("Total Receive cannot be negative");
@@ -1737,7 +1778,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
 
       if (
         isWalkInCustomer(resolvedCustomer) &&
-        (form.invoice_type === "credit" || recvNum + loyaltySubmitAmount < totalNum)
+        (form.invoice_type === "credit" || recvNum + loyaltySubmitAmount + submitSplit.insurer_amount < totalNum)
       ) {
         setCustomerSearchOpen(true);
         return invoiceErrors.showMessage(WALK_IN_CREDIT_ERROR);
@@ -1752,6 +1793,11 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       invoice_type: form.invoice_type ?? "debit",
       total_receive: form.invoice_type !== "credit" ? String(recvNum) : form.total_receive,
       loyalty_redeem_points: loyaltySubmitPoints > 0 ? loyaltySubmitPoints : undefined,
+      insurance_policy_id: insuranceSelection.policy_id || null,
+      insurance_pre_auth_no: insuranceSelection.policy_id
+        ? (insuranceSelection.pre_auth_no || null) : null,
+      insurance_claim_no: insuranceSelection.policy_id
+        ? (insuranceSelection.claim_no || null) : null,
       due_date: form.due_date || undefined,
       discount_percentage:
         form.discount_percentage === "-" || form.discount_percentage === "-."
@@ -2731,12 +2777,20 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                 </div>
               </div>
 
+              <InsuranceSplitSelect
+                compact
+                customerId={form.customer_id}
+                customerName={selectedCustomer?.name}
+                billTotal={billTotal}
+                value={insuranceSelection}
+                onChange={handleInsuranceChange}
+              />
               {!saleId && (
                 <LoyaltyRedeem
                   compact
                   customerId={form.customer_id}
                   customerName={selectedCustomer?.name}
-                  billTotal={billTotal}
+                  billTotal={patientAmount}
                   points={loyaltyRedeemPoints}
                   onChange={handleLoyaltyPointsChange}
                 />

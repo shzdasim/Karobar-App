@@ -203,6 +203,7 @@ export default function DashboardLayout({ children }) {
     "/payments": "Payment Vouchers",
     "/cash-drawer": "Cash Drawer",
     "/trade-schemes": "Trade Schemes",
+    "/insurance": "Insurance / TPA",
     "/trade-schemes/create": "Create Trade Scheme",
     "/live-billing": "Live Billing",
     "/party-credits": "Party Credits",

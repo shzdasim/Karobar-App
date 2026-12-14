@@ -37,6 +37,9 @@ const SECRET_FIELDS = [
 function normalizeLoyaltyFields(out) {
   const { normalizeSettings } = require('../services/loyalty');
   Object.assign(out, normalizeSettings(out));
+  // Insurance / TPA (gap #7): off by default, one boolean shape.
+  const { normalizeSettings: normalizeInsurance } = require('../services/insurance');
+  Object.assign(out, normalizeInsurance(out));
   return out;
 }
 
@@ -104,6 +107,8 @@ const SETTING_DEFAULTS = {
   loyalty_max_redeem_percent: 50, loyalty_exclude_controlled: 1,
   loyalty_excluded_category_ids: '[]',
   loyalty_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, you earned {points_earned} loyalty points at {store_name}. Your balance is {points_balance} points.',
+  // Insurance / TPA (gap #7, 2026-12-14): off by default.
+  insurance_enabled: 0,
 };
 
 
@@ -180,6 +185,8 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['loyalty_exclude_controlled', 'TINYINT(1) NOT NULL DEFAULT 1'],
   ['loyalty_excluded_category_ids', 'JSON NULL'],
   ['loyalty_whatsapp_template', 'TEXT NULL'],
+  // Insurance / TPA (migration 2026-12-14-insurance-tpa).
+  ['insurance_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
 ];
 
 let cachedSettingsCols = null;
@@ -250,7 +257,8 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'loyalty_enabled', 'loyalty_earn_rs_per_point', 'loyalty_point_value',
       'loyalty_expiry_months', 'loyalty_min_redeem_points',
       'loyalty_max_redeem_percent', 'loyalty_exclude_controlled',
-      'loyalty_excluded_category_ids', 'loyalty_whatsapp_template'];
+      'loyalty_excluded_category_ids', 'loyalty_whatsapp_template',
+      'insurance_enabled'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -500,7 +508,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'enable_drug_interaction_warnings', 'enable_cold_chain_log',
       'require_operator_pin', 'operator_pin_auto_submit',
       'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
-      'loyalty_enabled', 'loyalty_exclude_controlled',
+      'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -652,6 +660,7 @@ router.get('/sale-system', async (req, res, next) => {
           loyalty_exclude_controlled: l.loyalty_exclude_controlled === 1,
           loyalty_excluded_category_ids: l.loyalty_excluded_category_ids,
           loyalty_whatsapp_template: l.loyalty_whatsapp_template,
+          insurance_enabled: Number(s.insurance_enabled ?? 0) === 1,
         };
       })(),
       fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,

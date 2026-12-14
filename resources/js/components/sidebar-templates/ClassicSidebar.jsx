@@ -10,6 +10,7 @@ import {
   UsersIcon,
   Squares2X2Icon,
   TagIcon,
+  ShieldCheckIcon,
   CubeIcon,
   ClipboardDocumentListIcon,
   ArrowUturnLeftIcon,
@@ -232,6 +233,12 @@ export default function ClassicSidebar({
             quickCreatePath: "/trade-schemes/create",
             quickCreatePerm: "trade-scheme.create",
             quickCreateLabel: "Add Scheme",
+          },
+          {
+            name: "Insurance / TPA",
+            path: "/insurance",
+            icon: <ShieldCheckIcon className="w-5 h-5" />,
+            permAny: ["insurance.view", "insurance.manage", "customer.view"],
           },
           {
             name: "Bookers",

@@ -10,6 +10,7 @@ import {
   EyeIcon,
 } from "@heroicons/react/24/solid";
 import CustomerForm from "./CustomerForm.jsx";
+import InsurancePoliciesCard from "@/components/InsurancePoliciesCard.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
@@ -64,7 +65,15 @@ export default function EditCustomer() {
     }
     try {
       setSaving(true);
-      await axios.put(`/api/customers/${id}`, payload);
+      const { allergies = [], ...customerPayload } = payload;
+      await axios.put(`/api/customers/${id}`, customerPayload);
+      try {
+        await axios.put(`/api/customers/${id}/allergies`, { allergies });
+      } catch {
+        toast.error(
+          "Customer updated, but the allergy profile could not be saved — please save again."
+        );
+      }
       toast.success("Customer updated");
       navigate("/customers");
     } catch (err) {
@@ -152,6 +161,8 @@ export default function EditCustomer() {
         isEdit={true}
         submitLabel="Update Customer"
       />
+
+      <InsurancePoliciesCard customer={customer} />
 
       <RegularRefillReminderModal
         open={reminderOpen}

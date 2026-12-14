@@ -616,6 +616,28 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     && doc.loyaltyPointsBalance !== null && doc.loyaltyPointsBalance !== undefined) {
     totalsRows.push(['Points balance', String(Math.trunc(Number(doc.loyaltyPointsBalance))), 'Points balance']);
   }
+  // Insurance / TPA split (gap #7): only when a policy was billed on
+  // this sale; absent on every other document. Same rows on thermal,
+  // A4 and custom templates (one totals section for all designs).
+  if (doc.insurancePayerName || Number(doc.insuranceInsurerAmount) > 0
+    || Number(doc.insurancePatientAmount) > 0) {
+    const copayLabel = doc.insuranceCopayPercent !== null
+      && doc.insuranceCopayPercent !== undefined
+      ? `Patient co-pay (${Number(doc.insuranceCopayPercent)}%)` : 'Patient co-pay';
+    totalsRows.push([copayLabel, money(doc.insurancePatientAmount), 'Insurance patient co-pay']);
+    totalsRows.push([
+      doc.insurancePayerName ? `Insurer share (${doc.insurancePayerName})` : 'Insurer share',
+      money(doc.insuranceInsurerAmount), 'Insurance insurer share']);
+    if (doc.insuranceMemberNo) {
+      totalsRows.push(['Member No', String(doc.insuranceMemberNo), 'Insurance member no']);
+    }
+    if (doc.insurancePreAuthNo) {
+      totalsRows.push(['Pre-auth No', String(doc.insurancePreAuthNo), 'Insurance pre-auth no']);
+    }
+    if (doc.insuranceClaimNo) {
+      totalsRows.push(['Claim No', String(doc.insuranceClaimNo), 'Insurance claim no']);
+    }
+  }
   if (prevInfo && prevInfo.previous !== null) {
     totalsRows.push(['Previous balance', money(prevInfo.previous), 'Previous balance']);
   }

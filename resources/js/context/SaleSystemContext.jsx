@@ -10,6 +10,7 @@ import {
 import axios from "axios";
 import { useAuth } from "./AuthContext.jsx";
 import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
+import { parseInsuranceSettings } from "@/utils/insurance.js";
 
 const SaleSystemCtx = createContext(null);
 
@@ -39,6 +40,7 @@ const FALLBACK_CONTEXT = {
   rxEnforcementMode: "off",
   loyalty: LOYALTY_DEFAULTS,
   loyaltyEnabled: false,
+  insuranceEnabled: false,
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -53,6 +55,7 @@ export function SaleSystemProvider({ children }) {
   const [isSetupCompleted, setIsSetupCompleted] = useState(true);
   const [rxEnforcementMode, setRxEnforcementMode] = useState("off");
   const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
+  const [insuranceEnabled, setInsuranceEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -95,6 +98,7 @@ export function SaleSystemProvider({ children }) {
       // Loyalty settings ride on the sale-system response (loyalty_* fields)
       // so sale screens know whether to show redemption without a second call.
       setLoyalty(parseLoyaltySettings(data));
+      setInsuranceEnabled(parseInsuranceSettings(data).enabled);
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -158,10 +162,11 @@ export function SaleSystemProvider({ children }) {
       rxEnforcementMode,
       loyalty,
       loyaltyEnabled: loyalty.enabled,
+      insuranceEnabled,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, loading, fetchSaleSystem]
   );
 
   return (

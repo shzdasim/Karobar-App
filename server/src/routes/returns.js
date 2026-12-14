@@ -35,6 +35,7 @@ const { vfail } = require('../services/invoiceCalc');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
 const loyalty = require('../services/loyalty');
+const insurance = require('../services/insurance');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -719,7 +720,36 @@ async function syncSupplierLedgerForPurchaseReturn(conn, purchaseReturn, amount,
 }
 async function applySaleReturnSettlement(conn, saleReturn, user) {
   const mode = saleReturn.settlement_mode || 'cash_refund';
-  const amount = r2(toNum(saleReturn.total));
+  let amount = r2(toNum(saleReturn.total));
+  // Insurance (gap #7): on an insured invoice the patient only paid the
+  // co-pay share, so only that portion of the return is refunded /
+  // credited to the patient; the insurer portion reduces the claim
+  // (cumulative-target sync, exact across partial returns). The split
+  // is stored on the return row for edit/delete reversal.
+  saleReturn.insurance = null;
+  if (saleReturn.sale_invoice_id) {
+    const [invRows] = await conn.query(
+      'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [saleReturn.sale_invoice_id]);
+    const invoice = invRows[0] || null;
+    if (invoice && invoice.insurance_policy_id) {
+      const result = await insurance.syncClaimForReturn(conn, {
+        invoice, returnId: saleReturn.id, returnTotal: amount,
+        oldReturnTotal: saleReturn._insurance_old_total || 0,
+        oldPatientAmount: saleReturn._insurance_old_patient_amount ?? null,
+        postedNumber: saleReturn.posted_number, userId: user?.id,
+      });
+      if (result.claim_id) {
+        amount = result.patient_amount;
+        saleReturn.insurance = result;
+        await conn.query(
+          `UPDATE sale_returns SET insurance_patient_amount = ?,
+             insurance_claim_reduction = ? WHERE id = ?`,
+          [result.patient_amount, result.claim_reduction, saleReturn.id])
+          .catch(() => {}); // columns absent on an unmigrated DB: ensure runs first
+      }
+    }
+  }
+  saleReturn._settlement_amount = amount;
   if (['credit_note', 'invoice_offset'].includes(mode)) {
     await conn.query('UPDATE sale_returns SET settlement_mode = ?, credited_amount = ?, account_id = NULL WHERE id = ?',
       [mode, amount, saleReturn.id]);
@@ -735,7 +765,7 @@ async function applySaleReturnSettlement(conn, saleReturn, user) {
     ['cash_refund', saleReturn.payment_method || 'cash', saleReturn.id]);
   saleReturn.settlement_mode = 'cash_refund';
   saleReturn.credited_amount = 0;
-  await postReturnCashMovement(conn, 'sale', saleReturn, user?.id);
+  await postReturnCashMovement(conn, 'sale', { ...saleReturn, total: amount }, user?.id);
 }
 
 async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
@@ -1181,7 +1211,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
         },
       });
       const loaded = await loadSaleReturn(conn, sr.id);
-      if (loaded) loaded.loyalty = sr.loyalty || null;
+      if (loaded) { loaded.loyalty = sr.loyalty || null; loaded.insurance = sr.insurance || null; }
       return loaded;
     };
     // R18-BUG-03: two concurrent sale returns against the same sale can
@@ -1192,6 +1222,7 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
     // transient InnoDB errors.
     await ensureLiveBillingTable();
     await loyalty.ensureLoyaltySchema();
+    await insurance.ensureInsuranceSchema();
     let result;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
@@ -1227,6 +1258,7 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
     const { errors, data } = validateReturnHeader(req.body || {}, 'sale', true);
     if (Object.keys(errors).length) return validationError(res, errors);
     await loyalty.ensureLoyaltySchema();
+    await insurance.ensureInsuranceSchema();
     const result = await withTx(async (conn) => {
       const [existingRows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!existingRows.length) return null;
@@ -1262,6 +1294,28 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
          calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
          data.remarks ?? null, id]);
       const sr = { id, ...data, total: calc.total };
+      // Insurance edit bookkeeping: same source invoice adjusts by the
+      // cumulative delta; a re-linked return first restores the old
+      // invoice's claim (excluding this return), then syncs the new one.
+      const sameInvoice = Number(existing.sale_invoice_id || 0) === Number(data.sale_invoice_id || 0);
+      if (sameInvoice && existing.sale_invoice_id) {
+        sr._insurance_old_total = r2(toNum(existing.total));
+        sr._insurance_old_patient_amount = existing.insurance_patient_amount === null
+          || existing.insurance_patient_amount === undefined
+          ? null : r2(toNum(existing.insurance_patient_amount));
+      } else if (existing.sale_invoice_id) {
+        const [oldInvRows] = await conn.query(
+          'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [existing.sale_invoice_id]);
+        if (oldInvRows[0]?.insurance_policy_id) {
+          // The return row already points at the new invoice, so the
+          // old invoice's cumulative no longer counts it (subtract 0).
+          await insurance.syncClaimForReturn(conn, {
+            invoice: oldInvRows[0], returnId: id, returnTotal: 0,
+            oldReturnTotal: 0,
+            excludeReturnId: id, userId: req.user?.id,
+          });
+        }
+      }
       await createSaleItemsAndIncrease(conn, sr, data.items, sameSource ? originalItems : null);
       // Settlement: revert old, then apply new (equivalent here — no account rows).
       await revertSaleReturnSettlement(conn, existing);
@@ -1283,7 +1337,7 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
         })
         : null;
       const loaded = await loadSaleReturn(conn, id);
-      if (loaded) loaded.loyalty = loyaltyResult;
+      if (loaded) { loaded.loyalty = loyaltyResult; loaded.insurance = sr.insurance || null; }
       return loaded;
     });
     if (!result) return res.status(404).json({ message: 'Not found' });
@@ -1300,6 +1354,7 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
     const id = Number(req.params.id);
     await ensureLiveBillingTable();
     await loyalty.ensureLoyaltySchema();
+    await insurance.ensureInsuranceSchema();
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -1308,6 +1363,19 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
         await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [sr.sale_invoice_id]);
       }
       await revertSaleReturnSettlement(conn, sr);
+      // Insurance: deleting the return restores the claim to the
+      // remaining bill (this return excluded from the cumulative).
+      if (sr.sale_invoice_id) {
+        const [invRows] = await conn.query(
+          'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [sr.sale_invoice_id]);
+        if (invRows[0]?.insurance_policy_id) {
+          await insurance.syncClaimForReturn(conn, {
+            invoice: invRows[0], returnId: id, returnTotal: 0,
+            oldReturnTotal: r2(toNum(sr.total)),
+            excludeReturnId: id, userId: req.user?.id,
+          });
+        }
+      }
       // Loyalty: clawed points back, restored points debited again.
       await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });
       await revertSaleItems(conn, id);

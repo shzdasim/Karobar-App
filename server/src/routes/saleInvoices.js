@@ -67,6 +67,7 @@ async function emitClinicalOverride(conn, result, invoiceId, postedNumber) {
   });
 }
 const loyalty = require('../services/loyalty');
+const insurance = require('../services/insurance');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -148,6 +149,9 @@ function idempotencyPayloadHash(d, items) {
     total: r2(Number(d.total) || 0),
     total_receive: r2(Number(d.total_receive) || 0),
     loyalty_redeem_points: Math.trunc(Number(d.loyalty_redeem_points) || 0),
+    insurance_policy_id: d.insurance_policy_id ? Number(d.insurance_policy_id) : null,
+    insurance_pre_auth_no: d.insurance_pre_auth_no || null,
+    insurance_claim_no: d.insurance_claim_no || null,
     payment_method: d.payment_method || 'cash',
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -231,6 +235,16 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       loyaltyPointsBalance: cust.loyalty_points_balance === undefined
         || cust.loyalty_points_balance === null
         ? null : Math.trunc(Number(cust.loyalty_points_balance) || 0),
+      // Insurance split (gap #7): printed only when a policy was billed.
+      insurancePayerName: inv.insurance_payer_name || '',
+      insuranceMemberNo: inv.insurance_member_no || '',
+      insurancePreAuthNo: inv.insurance_pre_auth_no || '',
+      insuranceClaimNo: inv.insurance_claim_no || '',
+      insuranceCopayPercent: inv.insurance_copay_percent === null
+        || inv.insurance_copay_percent === undefined
+        ? null : Number(inv.insurance_copay_percent),
+      insurancePatientAmount: Number(inv.insurance_patient_amount || 0),
+      insuranceInsurerAmount: Number(inv.insurance_insurer_amount || 0),
       paidLabel: 'Received',
       balanceLabel: 'Remaining (this bill)',
       totalDueLabel: 'Customer total due',
@@ -303,7 +317,33 @@ async function loadInvoice(conn, id) {
     } : null,
   }));
   const remaining = Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0);
+  // Insurance claim summary (gap #7); absent table/claim = null.
+  let insuranceInfo = null;
+  if (inv.insurance_policy_id) {
+    try {
+      const [claimRows] = await conn.query(
+        `SELECT cl.*, pay.name AS payer_name, pol.member_no, pol.plan_name
+           FROM insurance_claims cl
+           JOIN insurance_payers pay ON pay.id = cl.payer_id
+           LEFT JOIN customer_insurance_policies pol ON pol.id = cl.policy_id
+          WHERE cl.sale_invoice_id = ? LIMIT 1`, [id]);
+      insuranceInfo = claimRows.length
+        ? insurance.serializeClaim(claimRows[0])
+        : {
+          policy_id: Number(inv.insurance_policy_id),
+          payer_id: inv.insurance_payer_id ? Number(inv.insurance_payer_id) : null,
+          payer_name: inv.insurance_payer_name || null,
+          member_no: inv.insurance_member_no || null,
+          patient_amount: Number(inv.insurance_patient_amount || 0),
+          claim_amount: Number(inv.insurance_insurer_amount || 0),
+          pre_auth_no: inv.insurance_pre_auth_no || null,
+          claim_no: inv.insurance_claim_no || null,
+          status: null,
+        };
+    } catch { insuranceInfo = null; }
+  }
   return {
+    insurance: insuranceInfo,
     ...inv,
     customer: custRows[0] || null,
     items,
@@ -450,6 +490,118 @@ async function prepareLoyaltyReceive(data, body, calc, moneyReceive) {
   return settings;
 }
 
+// Insurance / TPA tender (gap #7, 2026-12-14): payload total_receive is
+// MONEY from the patient only; insurance_policy_id selects the policy
+// whose co-pay split the server computes. Stored total_receive is
+// money + loyalty value + insurer share, so remaining shows only the
+// patient's unpaid co-pay and deposits move only the money part. The
+// insurer share becomes a claim receivable (services/insurance.js).
+function parseInsuranceSelection(body, fallback = null) {
+  const b = body || {};
+  const nested = b.insurance && typeof b.insurance === 'object' ? b.insurance : {};
+  const explicit = b.insurance_policy_id !== undefined || nested.policy_id !== undefined;
+  const rawPolicy = b.insurance_policy_id !== undefined ? b.insurance_policy_id : nested.policy_id;
+  let policyId = null;
+  if (explicit) {
+    policyId = rawPolicy === null || rawPolicy === '' ? null : Number(rawPolicy);
+    if (policyId !== null && (!Number.isInteger(policyId) || policyId <= 0)) {
+      fail(422, {
+        message: 'The selected insurance policy is invalid.',
+        errors: { insurance_policy_id: ['The selected insurance policy is invalid.'] },
+      });
+    }
+  } else if (fallback) {
+    policyId = Number(fallback.policy_id) || null;
+  }
+  const pick = (key, nestedKey, fallbackVal) => {
+    const v = b[key] !== undefined ? b[key] : nested[nestedKey];
+    if (v !== undefined) return v === null || String(v).trim() === '' ? null : String(v).trim().slice(0, 100);
+    return fallbackVal || null;
+  };
+  return {
+    explicit,
+    policy_id: policyId,
+    pre_auth_no: pick('insurance_pre_auth_no', 'pre_auth_no', fallback?.pre_auth_no),
+    claim_no: pick('insurance_claim_no', 'claim_no', fallback?.claim_no),
+  };
+}
+
+async function prepareInsuranceReceive(data, body, calc) {
+  data._insurance_amount = 0;
+  data._insurance_split = null;
+  if (!data.insurance_policy_id) return null;
+  await insurance.ensureInsuranceSchema();
+  const settings = await insurance.loadInsuranceSettings(pool);
+  const [custRows] = await pool.query(
+    'SELECT id, name FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+  const split = await insurance.validatePolicyForSale(pool, {
+    settings, customerId: data.customer_id, customerName: custRows[0]?.name,
+    policyId: data.insurance_policy_id, date: data.date, total: calc.total,
+    excludeInvoiceId: data._existing_invoice_id || null,
+    preserveExisting: !!data._insurance_preserve,
+  });
+  data._insurance_split = split;
+  data._insurance_amount = split.insurer_amount;
+  // Patient money due = co-pay share less loyalty tender and store
+  // credit applied. Money above that would double-count the insurer
+  // share, so a full-pay debit sale caps at the co-pay due; explicit
+  // split legs above the due are a loud 422 (they are real movements).
+  if (Number(data._loyalty_amount || 0) > split.patient_amount + 0.009) {
+    fail(422, {
+      message: `Loyalty redemption Rs. ${Number(data._loyalty_amount).toFixed(2)} exceeds the patient co-pay share Rs. ${split.patient_amount.toFixed(2)} — points can only pay the patient's share.`,
+      errors: { loyalty_redeem_points: ['Loyalty redemption exceeds the patient co-pay share.'] },
+    });
+  }
+  const creditApplied = r2(Number(data.apply_credit_amount || 0));
+  const moneyDue = Math.max(0, r2(split.patient_amount
+    - Number(data._loyalty_amount || 0) - creditApplied));
+  data._insurance_money_due = moneyDue;
+  if (Array.isArray(data.split_payments) && data.split_payments.length) {
+    const splitSum = r2(data.split_payments.reduce((sum, l) => sum + (Number(l.amount) || 0), 0));
+    if (splitSum > moneyDue + 0.009) {
+      fail(422, {
+        message: `Split payments Rs. ${splitSum.toFixed(2)} exceed the patient co-pay due Rs. ${moneyDue.toFixed(2)} — the insurer share is a receivable, not cash at the counter.`,
+        errors: { split_payments: ['Split payments exceed the patient co-pay due.'] },
+      });
+    }
+    data._money_receive = splitSum;
+  } else if (Number(data._money_receive || 0) > moneyDue) {
+    data._money_receive = moneyDue;
+  }
+  data.total_receive = r2(Number(data._money_receive || 0)
+    + Number(data._loyalty_amount || 0) + split.insurer_amount);
+  return split;
+}
+
+// Authoritative re-validation inside the sale tx (annual-cap usage can
+// move between prepare and commit). Adjusts money/total_receive if the
+// capped split changed.
+async function revalidateInsuranceInTx(conn, data) {
+  if (!data.insurance_policy_id) { data._insurance_split = null; data._insurance_amount = 0; return null; }
+  const settings = await insurance.loadInsuranceSettings(conn);
+  const [custRows] = await conn.query(
+    'SELECT id, name FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
+  const split = await insurance.validatePolicyForSale(conn, {
+    settings, customerId: data.customer_id, customerName: custRows[0]?.name,
+    policyId: data.insurance_policy_id, date: data.date, total: data.total,
+    excludeInvoiceId: data._existing_invoice_id || null,
+    preserveExisting: !!data._insurance_preserve,
+  });
+  data._insurance_split = split;
+  data._insurance_amount = split.insurer_amount;
+  const creditApplied = r2(Number(data.apply_credit_amount || 0));
+  const moneyDue = Math.max(0, r2(split.patient_amount
+    - Number(data._loyalty_amount || 0) - creditApplied));
+  data._insurance_money_due = moneyDue;
+  if (!(Array.isArray(data.split_payments) && data.split_payments.length)
+    && Number(data._money_receive || 0) > moneyDue) {
+    data._money_receive = moneyDue;
+  }
+  data.total_receive = r2(Number(data._money_receive || 0)
+    + Number(data._loyalty_amount || 0) + split.insurer_amount);
+  return split;
+}
+
 // ---------- Sale receipts (2026-12-03, Malik's decision; non-cash wired
 // 2026-12-04, dedicated fix run — same treatment as PIs/payments) ----------
 // A sale's direct receipt, as (account, amount, method) legs. Split sales
@@ -506,7 +658,8 @@ async function postSaleReceipt(conn, data, invoiceId, postedNumber, userId) {
   // already carry money amounts; _money_receive is the single-method sum.
   const moneyReceive = data._money_receive !== undefined
     ? data._money_receive
-    : r2(Number(data.total_receive || 0) - Number(data._loyalty_amount || 0));
+    : r2(Number(data.total_receive || 0) - Number(data._loyalty_amount || 0)
+      - Number(data._insurance_amount || 0));
   const legs = await resolveSaleReceiptLegs(conn, data, data.account_id || null, moneyReceive);
   for (const leg of legs) {
     await deposit(conn, leg.account, leg.amount, 'sale_invoice', invoiceId, `${piMethodLabel(leg.method)} sale ${postedNumber} received`, userId);
@@ -531,7 +684,8 @@ async function validateCreditLimits(conn, data, user, existingInvoice) {
     const cashCheckTarget = clientTotal !== null && clientTotal !== undefined ? Math.min(total, clientTotal) : total;
     const cashGivenUnderpaid = data._cash_given !== undefined && data._cash_given !== null && data._cash_given !== ''
       && !Number.isNaN(Number(data._cash_given))
-      && r2(Number(data._cash_given) + creditApplied + Number(data._loyalty_amount || 0)) < (cashCheckTarget - 0.009);
+      && r2(Number(data._cash_given) + creditApplied + Number(data._loyalty_amount || 0)
+        + Number(data._insurance_amount || 0)) < (cashCheckTarget - 0.009);
     if (invoiceType === 'credit' || unpaidAmount > 0.009 || cashGivenUnderpaid) {
       const msg = 'Walk-In Customer bills cannot be saved with unpaid credit (Udhar)—select or create a named Customer if the bill is not paid in full.';
       fail(422, { message: msg, errors: { customer_id: [msg], total_receive: [msg] } });
@@ -1066,8 +1220,13 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const applyCredit = r2(Number(data.apply_credit_amount || 0));
     if (applyCredit > 0) data.invoice_type = 'credit';
     data.loyalty_redeem_points = parseLoyaltyRedeemPoints(body, 0);
+    const insuranceSel = parseInsuranceSelection(body);
+    data.insurance_policy_id = insuranceSel.policy_id;
+    data.insurance_pre_auth_no = insuranceSel.pre_auth_no;
+    data.insurance_claim_no = insuranceSel.claim_no;
     const moneyReceive = resolveTotalReceive(data, calc, body);
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
+    await prepareInsuranceReceive(data, body, calc);
     // SQ5-BUG-01: bind the key to the canonical payload (hash of the
     // server-validated payload). Computed here — after calc + total_receive
     // are final — so every dedup point below compares the same value.
@@ -1262,12 +1421,18 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data.total_receive = r2(Number(data._money_receive || 0) + loyaltyRedeem.amount);
       data._loyalty_customer = loyaltyCustomer;
       data._loyalty_settings = loyaltySettings;
+      // Insurance: authoritative split inside the tx (annual cap usage
+      // re-read); total_receive gains the insurer receivable share.
+      await revalidateInsuranceInTx(conn, data);
       const posted = await nextSalePostedNumber(conn);
       const [docCols] = await conn.query(
         `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
            AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital',
-             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount')`
+             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount',
+             'insurance_policy_id', 'insurance_payer_id', 'insurance_patient_amount',
+             'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
+             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1292,6 +1457,17 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (hasDoc.has('loyalty_points_earned')) {
         insCols.push('loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount');
         insVals.push(loyaltyEarn.points, loyaltyRedeem.points, loyaltyRedeem.amount);
+      }
+      if (hasDoc.has('insurance_policy_id')) {
+        const sp = data._insurance_split;
+        insCols.push('insurance_policy_id', 'insurance_payer_id', 'insurance_patient_amount',
+          'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
+          'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no');
+        insVals.push(sp ? Number(sp.policy.id) : null, sp ? sp.payer_id : null,
+          sp ? sp.patient_amount : 0, sp ? sp.insurer_amount : 0,
+          sp ? sp.copay_percent : null, sp ? sp.payer_name : null,
+          sp ? sp.member_no : null, sp ? (data.insurance_pre_auth_no || null) : null,
+          sp ? (data.insurance_claim_no || null) : null);
       }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
@@ -1357,6 +1533,17 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         redeemPoints: data.loyalty_redeem_points || 0, billTotal: data.total,
         userId: req.user.id,
       });
+      // Insurance claim auto-created in the same tx; the sale
+      // idempotency dedup above + the unique claim-per-invoice index
+      // make a replayed create produce exactly one claim.
+      data._insurance = data._insurance_split
+        ? await insurance.applySaleInsurance(conn, {
+          invoiceId, postedNumber: posted, customerId: data.customer_id,
+          date: data.date, split: data._insurance_split,
+          preAuthNo: data.insurance_pre_auth_no, claimNo: data.insurance_claim_no,
+          userId: req.user.id,
+        })
+        : null;
       if ((data.invoice_type || 'debit') === 'credit') {
         await createCustomerInvoiceLedger(conn, {
           customerId: data.customer_id, invoiceId, entryDate: String(data.date).slice(0, 10),
@@ -1392,6 +1579,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           loyalty_points_earned: data._loyalty?.earned ?? 0,
           loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
           loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
+          insurance_claim_id: data._insurance?.claim_id ?? null,
+          insurance_insurer_amount: data._insurance?.insurer_amount ?? 0,
+          insurance_patient_amount: data._insurance?.patient_amount ?? 0,
         },
       });
       // Prescriptions staged on the create page attach in the same
@@ -1407,6 +1597,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
+        insurance: data._insurance || null,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
       } };
@@ -1585,7 +1776,25 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       || body.loyalty_redeem_points === null || body.loyalty_redeem_points === '';
     data.loyalty_redeem_points = parseLoyaltyRedeemPoints(
       body, Math.trunc(Number(invoice.loyalty_points_redeemed) || 0));
+    // Insurance: an omitted policy preserves the invoice's existing
+    // policy (legacy edit forms); an explicit null removes insurance
+    // (paid claims block in applySaleInsurance). Preserving the same
+    // policy waives the enabled check so turning insurance off never
+    // strands an existing claim.
+    const insuranceSel = parseInsuranceSelection(body, invoice.insurance_policy_id ? {
+      policy_id: invoice.insurance_policy_id,
+      pre_auth_no: invoice.insurance_pre_auth_no,
+      claim_no: invoice.insurance_claim_no,
+    } : null);
+    data.insurance_policy_id = insuranceSel.policy_id;
+    data.insurance_pre_auth_no = insuranceSel.pre_auth_no;
+    data.insurance_claim_no = insuranceSel.claim_no;
+    data._existing_invoice_id = id;
+    data._insurance_preserve = !!invoice.insurance_policy_id
+      && Number(data.insurance_policy_id) === Number(invoice.insurance_policy_id)
+      && Number(data.customer_id) === Number(invoice.customer_id);
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
+    await prepareInsuranceReceive(data, body, calc);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
@@ -1646,6 +1855,18 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       });
       data._loyalty_amount = data._loyalty.redeem_amount;
       data.total_receive = r2(Number(data._money_receive || 0) + data._loyalty.redeem_amount);
+      // Insurance recalculation in the same tx: split re-validated
+      // against current annual-cap usage (this invoice excluded), the
+      // claim amount/ledger sync to the edited bill less returns, a
+      // removed policy cancels the claim, paid claims guard changes.
+      await revalidateInsuranceInTx(conn, data);
+      data._insurance = await insurance.applySaleInsurance(conn, {
+        invoiceId: id, postedNumber: data.posted_number || locked.posted_number,
+        customerId: data.customer_id, date: data.date,
+        split: data._insurance_split,
+        preAuthNo: data.insurance_pre_auth_no, claimNo: data.insurance_claim_no,
+        userId: req.user.id,
+      });
       for (const ret of loyaltyReturnRows) {
         await loyalty.applyReturnLoyalty(conn, {
           returnId: ret.id, postedNumber: ret.posted_number,
@@ -1672,7 +1893,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sale_invoices'
            AND COLUMN_NAME IN ('doctor_id', 'doctor_pmdc', 'doctor_hospital',
-             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount')`
+             'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount',
+             'insurance_policy_id', 'insurance_payer_id', 'insurance_patient_amount',
+             'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
+             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -1705,7 +1929,8 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
       const newSaleLegs = (isSplitPut || newSaleMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newSaleMethod))
         ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null,
-          Math.max(0, r2(submittedReceive - allocated - Number(data._loyalty_amount || 0))))
+          Math.max(0, r2(submittedReceive - allocated - Number(data._loyalty_amount || 0)
+            - Number(data._insurance_amount || 0))))
         : [];
       const newSaleMoney = new Map(); // accountId -> { account, amount, method }
       for (const leg of newSaleLegs) {
@@ -1766,6 +1991,18 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         updSets.push('loyalty_points_earned = ?', 'loyalty_points_redeemed = ?', 'loyalty_redeem_amount = ?');
         updVals.push(data._loyalty?.earned ?? 0, data._loyalty?.redeemed ?? 0,
           data._loyalty?.redeem_amount ?? 0);
+      }
+      if (hasDoc.has('insurance_policy_id')) {
+        const sp = data._insurance_split;
+        updSets.push('insurance_policy_id = ?', 'insurance_payer_id = ?',
+          'insurance_patient_amount = ?', 'insurance_insurer_amount = ?',
+          'insurance_copay_percent = ?', 'insurance_payer_name = ?',
+          'insurance_member_no = ?', 'insurance_pre_auth_no = ?', 'insurance_claim_no = ?');
+        updVals.push(sp ? Number(sp.policy.id) : null, sp ? sp.payer_id : null,
+          sp ? sp.patient_amount : 0, sp ? sp.insurer_amount : 0,
+          sp ? sp.copay_percent : null, sp ? sp.payer_name : null,
+          sp ? sp.member_no : null, sp ? (data.insurance_pre_auth_no || null) : null,
+          sp ? (data.insurance_claim_no || null) : null);
       }
       updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
@@ -1859,6 +2096,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         loyalty_points_redeemed: data._loyalty?.redeemed ?? 0,
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
+        insurance: data._insurance || null,
         ...(data._rxOverride?.warning ? { rx_warning: data._rxOverride } : {}),
         ...clinicalWarningFields(data._clinical),
       } };
@@ -1889,6 +2127,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       return res.status(422).json({ message: 'Cannot reverse this invoice because linked sale returns exist. Please reverse or remove the returns first.' });
     }
     await loyalty.ensureLoyaltySchema();
+    await insurance.ensureInsuranceSchema();
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -1945,6 +2184,12 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         invoiceId: id, postedNumber: locked.posted_number,
         reason: `Invoice reversed: ${reason}`, userId: req.user.id,
       });
+      // Insurance: claim cancelled + receivable written off in the same
+      // tx; a claim the payer already paid blocks the reversal.
+      const insuranceCancellation = await insurance.cancelClaimForInvoice(conn, {
+        invoiceId: id, postedNumber: locked.posted_number,
+        reason: `Invoice reversed: ${reason}`, userId: req.user.id,
+      });
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       // Correction 2: idempotency_key + hash stay on the reversed row
       // permanently — the row is the tombstone. A delayed retry of the
@@ -1969,7 +2214,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: {
         message: 'Sale invoice reversed successfully.', invoice: serialize(fresh),
-        loyalty: loyaltyReversal,
+        loyalty: loyaltyReversal, insurance: insuranceCancellation,
       } };
     });
     if (result) {
@@ -2031,7 +2276,8 @@ router.post('/:id/cheque-status', requirePerm('sale-invoice.update'), async (req
       // Stored total_receive includes any loyalty tender; a cheque only
       // ever clears the money part.
       const clearAmount = r2(Number(locked.total_receive || 0)
-        - Number(locked.loyalty_redeem_amount || 0));
+        - Number(locked.loyalty_redeem_amount || 0)
+        - Number(locked.insurance_insurer_amount || 0));
       if (!(clearAmount > 0)) {
         return { status: 422, body: { message: 'There is no received amount to clear on this invoice.' } };
       }
@@ -2074,6 +2320,7 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     if (invoice.idempotency_key) await ensureIdempotencyTable().catch(() => {});
     await ensureLiveBillingTable();
     await loyalty.ensureLoyaltySchema();
+    await insurance.ensureInsuranceSchema();
     let deletedPrescriptionRows = [];
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
@@ -2118,7 +2365,8 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
           // Store credit is money the shop kept; loyalty tender is
           // restored as points below, never converted to credit.
           const received = r2(Number(locked.total_receive || 0)
-            - Number(locked.loyalty_redeem_amount || 0));
+            - Number(locked.loyalty_redeem_amount || 0)
+            - Number(locked.insurance_insurer_amount || 0));
           await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
           if (mode === 'credit' && received > 0) {
             await conn.query(
@@ -2135,6 +2383,13 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
       await loyalty.reverseInvoiceLoyalty(conn, {
         invoiceId: id, postedNumber: locked.posted_number,
         reason: 'Invoice deleted — loyalty reversed', userId: req.user.id,
+      });
+      // Insurance: claim cancelled before the invoice row goes (the
+      // cancelled claim + ledger survive with sale_invoice_id SET NULL);
+      // a paid claim blocks the delete.
+      await insurance.cancelClaimForInvoice(conn, {
+        invoiceId: id, postedNumber: locked.posted_number,
+        reason: 'Invoice deleted — claim cancelled', userId: req.user.id,
       });
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_invoice', entityId: id,

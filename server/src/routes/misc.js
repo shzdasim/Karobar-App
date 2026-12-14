@@ -368,6 +368,10 @@ async function resolveShareContext(type, params) {
             ['Due date', dateOnly(inv.due_date)],
             ['Doctor', inv.doctor_name || ''],
             ['Patient', inv.patient_name && inv.patient_name !== ctx.recipient_name ? inv.patient_name : ''],
+            ...(inv.insurance_payer_name ? [['Insurance', inv.insurance_payer_name]] : []),
+            ...(inv.insurance_member_no ? [['Member No', inv.insurance_member_no]] : []),
+            ...(inv.insurance_pre_auth_no ? [['Pre-auth No', inv.insurance_pre_auth_no]] : []),
+            ...(inv.insurance_claim_no ? [['Claim No', inv.insurance_claim_no]] : []),
           ],
           items,
           totals: [
@@ -387,6 +391,14 @@ async function resolveShareContext(type, params) {
             ...((num(inv.loyalty_points_earned) || num(inv.loyalty_points_redeemed))
               && inv.c_loyalty_balance !== null && inv.c_loyalty_balance !== undefined
               ? [['Points balance', String(Math.trunc(num(inv.c_loyalty_balance)))]] : []),
+            // Insurance split (gap #7), only when a policy was billed.
+            ...(inv.insurance_payer_name || num(inv.insurance_insurer_amount)
+              ? [
+                [`Patient co-pay${inv.insurance_copay_percent !== null && inv.insurance_copay_percent !== undefined ? ` (${num(inv.insurance_copay_percent)}%)` : ''}`,
+                  fmtMoney(sym, inv.insurance_patient_amount)],
+                [`Insurer share${inv.insurance_payer_name ? ` (${inv.insurance_payer_name})` : ''}`,
+                  fmtMoney(sym, inv.insurance_insurer_amount)],
+              ] : []),
             ...(netDue ? [['Customer total due', fmtMoney(sym, netDue)]] : []),
           ],
           remarks: inv.remarks || '',

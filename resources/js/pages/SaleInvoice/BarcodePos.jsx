@@ -38,6 +38,8 @@ import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import SubstituteProductsModal from "@/components/SubstituteProductsModal.jsx";
 import LoyaltyRedeem from "@/components/LoyaltyRedeem.jsx";
+import InsuranceSplitSelect, { EMPTY_INSURANCE_SELECTION } from "@/components/InsuranceSplitSelect.jsx";
+import { insuranceSplit } from "@/utils/insurance.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import {
   effectiveLoyaltyRedeemPoints,
@@ -106,6 +108,7 @@ export default function BarcodePos() {
   const [availableCreditTotal, setAvailableCreditTotal] = useState(0);
   const [applyCreditAmount, setApplyCreditAmount] = useState("");
   const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
+  const [insuranceSelection, setInsuranceSelection] = useState(EMPTY_INSURANCE_SELECTION);
 
   // Parked Carts state (Multi-customer queueing + server-synced /api/invoice-drafts)
   const [parkedCarts, setParkedCarts] = useState([]);
@@ -274,6 +277,7 @@ export default function BarcodePos() {
       setAvailableCreditTotal(0);
       setApplyCreditAmount("");
     setLoyaltyRedeemPoints(0);
+    setInsuranceSelection(EMPTY_INSURANCE_SELECTION);
       return;
     }
     (async () => {
@@ -352,19 +356,28 @@ export default function BarcodePos() {
     const grandTotal = Math.max(0, Math.round(gross - itemDiscount - overallDiscount));
     const totalUnits = items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
 
-    // Loyalty redemption reduces the amount due but is NOT money received:
-    // total_receive below stays cash/card/wallet only.
+    // Insurance split (gap #7): the patient pays the co-pay share only;
+    // the insurer share is a claim receivable, never counter cash.
+    const split = insuranceSelection.policy_id
+      ? insuranceSplit(grandTotal, insuranceSelection.policy)
+      : { patient_amount: grandTotal, insurer_amount: 0, copay_percent: 0, capped_by: null };
+    const patientAmount = split.patient_amount;
+    const insurerAmount = split.insurer_amount;
+    // Loyalty redemption reduces the patient amount due but is NOT money
+    // received: total_receive below stays cash/card/wallet only. Points
+    // can only pay the patient's co-pay share.
     const loyaltyPoints = effectiveLoyaltyRedeemPoints(loyaltyRedeemPoints, {
-      billTotal: grandTotal,
+      billTotal: patientAmount,
       settings: loyaltySettings,
     });
-    const loyaltyRedeemAmount = loyaltyRedeemValue(loyaltyPoints, loyaltySettings);
+    const loyaltyRedeemAmount = Math.min(
+      patientAmount, loyaltyRedeemValue(loyaltyPoints, loyaltySettings));
     const creditApplied = Math.min(
-      Math.max(0, grandTotal - loyaltyRedeemAmount),
+      Math.max(0, patientAmount - loyaltyRedeemAmount),
       availableCreditTotal,
       Math.max(0, Number(applyCreditAmount) || 0)
     );
-    const netPayableAfterCredit = Math.max(0, grandTotal - creditApplied - loyaltyRedeemAmount);
+    const netPayableAfterCredit = Math.max(0, patientAmount - creditApplied - loyaltyRedeemAmount);
 
     const cashNum = Number(cashGiven) || 0;
     const changeDue = Math.max(0, cashNum - netPayableAfterCredit);
@@ -377,12 +390,15 @@ export default function BarcodePos() {
       creditApplied,
       loyaltyPoints,
       loyaltyRedeemAmount,
+      patientAmount,
+      insurerAmount,
+      insuranceSplit: split,
       netPayableAfterCredit,
       totalUnits,
       totalItems: items.length,
       changeDue,
     };
-  }, [items, discountAmount, cashGiven, availableCreditTotal, applyCreditAmount, loyaltyRedeemPoints, loyaltySettings]);
+  }, [items, discountAmount, cashGiven, availableCreditTotal, applyCreditAmount, loyaltyRedeemPoints, loyaltySettings, insuranceSelection]);
 
   // Trigger visual scan pulse
   const triggerPulse = (item, action) => {
@@ -597,6 +613,7 @@ export default function BarcodePos() {
       setSplitCardAmount("");
       setApplyCreditAmount("");
     setLoyaltyRedeemPoints(0);
+    setInsuranceSelection(EMPTY_INSURANCE_SELECTION);
       setDiscountAmount(0);
       setRemarks("");
       setLastScanned(null);
@@ -732,6 +749,7 @@ export default function BarcodePos() {
     setSplitCardAmount("");
     setApplyCreditAmount("");
     setLoyaltyRedeemPoints(0);
+    setInsuranceSelection(EMPTY_INSURANCE_SELECTION);
     setDiscountAmount(0);
     setRemarks("");
     setLastScanned(null);
@@ -807,7 +825,7 @@ export default function BarcodePos() {
       const cardLeg = Math.max(0, Number(splitCardAmount) || 0);
       const totalSplitPaid = cashLeg + cardLeg;
 
-      if (totalSplitPaid + creditToApply + totals.loyaltyRedeemAmount < totals.grandTotal && isWalkIn) {
+      if (totalSplitPaid + creditToApply + totals.loyaltyRedeemAmount + totals.insurerAmount < totals.grandTotal && isWalkIn) {
         toast.error(walkInCreditError);
         return;
       }
@@ -830,7 +848,7 @@ export default function BarcodePos() {
         });
       }
       totalReceive = Math.min(netAfterCredit, totalSplitPaid);
-      if (totalReceive + creditToApply + totals.loyaltyRedeemAmount < totals.grandTotal) {
+      if (totalReceive + creditToApply + totals.loyaltyRedeemAmount + totals.insurerAmount < totals.grandTotal) {
         invoiceType = "credit";
       }
     } else {
@@ -861,6 +879,11 @@ export default function BarcodePos() {
         split_payments: splitPaymentsPayload,
         apply_credit_amount: creditToApply > 0 ? creditToApply : undefined,
         loyalty_redeem_points: totals.loyaltyPoints > 0 ? totals.loyaltyPoints : undefined,
+        insurance_policy_id: insuranceSelection.policy_id || undefined,
+        insurance_pre_auth_no: insuranceSelection.policy_id
+          ? (insuranceSelection.pre_auth_no || undefined) : undefined,
+        insurance_claim_no: insuranceSelection.policy_id
+          ? (insuranceSelection.claim_no || undefined) : undefined,
         discount_amount: totals.overallDiscount,
         gross_amount: totals.gross,
         total: totals.grandTotal,
@@ -937,6 +960,7 @@ export default function BarcodePos() {
       setSplitCardAmount("");
       setApplyCreditAmount("");
     setLoyaltyRedeemPoints(0);
+    setInsuranceSelection(EMPTY_INSURANCE_SELECTION);
       setPaymentRef("");
       setDiscountAmount(0);
       setRemarks("");
@@ -1699,9 +1723,10 @@ export default function BarcodePos() {
                 <div className="text-3xl sm:text-4xl font-black font-mono tracking-tight text-blue-600 dark:text-blue-400">
                   Rs. {totals.netPayableAfterCredit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </div>
-                {(totals.loyaltyRedeemAmount > 0 || totals.creditApplied > 0) && (
+                {(totals.loyaltyRedeemAmount > 0 || totals.creditApplied > 0 || totals.insurerAmount > 0) && (
                   <div className={`text-xs font-semibold ${isDark ? "text-slate-400" : "text-slate-500"}`}>
                     Bill total Rs. {totals.grandTotal.toFixed(2)}
+                    {totals.insurerAmount > 0 && <> − insurer claim Rs. {totals.insurerAmount.toFixed(2)} (patient co-pay Rs. {totals.patientAmount.toFixed(2)})</>}
                     {totals.loyaltyRedeemAmount > 0 && <> − loyalty Rs. {totals.loyaltyRedeemAmount.toFixed(2)}</>}
                     {totals.creditApplied > 0 && <> − credit Rs. {totals.creditApplied.toFixed(2)}</>}
                   </div>
@@ -1773,10 +1798,18 @@ export default function BarcodePos() {
                 </div>
               </div>
 
-              <LoyaltyRedeem
+              <InsuranceSplitSelect
                 customerId={selectedCustomerId}
                 customerName={selectedCustomer?.name}
                 billTotal={totals.grandTotal}
+                value={insuranceSelection}
+                onChange={setInsuranceSelection}
+                compact
+              />
+              <LoyaltyRedeem
+                customerId={selectedCustomerId}
+                customerName={selectedCustomer?.name}
+                billTotal={totals.patientAmount}
                 points={loyaltyRedeemPoints}
                 onChange={setLoyaltyRedeemPoints}
               />
