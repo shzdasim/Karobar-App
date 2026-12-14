@@ -15,6 +15,7 @@ import {
   BeakerIcon,
   ChartBarIcon,
   GiftIcon,
+  ScaleIcon,
 } from '@heroicons/react/24/outline';
 import { usePermissions } from '@/api/usePermissions.js';
 import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
@@ -34,6 +35,7 @@ const PrescriptionsReport = lazy(() => import('./PrescriptionsReport.jsx'));
 const MissingReports = lazy(() => import('./MissingReports.jsx'));
 const LoyaltyReport = lazy(() => import('./LoyaltyReport.jsx'));
 const AdvanceTaxReport = lazy(() => import('./AdvanceTaxReport.jsx'));
+const ZakatReport = lazy(() => import('./ZakatReport.jsx'));
 
 const REPORT_CATEGORIES = [
   { key: 'financial', label: 'Financial & Tax' },
@@ -50,6 +52,7 @@ const REPORTS = [
   { key: 'outstanding-aging', category: 'financial', label: 'Outstanding Aging', icon: BanknotesIcon, perms: ['report.outstanding-aging.view'] },
   { key: 'loyalty', category: 'financial', label: 'Loyalty Points', icon: GiftIcon, perms: ['report.net-profit.view', 'report.sale-detail.view'], loyaltyOnly: true },
   { key: 'advance-tax', category: 'financial', label: 'Advance Tax 236H', icon: DocumentCurrencyDollarIcon, perms: ['advance-tax.view', 'advance-tax.manage', 'report.net-profit.view'] },
+  { key: 'zakat', category: 'financial', label: 'Zakat', icon: ScaleIcon, perms: ['zakat.view', 'zakat.manage'] },
   // Sales, Purchases & Returns
   { key: 'sale-detail', category: 'sales-purchases', label: 'Sale Detail', icon: DocumentCurrencyDollarIcon, perms: ['report.sale-detail.view'] },
   { key: 'purchase-detail', category: 'sales-purchases', label: 'Purchase Detail', icon: ClipboardDocumentIcon, perms: ['report.purchase-detail.view'] },
@@ -152,6 +155,7 @@ export default function ReportsCenter({ category = 'financial' }) {
         {activeKey === 'prescriptions' && <PrescriptionsReport />}
         {activeKey === 'loyalty' && loyaltyEnabled && <LoyaltyReport />}
         {activeKey === 'advance-tax' && <AdvanceTaxReport />}
+        {activeKey === 'zakat' && <ZakatReport />}
       </Suspense>
     </div>
   );

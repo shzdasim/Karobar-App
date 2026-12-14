@@ -2,7 +2,7 @@
 // LicenseController, ThemeSettingController.
 const express = require('express');
 const { pool } = require('../db');
-const { serialize, validationError } = require('../helpers');
+const { serialize, validationError, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { testSmtp } = require('../services/mailer');
@@ -43,6 +43,9 @@ function normalizeLoyaltyFields(out) {
   // Advance tax 236H: off by default, rates/mode one shape.
   const { normalizeSettings: normalizeAdvanceTax } = require('../services/advanceTax');
   Object.assign(out, normalizeAdvanceTax(out));
+  // Zakat snapshot: off by default, method choices one shape.
+  const { normalizeSettings: normalizeZakat } = require('../services/zakat');
+  Object.assign(out, normalizeZakat(out));
   return out;
 }
 
@@ -120,6 +123,13 @@ const SETTING_DEFAULTS = {
   advance_tax_enabled: 0, advance_tax_shop_atl: 0,
   advance_tax_atl_rate: 0.5, advance_tax_non_atl_rate: 2.5,
   advance_tax_wholesale_mode: 'charge', advance_tax_purchase_record: 1,
+  // Zakat snapshot (2026-12-14): off by default; see services/zakat.js.
+  zakat_enabled: 0, zakat_valuation_basis: 'retail', zakat_nisab_basis: 'silver',
+  zakat_silver_price_per_tola: 0, zakat_gold_price_per_tola: 0,
+  zakat_metal_price_date: null, zakat_metal_price_source: null,
+  zakat_doubtful_percent: 0, zakat_liabilities_mode: 'due_12m',
+  zakat_include_advance_tax: 0, zakat_anniversary_type: 'hijri',
+  zakat_anniversary_date: null,
 };
 
 
@@ -214,6 +224,19 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['advance_tax_non_atl_rate', 'DECIMAL(5,2) NOT NULL DEFAULT 2.5'],
   ['advance_tax_wholesale_mode', "VARCHAR(16) NOT NULL DEFAULT 'charge'"],
   ['advance_tax_purchase_record', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  // Zakat snapshot (migration 2026-12-14-zakat-snapshot).
+  ['zakat_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['zakat_valuation_basis', "VARCHAR(16) NOT NULL DEFAULT 'retail'"],
+  ['zakat_nisab_basis', "VARCHAR(16) NOT NULL DEFAULT 'silver'"],
+  ['zakat_silver_price_per_tola', 'DECIMAL(15,2) NOT NULL DEFAULT 0'],
+  ['zakat_gold_price_per_tola', 'DECIMAL(15,2) NOT NULL DEFAULT 0'],
+  ['zakat_metal_price_date', 'TEXT NULL'],
+  ['zakat_metal_price_source', 'VARCHAR(255) NULL'],
+  ['zakat_doubtful_percent', 'DECIMAL(5,2) NOT NULL DEFAULT 0'],
+  ['zakat_liabilities_mode', "VARCHAR(16) NOT NULL DEFAULT 'due_12m'"],
+  ['zakat_include_advance_tax', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['zakat_anniversary_type', "VARCHAR(16) NOT NULL DEFAULT 'hijri'"],
+  ['zakat_anniversary_date', 'TEXT NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -291,7 +314,13 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'refill_whatsapp_template',
       'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate',
       'advance_tax_non_atl_rate', 'advance_tax_wholesale_mode',
-      'advance_tax_purchase_record'];
+      'advance_tax_purchase_record',
+      'zakat_enabled', 'zakat_valuation_basis', 'zakat_nisab_basis',
+      'zakat_silver_price_per_tola', 'zakat_gold_price_per_tola',
+      'zakat_metal_price_date', 'zakat_metal_price_source',
+      'zakat_doubtful_percent', 'zakat_liabilities_mode',
+      'zakat_include_advance_tax', 'zakat_anniversary_type',
+      'zakat_anniversary_date'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -586,6 +615,55 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       }
       updates.advance_tax_wholesale_mode = mode;
     }
+    // Zakat validation: method choices loud 422, prices/doubtful bounded.
+    for (const [f, allowed] of [
+      ['zakat_valuation_basis', ['retail', 'wholesale', 'cost']],
+      ['zakat_nisab_basis', ['silver', 'gold']],
+      ['zakat_liabilities_mode', ['due_12m', 'due_now', 'none']],
+      ['zakat_anniversary_type', ['hijri', 'ramadan', 'gregorian']],
+    ]) {
+      if (updates[f] !== undefined) {
+        const v = String(updates[f] || '').trim().toLowerCase();
+        if (!allowed.includes(v)) {
+          return res.status(422).json({
+            message: `The ${f} must be one of: ${allowed.join(', ')}.`,
+            errors: { [f]: ['Invalid choice.'] },
+          });
+        }
+        updates[f] = v;
+      }
+    }
+    for (const [f, max] of [['zakat_silver_price_per_tola', null],
+      ['zakat_gold_price_per_tola', null], ['zakat_doubtful_percent', 100]]) {
+      if (updates[f] !== undefined) {
+        const v = updates[f] === null || updates[f] === '' ? NaN : Number(updates[f]);
+        if (!Number.isFinite(v) || v < 0 || (max !== null && v > max)) {
+          return res.status(422).json({
+            message: `The ${f} must be a number ${max !== null ? `between 0 and ${max}` : 'of 0 or more'}.`,
+            errors: { [f]: ['Out of range.'] },
+          });
+        }
+        updates[f] = Math.round(v * 100) / 100;
+      }
+    }
+    for (const f of ['zakat_metal_price_date', 'zakat_anniversary_date']) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = String(updates[f]).slice(0, 10);
+        if (!isCalendarDate(v)) {
+          return res.status(422).json({
+            message: `The ${f} must be a valid date (YYYY-MM-DD).`,
+            errors: { [f]: ['Invalid date.'] },
+          });
+        }
+        updates[f] = v;
+      } else if (updates[f] === '') {
+        updates[f] = null;
+      }
+    }
+    if (updates.zakat_metal_price_source !== undefined) {
+      updates.zakat_metal_price_source = updates.zakat_metal_price_source
+        ? String(updates.zakat_metal_price_source).slice(0, 255) : null;
+    }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
       'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
@@ -596,6 +674,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record',
+      'zakat_enabled', 'zakat_include_advance_tax',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -759,6 +838,12 @@ router.get('/sale-system', async (req, res, next) => {
               advance_tax_non_atl_rate: a.advance_tax_non_atl_rate,
               advance_tax_wholesale_mode: a.advance_tax_wholesale_mode,
               advance_tax_purchase_record: a.advance_tax_purchase_record === 1,
+              ...(() => {
+                const { normalizeSettings: normZakat } = require('../services/zakat');
+                const z = normZakat(s);
+                return { ...z, zakat_enabled: z.zakat_enabled === 1,
+                  zakat_include_advance_tax: z.zakat_include_advance_tax === 1 };
+              })(),
             };
           })(),
         };

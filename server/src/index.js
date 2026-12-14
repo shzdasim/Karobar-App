@@ -184,6 +184,9 @@ app.use('/api', require('./routes/refill'));
 // Advance income tax u/s 236H (/api/advance-tax/*): summary, ledger,
 // FBR deposits, CPR, certificate, quarterly/annual exports.
 app.use('/api', require('./routes/advanceTax'));
+// Zakat snapshot (/api/zakat/*): capture/finalise/revision, paid
+// tracking, statement print/PDF, year comparison. Default OFF.
+app.use('/api', require('./routes/zakat'));
 // Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
 app.use('/api', require('./routes/clinical'));
 app.use('/api', require('./routes/settings'));

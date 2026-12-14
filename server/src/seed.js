@@ -63,6 +63,8 @@ const PERMISSIONS = [
   "insurance.payment.create",
   "advance-tax.view",
   "advance-tax.manage",
+  "zakat.view",
+  "zakat.manage",
   "refill.view",
   "refill.manage",
   "loyalty.adjust",

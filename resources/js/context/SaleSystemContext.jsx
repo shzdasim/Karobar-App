@@ -12,6 +12,7 @@ import { useAuth } from "./AuthContext.jsx";
 import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
 import { parseInsuranceSettings } from "@/utils/insurance.js";
 import { parseAdvanceTaxSettings, ADVANCE_TAX_DEFAULTS } from "@/utils/advanceTax.js";
+import { parseZakatSettings, ZAKAT_DEFAULTS } from "@/utils/zakat.js";
 import { saleSystemFlags } from "@/utils/channelPrices.js";
 
 const SaleSystemCtx = createContext(null);
@@ -46,6 +47,8 @@ const FALLBACK_CONTEXT = {
   insuranceEnabled: false,
   advanceTax: ADVANCE_TAX_DEFAULTS,
   advanceTaxEnabled: false,
+  zakat: ZAKAT_DEFAULTS,
+  zakatEnabled: false,
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -62,6 +65,7 @@ export function SaleSystemProvider({ children }) {
   const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
   const [insuranceEnabled, setInsuranceEnabled] = useState(false);
   const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
+  const [zakat, setZakat] = useState(ZAKAT_DEFAULTS);
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -106,6 +110,7 @@ export function SaleSystemProvider({ children }) {
       setLoyalty(parseLoyaltySettings(data));
       setInsuranceEnabled(parseInsuranceSettings(data).enabled);
       setAdvanceTax(parseAdvanceTaxSettings(data));
+      setZakat(parseZakatSettings(data));
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -171,10 +176,12 @@ export function SaleSystemProvider({ children }) {
       insuranceEnabled,
       advanceTax,
       advanceTaxEnabled: advanceTax.enabled,
+      zakat,
+      zakatEnabled: zakat.enabled,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, zakat, loading, fetchSaleSystem]
   );
 
   return (

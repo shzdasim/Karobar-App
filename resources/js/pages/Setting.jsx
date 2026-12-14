@@ -50,6 +50,8 @@ import FbrSetting from "@/components/settings/FbrSetting.jsx";
 import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
 import InsuranceSetting from "@/components/settings/InsuranceSetting.jsx";
 import AdvanceTaxSetting from "@/components/settings/AdvanceTaxSetting.jsx";
+import ZakatSetting from "@/components/settings/ZakatSetting.jsx";
+import { parseZakatSettings } from "@/utils/zakat.js";
 import { parseAdvanceTaxSettings } from "@/utils/advanceTax.js";
 import RefillSetting from "@/components/settings/RefillSetting.jsx";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
@@ -308,6 +310,18 @@ export default function Setting() {
     advance_tax_non_atl_rate: 2.5,
     advance_tax_wholesale_mode: "charge",
     advance_tax_purchase_record: true,
+    zakat_enabled: false,
+    zakat_valuation_basis: "retail",
+    zakat_nisab_basis: "silver",
+    zakat_silver_price_per_tola: 0,
+    zakat_gold_price_per_tola: 0,
+    zakat_metal_price_date: "",
+    zakat_metal_price_source: "",
+    zakat_doubtful_percent: 0,
+    zakat_liabilities_mode: "due_12m",
+    zakat_include_advance_tax: false,
+    zakat_anniversary_type: "hijri",
+    zakat_anniversary_date: "",
     refill_enabled: false,
     refill_exclude_controlled: true,
     refill_exclude_antibiotics: true,
@@ -627,6 +641,20 @@ export default function Setting() {
               advance_tax_wholesale_mode: a.wholesaleMode,
               advance_tax_purchase_record: a.purchaseRecord,
             }; })(),
+            ...(() => { const z = parseZakatSettings(data); return {
+              zakat_enabled: z.enabled,
+              zakat_valuation_basis: z.valuationBasis,
+              zakat_nisab_basis: z.nisabBasis,
+              zakat_silver_price_per_tola: z.silverPricePerTola,
+              zakat_gold_price_per_tola: z.goldPricePerTola,
+              zakat_metal_price_date: z.metalPriceDate || "",
+              zakat_metal_price_source: z.metalPriceSource || "",
+              zakat_doubtful_percent: z.doubtfulPercent,
+              zakat_liabilities_mode: z.liabilitiesMode,
+              zakat_include_advance_tax: z.includeAdvanceTax,
+              zakat_anniversary_type: z.anniversaryType,
+              zakat_anniversary_date: z.anniversaryDate || "",
+            }; })(),
             ...(() => { const r = parseRefillSettings(data); return {
               refill_enabled: r.enabled,
               refill_exclude_controlled: r.excludeControlled,
@@ -792,6 +820,18 @@ export default function Setting() {
       fd.append("advance_tax_non_atl_rate", String(form.advance_tax_non_atl_rate ?? 2.5));
       fd.append("advance_tax_wholesale_mode", form.advance_tax_wholesale_mode === "absorb" ? "absorb" : "charge");
       fd.append("advance_tax_purchase_record", form.advance_tax_purchase_record !== false ? "1" : "0");
+      fd.append("zakat_enabled", form.zakat_enabled ? "1" : "0");
+      fd.append("zakat_valuation_basis", form.zakat_valuation_basis || "retail");
+      fd.append("zakat_nisab_basis", form.zakat_nisab_basis || "silver");
+      fd.append("zakat_silver_price_per_tola", String(form.zakat_silver_price_per_tola ?? 0));
+      fd.append("zakat_gold_price_per_tola", String(form.zakat_gold_price_per_tola ?? 0));
+      fd.append("zakat_metal_price_date", form.zakat_metal_price_date || "");
+      fd.append("zakat_metal_price_source", form.zakat_metal_price_source || "");
+      fd.append("zakat_doubtful_percent", String(form.zakat_doubtful_percent ?? 0));
+      fd.append("zakat_liabilities_mode", form.zakat_liabilities_mode || "due_12m");
+      fd.append("zakat_include_advance_tax", form.zakat_include_advance_tax ? "1" : "0");
+      fd.append("zakat_anniversary_type", form.zakat_anniversary_type || "hijri");
+      fd.append("zakat_anniversary_date", form.zakat_anniversary_date || "");
       fd.append("refill_enabled", form.refill_enabled ? "1" : "0");
       fd.append("refill_exclude_controlled", form.refill_exclude_controlled ? "1" : "0");
       fd.append("refill_exclude_antibiotics", form.refill_exclude_antibiotics ? "1" : "0");
@@ -1181,6 +1221,7 @@ export default function Setting() {
           {activeTab === "fbr" && (
             <div className="space-y-4">
               <AdvanceTaxSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <ZakatSetting form={form} setForm={setForm} disableInputs={disableInputs} />
               <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
             </div>
           )}
