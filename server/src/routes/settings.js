@@ -109,6 +109,10 @@ const SETTING_DEFAULTS = {
   loyalty_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, you earned {points_earned} loyalty points at {store_name}. Your balance is {points_balance} points.',
   // Insurance / TPA (gap #7, 2026-12-14): off by default.
   insurance_enabled: 0,
+  // Refill automation (gap #10, 2026-12-14): off by default, staff-triggered.
+  refill_enabled: 0, refill_exclude_controlled: 1, refill_exclude_antibiotics: 1,
+  refill_default_cycle_days: 30, refill_reminder_lead_days: 3,
+  refill_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, your {product_name} refill is due on {due_date} at {store_name}. Reply to this message and we will keep it ready for you.',
 };
 
 
@@ -187,6 +191,13 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['loyalty_whatsapp_template', 'TEXT NULL'],
   // Insurance / TPA (migration 2026-12-14-insurance-tpa).
   ['insurance_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  // Refill automation (migration 2026-12-14-refill-automation).
+  ['refill_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['refill_exclude_controlled', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['refill_exclude_antibiotics', 'TINYINT(1) NOT NULL DEFAULT 1'],
+  ['refill_default_cycle_days', 'INT NOT NULL DEFAULT 30'],
+  ['refill_reminder_lead_days', 'INT NOT NULL DEFAULT 3'],
+  ['refill_whatsapp_template', 'TEXT NULL'],
 ];
 
 let cachedSettingsCols = null;
@@ -258,7 +269,10 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'loyalty_expiry_months', 'loyalty_min_redeem_points',
       'loyalty_max_redeem_percent', 'loyalty_exclude_controlled',
       'loyalty_excluded_category_ids', 'loyalty_whatsapp_template',
-      'insurance_enabled'];
+      'insurance_enabled',
+      'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
+      'refill_default_cycle_days', 'refill_reminder_lead_days',
+      'refill_whatsapp_template'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -501,6 +515,25 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         });
       }
     }
+    for (const [f, min, max] of [['refill_default_cycle_days', 3, 180], ['refill_reminder_lead_days', 0, 30]]) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isInteger(v) || v < min || v > max) {
+          return res.status(422).json({
+            message: `The ${f} must be an integer between ${min} and ${max}.`,
+            errors: { [f]: ['Out of range.'] },
+          });
+        }
+        updates[f] = v;
+      }
+    }
+    if (updates.refill_whatsapp_template !== undefined && updates.refill_whatsapp_template !== null
+      && (typeof updates.refill_whatsapp_template !== 'string' || updates.refill_whatsapp_template.length > 2000)) {
+      return res.status(422).json({
+        message: 'The refill_whatsapp_template must be a string of at most 2000 characters.',
+        errors: { refill_whatsapp_template: ['Must be a string of at most 2000 characters.'] },
+      });
+    }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
       'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
@@ -509,6 +542,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'require_operator_pin', 'operator_pin_auto_submit',
       'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
+      'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -661,6 +695,7 @@ router.get('/sale-system', async (req, res, next) => {
           loyalty_excluded_category_ids: l.loyalty_excluded_category_ids,
           loyalty_whatsapp_template: l.loyalty_whatsapp_template,
           insurance_enabled: Number(s.insurance_enabled ?? 0) === 1,
+          refill_enabled: Number(s.refill_enabled ?? 0) === 1,
         };
       })(),
       fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,

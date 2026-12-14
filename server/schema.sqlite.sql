@@ -447,7 +447,13 @@ CREATE TABLE IF NOT EXISTS settings (
   loyalty_exclude_controlled INTEGER NOT NULL DEFAULT 1,
   loyalty_excluded_category_ids TEXT NULL,
   loyalty_whatsapp_template TEXT NULL,
-  insurance_enabled INTEGER NOT NULL DEFAULT 0
+  insurance_enabled INTEGER NOT NULL DEFAULT 0,
+  refill_enabled INTEGER NOT NULL DEFAULT 0,
+  refill_exclude_controlled INTEGER NOT NULL DEFAULT 1,
+  refill_exclude_antibiotics INTEGER NOT NULL DEFAULT 1,
+  refill_default_cycle_days INTEGER NOT NULL DEFAULT 30,
+  refill_reminder_lead_days INTEGER NOT NULL DEFAULT 3,
+  refill_whatsapp_template TEXT NULL
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
   UPDATE settings SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -2682,3 +2688,46 @@ CREATE INDEX IF NOT EXISTS idx_insurance_claims_customer ON insurance_claims (cu
 CREATE INDEX IF NOT EXISTS idx_insurance_payments_claim ON insurance_claim_payments (claim_id);
 CREATE INDEX IF NOT EXISTS idx_insurance_ledger_payer ON insurance_ledger (payer_id, id);
 CREATE INDEX IF NOT EXISTS idx_insurance_ledger_claim ON insurance_ledger (claim_id);
+
+-- Refill automation gap #10 (2026-12-14): detected/manual patient refill
+-- plans + staff action events. WhatsApp is staff-triggered only.
+CREATE TABLE IF NOT EXISTS refill_plans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  cycle_days INTEGER NOT NULL DEFAULT 30,
+  reminder_lead_days INTEGER NOT NULL DEFAULT 3,
+  status VARCHAR(32) NOT NULL DEFAULT 'active',
+  source VARCHAR(32) NOT NULL DEFAULT 'detected',
+  manual_cycle INTEGER NOT NULL DEFAULT 0,
+  last_purchase_date TEXT NULL,
+  last_sale_invoice_id INTEGER NULL,
+  next_due_date TEXT NULL,
+  snoozed_until TEXT NULL,
+  last_reminded_at TEXT NULL,
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT refill_plans_customer_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
+  CONSTRAINT refill_plans_product_fk FOREIGN KEY (product_id) REFERENCES products (id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS refill_plans_customer_product_unique ON refill_plans (customer_id, product_id);
+CREATE INDEX IF NOT EXISTS idx_refill_plans_due ON refill_plans (status, next_due_date);
+CREATE INDEX IF NOT EXISTS idx_refill_plans_customer ON refill_plans (customer_id);
+CREATE TABLE IF NOT EXISTS refill_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  plan_id INTEGER NULL,
+  customer_id INTEGER NOT NULL,
+  product_id INTEGER NULL,
+  action VARCHAR(48) NOT NULL,
+  channel VARCHAR(32) NULL,
+  message TEXT NULL,
+  sale_invoice_id INTEGER NULL,
+  revenue NUMERIC(15,2) NOT NULL DEFAULT 0,
+  detail TEXT NULL,
+  actor_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_refill_events_plan ON refill_events (plan_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_refill_events_action ON refill_events (action, created_at);

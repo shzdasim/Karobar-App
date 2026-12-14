@@ -61,6 +61,8 @@ const PERMISSIONS = [
   "insurance.manage",
   "insurance.claims.manage",
   "insurance.payment.create",
+  "refill.view",
+  "refill.manage",
   "loyalty.adjust",
   "loyalty.view",
   "live-billing.view",

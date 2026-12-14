@@ -49,6 +49,8 @@ import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/se
 import FbrSetting from "@/components/settings/FbrSetting.jsx";
 import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
 import InsuranceSetting from "@/components/settings/InsuranceSetting.jsx";
+import RefillSetting from "@/components/settings/RefillSetting.jsx";
+import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
 
 registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
@@ -79,7 +81,7 @@ const SETTING_GROUPS = [
       { id: "sale", label: "Sales & POS", subtitle: "Sale mode, industry, currency & loyalty points", icon: ShoppingCartIcon,
         keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer insurance tpa claim copay payer policy" },
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
-        keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy" },
+        keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy refill reminder chronic repeat medicine" },
     ],
   },
   {
@@ -296,6 +298,12 @@ export default function Setting() {
     loyalty_excluded_category_ids: [],
     loyalty_whatsapp_template: DEFAULT_LOYALTY_WHATSAPP_TEMPLATE,
     insurance_enabled: false,
+    refill_enabled: false,
+    refill_exclude_controlled: true,
+    refill_exclude_antibiotics: true,
+    refill_default_cycle_days: 30,
+    refill_reminder_lead_days: 3,
+    refill_whatsapp_template: DEFAULT_REFILL_TEMPLATE,
   });
 
   const [cubeUsageSummary, setCubeUsageSummary] = useState(null);
@@ -599,6 +607,14 @@ export default function Setting() {
             loyalty_excluded_category_ids: l.excludedCategoryIds,
             loyalty_whatsapp_template: l.whatsappTemplate,
             insurance_enabled: data.insurance_enabled === true || data.insurance_enabled === 1 || data.insurance_enabled === "1",
+            ...(() => { const r = parseRefillSettings(data); return {
+              refill_enabled: r.enabled,
+              refill_exclude_controlled: r.excludeControlled,
+              refill_exclude_antibiotics: r.excludeAntibiotics,
+              refill_default_cycle_days: r.defaultCycleDays,
+              refill_reminder_lead_days: r.reminderLeadDays,
+              refill_whatsapp_template: r.whatsappTemplate,
+            }; })(),
           };
         })(),
       });
@@ -748,6 +764,12 @@ export default function Setting() {
       fd.append("loyalty_excluded_category_ids", JSON.stringify(parseExcludedCategoryIds(form.loyalty_excluded_category_ids)));
       fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
       fd.append("insurance_enabled", form.insurance_enabled ? "1" : "0");
+      fd.append("refill_enabled", form.refill_enabled ? "1" : "0");
+      fd.append("refill_exclude_controlled", form.refill_exclude_controlled ? "1" : "0");
+      fd.append("refill_exclude_antibiotics", form.refill_exclude_antibiotics ? "1" : "0");
+      fd.append("refill_default_cycle_days", String(form.refill_default_cycle_days ?? 30));
+      fd.append("refill_reminder_lead_days", String(form.refill_reminder_lead_days ?? 3));
+      fd.append("refill_whatsapp_template", form.refill_whatsapp_template ?? "");
 
       if (files.length > 0 && files[0].file) {
         fd.append("logo", files[0].file);
@@ -1113,7 +1135,10 @@ export default function Setting() {
           )}
 
           {activeTab === "pharmacy_clinical" && (
-            <PharmacyClinicalSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            <div className="space-y-4">
+              <PharmacyClinicalSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <RefillSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+            </div>
           )}
 
           {activeTab === "operator-pin" && (

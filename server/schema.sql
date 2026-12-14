@@ -387,7 +387,13 @@ CREATE TABLE IF NOT EXISTS settings (
   loyalty_exclude_controlled TINYINT(1) NOT NULL DEFAULT 1,
   loyalty_excluded_category_ids JSON NULL,
   loyalty_whatsapp_template TEXT NULL,
-  insurance_enabled TINYINT(1) NOT NULL DEFAULT 0
+  insurance_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  refill_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  refill_exclude_controlled TINYINT(1) NOT NULL DEFAULT 1,
+  refill_exclude_antibiotics TINYINT(1) NOT NULL DEFAULT 1,
+  refill_default_cycle_days INT NOT NULL DEFAULT 30,
+  refill_reminder_lead_days INT NOT NULL DEFAULT 3,
+  refill_whatsapp_template TEXT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (
@@ -2440,3 +2446,43 @@ CREATE TABLE IF NOT EXISTS insurance_ledger (
           CONSTRAINT insurance_ledger_return_fk FOREIGN KEY (sale_return_id) REFERENCES sale_returns (id) ON DELETE SET NULL,
           CONSTRAINT insurance_ledger_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Refill automation gap #10 (2026-12-14).
+CREATE TABLE IF NOT EXISTS refill_plans (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  customer_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NOT NULL,
+  cycle_days INT NOT NULL DEFAULT 30,
+  reminder_lead_days INT NOT NULL DEFAULT 3,
+  status VARCHAR(32) NOT NULL DEFAULT 'active',
+  source VARCHAR(32) NOT NULL DEFAULT 'detected',
+  manual_cycle TINYINT(1) NOT NULL DEFAULT 0,
+  last_purchase_date DATE NULL,
+  last_sale_invoice_id BIGINT UNSIGNED NULL,
+  next_due_date DATE NULL,
+  snoozed_until DATE NULL,
+  last_reminded_at DATETIME NULL,
+  notes TEXT NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY refill_plans_customer_product_unique (customer_id, product_id),
+  KEY idx_refill_plans_due (status, next_due_date),
+  KEY idx_refill_plans_customer (customer_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS refill_events (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  plan_id BIGINT UNSIGNED NULL,
+  customer_id BIGINT UNSIGNED NOT NULL,
+  product_id BIGINT UNSIGNED NULL,
+  action VARCHAR(48) NOT NULL,
+  channel VARCHAR(32) NULL,
+  message TEXT NULL,
+  sale_invoice_id BIGINT UNSIGNED NULL,
+  revenue DECIMAL(15,2) NOT NULL DEFAULT 0,
+  detail TEXT NULL,
+  actor_id BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_refill_events_plan (plan_id, created_at),
+  KEY idx_refill_events_action (action, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

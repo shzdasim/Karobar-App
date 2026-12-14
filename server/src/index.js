@@ -178,6 +178,9 @@ app.use('/api', require('./routes/loyalty'));
 // Insurance / TPA gap #7 (/api/insurance/*): payers, policies, claims,
 // insurer payments, receivable ledger, aging report.
 app.use('/api', require('./routes/insurance'));
+// Refill automation gap #10 (/api/refills/*): detection, queue,
+// staff-triggered WhatsApp, reorder drafts, report. No auto-send.
+app.use('/api', require('./routes/refill'));
 // Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
 app.use('/api', require('./routes/clinical'));
 app.use('/api', require('./routes/settings'));

@@ -204,6 +204,7 @@ export default function DashboardLayout({ children }) {
     "/cash-drawer": "Cash Drawer",
     "/trade-schemes": "Trade Schemes",
     "/insurance": "Insurance / TPA",
+    "/refills": "Refill Reminders",
     "/trade-schemes/create": "Create Trade Scheme",
     "/live-billing": "Live Billing",
     "/party-credits": "Party Credits",

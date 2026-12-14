@@ -11,6 +11,7 @@ import {
   Squares2X2Icon,
   TagIcon,
   ShieldCheckIcon,
+  ArrowPathIcon,
   CubeIcon,
   ClipboardDocumentListIcon,
   ArrowUturnLeftIcon,
@@ -239,6 +240,12 @@ export default function ClassicSidebar({
             path: "/insurance",
             icon: <ShieldCheckIcon className="w-5 h-5" />,
             permAny: ["insurance.view", "insurance.manage", "customer.view"],
+          },
+          {
+            name: "Refill Reminders",
+            path: "/refills",
+            icon: <ArrowPathIcon className="w-5 h-5" />,
+            permAny: ["refill.view", "refill.manage", "customer.view"],
           },
           {
             name: "Bookers",
