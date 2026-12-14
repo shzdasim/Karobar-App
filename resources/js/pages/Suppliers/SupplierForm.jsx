@@ -7,6 +7,7 @@ import {
   getReactSelectStyles,
 } from "@/components/ExpiryReturnPolicyFields.jsx";
 import { useTheme } from "@/context/ThemeContext";
+import { ATL_STATUSES } from "@/utils/advanceTax.js";
 
 const TAX_STATUS_OPTIONS = [
   { value: "unregistered", label: "Unregistered" },
@@ -31,6 +32,8 @@ export default function SupplierForm({
     email: initialData?.email || "",
     tax_number: initialData?.tax_number || "",
     tax_status: initialData?.tax_status || "unregistered",
+    atl_status: initialData?.atl_status || "unknown",
+    atl_verified_at: initialData?.atl_verified_at ? String(initialData.atl_verified_at).slice(0, 10) : "",
     credit_limit: initialData?.credit_limit ?? "",
     credit_days: initialData?.credit_days ?? "",
     opening_balance: "",
@@ -77,6 +80,8 @@ export default function SupplierForm({
         email: initialData.email || "",
         tax_number: initialData.tax_number || "",
         tax_status: initialData.tax_status || "unregistered",
+        atl_status: initialData.atl_status || "unknown",
+        atl_verified_at: initialData.atl_verified_at ? String(initialData.atl_verified_at).slice(0, 10) : "",
         credit_limit: initialData.credit_limit ?? "",
         credit_days: initialData.credit_days ?? "",
         opening_balance: "",
@@ -213,6 +218,46 @@ export default function SupplierForm({
                 setForm((p) => ({ ...p, tax_number: e.target.value }))
               }
               onKeyDown={(e) => focusNext(e, creditLimitRef)}
+              className="w-full h-[38px]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+              ATL Status (advance tax 236H)
+            </label>
+            <Select
+              options={ATL_STATUSES}
+              value={
+                ATL_STATUSES.find(
+                  (o) => o.value === (form.atl_status || "unknown")
+                ) || ATL_STATUSES[0]
+              }
+              onChange={(opt) =>
+                setForm((p) => ({ ...p, atl_status: opt?.value || "unknown" }))
+              }
+              isSearchable={false}
+              styles={selectStyles}
+              menuPortalTarget={
+                typeof document !== "undefined" ? document.body : null
+              }
+            />
+            <p className="mt-1 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+              Exempt suppliers are not charged/recorded for 236H unless an
+              amount is entered on the purchase bill.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+              ATL Verified On
+            </label>
+            <GlassInput
+              type="date"
+              value={form.atl_verified_at || ""}
+              onChange={(e) =>
+                setForm((p) => ({ ...p, atl_verified_at: e.target.value }))
+              }
               className="w-full h-[38px]"
             />
           </div>

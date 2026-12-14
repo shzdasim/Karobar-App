@@ -169,7 +169,15 @@ export function recalcFooter(form, changedField = null) {
     taxAmt = (taxableBase * taxPct) / 100;
   }
 
-  const totalFloat = taxableBase + taxAmt;
+  // Advance tax u/s 236H (wholesale only — retail forms never set
+  // advance_tax_rate/mode, so this is inert there). Charge mode adds
+  // it to the bill total; absorb records it without changing total.
+  const advRate = n(form.advance_tax_rate);
+  const advMode = String(form.advance_tax_mode || "").toLowerCase();
+  const advAmount = advRate > 0 && ["charge", "absorb"].includes(advMode)
+    ? r2(Math.max(0, taxableBase) * advRate / 100)
+    : 0;
+  const totalFloat = taxableBase + taxAmt + (advMode === "charge" ? advAmount : 0);
   const totalRounded = Math.round(totalFloat); // integer total
 
   const nextForm = {
@@ -180,6 +188,7 @@ export function recalcFooter(form, changedField = null) {
     tax_amount: taxAmt === 0 ? "" : String(r2(taxAmt)),
     item_discount: r2(itemDiscSum),
     gross_amount: r2(grossSum),
+    advance_tax_amount: advAmount,
     total: String(totalRounded), // integer string, no decimals
   };
 

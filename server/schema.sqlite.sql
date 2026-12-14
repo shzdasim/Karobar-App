@@ -119,7 +119,9 @@ CREATE TABLE IF NOT EXISTS brands (
   expiry_return_policy VARCHAR(255) NOT NULL DEFAULT 'before_expiry',
   expiry_return_months INTEGER NULL DEFAULT 3,
   expiry_return_days INTEGER NULL DEFAULT 90,
-  expiry_return_notes VARCHAR(255) NULL
+  expiry_return_notes VARCHAR(255) NULL,
+  atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
+  atl_verified_at TEXT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS brands_name_unique ON brands ("name");
 CREATE TRIGGER IF NOT EXISTS trg_brands_updated_at AFTER UPDATE ON brands FOR EACH ROW BEGIN
@@ -169,7 +171,9 @@ CREATE TABLE IF NOT EXISTS customers (
   retail_credit_limit NUMERIC(15,2) NULL,
   retail_credit_days INTEGER NULL,
   wholesale_credit_limit NUMERIC(15,2) NULL,
-  wholesale_credit_days INTEGER NULL
+  wholesale_credit_days INTEGER NULL,
+  atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
+  atl_verified_at TEXT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS customers_name_unique ON customers ("name");
 CREATE UNIQUE INDEX IF NOT EXISTS customers_email_unique ON customers ("email");
@@ -460,7 +464,13 @@ CREATE TABLE IF NOT EXISTS settings (
   refill_exclude_antibiotics INTEGER NOT NULL DEFAULT 1,
   refill_default_cycle_days INTEGER NOT NULL DEFAULT 30,
   refill_reminder_lead_days INTEGER NOT NULL DEFAULT 3,
-  refill_whatsapp_template TEXT NULL
+  refill_whatsapp_template TEXT NULL,
+  advance_tax_enabled INTEGER NOT NULL DEFAULT 0,
+  advance_tax_shop_atl INTEGER NOT NULL DEFAULT 0,
+  advance_tax_atl_rate NUMERIC(5,2) NOT NULL DEFAULT 0.5,
+  advance_tax_non_atl_rate NUMERIC(5,2) NOT NULL DEFAULT 2.5,
+  advance_tax_wholesale_mode VARCHAR(16) NOT NULL DEFAULT 'charge',
+  advance_tax_purchase_record INTEGER NOT NULL DEFAULT 1
 );
 CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at AFTER UPDATE ON settings FOR EACH ROW BEGIN
   UPDATE settings SET updated_at = datetime('now') WHERE rowid = NEW.rowid;
@@ -700,6 +710,11 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   insurance_member_no VARCHAR(100) NULL,
   insurance_pre_auth_no VARCHAR(100) NULL,
   insurance_claim_no VARCHAR(100) NULL,
+  advance_tax_rate NUMERIC(5,2) NULL,
+  advance_tax_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  advance_tax_section VARCHAR(16) NULL,
+  advance_tax_mode VARCHAR(16) NULL,
+  advance_tax_cpr_no VARCHAR(100) NULL,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -789,6 +804,10 @@ CREATE TABLE IF NOT EXISTS purchase_invoices (
   account_id INTEGER NULL,
   terminal_id INTEGER NULL,
   user_id INTEGER NULL,
+  advance_tax_rate NUMERIC(5,2) NULL,
+  advance_tax_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  advance_tax_section VARCHAR(16) NULL,
+  advance_tax_cpr_no VARCHAR(100) NULL,
   CONSTRAINT purchase_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT purchase_invoices_purchase_order_id_fk FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders (id) ON DELETE RESTRICT,
   CONSTRAINT purchase_invoices_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
@@ -883,6 +902,7 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   fbr_error TEXT NULL,
   fbr_synced_at TEXT NULL,
   fbr_response TEXT NULL,
+  advance_tax_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   CONSTRAINT sale_returns_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT sale_returns_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
@@ -945,6 +965,7 @@ CREATE TABLE IF NOT EXISTS purchase_returns (
   credited_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   terminal_id INTEGER NULL,
   user_id INTEGER NULL,
+  advance_tax_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   CONSTRAINT purchase_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
   CONSTRAINT purchase_returns_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
   CONSTRAINT purchase_returns_purchase_invoice_id_fk FOREIGN KEY (purchase_invoice_id) REFERENCES purchase_invoices (id) ON DELETE SET NULL
@@ -2771,3 +2792,49 @@ CREATE TABLE IF NOT EXISTS customer_channel_prices (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ccp_unique ON customer_channel_prices (customer_id, product_id, channel);
+
+-- ---------- advance tax 236H (2026-12-14) ----------
+CREATE TABLE IF NOT EXISTS advance_tax_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  direction VARCHAR(16) NOT NULL,
+  party_type VARCHAR(16) NULL,
+  party_id INTEGER NULL,
+  party_name VARCHAR(255) NULL,
+  party_tax_number VARCHAR(255) NULL,
+  invoice_type VARCHAR(24) NOT NULL,
+  invoice_id INTEGER NULL,
+  invoice_number VARCHAR(255) NULL,
+  entry_date TEXT NOT NULL,
+  section VARCHAR(16) NOT NULL DEFAULT '236H',
+  atl_status VARCHAR(16) NULL,
+  rate NUMERIC(5,2) NULL,
+  base_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  mode VARCHAR(16) NULL,
+  cpr_no VARCHAR(100) NULL,
+  challan_no VARCHAR(100) NULL,
+  deposited_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  deposit_date TEXT NULL,
+  account_id INTEGER NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  terminal_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS advance_tax_deposits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  deposit_date TEXT NOT NULL,
+  amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  challan_no VARCHAR(100) NULL,
+  cpr_no VARCHAR(100) NULL,
+  account_id INTEGER NULL,
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  terminal_id INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_adv_tax_invoice ON advance_tax_entries (invoice_type, invoice_id);
+CREATE INDEX IF NOT EXISTS idx_adv_tax_direction_date ON advance_tax_entries (direction, entry_date);
+CREATE INDEX IF NOT EXISTS idx_adv_tax_party ON advance_tax_entries (party_type, party_id);

@@ -17,6 +17,7 @@ import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
+import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTax.js";
 
 const ProductFormModal = lazy(() => import("../../components/ProductFormModal.jsx"));
 const InvoiceDraftsModal = lazy(() => import("@/components/InvoiceDraftsModal.jsx"));
@@ -111,6 +112,8 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     invoice_amount: "",
     tax_percentage: "",
     tax_amount: "",
+    advance_tax_amount: "",
+    advance_tax_cpr_no: "",
     discount_percentage: "",
     discount_amount: "",
     total_amount: "",
@@ -204,6 +207,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   // Supplier search modal state
   const [supplierSearchOpen, setSupplierSearchOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState(null);
+  const [advanceTaxTouched, setAdvanceTaxTouched] = useState(false);
   const [supplierCreditSummary, setSupplierCreditSummary] = useState(null);
 
   useEffect(() => {
@@ -523,12 +527,14 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       "tax_amount",
       "discount_percentage",
       "discount_amount",
+      "advance_tax_amount",
     ]);
 
     const newValue = decimalFields.has(name)
       ? sanitizeNumberInput(value, true)
       : value;
 
+    if (name === "advance_tax_amount") setAdvanceTaxTouched(true);
     // Build a temp form with the raw typed value
     const tempForm = { ...form, [name]: newValue };
 
@@ -1468,7 +1474,33 @@ const contRect = container.getBoundingClientRect();
   const { isDark, theme } = useTheme();
   
   // Get sale system setting to conditionally show wholesale fields
-  const { hasWholesale, loading: saleSystemLoading } = useSaleSystem();
+  const { hasWholesale, loading: saleSystemLoading, advanceTax: advanceTaxSettings } = useSaleSystem();
+
+  // Advance tax 236H auto-fill: shop ATL rate on the goods base until
+  // the operator types the exact amount from the supplier bill (that
+  // amount then wins and stops auto-updating). Exempt supplier = none.
+  const advanceBase = Math.max(0,
+    Number(form.rows_total || 0) - Number(form.discount_amount || 0));
+  const advancePreview = previewPurchaseAdvanceTax({
+    settings: advanceTaxSettings,
+    supplier: selectedSupplier,
+    baseAmount: advanceBase,
+  });
+  useEffect(() => {
+    if (advanceTaxTouched || invoiceId) return;
+    const target = advancePreview ? advancePreview.amount : "";
+    if (String(form.advance_tax_amount ?? "") === String(target)) return;
+    setForm((prev) => {
+      if (String(prev.advance_tax_amount ?? "") === String(target)) return prev;
+      const next = recalcFooter({ ...prev, advance_tax_amount: target }, "advance_tax_amount");
+      next.advance_tax_amount = target;
+      if (!paidTouched && next.invoice_type !== "credit") {
+        next.total_paid = next.total_amount ?? "";
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advancePreview?.amount, advanceTaxTouched, invoiceId]);
 
   // Memoize theme colors for performance
   const themeColors = useMemo(() => {
@@ -2504,6 +2536,44 @@ const contRect = container.getBoundingClientRect();
                   {...antiFill}
                 />
               </div>
+              {(advanceTaxSettings?.enabled || Number(form.advance_tax_amount || 0) > 0) && (
+                <>
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                      Adv Tax 236H{advancePreview && !advanceTaxTouched ? ` @${advancePreview.rate}%` : ""}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      name="advance_tax_amount"
+                      aria-label="Advance tax 236H amount"
+                      value={form.advance_tax_amount ?? ""}
+                      onChange={handleChange}
+                      className="border border-emerald-600/50 rounded-[6px] w-[72px] px-1.5 h-7 text-xs text-right tabular-nums bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
+                      {...antiFill}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-secondary)] whitespace-nowrap">CPR No</label>
+                    <input
+                      type="text"
+                      placeholder="CPR"
+                      name="advance_tax_cpr_no"
+                      aria-label="Advance tax CPR number"
+                      value={form.advance_tax_cpr_no ?? ""}
+                      onChange={handleChange}
+                      className="border border-[var(--color-border-default)] rounded-[6px] w-[96px] px-1.5 h-7 text-xs bg-[var(--input-bg)] text-[var(--color-text-primary)] focus:outline-hidden"
+                      {...antiFill}
+                    />
+                  </div>
+                  {selectedSupplier && normalizeAtlStatus(selectedSupplier.atl_status) === "exempt" && (
+                    <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                      Supplier exempt — no 236H unless entered
+                    </span>
+                  )}
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-2 flex-wrap ml-auto">
@@ -2521,6 +2591,11 @@ const contRect = container.getBoundingClientRect();
               {Number(form.tax_amount || 0) > 0 && (
                 <span className="h-7 inline-flex items-center px-2 rounded-[6px] text-[11px] font-mono tabular-nums bg-[var(--color-info-bg)] text-[var(--color-info-fg)]">
                   +{to2(form.tax_amount || 0).toFixed(2)}
+                </span>
+              )}
+              {Number(form.advance_tax_amount || 0) > 0 && (
+                <span className="h-7 inline-flex items-center px-2 rounded-[6px] text-[11px] font-mono font-bold tabular-nums bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+                  +236H {to2(form.advance_tax_amount || 0).toFixed(2)}
                 </span>
               )}
               <div className="flex items-center gap-1.5">

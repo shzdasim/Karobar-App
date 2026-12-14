@@ -386,7 +386,7 @@ function buildSharePdfBuffer(meta, ctx) {
       // grand total always does. Same rule as the HTML renderer.
       const totals = filterZeroTotalsRows(printDoc.totals || [])
         .filter(([k]) => (showDiscount || !/discount/i.test(String(k)))
-          && (showTax || !/\btax\b/i.test(String(k))));
+          && (showTax || !/\btax\b/i.test(String(k)) || /236H/i.test(String(k))));
       if (totals.length) {
         const boxW = isThermal ? pageW : Math.min(260, pageW);
         const boxX = margin + pageW - boxW;

@@ -71,6 +71,7 @@ const DEFAULT_COA = [
   ['1200', 'Accounts Receivable (Trade Debtors)', 'asset', 'accounts_receivable', 'debit', 'accounts_receivable', 1, 'Receivable balances due from credit customers'],
   ['1300', 'Merchandise Inventory (Stock-on-Hand)', 'asset', 'inventory', 'debit', 'merchandise_inventory', 1, 'On-hand product inventory valued at weighted-average cost'],
   ['1400', 'Input Tax Receivable (Purchase GST/VAT)', 'asset', 'tax_receivable', 'debit', 'input_tax_receivable', 1, 'Input sales tax / VAT paid on supplier purchases claimable against output tax'],
+  ['1450', 'Advance Income Tax Receivable (236H)', 'asset', 'tax_receivable', 'debit', 'advance_tax_receivable', 0, 'Advance tax u/s 236H paid on purchases, adjustable in annual return'],
   ['1500', 'Prepayments & Supplier Advances', 'asset', 'current_asset', 'debit', 'supplier_advances', 0, 'Advance payments, security deposits, and prepaid store expenses'],
   ['1600', 'Store Equipment, Fixtures & Fixed Assets', 'asset', 'fixed_asset', 'debit', 'fixed_assets', 0, 'Shelving, refrigerators, generators, POS hardware, and vehicles'],
   ['2100', 'Accounts Payable (Trade Creditors)', 'liability', 'accounts_payable', 'credit', 'accounts_payable', 1, 'Payable balances owed to pharmaceutical & wholesale suppliers'],
@@ -733,6 +734,8 @@ async function computeCumulativeMetrics(conn, to, memo) {
     inventory_valuation: inventoryValuation,
     output_tax_payable: r2(Math.max(0, num(cumSalesTax.v) - num(cumSaleReturnTax.v))),
     input_tax_receivable: r2(Math.max(0, num(cumPurchaseTax.v) - num(cumPurchaseReturnTax.v))),
+    advance_tax_receivable: advanceTaxReceivable,
+    advance_tax_payable: advanceTaxPayable,
   };
   if (memo) memo.byTo.set(to, out);
   return out;
@@ -814,6 +817,19 @@ async function computeOperationalMetrics(conn, from, to, memo) {
 
   // Same key order as before the split (the overview response is compared
   // byte-for-byte in testing).
+  // Advance tax 236H cumulative balances (ledger is source of truth):
+  // receivable = paid on purchases net of purchase returns; payable =
+  // collected on wholesale net of sale returns and FBR deposits.
+  let advanceTaxReceivable = 0;
+  let advanceTaxPayable = 0;
+  if (await tableExists(conn, 'advance_tax_entries')) {
+    const [[adv]] = await conn.query(
+      `SELECT COALESCE(SUM(CASE WHEN direction = 'paid' THEN amount ELSE 0 END), 0) AS receivable,
+              COALESCE(SUM(CASE WHEN direction = 'collected' THEN amount - COALESCE(deposited_amount, 0) ELSE 0 END), 0) AS payable
+       FROM advance_tax_entries WHERE entry_date <= ?`, [to]);
+    advanceTaxReceivable = r2(num(adv.receivable));
+    advanceTaxPayable = r2(num(adv.payable));
+  }
   const out = {
     treasury_accounts: cum.treasury_accounts,
     cash_and_banks: cum.cash_and_banks,
@@ -822,6 +838,8 @@ async function computeOperationalMetrics(conn, from, to, memo) {
     inventory_valuation: cum.inventory_valuation,
     output_tax_payable: cum.output_tax_payable,
     input_tax_receivable: cum.input_tax_receivable,
+    advance_tax_receivable: cum.advance_tax_receivable || 0,
+    advance_tax_payable: cum.advance_tax_payable || 0,
     gross_sales: r2(periodSales.gross_sales),
     sales_discounts: r2(periodSales.discount_amount),
     sales_returns: r2(Math.max(0, num(periodSaleReturns.net_returns))),
@@ -871,6 +889,8 @@ async function getTrialBalance(conn, from, to, memo) {
       case 'accounts_receivable': baseDebit = r2(ops.accounts_receivable + opening); break;
       case 'merchandise_inventory': baseDebit = r2(ops.inventory_valuation + opening); break;
       case 'input_tax_receivable': baseDebit = r2(ops.input_tax_receivable + opening); break;
+      case 'advance_tax_receivable': baseDebit = r2((ops.advance_tax_receivable || 0) + opening); break;
+      case 'withholding_tax_payable': baseCredit = r2((ops.advance_tax_payable || 0) + opening); break;
       case 'accounts_payable': baseCredit = r2(ops.accounts_payable + opening); break;
       case 'output_tax_payable': baseCredit = r2(ops.output_tax_payable + opening); break;
       case 'gross_sales_revenue': baseCredit = r2(ops.gross_sales + opening); break;

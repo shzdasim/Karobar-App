@@ -69,6 +69,7 @@ async function emitClinicalOverride(conn, result, invoiceId, postedNumber) {
 const loyalty = require('../services/loyalty');
 const channelSep = require('../services/channelSeparation');
 const insurance = require('../services/insurance');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -153,6 +154,9 @@ function idempotencyPayloadHash(d, items) {
     insurance_policy_id: d.insurance_policy_id ? Number(d.insurance_policy_id) : null,
     insurance_pre_auth_no: d.insurance_pre_auth_no || null,
     insurance_claim_no: d.insurance_claim_no || null,
+    advance_tax_mode: d.advance_tax_mode || null,
+    advance_tax_amount: r2(Number(d.advance_tax_amount) || 0),
+    advance_tax_cpr_no: d.advance_tax_cpr_no || null,
     payment_method: d.payment_method || 'cash',
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -249,6 +253,12 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
         ? null : Number(inv.insurance_copay_percent),
       insurancePatientAmount: Number(inv.insurance_patient_amount || 0),
       insuranceInsurerAmount: Number(inv.insurance_insurer_amount || 0),
+      // Advance tax u/s 236H (wholesale only; zero prints no row).
+      advanceTaxAmount: Number(inv.advance_tax_amount || 0),
+      advanceTaxRate: inv.advance_tax_rate === null || inv.advance_tax_rate === undefined
+        ? null : Number(inv.advance_tax_rate),
+      advanceTaxMode: inv.advance_tax_mode || '',
+      advanceTaxCprNo: inv.advance_tax_cpr_no || '',
       paidLabel: 'Received',
       balanceLabel: 'Remaining (this bill)',
       totalDueLabel: 'Customer total due',
@@ -540,7 +550,8 @@ async function prepareInsuranceReceive(data, body, calc) {
     'SELECT id, name FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
   const split = await insurance.validatePolicyForSale(pool, {
     settings, customerId: data.customer_id, customerName: custRows[0]?.name,
-    policyId: data.insurance_policy_id, date: data.date, total: calc.total,
+    policyId: data.insurance_policy_id, date: data.date,
+    total: r2(calc.total - Number(data._advance_tax_charge || 0)),
     excludeInvoiceId: data._existing_invoice_id || null,
     preserveExisting: !!data._insurance_preserve,
   });
@@ -577,6 +588,87 @@ async function prepareInsuranceReceive(data, body, calc) {
   return split;
 }
 
+
+// Advance tax u/s 236H (2026-12-14): wholesale only, retail/POS never.
+// Server computes from the customer's ATL status on the goods base
+// (after discounts, excluding GST). charge mode adds the amount to the
+// invoice total (customer pays, shop owes FBR); absorb leaves the total
+// unchanged and the shop bears it as a margin cost. An existing
+// invoice's advance tax is preserved on edit even if the feature was
+// later switched off, so turning it off never strands a liability.
+async function prepareAdvanceTaxSale(data, body, calc, existing = null) {
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+  let settings = await advanceTax.loadAdvanceTaxSettings(pool);
+  if (existing && Number(existing.advance_tax_amount || 0) > 0 && !settings.advance_tax_enabled) {
+    settings = { ...settings, advance_tax_enabled: 1 };
+  }
+  const [custRows] = await pool.query(
+    'SELECT id, name, tax_number, atl_status FROM customers WHERE id = ? LIMIT 1',
+    [data.customer_id]).catch(() => [[]]);
+  const customer = custRows[0] || null;
+  const base = r2(Math.max(0, calc.gross_amount - calc.item_discount - calc.discount_amount));
+  const requestedMode = body.advance_tax_mode !== undefined
+    ? body.advance_tax_mode
+    : (existing ? existing.advance_tax_mode : undefined);
+  if (requestedMode !== undefined && requestedMode !== null && requestedMode !== ''
+    && !['charge', 'absorb', 'none'].includes(String(requestedMode).toLowerCase())) {
+    fail(422, {
+      message: 'The advance_tax_mode must be charge, absorb or none.',
+      errors: { advance_tax_mode: ['Must be charge, absorb or none.'] },
+    });
+  }
+  const adv = advanceTax.computeSaleAdvanceTax({
+    settings, saleType: data.sale_type || 'retail', customer,
+    baseAmount: base, requestedMode,
+  });
+  data._advance_tax = adv;
+  data._advance_tax_customer = customer;
+  data.advance_tax_rate = adv && adv.amount > 0 ? adv.rate : null;
+  data.advance_tax_amount = adv ? adv.amount : 0;
+  data.advance_tax_section = adv && adv.amount > 0 ? adv.section : null;
+  data.advance_tax_mode = adv ? adv.mode : null;
+  data.advance_tax_cpr_no = body.advance_tax_cpr_no !== undefined
+    ? (String(body.advance_tax_cpr_no || '').trim().slice(0, 100) || null)
+    : (existing ? existing.advance_tax_cpr_no || null : null);
+  const charge = adv && adv.mode === 'charge' ? adv.amount : 0;
+  data._advance_tax_charge = charge;
+  if (charge > 0) {
+    calc.total = Math.round(base + calc.tax_amount + charge);
+    data.total = calc.total;
+  }
+  return adv;
+}
+
+async function syncSaleAdvanceTaxEntry(conn, data, invoiceId, postedNumber, userId) {
+  const adv = data._advance_tax;
+  if (!adv || !(adv.amount > 0)) {
+    await advanceTax.deleteEntryForInvoice(conn, 'sale_invoice', invoiceId);
+    return null;
+  }
+  const customer = data._advance_tax_customer || {};
+  return advanceTax.syncAdvanceTaxEntry(conn, {
+    direction: 'collected', partyType: 'customer', partyId: data.customer_id,
+    partyName: customer.name || null, partyTaxNumber: customer.tax_number || null,
+    invoiceType: 'sale_invoice', invoiceId, invoiceNumber: postedNumber,
+    date: data.date, rate: adv.rate, baseAmount: adv.base_amount,
+    amount: adv.amount, mode: adv.mode, atlStatus: adv.atl_status,
+    cprNo: data.advance_tax_cpr_no, userId,
+  });
+}
+function advanceTaxResponseFields(data) {
+  const adv = data._advance_tax;
+  return {
+    advance_tax: adv && adv.amount > 0 ? {
+      section: adv.section, rate: adv.rate, amount: adv.amount,
+      mode: adv.mode, base_amount: adv.base_amount, atl_status: adv.atl_status,
+    } : null,
+    advance_tax_amount: data.advance_tax_amount || 0,
+    ...(adv && adv.unknown_atl ? {
+      advance_tax_warning: 'Customer ATL status is unknown — advance tax charged at the non-ATL rate. Verify and set the customer ATL status.',
+    } : {}),
+  };
+}
+
 // Authoritative re-validation inside the sale tx (annual-cap usage can
 // move between prepare and commit). Adjusts money/total_receive if the
 // capped split changed.
@@ -587,7 +679,8 @@ async function revalidateInsuranceInTx(conn, data) {
     'SELECT id, name FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
   const split = await insurance.validatePolicyForSale(conn, {
     settings, customerId: data.customer_id, customerName: custRows[0]?.name,
-    policyId: data.insurance_policy_id, date: data.date, total: data.total,
+    policyId: data.insurance_policy_id, date: data.date,
+    total: r2(data.total - Number(data._advance_tax_charge || 0)),
     excludeInvoiceId: data._existing_invoice_id || null,
     preserveExisting: !!data._insurance_preserve,
   });
@@ -1172,6 +1265,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     // Gap #6 runtime ensure (outside the sale tx; MySQL DDL implicit-commits).
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
     await channelSep.ensureChannelSchema().catch(() => {});
+    await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     const body = req.body || {};
     const data = { ...body };
     data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
@@ -1234,6 +1328,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data.tax_amount = calc.tax_amount;
     data.total = calc.total;
     data.items = calc.items;
+    await prepareAdvanceTaxSale(data, body, calc);
     const applyCredit = r2(Number(data.apply_credit_amount || 0));
     if (applyCredit > 0) data.invoice_type = 'credit';
     data.loyalty_redeem_points = parseLoyaltyRedeemPoints(body, 0);
@@ -1433,7 +1528,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       const loyaltyCustomer = loyaltyCustRows[0] || null;
       const loyaltyRedeem = await loyalty.validateRedeem(conn, loyaltySettings, {
         customer: loyaltyCustomer, points: data.loyalty_redeem_points || 0,
-        billTotal: data.total, userId: req.user.id,
+        billTotal: r2(data.total - Number(data._advance_tax_charge || 0)), userId: req.user.id,
       });
       const loyaltyEarn = await loyalty.calculateEarn(conn, loyaltySettings, loyaltyCustomer, calc.items);
       data._loyalty_amount = loyaltyRedeem.amount;
@@ -1451,7 +1546,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
              'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount',
              'insurance_policy_id', 'insurance_payer_id', 'insurance_patient_amount',
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
-             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no')`
+             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
+             'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
+             'advance_tax_mode', 'advance_tax_cpr_no')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1487,6 +1584,12 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           sp ? sp.copay_percent : null, sp ? sp.payer_name : null,
           sp ? sp.member_no : null, sp ? (data.insurance_pre_auth_no || null) : null,
           sp ? (data.insurance_claim_no || null) : null);
+      }
+      if (hasDoc.has('advance_tax_amount')) {
+        insCols.push('advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
+          'advance_tax_mode', 'advance_tax_cpr_no');
+        insVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
+          data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
       }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
@@ -1549,7 +1652,8 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data._loyalty = await loyalty.applySaleLoyalty(conn, {
         settings: data._loyalty_settings, customer: data._loyalty_customer,
         invoiceId, postedNumber: posted, items: calc.items,
-        redeemPoints: data.loyalty_redeem_points || 0, billTotal: data.total,
+        redeemPoints: data.loyalty_redeem_points || 0,
+        billTotal: r2(data.total - Number(data._advance_tax_charge || 0)),
         userId: req.user.id,
       });
       // Insurance claim auto-created in the same tx; the sale
@@ -1563,6 +1667,8 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           userId: req.user.id,
         })
         : null;
+      data._advance_tax_entry_id = await syncSaleAdvanceTaxEntry(
+        conn, data, invoiceId, posted, req.user.id);
       if ((data.invoice_type || 'debit') === 'credit') {
         await createCustomerInvoiceLedger(conn, {
           customerId: data.customer_id, invoiceId, entryDate: String(data.date).slice(0, 10),
@@ -1617,6 +1723,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         insurance: data._insurance || null,
+        ...advanceTaxResponseFields(data),
         channel: data._channel,
         channel_warnings: data._channel_warnings || [],
         price_memory_updated: data._price_memory_updated || 0,
@@ -1729,6 +1836,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
   try {
     await clinicalChecks.ensureClinicalSchema().catch(() => {});
     await channelSep.ensureChannelSchema().catch(() => {});
+    await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     const id = Number(req.params.id);
     const [existingRows] = await pool.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [id]);
     if (!existingRows.length) return res.status(404).json({ message: 'Not found' });
@@ -1736,6 +1844,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     if (invoice.status === 'reversed') {
       return res.status(422).json({ message: 'Cannot edit an invoice that has been reversed.' });
     }
+    await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'edited');
     const body = req.body || {};
     const data = { ...body };
     if (!data.sale_type) data.sale_type = invoice.sale_type || 'retail';
@@ -1794,6 +1903,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data.tax_amount = calc.tax_amount;
     data.total = calc.total;
     data.items = calc.items;
+    await prepareAdvanceTaxSale(data, body, calc, invoice);
     const hasExplicitReceive = body.total_receive !== undefined && body.total_receive !== null && body.total_receive !== '';
     let moneyReceive;
     if (Array.isArray(data.split_payments) && data.split_payments.length && !hasExplicitReceive) {
@@ -1880,7 +1990,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         customer: loyaltyCustRows[0] || null,
         invoiceId: id, postedNumber: data.posted_number || locked.posted_number,
         items: calc.items, redeemPoints: data.loyalty_redeem_points || 0,
-        billTotal: data.total,
+        billTotal: r2(data.total - Number(data._advance_tax_charge || 0)),
         preserveExisting: !!data._loyalty_preserve
           && Number(data.customer_id) === Number(locked.customer_id),
         userId: req.user.id,
@@ -1928,7 +2038,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              'loyalty_points_earned', 'loyalty_points_redeemed', 'loyalty_redeem_amount',
              'insurance_policy_id', 'insurance_payer_id', 'insurance_patient_amount',
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
-             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no')`
+             'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
+             'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
+             'advance_tax_mode', 'advance_tax_cpr_no')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -2036,6 +2148,12 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           sp ? sp.member_no : null, sp ? (data.insurance_pre_auth_no || null) : null,
           sp ? (data.insurance_claim_no || null) : null);
       }
+      if (hasDoc.has('advance_tax_amount')) {
+        updSets.push('advance_tax_rate = ?', 'advance_tax_amount = ?',
+          'advance_tax_section = ?', 'advance_tax_mode = ?', 'advance_tax_cpr_no = ?');
+        updVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
+          data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
+      }
       updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);
       if (body.discount_override === true) {
@@ -2100,6 +2218,9 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       });
       data._channel_warnings = data._channel === 'wholesale'
         ? await channelSep.wholesalePriceWarnings(conn, { customerId: data.customer_id, items: calc.items }) : [];
+      await advanceTax.assertNotDeposited(conn, 'sale_invoice', id, 'edited');
+      data._advance_tax_entry_id = await syncSaleAdvanceTaxEntry(
+        conn, data, id, data.posted_number || locked.posted_number, req.user.id);
 
       if (newType !== 'credit') {
         await deleteCustomerInvoiceLedger(conn, Number(locked.customer_id), id, locked.posted_number);
@@ -2131,6 +2252,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         loyalty_redeem_amount: data._loyalty?.redeem_amount ?? 0,
         loyalty_points_balance: data._loyalty?.balance ?? null,
         insurance: data._insurance || null,
+        ...advanceTaxResponseFields(data),
         channel: data._channel,
         channel_warnings: data._channel_warnings || [],
         price_memory_updated: data._price_memory_updated || 0,
@@ -2165,6 +2287,8 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
     }
     await loyalty.ensureLoyaltySchema();
     await insurance.ensureInsuranceSchema();
+    await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'reversed');
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
@@ -2172,6 +2296,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       if (locked.status === 'reversed') {
         return { status: 422, body: { message: 'Invoice has already been reversed.' } };
       }
+      await advanceTax.assertNotDeposited(conn, 'sale_invoice', id, 'reversed');
       // SQ5-BUG-02: a posted payment made to settle this invoice must not
       // survive the reversal as spendable unapplied credit (one payment
       // would fund two invoices in sequence). Block until the operator
@@ -2227,6 +2352,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         invoiceId: id, postedNumber: locked.posted_number,
         reason: `Invoice reversed: ${reason}`, userId: req.user.id,
       });
+      await advanceTax.deleteEntryForInvoice(conn, 'sale_invoice', id);
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
       // Correction 2: idempotency_key + hash stay on the reversed row
       // permanently — the row is the tombstone. A delayed retry of the
@@ -2358,6 +2484,8 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
     await ensureLiveBillingTable();
     await loyalty.ensureLoyaltySchema();
     await insurance.ensureInsuranceSchema();
+    await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+    await advanceTax.assertNotDeposited(pool, 'sale_invoice', id, 'deleted');
     let deletedPrescriptionRows = [];
     const result = await withTx(res, next, async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? FOR UPDATE', [id]);
@@ -2428,6 +2556,8 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         invoiceId: id, postedNumber: locked.posted_number,
         reason: 'Invoice deleted — claim cancelled', userId: req.user.id,
       });
+      await advanceTax.assertNotDeposited(conn, 'sale_invoice', id, 'deleted');
+      await advanceTax.deleteEntryForInvoice(conn, 'sale_invoice', id);
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_invoice', entityId: id,
         detail: { posted_number: locked.posted_number, total: locked.total, mode },

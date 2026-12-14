@@ -49,6 +49,8 @@ import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/se
 import FbrSetting from "@/components/settings/FbrSetting.jsx";
 import LoyaltySetting from "@/components/settings/LoyaltySetting.jsx";
 import InsuranceSetting from "@/components/settings/InsuranceSetting.jsx";
+import AdvanceTaxSetting from "@/components/settings/AdvanceTaxSetting.jsx";
+import { parseAdvanceTaxSettings } from "@/utils/advanceTax.js";
 import RefillSetting from "@/components/settings/RefillSetting.jsx";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
@@ -95,7 +97,7 @@ const SETTING_GROUPS = [
     groupLabel: "Compliance & Access",
     items: [
       { id: "fbr", label: "Tax & FBR", subtitle: "FBR Digital Invoicing / POS sync & retry queue", icon: DocumentTextIcon,
-        keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync" },
+        keywords: "tax fbr fiscal fiscalization digital invoicing pos ntn strn hs code scenario sync 236h advance tax atl filer cpr withholding" },
       { id: "operator-pin", label: "Users & Security", subtitle: "4-digit staff codes for sensitive actions", icon: KeyIcon,
         keywords: "users security operator pin staff password code discount void drawer permission" },
     ],
@@ -300,6 +302,12 @@ export default function Setting() {
     loyalty_excluded_category_ids: [],
     loyalty_whatsapp_template: DEFAULT_LOYALTY_WHATSAPP_TEMPLATE,
     insurance_enabled: false,
+    advance_tax_enabled: false,
+    advance_tax_shop_atl: false,
+    advance_tax_atl_rate: 0.5,
+    advance_tax_non_atl_rate: 2.5,
+    advance_tax_wholesale_mode: "charge",
+    advance_tax_purchase_record: true,
     refill_enabled: false,
     refill_exclude_controlled: true,
     refill_exclude_antibiotics: true,
@@ -611,6 +619,14 @@ export default function Setting() {
             loyalty_excluded_category_ids: l.excludedCategoryIds,
             loyalty_whatsapp_template: l.whatsappTemplate,
             insurance_enabled: data.insurance_enabled === true || data.insurance_enabled === 1 || data.insurance_enabled === "1",
+            ...(() => { const a = parseAdvanceTaxSettings(data); return {
+              advance_tax_enabled: a.enabled,
+              advance_tax_shop_atl: a.shopAtl,
+              advance_tax_atl_rate: a.atlRate,
+              advance_tax_non_atl_rate: a.nonAtlRate,
+              advance_tax_wholesale_mode: a.wholesaleMode,
+              advance_tax_purchase_record: a.purchaseRecord,
+            }; })(),
             ...(() => { const r = parseRefillSettings(data); return {
               refill_enabled: r.enabled,
               refill_exclude_controlled: r.excludeControlled,
@@ -770,6 +786,12 @@ export default function Setting() {
       fd.append("loyalty_excluded_category_ids", JSON.stringify(parseExcludedCategoryIds(form.loyalty_excluded_category_ids)));
       fd.append("loyalty_whatsapp_template", form.loyalty_whatsapp_template ?? "");
       fd.append("insurance_enabled", form.insurance_enabled ? "1" : "0");
+      fd.append("advance_tax_enabled", form.advance_tax_enabled ? "1" : "0");
+      fd.append("advance_tax_shop_atl", form.advance_tax_shop_atl ? "1" : "0");
+      fd.append("advance_tax_atl_rate", String(form.advance_tax_atl_rate ?? 0.5));
+      fd.append("advance_tax_non_atl_rate", String(form.advance_tax_non_atl_rate ?? 2.5));
+      fd.append("advance_tax_wholesale_mode", form.advance_tax_wholesale_mode === "absorb" ? "absorb" : "charge");
+      fd.append("advance_tax_purchase_record", form.advance_tax_purchase_record !== false ? "1" : "0");
       fd.append("refill_enabled", form.refill_enabled ? "1" : "0");
       fd.append("refill_exclude_controlled", form.refill_exclude_controlled ? "1" : "0");
       fd.append("refill_exclude_antibiotics", form.refill_exclude_antibiotics ? "1" : "0");
@@ -1157,7 +1179,10 @@ export default function Setting() {
           )}
 
           {activeTab === "fbr" && (
-            <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
+            <div className="space-y-4">
+              <AdvanceTaxSetting form={form} setForm={setForm} disableInputs={disableInputs} />
+              <FbrSetting form={form} setForm={setForm} handleChange={handleChange} disableInputs={disableInputs} />
+            </div>
           )}
 
           {activeTab === "server-dashboard" && <ServerDashboard />}

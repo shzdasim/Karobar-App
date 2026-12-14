@@ -181,6 +181,9 @@ app.use('/api', require('./routes/insurance'));
 // Refill automation gap #10 (/api/refills/*): detection, queue,
 // staff-triggered WhatsApp, reorder drafts, report. No auto-send.
 app.use('/api', require('./routes/refill'));
+// Advance income tax u/s 236H (/api/advance-tax/*): summary, ledger,
+// FBR deposits, CPR, certificate, quarterly/annual exports.
+app.use('/api', require('./routes/advanceTax'));
 // Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
 app.use('/api', require('./routes/clinical'));
 app.use('/api', require('./routes/settings'));

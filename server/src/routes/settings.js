@@ -40,6 +40,9 @@ function normalizeLoyaltyFields(out) {
   // Insurance / TPA (gap #7): off by default, one boolean shape.
   const { normalizeSettings: normalizeInsurance } = require('../services/insurance');
   Object.assign(out, normalizeInsurance(out));
+  // Advance tax 236H: off by default, rates/mode one shape.
+  const { normalizeSettings: normalizeAdvanceTax } = require('../services/advanceTax');
+  Object.assign(out, normalizeAdvanceTax(out));
   return out;
 }
 
@@ -113,6 +116,10 @@ const SETTING_DEFAULTS = {
   refill_enabled: 0, refill_exclude_controlled: 1, refill_exclude_antibiotics: 1,
   refill_default_cycle_days: 30, refill_reminder_lead_days: 3,
   refill_whatsapp_template: 'Assalam-o-Alaikum {customer_name}, your {product_name} refill is due on {due_date} at {store_name}. Reply to this message and we will keep it ready for you.',
+  // Advance income tax u/s 236H (2026-12-14): off by default.
+  advance_tax_enabled: 0, advance_tax_shop_atl: 0,
+  advance_tax_atl_rate: 0.5, advance_tax_non_atl_rate: 2.5,
+  advance_tax_wholesale_mode: 'charge', advance_tax_purchase_record: 1,
 };
 
 
@@ -200,6 +207,13 @@ const EXTRA_SETTINGS_COLUMNS = [
   ['refill_default_cycle_days', 'INT NOT NULL DEFAULT 30'],
   ['refill_reminder_lead_days', 'INT NOT NULL DEFAULT 3'],
   ['refill_whatsapp_template', 'TEXT NULL'],
+  // Advance income tax u/s 236H (migration 2026-12-14-advance-tax-236h).
+  ['advance_tax_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['advance_tax_shop_atl', 'TINYINT(1) NOT NULL DEFAULT 0'],
+  ['advance_tax_atl_rate', 'DECIMAL(5,2) NOT NULL DEFAULT 0.5'],
+  ['advance_tax_non_atl_rate', 'DECIMAL(5,2) NOT NULL DEFAULT 2.5'],
+  ['advance_tax_wholesale_mode', "VARCHAR(16) NOT NULL DEFAULT 'charge'"],
+  ['advance_tax_purchase_record', 'TINYINT(1) NOT NULL DEFAULT 1'],
 ];
 
 let cachedSettingsCols = null;
@@ -274,7 +288,10 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
       'refill_default_cycle_days', 'refill_reminder_lead_days',
-      'refill_whatsapp_template'];
+      'refill_whatsapp_template',
+      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_atl_rate',
+      'advance_tax_non_atl_rate', 'advance_tax_wholesale_mode',
+      'advance_tax_purchase_record'];
     const updates = {};
     for (const k of allowed) {
       if (b[k] !== undefined) updates[k] = b[k];
@@ -546,6 +563,29 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
         errors: { refill_whatsapp_template: ['Must be a string of at most 2000 characters.'] },
       });
     }
+    // Advance tax 236H validation: rates loud 422, mode charge/absorb.
+    for (const f of ['advance_tax_atl_rate', 'advance_tax_non_atl_rate']) {
+      if (updates[f] !== undefined && updates[f] !== null && updates[f] !== '') {
+        const v = Number(updates[f]);
+        if (!Number.isFinite(v) || v < 0 || v > 100) {
+          return res.status(422).json({
+            message: `The ${f} must be a number between 0 and 100.`,
+            errors: { [f]: ['Out of range.'] },
+          });
+        }
+        updates[f] = Math.round(v * 100) / 100;
+      }
+    }
+    if (updates.advance_tax_wholesale_mode !== undefined) {
+      const mode = String(updates.advance_tax_wholesale_mode || '').toLowerCase();
+      if (!['charge', 'absorb'].includes(mode)) {
+        return res.status(422).json({
+          message: 'The advance_tax_wholesale_mode must be charge or absorb.',
+          errors: { advance_tax_wholesale_mode: ['Must be charge or absorb.'] },
+        });
+      }
+      updates.advance_tax_wholesale_mode = mode;
+    }
     const boolFields = new Set([
       'smtp_enabled', 'cube_ai_enabled', 'cube_groq_enabled', 'cube_gemini_enabled',
       'whatsapp_enabled', 'whatsapp_auto_fallback', 'share_show_logo', 'is_setup_completed',
@@ -555,6 +595,7 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
       'fbr_enabled', 'fbr_pos_fee_enabled', 'fbr_auto_sync',
       'loyalty_enabled', 'loyalty_exclude_controlled', 'insurance_enabled',
       'refill_enabled', 'refill_exclude_controlled', 'refill_exclude_antibiotics',
+      'advance_tax_enabled', 'advance_tax_shop_atl', 'advance_tax_purchase_record',
     ]);
     for (const bf of boolFields) {
       if (updates[bf] !== undefined) {
@@ -708,6 +749,18 @@ router.get('/sale-system', async (req, res, next) => {
           loyalty_whatsapp_template: l.loyalty_whatsapp_template,
           insurance_enabled: Number(s.insurance_enabled ?? 0) === 1,
           refill_enabled: Number(s.refill_enabled ?? 0) === 1,
+          ...(() => {
+            const { normalizeSettings: normAdv } = require('../services/advanceTax');
+            const a = normAdv(s);
+            return {
+              advance_tax_enabled: a.advance_tax_enabled === 1,
+              advance_tax_shop_atl: a.advance_tax_shop_atl === 1,
+              advance_tax_atl_rate: a.advance_tax_atl_rate,
+              advance_tax_non_atl_rate: a.advance_tax_non_atl_rate,
+              advance_tax_wholesale_mode: a.advance_tax_wholesale_mode,
+              advance_tax_purchase_record: a.advance_tax_purchase_record === 1,
+            };
+          })(),
         };
       })(),
       fbr_enabled: Number(s.fbr_enabled ?? 0) === 1,

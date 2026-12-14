@@ -33,6 +33,7 @@ const NarcoticsReport = lazy(() => import('./NarcoticsReport.jsx'));
 const PrescriptionsReport = lazy(() => import('./PrescriptionsReport.jsx'));
 const MissingReports = lazy(() => import('./MissingReports.jsx'));
 const LoyaltyReport = lazy(() => import('./LoyaltyReport.jsx'));
+const AdvanceTaxReport = lazy(() => import('./AdvanceTaxReport.jsx'));
 
 const REPORT_CATEGORIES = [
   { key: 'financial', label: 'Financial & Tax' },
@@ -48,6 +49,7 @@ const REPORTS = [
   { key: 'cost-of-sale-detail', category: 'sales-purchases', label: 'Cost of Sale Detail', icon: DocumentTextIcon, perms: ['report.cost-of-sale-detail.view'] },
   { key: 'outstanding-aging', category: 'financial', label: 'Outstanding Aging', icon: BanknotesIcon, perms: ['report.outstanding-aging.view'] },
   { key: 'loyalty', category: 'financial', label: 'Loyalty Points', icon: GiftIcon, perms: ['report.net-profit.view', 'report.sale-detail.view'], loyaltyOnly: true },
+  { key: 'advance-tax', category: 'financial', label: 'Advance Tax 236H', icon: DocumentCurrencyDollarIcon, perms: ['advance-tax.view', 'advance-tax.manage', 'report.net-profit.view'] },
   // Sales, Purchases & Returns
   { key: 'sale-detail', category: 'sales-purchases', label: 'Sale Detail', icon: DocumentCurrencyDollarIcon, perms: ['report.sale-detail.view'] },
   { key: 'purchase-detail', category: 'sales-purchases', label: 'Purchase Detail', icon: ClipboardDocumentIcon, perms: ['report.purchase-detail.view'] },
@@ -149,6 +151,7 @@ export default function ReportsCenter({ category = 'financial' }) {
         {activeKey === 'narcotics' && <NarcoticsReport />}
         {activeKey === 'prescriptions' && <PrescriptionsReport />}
         {activeKey === 'loyalty' && loyaltyEnabled && <LoyaltyReport />}
+        {activeKey === 'advance-tax' && <AdvanceTaxReport />}
       </Suspense>
     </div>
   );

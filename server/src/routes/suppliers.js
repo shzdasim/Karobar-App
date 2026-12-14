@@ -4,20 +4,35 @@ const { pool } = require('../db');
 const { makeCrud } = require('../crud');
 const { todayStr, validatePartyContact } = require('../helpers');
 const { authMiddleware, requirePerm } = require('../auth');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
+router.use(async (req, res, next) => {
+  try { await advanceTax.ensureAdvanceTaxSchema(); } catch { /* migrator backstop */ }
+  next();
+});
+function validateAtl(data) {
+  if (data.atl_status !== undefined && data.atl_status !== null && data.atl_status !== '') {
+    const atl = String(data.atl_status).toLowerCase().trim();
+    if (!advanceTax.ATL_STATUSES.includes(atl)) {
+      return { atl_status: [`The atl_status must be one of: ${advanceTax.ATL_STATUSES.join(', ')}.`] };
+    }
+    data.atl_status = atl;
+  }
+  return {};
+}
 
 const SUPPLIER_FIELDS = ['name', 'address', 'phone', 'credit_limit', 'credit_days', 'email',
   'tax_number', 'tax_status', 'expiry_return_policy', 'expiry_return_months',
-  'expiry_return_days', 'expiry_return_notes'];
+  'expiry_return_days', 'expiry_return_notes', 'atl_status', 'atl_verified_at'];
 
 const crud = makeCrud({
   table: 'suppliers',
   perm: 'supplier',
   plainWhenUnpaged: true,
   searchCols: ['name', 'phone', 'email'],
-  searchSelect: 'id, name, phone, email, address, credit_limit, credit_days, tax_number, tax_status',
+  searchSelect: 'id, name, phone, email, address, credit_limit, credit_days, tax_number, tax_status, atl_status',
   indexSelect: 'suppliers.*',
   indexOrder: 'name',
   storeFields: SUPPLIER_FIELDS,
@@ -28,12 +43,12 @@ const crud = makeCrud({
   beforeStore: async (b, data) => {
     if (!data.name) return false;
     // SWEEP2-A1-BUG-10: same email / credit_limit validation as customers.
-    const errors = validatePartyContact(data);
+    const errors = { ...validatePartyContact(data), ...validateAtl(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     return data;
   },
   beforeUpdate: async (b, data) => {
-    const errors = validatePartyContact(data);
+    const errors = { ...validatePartyContact(data), ...validateAtl(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     return data;
   },

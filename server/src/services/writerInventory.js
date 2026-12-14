@@ -99,6 +99,9 @@ const EXCLUDED = [
   // Cube AI staff copilot — name-only entity updates + demands,
   // confirmation-gated, deletes blocked; no money/stock writers.
   [null, rx('^/api/cube(/.*)?$'), 'admin', 'staff copilot, confirmation-gated, no money writers'],
+  // Advance tax 236H back-office: CPR metadata; FBR deposit is
+  // payable-capped in its own transaction (over-deposit rejected).
+  [null, rx('^/api/advance-tax(/.*)?$'), 'admin', 'advance-tax ledger admin; deposit payable-capped'],
   // Notifications / preferences / demands.
   [null, rx('^/api/(notifications|preferences|user-demands)(/.*)?$'), 'metadata', 'UI state/demands'],
 ];

@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS customers (
   retail_credit_days INTEGER NULL,
   wholesale_credit_limit NUMERIC(15,2) NULL,
   wholesale_credit_days INTEGER NULL,
+  atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
+  atl_verified_at DATETIME NULL,
   UNIQUE KEY customers_name_unique (name),
   UNIQUE KEY customers_email_unique (email),
   KEY idx_customers_name (name),
@@ -162,6 +164,8 @@ CREATE TABLE IF NOT EXISTS suppliers (
   expiry_return_months INT NULL DEFAULT 3,
   expiry_return_days INT NULL DEFAULT 90,
   expiry_return_notes VARCHAR(255) NULL,
+  atl_status VARCHAR(16) NOT NULL DEFAULT 'unknown',
+  atl_verified_at DATETIME NULL,
   UNIQUE KEY suppliers_name_unique (name),
   KEY idx_suppliers_name (name),
   KEY idx_suppliers_phone (phone)
@@ -400,7 +404,13 @@ CREATE TABLE IF NOT EXISTS settings (
   refill_exclude_antibiotics TINYINT(1) NOT NULL DEFAULT 1,
   refill_default_cycle_days INT NOT NULL DEFAULT 30,
   refill_reminder_lead_days INT NOT NULL DEFAULT 3,
-  refill_whatsapp_template TEXT NULL
+  refill_whatsapp_template TEXT NULL,
+  advance_tax_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  advance_tax_shop_atl TINYINT(1) NOT NULL DEFAULT 0,
+  advance_tax_atl_rate DECIMAL(5,2) NOT NULL DEFAULT 0.5,
+  advance_tax_non_atl_rate DECIMAL(5,2) NOT NULL DEFAULT 2.5,
+  advance_tax_wholesale_mode VARCHAR(16) NOT NULL DEFAULT 'charge',
+  advance_tax_purchase_record TINYINT(1) NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS licenses (
@@ -608,6 +618,11 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   insurance_member_no VARCHAR(100) NULL,
   insurance_pre_auth_no VARCHAR(100) NULL,
   insurance_claim_no VARCHAR(100) NULL,
+  advance_tax_rate DECIMAL(5,2) NULL,
+  advance_tax_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  advance_tax_section VARCHAR(16) NULL,
+  advance_tax_mode VARCHAR(16) NULL,
+  advance_tax_cpr_no VARCHAR(100) NULL,
   KEY idx_sale_invoices_terminal_id (terminal_id),
   UNIQUE KEY sale_invoices_posted_number_unique (posted_number),
   UNIQUE KEY sale_invoices_idempotency_key_unique (idempotency_key),
@@ -689,6 +704,10 @@ CREATE TABLE IF NOT EXISTS purchase_invoices (
   account_id BIGINT UNSIGNED NULL,
   terminal_id BIGINT UNSIGNED NULL,
   user_id BIGINT UNSIGNED NULL,
+  advance_tax_rate DECIMAL(5,2) NULL,
+  advance_tax_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  advance_tax_section VARCHAR(16) NULL,
+  advance_tax_cpr_no VARCHAR(100) NULL,
   KEY idx_purchase_invoices_terminal_id (terminal_id),
   KEY idx_purchase_invoices_user_id (user_id),
   CONSTRAINT purchase_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -775,6 +794,7 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   fbr_error TEXT NULL,
   fbr_synced_at DATETIME NULL,
   fbr_response TEXT NULL,
+  advance_tax_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   KEY idx_sale_returns_terminal_id (terminal_id),
   UNIQUE KEY sale_returns_posted_number_unique (posted_number),
   KEY sale_returns_account_id_index (account_id),
@@ -829,6 +849,7 @@ CREATE TABLE IF NOT EXISTS purchase_returns (
   credited_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   terminal_id BIGINT UNSIGNED NULL,
   user_id BIGINT UNSIGNED NULL,
+  advance_tax_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   KEY idx_purchase_returns_terminal_id (terminal_id),
   KEY idx_purchase_returns_user_id (user_id),
   CONSTRAINT purchase_returns_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -2527,3 +2548,49 @@ CREATE TABLE IF NOT EXISTS customer_channel_prices (
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX ccp_unique ON customer_channel_prices (customer_id, product_id, channel);
+
+-- ---------- advance tax 236H (2026-12-14) ----------
+CREATE TABLE IF NOT EXISTS advance_tax_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  direction VARCHAR(16) NOT NULL,
+  party_type VARCHAR(16) NULL,
+  party_id INTEGER NULL,
+  party_name VARCHAR(255) NULL,
+  party_tax_number VARCHAR(255) NULL,
+  invoice_type VARCHAR(24) NOT NULL,
+  invoice_id INTEGER NULL,
+  invoice_number VARCHAR(255) NULL,
+  entry_date TEXT NOT NULL,
+  section VARCHAR(16) NOT NULL DEFAULT '236H',
+  atl_status VARCHAR(16) NULL,
+  rate DECIMAL(5,2) NULL,
+  base_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  mode VARCHAR(16) NULL,
+  cpr_no VARCHAR(100) NULL,
+  challan_no VARCHAR(100) NULL,
+  deposited_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  deposit_date TEXT NULL,
+  account_id INTEGER NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  terminal_id INTEGER NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_adv_tax_invoice (invoice_type, invoice_id),
+  KEY idx_adv_tax_direction_date (direction, entry_date),
+  KEY idx_adv_tax_party (party_type, party_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE TABLE IF NOT EXISTS advance_tax_deposits (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  deposit_date TEXT NOT NULL,
+  amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+  challan_no VARCHAR(100) NULL,
+  cpr_no VARCHAR(100) NULL,
+  account_id INTEGER NULL,
+  notes TEXT NULL,
+  created_by INTEGER NULL,
+  terminal_id INTEGER NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

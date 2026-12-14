@@ -31,6 +31,7 @@ import {
 } from "@/utils/loyalty.js";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
+import { ATL_LABELS, normalizeAtlStatus, rateForAtl } from "@/utils/advanceTax.js";
 import {
   channelWarningMessages,
   hasWholesaleCatalogPrice,
@@ -655,8 +656,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   };
 
   const { isDark, theme } = useTheme();
-  const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings } = useSaleSystem();
+  const { isPharmacy, rxEnforcementMode, loyalty: loyaltySettings, advanceTax: advanceTaxSettings } = useSaleSystem();
   const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState(0);
+  // Advance tax u/s 236H: per-bill mode override (null = Settings default).
+  const [advanceTaxModeOverride, setAdvanceTaxModeOverride] = useState(null);
   const [insuranceSelection, setInsuranceSelection] = useState(EMPTY_INSURANCE_SELECTION);
 
   const themeColors = useMemo(() => {
@@ -731,6 +734,32 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
       }));
     }
   };
+  // Advance tax 236H sync: rate follows the customer's ATL status,
+  // mode follows Settings unless overridden on this bill. The Formula
+  // adds charge-mode tax to the total; absorb only records it. An
+  // existing invoice's tax is preserved if the feature was switched off.
+  const advanceCustomer = (customers || []).find(
+    (c) => String(c.id) === String(form.customer_id));
+  const advanceAtlStatus = normalizeAtlStatus(advanceCustomer?.atl_status);
+  const advanceMode = advanceTaxModeOverride
+    || advanceTaxSettings?.wholesaleMode || "charge";
+  const advanceRate = advanceTaxSettings?.enabled && advanceMode !== "none"
+    ? rateForAtl(advanceTaxSettings, advanceAtlStatus) : 0;
+  useEffect(() => {
+    setForm((prev) => {
+      if (!advanceTaxSettings?.enabled && Number(prev.advance_tax_amount || 0) > 0) {
+        return prev; // preserve existing invoice tax
+      }
+      const nextMode = advanceRate > 0 ? advanceMode : (advanceMode === "none" ? "none" : null);
+      if (Number(prev.advance_tax_rate || 0) === advanceRate
+        && (prev.advance_tax_mode || null) === nextMode) return prev;
+      const next = recalcFooter(
+        { ...prev, advance_tax_rate: advanceRate, advance_tax_mode: nextMode }, "items");
+      if (prev.invoice_type === "credit") next.total_receive = prev.total_receive;
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advanceRate, advanceMode, advanceTaxSettings?.enabled, form.customer_id]);
   const cashGivenNum = form.cash_given !== "" && form.cash_given !== undefined ? Number(form.cash_given) : null;
   const payableAfterLoyalty = Math.max(0, patientAmount - loyaltyRedeemAmount);
   const changeToReturn =
@@ -2046,6 +2075,9 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         ? (insuranceSelection.pre_auth_no || null) : null,
       insurance_claim_no: insuranceSelection.policy_id
         ? (insuranceSelection.claim_no || null) : null,
+      advance_tax_mode: advanceTaxSettings?.enabled || Number(form.advance_tax_amount || 0) > 0
+        ? advanceMode : undefined,
+      advance_tax_cpr_no: form.advance_tax_cpr_no || undefined,
       due_date: form.due_date || undefined,
       discount_percentage:
         form.discount_percentage === "-" || form.discount_percentage === "-."
@@ -2678,6 +2710,15 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                   ) : (
                     <p className="mt-1 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300">
                       Line prices are saved for {selectedCustomer?.name || "this customer"} and auto-filled on the next bill.
+                    </p>
+                  )}
+                  {advanceTaxSettings?.enabled && selectedCustomer && (
+                    <p className={`mt-1 text-[11px] font-semibold leading-snug ${advanceAtlStatus === "unknown" ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}`}>
+                      {ATL_LABELS[advanceAtlStatus]}
+                      {advanceAtlStatus === "exempt"
+                        ? " — no advance tax 236H"
+                        : ` — advance tax 236H @${advanceRate}% (${advanceMode === "absorb" ? "absorbed by us" : advanceMode === "none" ? "not charged on this bill" : "charged to customer"})`}
+                      {advanceAtlStatus === "unknown" ? ". Verify ATL status on the customer page." : ""}
                     </p>
                   )}
                 </div>
@@ -3615,6 +3656,23 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                           {form.gross_amount ?? 0}
                         </span>
                       </div>
+                      {Number(form.advance_tax_amount || 0) > 0 && (
+                        <div className="flex items-center justify-between text-[10px] mt-0.5">
+                          <span className="text-emerald-700 dark:text-emerald-300 font-mono font-bold">
+                            Adv tax 236H @{form.advance_tax_rate}%{form.advance_tax_mode === "absorb" ? " (absorbed)" : ""}: +{Number(form.advance_tax_amount).toFixed(2)}
+                          </span>
+                          <select
+                            aria-label="Advance tax mode for this bill"
+                            value={advanceMode}
+                            onChange={(e) => setAdvanceTaxModeOverride(e.target.value)}
+                            className="ml-2 h-6 rounded border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-[10px] font-bold text-gray-800 dark:text-slate-100 px-1"
+                          >
+                            <option value="charge">Charge customer</option>
+                            <option value="absorb">Absorb</option>
+                            <option value="none">None</option>
+                          </select>
+                        </div>
+                      )}
                       {(Number(form.discount_amount || 0) > 0 ||
                         Number(form.tax_amount || 0) > 0) && (
                         <div className="flex items-center justify-between text-[10px] mt-0.5">

@@ -1095,6 +1095,17 @@ export default function PurchaseInvoiceShow() {
                   </div>
                 </div>
               )}
+              {to2(inv.advance_tax_amount) > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                    Adv Tax 236H {inv.advance_tax_rate ? `@${to2(inv.advance_tax_rate)}%` : ""}
+                    {inv.advance_tax_cpr_no ? ` · CPR ${inv.advance_tax_cpr_no}` : ""}
+                  </span>
+                  <div className="purchase-readonly-field h-7 flex items-center px-2 rounded-md text-xs font-bold font-mono !text-emerald-700 dark:!text-emerald-300">
+                    +{to2(inv.advance_tax_amount).toFixed(2)}
+                  </div>
+                </div>
+              )}
               <div className="flex items-center gap-1.5">
                 <span
                   className="text-[10px] font-bold uppercase tracking-wide whitespace-nowrap"

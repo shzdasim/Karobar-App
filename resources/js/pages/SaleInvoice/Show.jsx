@@ -1672,6 +1672,18 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           {fmt(inv.gross_amount) ?? 0}
                         </span>
                       </div>
+                      {Number(inv.advance_tax_amount || 0) > 0 && (
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                            Advance tax u/s 236H @{inv.advance_tax_rate}%
+                            {inv.advance_tax_mode === "absorb" ? " (absorbed by seller)" : ""}
+                            {inv.advance_tax_cpr_no ? ` · CPR ${inv.advance_tax_cpr_no}` : ""}
+                          </span>
+                          <span className="text-[13px] font-bold font-mono text-emerald-700 dark:text-emerald-300">
+                            +{fmt(inv.advance_tax_amount)}
+                          </span>
+                        </div>
+                      )}
                       <div
                         className="flex items-center justify-between border-t border-dashed pt-1.5"
                         style={{ borderColor: `${themeColors.primary}33` }}

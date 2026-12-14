@@ -191,7 +191,10 @@ export function recalcFooter(form, changedField = null) {
 
   if (taxAmt < 0) taxAmt = 0;
 
-  const total = afterDiscount + taxAmt;
+  // Advance tax u/s 236H charged by the distributor: part of what we
+  // pay the supplier, tracked as a receivable — never stock cost.
+  const advanceTaxAmt = Math.max(0, n(form.advance_tax_amount));
+  const total = afterDiscount + taxAmt + advanceTaxAmt;
 
   return {
     ...form,
@@ -200,6 +203,7 @@ export function recalcFooter(form, changedField = null) {
     discount_amount: r2(discountAmt),
     tax_percentage: r2(taxPct),
     tax_amount: r2(taxAmt),
+    advance_tax_amount: r2(advanceTaxAmt),
     total_amount: r2(total),
   };
 }

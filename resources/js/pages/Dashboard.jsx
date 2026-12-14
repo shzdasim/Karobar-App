@@ -514,9 +514,14 @@ export default function Dashboard() {
     return `${f} — ${t}`;
   }, [from, to]);
 
-  const netSales = useMemo(() => (cards.sales || 0) - (cards.saleReturns || 0), [cards]);
-  const prevNetSales = useMemo(() => (prevCards.sales || 0) - (prevCards.saleReturns || 0), [prevCards]);
-  const netPurchases = useMemo(() => (cards.purchases || 0) - (cards.purchaseReturns || 0), [cards]);
+  // Advance tax 236H is not margin: collected tax is held for FBR,
+  // paid tax is a receivable, absorbed tax is a cost (2026-12-14).
+  const netSales = useMemo(() => (cards.sales || 0) - (cards.saleReturns || 0)
+    - (cards.advanceTaxCollected || 0), [cards]);
+  const prevNetSales = useMemo(() => (prevCards.sales || 0) - (prevCards.saleReturns || 0)
+    - (prevCards.advanceTaxCollected || 0), [prevCards]);
+  const netPurchases = useMemo(() => (cards.purchases || 0) - (cards.purchaseReturns || 0)
+    - (cards.advanceTaxPaid || 0) + (cards.advanceTaxAbsorbed || 0), [cards]);
   const grossMargin = useMemo(() => netSales - netPurchases, [netSales, netPurchases]);
   const grossMarginPct = useMemo(() => {
     return netSales > 0 ? ((grossMargin / netSales) * 100).toFixed(1) : "0.0";
@@ -628,6 +633,9 @@ export default function Dashboard() {
           salesCredit: Number(summary?.totals?.sales_credit || 0),
           purchasesDebit: Number(summary?.totals?.purchases_debit ?? (summary?.totals?.purchases || 0)),
           purchasesCredit: Number(summary?.totals?.purchases_credit || 0),
+          advanceTaxCollected: Number(summary?.totals?.advance_tax_collected || 0),
+          advanceTaxAbsorbed: Number(summary?.totals?.advance_tax_absorbed || 0),
+          advanceTaxPaid: Number(summary?.totals?.advance_tax_paid || 0),
         });
         setSeries({
           sales: mergeSeries(scaf, summary?.series?.sales || []),
@@ -648,6 +656,9 @@ export default function Dashboard() {
           salesCredit: Number(prev.sales_credit || 0),
           purchasesDebit: Number(prev.purchases_debit ?? (prev.purchases || 0)),
           purchasesCredit: Number(prev.purchases_credit || 0),
+          advanceTaxCollected: Number(prev.advance_tax_collected || 0),
+          advanceTaxAbsorbed: Number(prev.advance_tax_absorbed || 0),
+          advanceTaxPaid: Number(prev.advance_tax_paid || 0),
         });
       }
 

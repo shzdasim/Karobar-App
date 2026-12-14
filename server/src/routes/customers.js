@@ -6,6 +6,7 @@ const { serialize, todayStr, validatePartyContact, validationError, isCalendarDa
 const { authMiddleware, requirePerm } = require('../auth');
 const clinical = require('../services/clinicalChecks');
 const channelSep = require('../services/channelSeparation');
+const advanceTax = require('../services/advanceTax');
 const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 
 const router = express.Router();
@@ -17,6 +18,7 @@ router.use(authMiddleware);
 router.use(async (req, res, next) => {
   try { await clinical.ensureClinicalSchema(); } catch { /* see above */ }
   try { await channelSep.ensureChannelSchema(); } catch { /* migrator backstop */ }
+  try { await advanceTax.ensureAdvanceTaxSchema(); } catch { /* migrator backstop */ }
   next();
 });
 
@@ -27,6 +29,12 @@ function validateChannelCustomerFields(data) {
     if (!['retail', 'wholesale', 'both'].includes(t)) {
       errors.customer_type = ['The customer_type must be retail, wholesale or both.'];
     } else data.customer_type = t;
+  }
+  if (data.atl_status !== undefined && data.atl_status !== null && data.atl_status !== '') {
+    const atl = String(data.atl_status).toLowerCase().trim();
+    if (!advanceTax.ATL_STATUSES.includes(atl)) {
+      errors.atl_status = [`The atl_status must be one of: ${advanceTax.ATL_STATUSES.join(', ')}.`];
+    } else data.atl_status = atl;
   }
   for (const f of ['retail_credit_limit', 'wholesale_credit_limit']) {
     if (data[f] !== undefined && data[f] !== null && data[f] !== '' && Number(data[f]) < 0) {
@@ -64,13 +72,13 @@ const CUSTOMER_FIELDS = ['name', 'email', 'phone', 'address', 'credit_limit', 'c
   'reminder_lead_days', 'next_refill_date', 'last_refill_reminded_at', 'last_refill_collected_at',
   'reminder_language', 'regular_notes', 'date_of_birth', 'pregnancy_status',
   'customer_type', 'retail_credit_limit', 'retail_credit_days',
-  'wholesale_credit_limit', 'wholesale_credit_days'];
+  'wholesale_credit_limit', 'wholesale_credit_days', 'atl_status', 'atl_verified_at'];
 
 const crud = makeCrud({
   table: 'customers',
   perm: 'customer',
   searchCols: ['name', 'phone', 'email'],
-  searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular, customer_type, retail_credit_limit, retail_credit_days, wholesale_credit_limit, wholesale_credit_days',
+  searchSelect: 'id, name, email, phone, address, credit_limit, credit_days, credit_status, tax_number, tax_status, is_regular, customer_type, retail_credit_limit, retail_credit_days, wholesale_credit_limit, wholesale_credit_days, atl_status',
   indexSelect: 'customers.*',
   indexOrder: 'name',
   searchOrder: "CASE WHEN LOWER(TRIM(name)) LIKE '%walk%in%' THEN 0 ELSE 1 END, name",

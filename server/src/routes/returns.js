@@ -36,6 +36,7 @@ const { currentTerminalId, emitActorEvent } = require('../services/actorContext'
 const { emitBillingEvent, ensureLiveBillingTable, wakeLiveBillingPublisher } = require('../services/liveBilling');
 const loyalty = require('../services/loyalty');
 const insurance = require('../services/insurance');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -129,6 +130,7 @@ async function calcSaleReturn(conn, data) {
     items: calculatedItems, gross_total: rowsTotal,
     discount_percentage: billDiscPct, discount_amount: billDiscAmt,
     tax_percentage: taxPct, tax_amount: taxAmt, total: r2(afterDiscount + taxAmt),
+    base_amount: afterDiscount,
   };
 }
 
@@ -189,6 +191,7 @@ function calcPurchaseReturn(data) {
     items: calculatedItems, gross_total: rowsTotal,
     discount_percentage: billDiscPct, discount_amount: billDiscAmt,
     tax_percentage: taxPct, tax_amount: taxAmt, total: r2(afterDiscount + taxAmt),
+    base_amount: afterDiscount,
   };
 }
 
@@ -718,6 +721,86 @@ async function syncSupplierLedgerForPurchaseReturn(conn, purchaseReturn, amount,
       values);
   }
 }
+
+// Advance tax u/s 236H on returns (2026-12-14): a return against an
+// invoice that carried advance tax reduces it proportionally to the
+// returned goods base, capped at what remains after earlier returns
+// (full return takes the exact remainder). Charge mode: the customer
+// paid it, so the refund/credit total includes the reduction. Absorb
+// mode: the customer never paid it — total unchanged, only the
+// liability/absorbed cost shrinks. Purchase returns credit the
+// advance tax back from the supplier. The ledger gets a signed
+// adjustment entry keyed to the return.
+async function computeReturnAdvanceTax(conn, kind, data, calc, excludeReturnId = null) {
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+  const invoiceId = kind === 'sale' ? data.sale_invoice_id : data.purchase_invoice_id;
+  const zero = { amount: 0, mode: null, invoice: null, charge_portion: 0 };
+  if (!invoiceId) return zero;
+  const table = kind === 'sale' ? 'sale_invoices' : 'purchase_invoices';
+  const [invRows] = await conn.query(`SELECT * FROM ${table} WHERE id = ? LIMIT 1`, [invoiceId])
+    .catch(() => [[]]);
+  const invoice = invRows[0] || null;
+  if (!invoice || !(Number(invoice.advance_tax_amount || 0) > 0)) return zero;
+  let originalBase;
+  if (kind === 'sale') {
+    originalBase = r2(Math.max(0, Number(invoice.gross_amount || 0)
+      - Number(invoice.item_discount || 0) - Number(invoice.discount_amount || 0)));
+  } else {
+    originalBase = r2(Math.max(0, Number(invoice.total_amount || 0)
+      - Number(invoice.tax_amount || 0) - Number(invoice.advance_tax_amount || 0)));
+  }
+  const retTable = kind === 'sale' ? 'sale_returns' : 'purchase_returns';
+  const fk = kind === 'sale' ? 'sale_invoice_id' : 'purchase_invoice_id';
+  const [[agg]] = await conn.query(
+    `SELECT COALESCE(SUM(advance_tax_amount), 0) AS s FROM ${retTable}
+     WHERE ${fk} = ? AND (? IS NULL OR id != ?)`,
+    [invoiceId, excludeReturnId, excludeReturnId]).catch(() => [[{ s: 0 }]]);
+  const amount = advanceTax.proportionalReduction({
+    originalBase,
+    originalAdvance: Number(invoice.advance_tax_amount || 0),
+    returnBase: calc.base_amount,
+    alreadyReturnedAdvance: Number(agg?.s || 0),
+  });
+  const mode = kind === 'sale' ? (invoice.advance_tax_mode || 'charge') : 'paid';
+  const chargePortion = (kind === 'purchase' || mode === 'charge') ? amount : 0;
+  return { amount, mode, invoice, charge_portion: chargePortion };
+}
+async function syncReturnAdvanceTaxEntry(conn, kind, ret, adv, userId) {
+  const invoiceType = kind === 'sale' ? 'sale_return' : 'purchase_return';
+  if (!adv || !(adv.amount > 0) || !adv.invoice) {
+    await advanceTax.deleteEntryForInvoice(conn, invoiceType, ret.id);
+    return null;
+  }
+  const invoice = adv.invoice;
+  let partyName = null; let partyTaxNumber = null; let atlStatus = null;
+  if (kind === 'sale') {
+    const [rows] = await conn.query(
+      'SELECT name, tax_number, atl_status FROM customers WHERE id = ? LIMIT 1',
+      [ret.customer_id]).catch(() => [[]]);
+    partyName = rows[0]?.name || null;
+    partyTaxNumber = rows[0]?.tax_number || null;
+    atlStatus = rows[0]?.atl_status || null;
+  } else {
+    const [rows] = await conn.query(
+      'SELECT name, tax_number, atl_status FROM suppliers WHERE id = ? LIMIT 1',
+      [ret.supplier_id]).catch(() => [[]]);
+    partyName = rows[0]?.name || null;
+    partyTaxNumber = rows[0]?.tax_number || null;
+    atlStatus = rows[0]?.atl_status || null;
+  }
+  return advanceTax.syncAdvanceTaxEntry(conn, {
+    direction: kind === 'sale' ? 'collected' : 'paid',
+    partyType: kind === 'sale' ? 'customer' : 'supplier',
+    partyId: kind === 'sale' ? ret.customer_id : ret.supplier_id,
+    partyName, partyTaxNumber,
+    invoiceType, invoiceId: ret.id, invoiceNumber: ret.posted_number,
+    date: ret.date, rate: invoice.advance_tax_rate,
+    baseAmount: ret._advance_base_amount || 0,
+    amount: -adv.amount, mode: adv.mode, atlStatus,
+    cprNo: invoice.advance_tax_cpr_no || null, userId,
+  });
+}
+
 async function applySaleReturnSettlement(conn, saleReturn, user) {
   const mode = saleReturn.settlement_mode || 'cash_refund';
   let amount = r2(toNum(saleReturn.total));
@@ -732,14 +815,16 @@ async function applySaleReturnSettlement(conn, saleReturn, user) {
       'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [saleReturn.sale_invoice_id]);
     const invoice = invRows[0] || null;
     if (invoice && invoice.insurance_policy_id) {
+      const advCharge = saleReturn._advance_tax_mode === 'charge'
+        ? Number(saleReturn.advance_tax_amount || 0) : 0;
       const result = await insurance.syncClaimForReturn(conn, {
-        invoice, returnId: saleReturn.id, returnTotal: amount,
+        invoice, returnId: saleReturn.id, returnTotal: r2(amount - advCharge),
         oldReturnTotal: saleReturn._insurance_old_total || 0,
         oldPatientAmount: saleReturn._insurance_old_patient_amount ?? null,
         postedNumber: saleReturn.posted_number, userId: user?.id,
       });
       if (result.claim_id) {
-        amount = result.patient_amount;
+        amount = r2(result.patient_amount + advCharge);
         saleReturn.insurance = result;
         await conn.query(
           `UPDATE sale_returns SET insurance_patient_amount = ?,
@@ -1166,16 +1251,21 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
         if ((inv[0].status || 'posted') === 'reversed') vfail({ sale_invoice_id: [`Sale invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
       }
       await validateEntitlement(conn, 'sale', data, null);
+      const advTax = await computeReturnAdvanceTax(conn, 'sale', data, calc);
+      calc.total = r2(calc.total + advTax.charge_portion);
       const posted = await nextPostedNumber(conn, 'sale_returns', 'SLRET-', [/SLRET-(\d+)/, /SL-(\d+)/]);
       const [ins] = await conn.query(
         `INSERT INTO sale_returns (user_id, terminal_id, customer_id, sale_invoice_id, posted_number, date,
-           gross_total, discount_percentage, discount_amount, tax_percentage, tax_amount, total, remarks)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           gross_total, discount_percentage, discount_amount, tax_percentage, tax_amount, total, remarks,
+           advance_tax_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [req.user?.id, currentTerminalId(), data.customer_id, data.sale_invoice_id ?? null, posted,
          String(data.date).slice(0, 10), calc.gross_total, calc.discount_percentage,
          calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
-         data.remarks ?? null]);
-      const sr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total };
+         data.remarks ?? null, advTax.amount]);
+      const sr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total,
+        advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
+        _advance_base_amount: calc.base_amount };
       await createSaleItemsAndIncrease(conn, sr, data.items, null);
       let invoice = null;
       if (data.sale_invoice_id) {
@@ -1188,13 +1278,14 @@ router.post('/sale-returns', requirePerm('sale-return.create'), async (req, res,
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, sr.id]);
       await applySaleReturnSettlement(conn, sr, req.user);
+      await syncReturnAdvanceTaxEntry(conn, 'sale', sr, advTax, req.user?.id);
       // Loyalty: proportional earn clawback + redeem restore against the
       // source invoice, same tx as the return (unique ledger keys per
       // return id make a replay a no-op).
       sr.loyalty = invoice
         ? await loyalty.applyReturnLoyalty(conn, {
           returnId: sr.id, postedNumber: posted, invoice,
-          returnTotal: calc.total, userId: req.user?.id,
+          returnTotal: r2(calc.total - advTax.charge_portion), userId: req.user?.id,
         })
         : null;
       // Phase 1E outbox: return event in the same tx as the return.
@@ -1279,6 +1370,8 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
         if ((inv[0].status || 'posted') === 'reversed') vfail({ sale_invoice_id: [`Sale invoice ${inv[0].posted_number} is reversed and cannot receive returns.`] });
       }
       await validateEntitlement(conn, 'sale', data, existing);
+      const advTax = await computeReturnAdvanceTax(conn, 'sale', data, calc, id);
+      calc.total = r2(calc.total + advTax.charge_portion);
       const [originalItems] = await conn.query('SELECT * FROM sale_return_items WHERE sale_return_id = ?', [id]);
       const sameSource = Number(existing.sale_invoice_id || 0) === Number(data.sale_invoice_id || 0)
         && Number(existing.customer_id) === Number(data.customer_id);
@@ -1288,12 +1381,14 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       await conn.query(
         `UPDATE sale_returns SET user_id = ?, customer_id = ?, sale_invoice_id = ?, posted_number = ?,
            date = ?, gross_total = ?, discount_percentage = ?, discount_amount = ?, tax_percentage = ?,
-           tax_amount = ?, total = ?, remarks = ? WHERE id = ?`,
+           tax_amount = ?, total = ?, remarks = ?, advance_tax_amount = ? WHERE id = ?`,
         [req.user?.id, data.customer_id, data.sale_invoice_id ?? null, data.posted_number,
          String(data.date).slice(0, 10), calc.gross_total, calc.discount_percentage,
          calc.discount_amount, calc.tax_percentage, calc.tax_amount, calc.total,
-         data.remarks ?? null, id]);
-      const sr = { id, ...data, total: calc.total };
+         data.remarks ?? null, advTax.amount, id]);
+      const sr = { id, ...data, total: calc.total,
+        advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
+        _advance_base_amount: calc.base_amount };
       // Insurance edit bookkeeping: same source invoice adjusts by the
       // cumulative delta; a re-linked return first restores the old
       // invoice's claim (excluding this return), then syncs the new one.
@@ -1330,10 +1425,11 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, id]);
       await applySaleReturnSettlement(conn, sr, req.user);
+      await syncReturnAdvanceTaxEntry(conn, 'sale', sr, advTax, req.user?.id);
       const loyaltyResult = invoice
         ? await loyalty.applyReturnLoyalty(conn, {
           returnId: id, postedNumber: data.posted_number, invoice,
-          returnTotal: calc.total, userId: req.user?.id,
+          returnTotal: r2(calc.total - advTax.charge_portion), userId: req.user?.id,
         })
         : null;
       const loaded = await loadSaleReturn(conn, id);
@@ -1378,6 +1474,8 @@ router.delete('/sale-returns/:id', requirePerm('sale-return.delete'), async (req
       }
       // Loyalty: clawed points back, restored points debited again.
       await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });
+      await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+      await advanceTax.deleteEntryForInvoice(conn, 'sale_return', id);
       await revertSaleItems(conn, id);
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'sale_return', entityId: id,
@@ -1482,15 +1580,20 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
       }
       await validatePurchaseReturnStock(conn, data.items, null);
       await validateEntitlement(conn, 'purchase', data, null);
+      const advTax = await computeReturnAdvanceTax(conn, 'purchase', data, calc);
+      calc.total = r2(calc.total + advTax.charge_portion);
       const posted = await nextPostedNumber(conn, 'purchase_returns', 'PRRET-', [/PRRET-(\d+)/, /PR-(\d+)/]);
       const [ins] = await conn.query(
         `INSERT INTO purchase_returns (supplier_id, user_id, terminal_id, posted_number, date, purchase_invoice_id, remarks,
-           gross_total, discount_percentage, tax_percentage, discount_amount, tax_amount, total)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           gross_total, discount_percentage, tax_percentage, discount_amount, tax_amount, total,
+           advance_tax_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [data.supplier_id, req.user?.id ?? null, currentTerminalId(), posted, String(data.date).slice(0, 10), data.purchase_invoice_id ?? null,
          data.remarks ?? null, calc.gross_total, calc.discount_percentage, calc.tax_percentage,
-         calc.discount_amount, calc.tax_amount, calc.total]);
-      const pr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total };
+         calc.discount_amount, calc.tax_amount, calc.total, advTax.amount]);
+      const pr = { id: ins.insertId, ...data, posted_number: posted, total: calc.total,
+        advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
+        _advance_base_amount: calc.base_amount };
       await createPurchaseItemsAndReduce(conn, pr, data.items);
       let invoice = null;
       if (data.purchase_invoice_id) {
@@ -1503,6 +1606,7 @@ router.post('/purchase-returns', requirePerm('purchase-return.create'), async (r
       await conn.query('UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [pr.settlement_mode, pr.payment_method, pr.account_id, pr.id]);
       await applyPurchaseReturnSettlement(conn, pr, req.user);
+      await syncReturnAdvanceTaxEntry(conn, 'purchase', pr, advTax, req.user?.id);
       return loadPurchaseReturn(conn, pr.id);
     });
     res.status(201).json(serialize(result));
@@ -1546,17 +1650,21 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
       const [originalItems] = await conn.query('SELECT * FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
       await validatePurchaseReturnStock(conn, data.items, originalItems);
       await validateEntitlement(conn, 'purchase', data, existing);
+      const advTax = await computeReturnAdvanceTax(conn, 'purchase', data, calc, id);
+      calc.total = r2(calc.total + advTax.charge_portion);
       await revertPurchaseItems(conn, id);
       await conn.query('DELETE FROM purchase_return_items WHERE purchase_return_id = ?', [id]);
       await conn.query(
         `UPDATE purchase_returns SET supplier_id = ?, posted_number = ?, date = ?, purchase_invoice_id = ?,
            remarks = ?, gross_total = ?, discount_percentage = ?, tax_percentage = ?, discount_amount = ?,
-           tax_amount = ?, total = ? WHERE id = ?`,
+           tax_amount = ?, total = ?, advance_tax_amount = ? WHERE id = ?`,
         [data.supplier_id, data.posted_number, String(data.date).slice(0, 10),
          data.purchase_invoice_id ?? null, data.remarks ?? null, calc.gross_total,
          calc.discount_percentage, calc.tax_percentage, calc.discount_amount,
-         calc.tax_amount, calc.total, id]);
-      const pr = { id, ...data, total: calc.total };
+         calc.tax_amount, calc.total, advTax.amount, id]);
+      const pr = { id, ...data, total: calc.total,
+        advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
+        _advance_base_amount: calc.base_amount };
       await createPurchaseItemsAndReduce(conn, pr, data.items);
       await revertPurchaseReturnSettlement(conn, existing);
       let invoice = null;
@@ -1570,6 +1678,7 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
       await conn.query('UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [pr.settlement_mode, pr.payment_method, pr.account_id, id]);
       await applyPurchaseReturnSettlement(conn, pr, req.user);
+      await syncReturnAdvanceTaxEntry(conn, 'purchase', pr, advTax, req.user?.id);
       return loadPurchaseReturn(conn, id);
     });
     if (!result) return res.status(404).json({ message: 'Not found' });
@@ -1592,6 +1701,8 @@ router.delete('/purchase-returns/:id', requirePerm('purchase-return.delete'), as
         await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [pr.purchase_invoice_id]);
       }
       await revertPurchaseReturnSettlement(conn, pr);
+      await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+      await advanceTax.deleteEntryForInvoice(conn, 'purchase_return', id);
       await revertPurchaseItems(conn, id);
       await emitActorEvent(conn, {
         action: 'cancel', entityType: 'purchase_return', entityId: id,

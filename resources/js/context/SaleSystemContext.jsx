@@ -11,6 +11,7 @@ import axios from "axios";
 import { useAuth } from "./AuthContext.jsx";
 import { parseLoyaltySettings, LOYALTY_DEFAULTS } from "@/utils/loyalty.js";
 import { parseInsuranceSettings } from "@/utils/insurance.js";
+import { parseAdvanceTaxSettings, ADVANCE_TAX_DEFAULTS } from "@/utils/advanceTax.js";
 import { saleSystemFlags } from "@/utils/channelPrices.js";
 
 const SaleSystemCtx = createContext(null);
@@ -43,6 +44,8 @@ const FALLBACK_CONTEXT = {
   loyalty: LOYALTY_DEFAULTS,
   loyaltyEnabled: false,
   insuranceEnabled: false,
+  advanceTax: ADVANCE_TAX_DEFAULTS,
+  advanceTaxEnabled: false,
   loading: false,
   refreshSaleSystem: noopRefresh,
 };
@@ -58,6 +61,7 @@ export function SaleSystemProvider({ children }) {
   const [rxEnforcementMode, setRxEnforcementMode] = useState("off");
   const [loyalty, setLoyalty] = useState(LOYALTY_DEFAULTS);
   const [insuranceEnabled, setInsuranceEnabled] = useState(false);
+  const [advanceTax, setAdvanceTax] = useState(ADVANCE_TAX_DEFAULTS);
   const [loading, setLoading] = useState(true);
 
   // Concurrency / lifecycle guards:
@@ -101,6 +105,7 @@ export function SaleSystemProvider({ children }) {
       // so sale screens know whether to show redemption without a second call.
       setLoyalty(parseLoyaltySettings(data));
       setInsuranceEnabled(parseInsuranceSettings(data).enabled);
+      setAdvanceTax(parseAdvanceTaxSettings(data));
       if (typeof data?.is_setup_completed === "boolean") {
         setIsSetupCompleted(data.is_setup_completed);
       }
@@ -164,10 +169,12 @@ export function SaleSystemProvider({ children }) {
       loyalty,
       loyaltyEnabled: loyalty.enabled,
       insuranceEnabled,
+      advanceTax,
+      advanceTaxEnabled: advanceTax.enabled,
       loading,
       refreshSaleSystem: fetchSaleSystem,
     }),
-    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, loading, fetchSaleSystem]
+    [saleSystem, shopType, isSetupCompleted, rxEnforcementMode, loyalty, insuranceEnabled, advanceTax, loading, fetchSaleSystem]
   );
 
   return (

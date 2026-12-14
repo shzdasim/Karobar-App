@@ -18,6 +18,7 @@ const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { buildReportPdfBuffer } = require('../services/pdfGenerator');
 const { paginate, pageParams, validationError, todayStr } = require('../helpers');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -1570,18 +1571,26 @@ async function buildReorder({ supplierId, brandId }, pageOpts) {
 // ============================================================================
 async function buildNetProfit(from, to) {
   const toP = toPlus1(to);
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
   const [[sales]] = await pool.query(
     `SELECT COUNT(si.id) AS total_invoices,
             COALESCE(SUM(si.gross_amount), 0) AS gross_sales,
             COALESCE(SUM(si.discount_amount), 0) AS total_discounts,
+            COALESCE(SUM(si.item_discount), 0) AS item_discounts,
             COALESCE(SUM(si.tax_amount), 0) AS total_taxes,
+            COALESCE(SUM(CASE WHEN si.advance_tax_mode = 'charge'
+              THEN si.advance_tax_amount ELSE 0 END), 0) AS advance_tax_charged,
+            COALESCE(SUM(CASE WHEN si.advance_tax_mode = 'absorb'
+              THEN si.advance_tax_amount ELSE 0 END), 0) AS advance_tax_absorbed_gross,
             COALESCE(SUM(si.total), 0) AS net_invoiced_sales
      FROM sale_invoices si
      WHERE si.date >= ? AND si.date < ? AND (si.status IS NULL OR si.status != 'reversed')`,
     [from, toP]
   );
   const [[rets]] = await pool.query(
-    `SELECT COUNT(sr.id) AS total_returns, COALESCE(SUM(sr.total), 0) AS total_returns_amount
+    `SELECT COUNT(sr.id) AS total_returns, COALESCE(SUM(sr.total), 0) AS total_returns_amount,
+            COALESCE(SUM(sr.gross_total - sr.discount_amount), 0) AS returns_goods_amount,
+            COALESCE(SUM(sr.advance_tax_amount), 0) AS returns_advance_tax
      FROM sale_returns sr WHERE sr.date >= ? AND sr.date < ?`,
     [from, toP]
   );
@@ -1604,9 +1613,33 @@ async function buildNetProfit(from, to) {
   const grossSales = r2(sales.gross_sales);
   const totalSales = r2(sales.net_invoiced_sales);
   const totalReturns = r2(rets.total_returns_amount);
-  const netSales = r2(Math.max(0, totalSales - totalReturns));
+  // Profit tax-exclusion fix (2026-12-14): net sales is GOODS only —
+  // GST and advance tax u/s 236H are never revenue (GST is output tax,
+  // charged 236H is money held for FBR). Absorbed 236H is a real cost
+  // of the sale and comes off gross profit. Advance-tax figures come
+  // from the ledger so return reductions net off exactly.
+  const goodsSales = r2(grossSales - n(sales.item_discounts) - n(sales.total_discounts));
+  const goodsReturns = r2(rets.returns_goods_amount);
+  const netSales = r2(Math.max(0, goodsSales - goodsReturns));
   const cogs = r2(Math.max(0, n(cogsS.v) - n(cogsR.v)));
-  const grossProfit = r2(netSales - cogs);
+  let advanceCollected = 0;
+  let advanceAbsorbed = 0;
+  let advancePaid = 0;
+  if (await tableExists('advance_tax_entries')) {
+    const [[adv]] = await pool.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN direction = 'collected' AND mode = 'charge'
+           THEN amount ELSE 0 END), 0) AS collected,
+         COALESCE(SUM(CASE WHEN direction = 'collected' AND mode = 'absorb'
+           THEN amount ELSE 0 END), 0) AS absorbed,
+         COALESCE(SUM(CASE WHEN direction = 'paid' THEN amount ELSE 0 END), 0) AS paid
+       FROM advance_tax_entries WHERE entry_date >= ? AND entry_date < ?`,
+      [from, toP]);
+    advanceCollected = r2(adv.collected);
+    advanceAbsorbed = r2(adv.absorbed);
+    advancePaid = r2(adv.paid);
+  }
+  const grossProfit = r2(netSales - cogs - advanceAbsorbed);
   const grossMarginPct = netSales > 0 ? r2((grossProfit / netSales) * 100) : 0;
 
   let totalExpenses = 0;
@@ -1650,6 +1683,9 @@ async function buildNetProfit(from, to) {
       total_taxes: r2(sales.total_taxes),
       invoiced_sales: totalSales,
       returns_amount: totalReturns,
+      advance_tax_collected: advanceCollected,
+      advance_tax_absorbed: advanceAbsorbed,
+      advance_tax_paid: advancePaid,
       net_sales: netSales,
       cost_of_goods_sold: cogs,
       gross_profit: grossProfit,
@@ -2043,7 +2079,7 @@ async function computeOperationalMetrics(from, to) {
 
   const [[periodSales]] = await pool.query(
     `SELECT COALESCE(SUM(COALESCE(gross_amount, total - COALESCE(tax_amount, 0) + COALESCE(discount_amount, 0))), 0) AS gross_sales,
-            COALESCE(SUM(discount_amount), 0) AS discount_amount,
+            COALESCE(SUM(COALESCE(discount_amount, 0) + COALESCE(item_discount, 0)), 0) AS discount_amount,
             COALESCE(SUM(tax_amount), 0) AS tax_amount,
             COALESCE(SUM(total), 0) AS net_total
      FROM sale_invoices WHERE date >= ? AND date < ? AND (status IS NULL OR status != 'reversed')`,
@@ -2053,7 +2089,7 @@ async function computeOperationalMetrics(from, to) {
     `SELECT COALESCE(SUM(tax_amount), 0) AS v FROM sale_invoices
      WHERE date < ? AND (status IS NULL OR status != 'reversed')`, [toP]);
   const [[periodSaleReturns]] = await pool.query(
-    `SELECT COALESCE(SUM(total - COALESCE(tax_amount, 0)), 0) AS net_returns,
+    `SELECT COALESCE(SUM(COALESCE(gross_total, total) - COALESCE(discount_amount, 0)), 0) AS net_returns,
             COALESCE(SUM(tax_amount), 0) AS tax_amount,
             COALESCE(SUM(total), 0) AS total_returns
      FROM sale_returns WHERE date >= ? AND date < ?`, [from, toP]);

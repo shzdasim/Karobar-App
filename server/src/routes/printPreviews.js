@@ -201,7 +201,8 @@ function sampleDocument(docType) {
     partyPhone: '0300-1234567', partyAddress: 'Model Town, Lahore',
     modeLabel: '', modeValue: 'Retail / Credit',
     refLabel: '', refValue: '', ref2Label: '', ref2Value: '',
-    gross: 1990, itemDiscount: 164, billDiscount: 91.30, tax: 0, total: 1734.70,
+    gross: 1990, itemDiscount: 164, billDiscount: 91.30, tax: 0, total: 1743.37,
+    advanceTaxAmount: 8.67, advanceTaxRate: 0.5, advanceTaxMode: 'charge',
     received: 1200, paidLabel: 'Received', balanceLabel: 'Remaining (this bill)',
     totalDueLabel: 'Customer total due', totalDue: 2484.70,
     remarks: 'Please keep refrigerated (2°C – 8°C).', closing: '',
@@ -604,6 +605,14 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
         `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
     ...(showTax && nz(doc.tax)
       ? [[`Tax${pctSuffix(doc.taxPct)}`, money(doc.tax), 'Tax']] : []),
+    // Advance tax u/s 236H: not GST, so the template Tax toggle never
+    // hides it — the customer/supplier must see the amount collected
+    // for FBR. Absorbed mode is labelled so the total still adds up.
+    ...(nz(doc.advanceTaxAmount)
+      ? [[`Advance tax u/s 236H${nz(doc.advanceTaxRate) ? ` @${Number(doc.advanceTaxRate)}%` : ''}${doc.advanceTaxMode === 'absorb' ? ' (absorbed by seller)' : ''}`,
+        money(doc.advanceTaxAmount), 'Advance tax u/s 236H']] : []),
+    ...(nz(doc.advanceTaxAmount) && doc.advanceTaxCprNo
+      ? [['CPR No', String(doc.advanceTaxCprNo), 'Advance tax CPR']] : []),
     ...(chargesValue !== undefined
       ? [[doc.chargesLabel || 'Charges', money(chargesValue), 'Charges']] : []),
     [`<b>Total</b>`, `<b>${money(doc.total)}</b>`, 'Total'],
@@ -613,7 +622,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   if (opts && (!showDiscount || !showTax)) {
     totalsRows = totalsRows.filter(([, , label]) => {
       if (!showDiscount && /discount/i.test(label)) return false;
-      if (!showTax && /\btax\b/i.test(label)) return false;
+      if (!showTax && /\btax\b/i.test(label) && !/236H/i.test(label)) return false;
       return true;
     });
   }

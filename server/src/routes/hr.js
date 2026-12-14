@@ -19,6 +19,7 @@ const { authMiddleware, requirePerm, can } = require('../auth');
 const { checkStringLengths } = require('../crud');
 const { createSystemExpenseTx } = require('../services/expenseHelper');
 const { vfail } = require('../services/invoiceCalc');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -203,6 +204,7 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
 
 // ---------- commissions (port of HrPayrollService::calculateEmployeeCommission / getCommissionsReport) ----------
 async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
   const from = String(fromDate).slice(0, 10);
   const to = String(toDate).slice(0, 10);
   // Invoices attributed to this employee: salesman_id match, or (salesman
@@ -210,19 +212,23 @@ async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
   let invRows;
   if (employee.user_id) {
     [invRows] = await conn.query(
-      `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total FROM sale_invoices
+      `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total, advance_tax_amount, advance_tax_mode FROM sale_invoices
         WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed')
           AND (salesman_id = ? OR (salesman_id IS NULL AND user_id = ?))`,
       [from, to, employee.id, employee.user_id]);
   } else {
     [invRows] = await conn.query(
-      `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total FROM sale_invoices
+      `SELECT id, gross_amount, discount_amount, item_discount, tax_amount, total, advance_tax_amount, advance_tax_mode FROM sale_invoices
         WHERE date BETWEEN ? AND ? AND (status IS NULL OR status != 'reversed') AND salesman_id = ?`,
       [from, to, employee.id]);
   }
   const invoicesCount = invRows.length;
   let grossSales = r2(invRows.reduce((s, i) => s + toNum(i.gross_amount), 0));
-  let netSales = r2(invRows.reduce((s, i) => s + Math.max(0, toNum(i.total) - toNum(i.tax_amount)), 0));
+  // Commission base is goods only: GST and charged advance tax u/s
+  // 236H are not revenue (2026-12-14 profit tax-exclusion fix).
+  let netSales = r2(invRows.reduce((s, i) => s + Math.max(0,
+    toNum(i.total) - toNum(i.tax_amount)
+    - (i.advance_tax_mode === 'charge' ? toNum(i.advance_tax_amount) : 0)), 0));
   let cogsTotal = 0;
   if (invoicesCount > 0) {
     const ids = invRows.map((i) => Number(i.id));
@@ -233,7 +239,7 @@ async function calculateEmployeeCommission(conn, employee, fromDate, toDate) {
        WHERE sii.sale_invoice_id IN (${placeholders})`, ids);
     const [retRows] = await conn.query(
       `SELECT COALESCE(SUM(COALESCE(sr.gross_total, sr.total, 0)), 0) AS gross_ret,
-              COALESCE(SUM(GREATEST(0, COALESCE(sr.total, 0) - COALESCE(sr.tax_amount, 0))), 0) AS net_ret
+              COALESCE(SUM(GREATEST(0, COALESCE(sr.gross_total, sr.total, 0) - COALESCE(sr.discount_amount, 0))), 0) AS net_ret
        FROM sale_returns sr WHERE sr.sale_invoice_id IN (${placeholders})`, ids);
     const [[retCogsRow]] = await conn.query(
       `SELECT COALESCE(SUM(COALESCE(sri.cost_price_snapshot, p.avg_price, p.unit_purchase_price, 0) * COALESCE(sri.unit_return_quantity, 0)), 0) AS ret_cogs

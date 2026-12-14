@@ -3,6 +3,7 @@ const express = require('express');
 const { pool } = require('../db');
 const { authMiddleware, requirePerm } = require('../auth');
 const { todayStr } = require('../helpers');
+const advanceTax = require('../services/advanceTax');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -17,8 +18,27 @@ function parseRange(req) {
 const dashPerms = ['sale-invoice.view', 'purchase-invoice.view', 'report.sale-detail.view', 'report.purchase-detail.view', 'report.cost-of-sale.view'];
 const NOT_REVERSED = `(status IS NULL OR status != 'reversed')`;
 
+async function advanceTaxTotals(from, to) {
+  await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
+  const [[row]] = await pool.query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN direction = 'collected' AND mode = 'charge'
+         THEN amount ELSE 0 END), 0) AS collected,
+       COALESCE(SUM(CASE WHEN direction = 'collected' AND mode = 'absorb'
+         THEN amount ELSE 0 END), 0) AS absorbed,
+       COALESCE(SUM(CASE WHEN direction = 'paid' THEN amount ELSE 0 END), 0) AS paid
+     FROM advance_tax_entries WHERE entry_date BETWEEN ? AND ?`,
+    [from, to]).catch(() => [[{ collected: 0, absorbed: 0, paid: 0 }]]);
+  return {
+    advance_tax_collected: Number(row?.collected || 0),
+    advance_tax_absorbed: Number(row?.absorbed || 0),
+    advance_tax_paid: Number(row?.paid || 0),
+  };
+}
+
 async function buildSummaryPayload(from, to, totalsOnly = false) {
   const toEnd = `${to} 23:59:59`;
+  const advTotals = await advanceTaxTotals(from, to);
   if (totalsOnly) {
     const [[s]] = await pool.query(
       `SELECT COALESCE(SUM(total),0) AS total,
@@ -48,6 +68,7 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
         net_sales: salesTotal - saleReturnsTotal,
         sales_credit: salesCredit, sales_debit: salesTotal - salesCredit,
         purchases_credit: purchasesCredit, purchases_debit: purchasesTotal - purchasesCredit,
+        ...advTotals,
       },
       series: { sales: [], purchases: [], sale_returns: [], purchase_returns: [] },
     };
@@ -102,6 +123,7 @@ async function buildSummaryPayload(from, to, totalsOnly = false) {
       net_sales: salesTotal - saleReturnsTotal,
       sales_credit: salesCredit, sales_debit: salesTotal - salesCredit,
       purchases_credit: purchasesCredit, purchases_debit: purchasesTotal - purchasesCredit,
+      ...advTotals,
     },
     series: {
       sales: series(salesRows), purchases: series(purchaseRows),
