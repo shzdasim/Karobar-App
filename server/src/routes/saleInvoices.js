@@ -227,6 +227,8 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
       itemDiscount: Number(inv.item_discount || 0),
       billDiscount: Number(inv.discount_amount || 0),
       tax: Number(inv.tax_amount || 0),
+      taxPct: Number(inv.tax_percentage || 0),
+      billDiscountPct: Number(inv.discount_percentage || 0),
       total: Number(inv.total || 0),
       received: Number(inv.total_receive || 0),
       loyaltyPointsEarned: Math.trunc(Number(inv.loyalty_points_earned) || 0),

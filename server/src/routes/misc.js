@@ -17,6 +17,7 @@ const { sendWhatsAppMessage } = require('../services/whatsappAgent');
 const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
 const { searchFormulationEverywhere } = require('../services/formulationSearch');
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
+const { filterZeroTotalsRows } = require('../services/printTotals');
 const {
   isCustomTemplateId, findCustomTemplate, parseCustomTemplates,
 } = require('../services/printTemplates');
@@ -378,10 +379,10 @@ async function resolveShareContext(type, params) {
             ['Gross', fmtMoney(sym, inv.gross_amount)],
             ...(num(inv.item_discount) ? [['Item discount', `-${fmtMoney(sym, inv.item_discount)}`]] : []),
             ...(num(inv.discount_amount) ? [[`Bill discount${num(inv.discount_percentage) ? ` (${num(inv.discount_percentage)}%)` : ''}`, `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
-            ...(num(inv.tax_amount) ? [['Tax', fmtMoney(sym, inv.tax_amount)]] : []),
+            ...(num(inv.tax_amount) ? [[`Tax${num(inv.tax_percentage) ? ` (${num(inv.tax_percentage)}%)` : ''}`, fmtMoney(sym, inv.tax_amount)]] : []),
             ['Total', fmtMoney(sym, total), true],
-            ['Received', fmtMoney(sym, received)],
-            ['Remaining (this bill)', fmtMoney(sym, Math.max(total - received, 0))],
+            ...(received ? [['Received', fmtMoney(sym, received)]] : []),
+            ...(total - received > 0.004 ? [['Remaining (this bill)', fmtMoney(sym, total - received)]] : []),
             ...(num(inv.loyalty_points_redeemed) ? [
               ['Paid by loyalty points', fmtMoney(sym, inv.loyalty_redeem_amount)],
               ['Points redeemed', String(Math.trunc(num(inv.loyalty_points_redeemed)))],
@@ -389,16 +390,15 @@ async function resolveShareContext(type, params) {
             ...(num(inv.loyalty_points_earned)
               ? [['Points earned', String(Math.trunc(num(inv.loyalty_points_earned)))]] : []),
             ...((num(inv.loyalty_points_earned) || num(inv.loyalty_points_redeemed))
-              && inv.c_loyalty_balance !== null && inv.c_loyalty_balance !== undefined
+              && num(inv.c_loyalty_balance) > 0
               ? [['Points balance', String(Math.trunc(num(inv.c_loyalty_balance)))]] : []),
             // Insurance split (gap #7), only when a policy was billed.
-            ...(inv.insurance_payer_name || num(inv.insurance_insurer_amount)
-              ? [
-                [`Patient co-pay${inv.insurance_copay_percent !== null && inv.insurance_copay_percent !== undefined ? ` (${num(inv.insurance_copay_percent)}%)` : ''}`,
-                  fmtMoney(sym, inv.insurance_patient_amount)],
-                [`Insurer share${inv.insurance_payer_name ? ` (${inv.insurance_payer_name})` : ''}`,
-                  fmtMoney(sym, inv.insurance_insurer_amount)],
-              ] : []),
+            ...(num(inv.insurance_patient_amount)
+              ? [[`Patient co-pay${num(inv.insurance_copay_percent) ? ` (${num(inv.insurance_copay_percent)}%)` : ''}`,
+                fmtMoney(sym, inv.insurance_patient_amount)]] : []),
+            ...(num(inv.insurance_insurer_amount)
+              ? [[`Insurer share${inv.insurance_payer_name ? ` (${inv.insurance_payer_name})` : ''}`,
+                fmtMoney(sym, inv.insurance_insurer_amount)]] : []),
             ...(netDue ? [['Customer total due', fmtMoney(sym, netDue)]] : []),
           ],
           remarks: inv.remarks || '',
@@ -467,11 +467,11 @@ async function resolveShareContext(type, params) {
             ['Gross', fmtMoney(sym, items.length
               ? items.reduce((a, it) => a + num(it.sub), 0)
               : total - num(inv.tax_amount) + num(inv.discount_amount))],
-            ...(num(inv.discount_amount) ? [['Bill discount', `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
-            ...(num(inv.tax_amount) ? [['Tax', fmtMoney(sym, inv.tax_amount)]] : []),
+            ...(num(inv.discount_amount) ? [[`Bill discount${num(inv.discount_percentage) ? ` (${num(inv.discount_percentage)}%)` : ''}`, `-${fmtMoney(sym, inv.discount_amount)}`]] : []),
+            ...(num(inv.tax_amount) ? [[`Tax${num(inv.tax_percentage) ? ` (${num(inv.tax_percentage)}%)` : ''}`, fmtMoney(sym, inv.tax_amount)]] : []),
             ['Total', fmtMoney(sym, total), true],
-            ['Amount Paid', fmtMoney(sym, paid)],
-            ['Balance Payable', fmtMoney(sym, Math.max(total - paid, 0))],
+            ...(paid ? [['Amount Paid', fmtMoney(sym, paid)]] : []),
+            ...(total - paid > 0.004 ? [['Balance Payable', fmtMoney(sym, total - paid)]] : []),
           ],
           remarks: inv.remarks || '',
           closing: 'Goods received & verified against supplier bill.',
@@ -1038,7 +1038,7 @@ router.get('/share/pdf', async (req, res, next) => {
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ''}
         <table>${sec.headers ? `<thead><tr>${sec.headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>` : ''}
         <tbody>${(sec.rows || []).map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`).join('');
-      const totalsRows = (pd.totals || []).map(([k, v, bold]) =>
+      const totalsRows = filterZeroTotalsRows(pd.totals || []).map(([k, v, bold]) =>
         `<tr><td style="border:none">${bold ? `<b>${esc(k)}</b>` : esc(k)}</td><td style="border:none;text-align:right">${bold ? `<b>${esc(v)}</b>` : esc(v)}</td></tr>`).join('');
       const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(meta.document_title)}</title>
 <style>*{-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;margin:40px;color:#000;font-weight:600}h1{font-size:23px;font-weight:800;border-bottom:2px solid #000;padding-bottom:8px}

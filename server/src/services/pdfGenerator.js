@@ -17,6 +17,7 @@ const QRCode = require('qrcode');
 const fs = require('fs');
 const path = require('path');
 const { todayStr } = require('../helpers');
+const { filterZeroTotalsRows } = require('./printTotals');
 
 // Accent colours mirror SHARE_ACCENTS in routes/printPreviews.js.
 const DESIGN_ACCENTS = {
@@ -380,9 +381,11 @@ function buildSharePdfBuffer(meta, ctx) {
       }
 
       // ---------- Totals ----------
-      const totals = (printDoc.totals || []).filter(([k, v]) => v !== '' && v !== null && v !== undefined
-        && (showDiscount || !/discount/i.test(String(k)))
-        && (showTax || !/\btax\b/i.test(String(k))));
+      // Zero/empty totals fields never print (Malik, 2026-12-14);
+      // grand total always does. Same rule as the HTML renderer.
+      const totals = filterZeroTotalsRows(printDoc.totals || [])
+        .filter(([k]) => (showDiscount || !/discount/i.test(String(k)))
+          && (showTax || !/\btax\b/i.test(String(k))));
       if (totals.length) {
         const boxW = isThermal ? pageW : Math.min(260, pageW);
         const boxX = margin + pageW - boxW;

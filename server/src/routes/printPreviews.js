@@ -44,6 +44,7 @@ const {
   PrintTemplateValidationError, defaultOptions, templatesForPaper,
 } = require('../services/printTemplates');
 const QRCode = require('qrcode');
+const { filterZeroTotalsRows } = require('../services/printTotals');
 
 // Unsaved Calibration Studio values arrive as query overrides (native
 // parity: test prints use the form, not the DB). Whitelisted fields only.
@@ -332,7 +333,8 @@ function paymentStatusForDoc(doc) {
   if (!hasNum(doc.total) || !hasNum(doc.received)) return null;
   const total = Number(doc.total); const received = Number(doc.received);
   if (total < 0 || received < 0) return null;
-  if (total === 0 || received >= total - 0.005) return { code: 'paid', label: 'PAID' };
+  if (total === 0) return null;
+  if (received >= total - 0.005) return { code: 'paid', label: 'PAID' };
   if (received > 0.005) return { code: 'partial', label: 'PARTIALLY PAID' };
   return { code: 'unpaid', label: 'UNPAID' };
 }
@@ -572,21 +574,37 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       ${doc.metaRows.filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<div><span style="font-weight:700;">${esc(k)}:</span> <b>${esc(v)}</b></div>`).join('')}
     </div>` : `
     <div class="tpl-meta" style="display:grid;grid-template-columns:${paper === 'thermal' ? '1fr' : '1fr 1fr'};gap:2px 10px;margin-top:4px;padding-top:4px;border-top:1px dotted #000;font-size:${metaFont};">
-      <div><span style="font-weight:700;">Date:</span> <b>${esc(doc.date)}</b></div>
-      <div><span style="font-weight:700;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>
-      ${doc.refLabel ? `<div><span style="font-weight:700;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>` : ''}
-      ${doc.ref2Label ? `<div><span style="font-weight:700;">${esc(doc.ref2Label)}:</span> <b>${esc(doc.ref2Value)}</b></div>` : ''}
+      ${doc.date ? `<div><span style="font-weight:700;">Date:</span> <b>${esc(doc.date)}</b></div>` : ''}
+      ${doc.modeValue ? `<div><span style="font-weight:700;">${esc(doc.modeLabel || 'Mode')}:</span> <b>${esc(doc.modeValue)}</b></div>` : ''}
+      ${doc.refLabel && doc.refValue ? `<div><span style="font-weight:700;">${esc(doc.refLabel)}:</span> <b>${esc(doc.refValue)}</b></div>` : ''}
+      ${doc.ref2Label && doc.ref2Value ? `<div><span style="font-weight:700;">${esc(doc.ref2Label)}:</span> <b>${esc(doc.ref2Value)}</b></div>` : ''}
       ${doc.doctorName ? `<div><span style="font-weight:700;">Doctor:</span> <b>${esc(doc.doctorName)}</b></div>` : ''}
       ${doc.patientName ? `<div><span style="font-weight:700;">Patient:</span> <b>${esc(doc.patientName)}</b></div>` : ''}
     </div>`;
 
+  // Zero/empty omission (Malik, 2026-12-14): a totals field prints
+  // only when it has a value. Discount/tax/charges at zero, gross
+  // equal to total, received/remaining/previous at zero — all omitted
+  // entirely. Grand total always prints.
+  const nz = (v) => hasNum(v) && Math.abs(Number(v)) > 0.004;
+  const pctSuffix = (v) => (nz(v) ? ` (${Number(v)}%)` : '');
+  const chargesValue = [doc.charges, doc.otherCharges, doc.deliveryCharges]
+    .find((v) => nz(v));
   let totalsRows = Array.isArray(doc.totalsRows) && doc.totalsRows.length
-    ? doc.totalsRows.map(([k, v, bold]) => [bold ? `<b>${esc(k)}</b>` : esc(k), bold ? `<b>${esc(v)}</b>` : esc(v), String(k)])
+    ? filterZeroTotalsRows(doc.totalsRows)
+      .map(([k, v, bold]) => [bold ? `<b>${esc(k)}</b>` : esc(k), bold ? `<b>${esc(v)}</b>` : esc(v), String(k)])
     : [
-    ['Gross', money(doc.gross), 'Gross'],
-    ...(showDiscount ? [['Item discount', `-${money(doc.itemDiscount)}`, 'Item discount'],
-      ['Bill discount', `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
-    ...(showTax ? [['Tax', money(doc.tax), 'Tax']] : []),
+    ...(nz(doc.gross) && Math.abs(Number(doc.gross) - Number(doc.total || 0)) > 0.004
+      ? [['Gross', money(doc.gross), 'Gross']] : []),
+    ...(showDiscount && nz(doc.itemDiscount)
+      ? [['Item discount', `-${money(doc.itemDiscount)}`, 'Item discount']] : []),
+    ...(showDiscount && nz(doc.billDiscount)
+      ? [[`Bill discount${pctSuffix(doc.billDiscountPct ?? doc.discountPct)}`,
+        `-${money(doc.billDiscount)}`, 'Bill discount']] : []),
+    ...(showTax && nz(doc.tax)
+      ? [[`Tax${pctSuffix(doc.taxPct)}`, money(doc.tax), 'Tax']] : []),
+    ...(chargesValue !== undefined
+      ? [[doc.chargesLabel || 'Charges', money(chargesValue), 'Charges']] : []),
     [`<b>Total</b>`, `<b>${money(doc.total)}</b>`, 'Total'],
   ];
   // Override totals (returns/payments/ledgers): discount/tax toggles
@@ -600,9 +618,9 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   }
   const remainingKnown = hasNum(doc.total) && hasNum(doc.received) ? remaining : null;
   const prevInfo = tpl.showPreviousBalance ? previousBalanceInfo(doc, remainingKnown) : null;
-  if (doc.showPay !== false) {
-    totalsRows.push([doc.paidLabel || 'Received', money(doc.received), '']);
-    if (showDue) totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), '']);
+  if (doc.showPay !== false && !Array.isArray(doc.totalsRows)) {
+    if (nz(doc.received)) totalsRows.push([doc.paidLabel || 'Received', money(doc.received), '']);
+    if (showDue && remaining > 0.004) totalsRows.push([doc.balanceLabel || 'Remaining', money(remaining), '']);
   }
   // Loyalty points (sale invoices only; absent on every other document).
   if (Number(doc.loyaltyPointsRedeemed) > 0) {
@@ -613,7 +631,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     totalsRows.push(['Points earned', String(Math.trunc(Number(doc.loyaltyPointsEarned))), 'Points earned']);
   }
   if ((Number(doc.loyaltyPointsEarned) > 0 || Number(doc.loyaltyPointsRedeemed) > 0)
-    && doc.loyaltyPointsBalance !== null && doc.loyaltyPointsBalance !== undefined) {
+    && Number(doc.loyaltyPointsBalance) > 0) {
     totalsRows.push(['Points balance', String(Math.trunc(Number(doc.loyaltyPointsBalance))), 'Points balance']);
   }
   // Insurance / TPA split (gap #7): only when a policy was billed on
@@ -621,13 +639,16 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   // A4 and custom templates (one totals section for all designs).
   if (doc.insurancePayerName || Number(doc.insuranceInsurerAmount) > 0
     || Number(doc.insurancePatientAmount) > 0) {
-    const copayLabel = doc.insuranceCopayPercent !== null
-      && doc.insuranceCopayPercent !== undefined
+    const copayLabel = Number(doc.insuranceCopayPercent) > 0
       ? `Patient co-pay (${Number(doc.insuranceCopayPercent)}%)` : 'Patient co-pay';
-    totalsRows.push([copayLabel, money(doc.insurancePatientAmount), 'Insurance patient co-pay']);
-    totalsRows.push([
-      doc.insurancePayerName ? `Insurer share (${doc.insurancePayerName})` : 'Insurer share',
-      money(doc.insuranceInsurerAmount), 'Insurance insurer share']);
+    if (Number(doc.insurancePatientAmount) > 0.004) {
+      totalsRows.push([copayLabel, money(doc.insurancePatientAmount), 'Insurance patient co-pay']);
+    }
+    if (Number(doc.insuranceInsurerAmount) > 0.004) {
+      totalsRows.push([
+        doc.insurancePayerName ? `Insurer share (${doc.insurancePayerName})` : 'Insurer share',
+        money(doc.insuranceInsurerAmount), 'Insurance insurer share']);
+    }
     if (doc.insuranceMemberNo) {
       totalsRows.push(['Member No', String(doc.insuranceMemberNo), 'Insurance member no']);
     }
@@ -638,12 +659,14 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       totalsRows.push(['Claim No', String(doc.insuranceClaimNo), 'Insurance claim no']);
     }
   }
-  if (prevInfo && prevInfo.previous !== null) {
+  if (prevInfo && prevInfo.previous > 0.004 && remaining > 0.004) {
     totalsRows.push(['Previous balance', money(prevInfo.previous), 'Previous balance']);
   }
-  if (prevInfo && prevInfo.outstanding !== null) {
+  if (prevInfo && prevInfo.outstanding > 0.004
+    && Math.abs(prevInfo.outstanding - remaining) > 0.004) {
     totalsRows.push([doc.totalDueLabel || 'Outstanding balance', money(prevInfo.outstanding), 'Outstanding balance']);
-  } else if (doc.showPay !== false && showDue && doc.totalDueLabel && doc.totalDue) {
+  } else if (doc.showPay !== false && showDue && doc.totalDueLabel && doc.totalDue
+    && Math.abs(Number(doc.totalDue) - remaining) > 0.004) {
     totalsRows.push([doc.totalDueLabel, money(doc.totalDue), '']);
   }
   // Payment status banner (thermal + A4) — derived, never guessed.
@@ -651,7 +674,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const payStatusHtml = payStatus
     ? `<div data-payment-status="${payStatus.code}" style="margin:8px 0 2px;text-align:center;"><span style="display:inline-block;border:2.5px solid ${ink};color:${ink};background:#fff;font-size:${paper === 'thermal' ? '12px' : '13px'};font-weight:900;letter-spacing:1.5px;padding:2px 14px;border-radius:3px;">${payStatus.label}${payStatus.code !== 'paid' && remainingKnown !== null ? ` &bull; ${esc(money(remainingKnown))} due` : ''}</span></div>` : '';
   const totalForWords = docTotalValue(doc);
-  const amountWordsHtml = tpl.showAmountInWords && totalForWords !== null
+  const amountWordsHtml = tpl.showAmountInWords && totalForWords !== null && Math.abs(totalForWords) > 0.004
     ? `<p data-amount-in-words="1" style="font-size:${paper === 'thermal' ? '11px' : '12px'};font-weight:700;margin:6px 0 0;overflow-wrap:anywhere;"><b>Amount in words:</b> ${esc(amountInWords(totalForWords))}</p>` : '';
   const savedValue = docDiscountValue(doc);
   const youSavedHtml = tpl.showYouSaved && savedValue > 0.005

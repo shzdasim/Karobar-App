@@ -66,6 +66,8 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
       itemDiscount: 0,
       billDiscount: Number(inv.discount_amount || 0),
       tax: Number(inv.tax_amount || 0),
+      taxPct: Number(inv.tax_percentage || 0),
+      billDiscountPct: Number(inv.discount_percentage || 0),
       total: Number(inv.total_amount || 0),
       received: Number(inv.total_paid || 0),
       paidLabel: 'Amount Paid',
