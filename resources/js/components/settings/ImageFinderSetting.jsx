@@ -23,6 +23,8 @@ export default function ImageFinderSetting({ disableInputs = false }) {
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [clearKey, setClearKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,6 +72,28 @@ export default function ImageFinderSetting({ disableInputs = false }) {
       toast.error(err?.response?.data?.message || "Could not save Image Finder settings.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  // One real Google search (1 of the 100 free/day) using the values typed
+  // above — no need to save first. Blank key field = saved key is tested.
+  const testConnection = async () => {
+    if (testing) return;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const { data } = await axios.post("/api/image-finder/test-connection", {
+        image_finder_api_key: clearKey ? "" : apiKey.trim(),
+        image_finder_google_cx: settings.googleCx.trim(),
+      });
+      setTestResult(data || { ok: false, message: "No answer from the server." });
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err?.response?.data?.message || "Test failed — could not reach the server.",
+      });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -243,20 +267,172 @@ export default function ImageFinderSetting({ disableInputs = false }) {
               </div>
             </div>
 
-            <div className="settings-note">
-              <ExclamationTriangleIcon aria-hidden="true" />
+            <div className="settings-note" data-image-finder-google-guide>
+              <KeyIcon aria-hidden="true" />
               <div>
-                <span className="settings-note-title">Google setup — read first</span>
-                1) Create a Programmable Search Engine, turn ON “Search the entire
-                web” + “Image search”, copy its ID (cx) above. 2) In Google Cloud,
-                enable the <strong>Custom Search API</strong> and create an API key,
-                paste it above. 3) Save and enable. Google gives 100 free searches/day.
-                Honest warning: Google has closed this API to <em>new</em> customers
-                and announced it stops on 1 Jan 2027 — an existing key/cx works
-                until then; if Google will not issue a new key, tell us and we will
-                plan the replacement. There is no keyless Google route.
+                <span className="settings-note-title">
+                  How to get the Search Engine ID (cx) and Google API key
+                </span>
+                <p>
+                  You need two things from Google, both free: a{" "}
+                  <strong>Search Engine ID (cx)</strong> and an{" "}
+                  <strong>API key</strong>. Do Part 1, then Part 2, paste both
+                  into the fields above, then press{" "}
+                  <strong>Test connection</strong>.
+                </p>
+
+                <p className="font-bold mt-3">
+                  Part 1 — Search Engine ID (cx), about 2 minutes
+                </p>
+                <ol className="list-decimal ml-5 space-y-1">
+                  <li>
+                    Open Google&apos;s{" "}
+                    <a
+                      href="https://programmablesearchengine.google.com/controlpanel/create"
+                      target="_blank" rel="noopener noreferrer"
+                      className="font-bold underline"
+                    >
+                      Programmable Search Engine — Create
+                    </a>{" "}
+                    and sign in with your Google account.
+                  </li>
+                  <li>
+                    <strong>Name your search engine:</strong> type{" "}
+                    <em>Karobar Image Finder</em>.
+                  </li>
+                  <li>
+                    <strong>What to search:</strong> choose{" "}
+                    <strong>“Search the entire web”</strong> (not specific sites).
+                  </li>
+                  <li>
+                    <strong>Search settings:</strong> turn{" "}
+                    <strong>Image search ON</strong> (and SafeSearch ON).
+                  </li>
+                  <li>Tick “I&apos;m not a robot”, then click <strong>Create</strong>.</li>
+                  <li>
+                    On the overview page, find <strong>Search engine ID</strong>{" "}
+                    (in the Basic section) and copy it.
+                  </li>
+                  <li>
+                    Paste it into <strong>Google Search Engine ID (cx)</strong>{" "}
+                    in the field above. That ID is the “cx”.
+                  </li>
+                </ol>
+
+                <p className="font-bold mt-3">
+                  Part 2 — Google API key, about 3 minutes
+                </p>
+                <ol className="list-decimal ml-5 space-y-1">
+                  <li>
+                    Open{" "}
+                    <a
+                      href="https://console.cloud.google.com/projectcreate"
+                      target="_blank" rel="noopener noreferrer"
+                      className="font-bold underline"
+                    >
+                      Google Cloud Console — Create project
+                    </a>
+                    , name it <em>Karobar Image Finder</em>, click{" "}
+                    <strong>Create</strong> (or select an existing project).
+                  </li>
+                  <li>
+                    Open{" "}
+                    <a
+                      href="https://console.cloud.google.com/apis/library/customsearch.googleapis.com"
+                      target="_blank" rel="noopener noreferrer"
+                      className="font-bold underline"
+                    >
+                      Custom Search API in the API Library
+                    </a>{" "}
+                    and click <strong>Enable</strong>. Wait until it shows enabled.
+                  </li>
+                  <li>
+                    Open{" "}
+                    <a
+                      href="https://console.cloud.google.com/apis/credentials"
+                      target="_blank" rel="noopener noreferrer"
+                      className="font-bold underline"
+                    >
+                      APIs &amp; Services → Credentials
+                    </a>
+                    , click <strong>Create credentials → API key</strong>.
+                  </li>
+                  <li>
+                    Copy the key Google shows, then click{" "}
+                    <strong>Edit API key</strong> (pencil icon): under{" "}
+                    <strong>API restrictions</strong> choose{" "}
+                    <strong>Restrict key → Custom Search API</strong> only, then{" "}
+                    <strong>Save</strong>. This stops anyone else using your key
+                    for other Google services. (Application restriction: only add
+                    an IP address if the shop has a fixed/static IP — otherwise
+                    leave it as None; the API restriction above is the important one.)
+                  </li>
+                  <li>
+                    Paste the key into <strong>Google API key</strong> in the
+                    field above.
+                  </li>
+                </ol>
+
+                <p className="font-bold mt-3">Part 3 — Connect it here</p>
+                <ol className="list-decimal ml-5 space-y-1">
+                  <li>
+                    Press <strong>Test connection</strong> below. It runs one
+                    real Google image search with the cx + key you pasted
+                    (no need to save first) and tells you if Google accepted them.
+                  </li>
+                  <li>
+                    If the test passes: turn <strong>Image Finder</strong> ON
+                    above and press <strong>Save Image Finder settings</strong>.
+                  </li>
+                  <li>
+                    If it fails, the message says what Google objected to —
+                    usually Image search OFF in Part 1, Custom Search API not
+                    enabled in Part 2, or a copied-with-spaces key/cx.
+                  </li>
+                </ol>
+
+                <p className="mt-3">
+                  <strong>Quota:</strong> Google gives{" "}
+                  <strong>100 free searches per day</strong> — every product or
+                  brand scanned uses one search, and each Test connection uses
+                  one too. A batch of 20 uses about 20. Extra searches are
+                  billed by Google only if you turn on billing in Cloud Console.
+                </p>
+                <p className="mt-2">
+                  <ExclamationTriangleIcon className="inline w-4 h-4 align-text-bottom text-amber-600" />{" "}
+                  <strong>Honest warning:</strong> Google has closed this API to{" "}
+                  <em>new</em> customers and announced it stops on{" "}
+                  <strong>1 Jan 2027</strong> — an existing key/cx works until
+                  then. If Google will not let you enable the Custom Search API
+                  or create the engine, tell us and we will plan the
+                  replacement. There is no keyless Google route.
+                </p>
               </div>
             </div>
+
+            {testResult && (
+              <div
+                className="settings-note"
+                role="status"
+                data-image-finder-test-result={testResult.ok ? "ok" : "failed"}
+                style={testResult.ok ? { borderColor: "#10b981" } : { borderColor: "#dc2626" }}
+              >
+                {testResult.ok
+                  ? <ShieldCheckIcon aria-hidden="true" />
+                  : <ExclamationTriangleIcon aria-hidden="true" />}
+                <div>
+                  <span className="settings-note-title">
+                    {testResult.ok ? "Test connection — passed" : "Test connection — failed"}
+                  </span>
+                  {testResult.message}
+                  {testResult.sample_title ? (
+                    <span className="block mt-1">
+                      Sample Google result: <em>{testResult.sample_title}</em>
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            )}
 
             <div className="settings-note">
               <ShieldCheckIcon aria-hidden="true" />
@@ -277,6 +453,16 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                 <PhotoIcon className="w-4 h-4" />
                 <span>Open Image Finder queue</span>
               </Link>
+              <button
+                type="button"
+                onClick={testConnection}
+                disabled={disableInputs || testing}
+                className="products-action theme-btn-secondary"
+                data-image-finder-test-connection
+              >
+                <KeyIcon className="w-4 h-4" />
+                <span>{testing ? "Testing Google…" : "Test connection"}</span>
+              </button>
               <button
                 type="button"
                 onClick={save}

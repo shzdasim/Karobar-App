@@ -467,6 +467,43 @@ async function providerGoogle(settings, query) {
   return normalizeResults(body, settings.image_finder_max_results);
 }
 
+// Test the Google key + cx from the settings guide. Uses ONE search from
+// the 100/day free quota. Unsaved values from the form win; blank fields
+// fall back to the saved key/cx. Works while the feature is still disabled
+// so Malik can verify before enabling. Never returns the key.
+async function testGoogleConnection({ apiKey = null, googleCx = null } = {}) {
+  const saved = await loadSettings();
+  const settings = {
+    ...saved,
+    image_finder_enabled: 1,
+    image_finder_api_key: String(apiKey || '').trim() || saved.image_finder_api_key,
+    image_finder_google_cx: String(googleCx || '').trim() || saved.image_finder_google_cx,
+    image_finder_max_results: 1,
+  };
+  if (!settings.image_finder_api_key || !settings.image_finder_google_cx) {
+    return {
+      ok: false,
+      code: 'image_finder_not_configured',
+      message: 'Paste both the Google API key and the Search Engine ID (cx) first — follow the guide above — then test again.',
+    };
+  }
+  try {
+    const results = injectedSearchProvider
+      ? normalizeResults(await injectedSearchProvider('Panadol Extra', settings), 1)
+      : await providerGoogle(settings, 'Panadol Extra');
+    return {
+      ok: true,
+      results: results.length,
+      sample_title: results[0]?.title || null,
+      message: results.length
+        ? `Google connection works — test search returned ${results.length} image result${results.length === 1 ? '' : 's'}. Save the settings and enable Image Finder. (This test used 1 of the 100 free searches/day.)`
+        : 'Google answered but returned no image for the test search. Check that "Image search" and "Search the entire web" are ON in the Programmable Search Engine. (This test used 1 of the 100 free searches/day.)',
+    };
+  } catch (e) {
+    return { ok: false, code: e.code || 'google_search_failed', message: e.message };
+  }
+}
+
 async function searchImages(settings, query) {
   if (injectedSearchProvider) {
     return normalizeResults(await injectedSearchProvider(query, settings),
@@ -959,5 +996,6 @@ module.exports = {
   listProvenance, getCandidate, detectImageType, assertPublicHttpUrl,
   setSearchProviderForTests, setDownloaderForTests,
   placeholderSvg, generatePlaceholderImage, applyPlaceholder, providerGoogle,
+  testGoogleConnection,
   candidatesTableSql, provenanceTableSql, SETTINGS_COLUMNS,
 };

@@ -204,6 +204,55 @@ test('settings save: key is write-only, provider validated', async () => {
   assert.ok(!JSON.stringify(saved.json).includes('test-secret-key'));
 });
 
+test('test-connection: guide check uses typed or saved key/cx, never echoes key', async () => {
+  // Plain user cannot test (setting.update required).
+  const forbidden = await api(plainToken, '/api/image-finder/test-connection', {
+    method: 'POST', body: {},
+  });
+  assert.equal(forbidden.status, 403);
+
+  // Unsaved values from the form are what gets tested.
+  let seen = null;
+  finder.setSearchProviderForTests(async (query, settings) => {
+    seen = { query, key: settings.image_finder_api_key, cx: settings.image_finder_google_cx };
+    return [{ title: 'Panadol Extra pack', image_url: 'https://www.gsk.com/p.png',
+      source_url: 'https://www.gsk.com/panadol' }];
+  });
+  const typed = await api(adminToken, '/api/image-finder/test-connection', {
+    method: 'POST',
+    body: { image_finder_api_key: 'typed-key-xyz', image_finder_google_cx: 'typed-cx-9' },
+  });
+  assert.equal(typed.status, 200, typed.text.slice(0, 300));
+  assert.equal(typed.json.ok, true);
+  assert.equal(typed.json.results, 1);
+  assert.equal(typed.json.sample_title, 'Panadol Extra pack');
+  assert.match(typed.json.message, /100 free searches\/day/);
+  assert.ok(!JSON.stringify(typed.json).includes('typed-key-xyz'), 'key never echoed');
+  assert.equal(seen.key, 'typed-key-xyz');
+  assert.equal(seen.cx, 'typed-cx-9');
+
+  // Blank fields fall back to the saved key/cx from the previous test.
+  const saved = await api(adminToken, '/api/image-finder/test-connection', {
+    method: 'POST', body: { image_finder_api_key: '', image_finder_google_cx: '' },
+  });
+  assert.equal(saved.json.ok, true);
+  assert.equal(seen.key, 'test-secret-key');
+  assert.equal(seen.cx, 'test-cx-123');
+
+  // Provider failure is a clear ok:false, not a 500.
+  finder.setSearchProviderForTests(async () => {
+    const e = new Error('Google Images search failed (HTTP 400): API key not valid.');
+    e.code = 'google_search_failed'; throw e;
+  });
+  const failed = await api(adminToken, '/api/image-finder/test-connection', {
+    method: 'POST', body: {},
+  });
+  assert.equal(failed.status, 200);
+  assert.equal(failed.json.ok, false);
+  assert.match(failed.json.message, /API key not valid/);
+  finder.setSearchProviderForTests(null);
+});
+
 test('mock scan inserts pending candidates only — image untouched, even for high confidence', async () => {
   finder.setSearchProviderForTests(async (query) => {
     assert.match(query, /Panadol/);

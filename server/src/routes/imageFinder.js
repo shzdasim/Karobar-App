@@ -51,6 +51,19 @@ router.put('/image-finder/settings', requirePerm('setting.update'), async (req, 
   } catch (e) { return fail(res, e); }
 });
 
+// Test connection from the settings guide: one Google search (1 of the
+// 100/day free quota). Accepts unsaved key/cx so Malik can test before
+// saving; blank fields fall back to the saved values. Key never echoed.
+router.post('/image-finder/test-connection', requirePerm('setting.update'), async (req, res) => {
+  try {
+    const result = await finder.testGoogleConnection({
+      apiKey: req.body?.image_finder_api_key || null,
+      googleCx: req.body?.image_finder_google_cx || null,
+    });
+    return res.json(result);
+  } catch (e) { return fail(res, e); }
+});
+
 // Queue of products/brands missing an image.
 router.get('/image-finder/queue', requirePerm('product.view', 'brand.view'), async (req, res) => {
   try {

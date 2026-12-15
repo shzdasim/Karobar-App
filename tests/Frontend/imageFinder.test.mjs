@@ -175,6 +175,22 @@ test('settings card: Google only, cx + masked key, setup steps', () => {
   assert.ok(card.includes('Search Engine ID (cx)'));
   assert.ok(card.includes('Custom Search API'));
   assert.ok(!/DuckDuckGo|Bing/.test(card), 'no other search engine in settings');
+  // In-page guide: how to get cx + API key, official links, test button.
+  assert.ok(card.includes('data-image-finder-google-guide'));
+  assert.ok(card.includes('How to get the Search Engine ID (cx) and Google API key'));
+  for (const link of [
+    'https://programmablesearchengine.google.com/controlpanel/create',
+    'https://console.cloud.google.com/projectcreate',
+    'https://console.cloud.google.com/apis/library/customsearch.googleapis.com',
+    'https://console.cloud.google.com/apis/credentials',
+  ]) assert.ok(card.includes(link), link);
+  for (const step of ['Search the entire web', 'Image search ON',
+                      'Create credentials → API key', 'Restrict key → Custom Search API',
+                      'Paste it into', 'Test connection', '100 free searches per day',
+                      '1 Jan 2027', 'data-image-finder-test-connection',
+                      '/api/image-finder/test-connection', 'data-image-finder-test-result']) {
+    assert.ok(card.includes(step), step);
+  }
   // The card never renders a full key value from the server.
   assert.ok(!card.includes('data.api_key') && !card.includes('settings.apiKey}'));
 });
