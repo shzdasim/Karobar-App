@@ -184,7 +184,7 @@ test('settings card: Google only, cx + masked key, setup steps', () => {
     'https://console.cloud.google.com/apis/library/customsearch.googleapis.com',
     'https://console.cloud.google.com/apis/credentials',
   ]) assert.ok(card.includes(link), link);
-  for (const step of ['Search the entire web', 'Image search ON',
+  for (const step of ['Sites to search', '50 domains', 'naheed.pk', 'dvago.pk', 'chemistdirect.pk', 'khalidpharmacy.com', 'servaid.com.pk', 'gsk.com', 'abbott.com.pk', 'Copy sites list', 'data-image-finder-sites-to-search', 'only these domains', 'Image search ON',
                       'Create credentials → API key', 'Restrict key → Custom Search API',
                       'Paste it into', 'Test connection', '100 free searches per day',
                       '1 Jan 2027', 'data-image-finder-test-connection',

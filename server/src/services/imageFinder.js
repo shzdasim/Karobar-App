@@ -433,7 +433,9 @@ function normalizeResults(raw, limit) {
 //   ?key=<Google API key>&cx=<Programmable Search Engine ID>
 //   &q=<query>&searchType=image&num=<1-10>&safe=active
 // The Programmable Search Engine must have "Image search" ON and
-// "Search the entire web" ON, and the API key's project must have the
+// trusted pharmacy/manufacturer domains in "Sites to search" (Google
+// removed "Search the entire web" for new engines in Jan 2026; max 50
+// domains), and the API key's project must have the
 // Custom Search API enabled. Note: Google closed this API to new
 // customers and announced discontinuation on 2027-01-01 — existing
 // key/cx pairs keep working until then; there is no keyless Google route.
@@ -497,7 +499,7 @@ async function testGoogleConnection({ apiKey = null, googleCx = null } = {}) {
       sample_title: results[0]?.title || null,
       message: results.length
         ? `Google connection works — test search returned ${results.length} image result${results.length === 1 ? '' : 's'}. Save the settings and enable Image Finder. (This test used 1 of the 100 free searches/day.)`
-        : 'Google answered but returned no image for the test search. Check that "Image search" and "Search the entire web" are ON in the Programmable Search Engine. (This test used 1 of the 100 free searches/day.)',
+        : 'Google answered but returned no image for the test search. Check that "Image search" is ON and trusted pharmacy/manufacturer domains are listed under "Sites to search" in the Programmable Search Engine (Google removed "Search the entire web" for new engines). (This test used 1 of the 100 free searches/day.)',
     };
   } catch (e) {
     return { ok: false, code: e.code || 'google_search_failed', message: e.message };

@@ -15,6 +15,34 @@ import {
   parseImageFinderSettings, buildSettingsPayload, providerMeta,
 } from "@/utils/imageFinder.js";
 
+const GOOGLE_SITES_TO_SEARCH = [
+  "naheed.pk",
+  "dvago.pk",
+  "chemistdirect.pk",
+  "khalidpharmacy.com",
+  "servaid.com.pk",
+  "gsk.com",
+  "abbott.com.pk",
+  "searle.com.pk",
+  "getzpharma.com",
+  "hiltonpharma.com",
+  "martindow.com",
+  "sami.com.pk",
+  "ferozsons-labs.com",
+  "pharmevo.com",
+  "agp.com.pk",
+  "indus-pharma.com",
+  "tabrospharma.com",
+  "novartis.com.pk",
+  "pfizer.com.pk",
+  "sanofi.com.pk",
+  "roche.com.pk",
+  "macter.com",
+  "highnoon-labs.com",
+  "boschpharma.com",
+  "wilshirelabs.com",
+];
+
 export default function ImageFinderSetting({ disableInputs = false }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -25,6 +53,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
   const [clearKey, setClearKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [copiedSites, setCopiedSites] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -94,6 +123,16 @@ export default function ImageFinderSetting({ disableInputs = false }) {
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const copySites = async () => {
+    try {
+      await navigator.clipboard.writeText(GOOGLE_SITES_TO_SEARCH.join("\n"));
+      setCopiedSites(true);
+      toast.success("Sites list copied — paste it into Google Sites to search.");
+    } catch {
+      toast.error("Copy failed — select the list and copy it manually.");
     }
   };
 
@@ -192,8 +231,9 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                 />
                 <p className="settings-hint">
                   From your Programmable Search Engine (programmablesearchengine.google.com):
-                  create one, turn ON “Search the entire web” and “Image search”,
-                  then copy its Search Engine ID here.
+                  create one with the Sites to search list in the guide below,
+                  turn ON “Image search”, then copy its Search Engine ID here.
+                  Google removed “Search the entire web” for new engines.
                 </p>
               </div>
 
@@ -301,8 +341,39 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                     <em>Karobar Image Finder</em>.
                   </li>
                   <li>
-                    <strong>What to search:</strong> choose{" "}
-                    <strong>“Search the entire web”</strong> (not specific sites).
+                    <strong>Sites to search:</strong> Google removed{" "}
+                    <strong>“Search the entire web”</strong> for new search
+                    engines (January 2026) — a new engine can search a maximum
+                    of <strong>50 domains</strong>. Copy the trusted pharmacy /
+                    manufacturer list below and paste it into{" "}
+                    <strong>Sites to search</strong> (one domain per line).
+                    <span className="block mt-2">
+                      <textarea
+                        readOnly
+                        rows={8}
+                        value={GOOGLE_SITES_TO_SEARCH.join("\n")}
+                        data-image-finder-sites-to-search
+                        aria-label="Trusted sites to search — copy and paste into Google"
+                        className="g-input w-full font-mono text-xs"
+                        onFocus={(e) => e.target.select()}
+                      />
+                      <button
+                        type="button"
+                        onClick={copySites}
+                        className="products-action theme-btn-secondary mt-2"
+                        data-image-finder-copy-sites
+                      >
+                        <span>{copiedSites ? "Copied ✓" : "Copy sites list"}</span>
+                      </button>
+                    </span>
+                    <span className="block mt-2">
+                      This means Google searches <strong>only these domains</strong>{" "}
+                      for product/brand images — that is deliberate: trusted
+                      Pakistani pharmacies and manufacturers, so pack photos are
+                      the right local packs. You can add your own domains (up to
+                      50 total) or remove any you do not trust, in Google&apos;s
+                      Sites to search box.
+                    </span>
                   </li>
                   <li>
                     <strong>Search settings:</strong> turn{" "}
@@ -386,7 +457,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   </li>
                   <li>
                     If it fails, the message says what Google objected to —
-                    usually Image search OFF in Part 1, Custom Search API not
+                    usually Image search OFF or no Sites to search in Part 1, Custom Search API not
                     enabled in Part 2, or a copied-with-spaces key/cx.
                   </li>
                 </ol>
