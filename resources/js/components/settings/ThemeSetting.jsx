@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo } from "react";
 import toast from "react-hot-toast";
 import { useTheme, getThemePresetDefaults } from "@/context/ThemeContext";
 import { getThemeButtonClasses, getButtonTextColor, validateThemeContrast } from "@/utils/buttonStyles";
+import { GLASS_WORKSPACES, GLASS_WORKSPACE_STORAGE_KEY } from "@/utils/glassWorkspaces";
 import {
   PaintBrushIcon,
   CheckIcon,
@@ -140,6 +141,91 @@ const PRESETS = [
   { name: 'Slate', primary: '#64748b', secondary: '#8b5cf6', tertiary: '#06b6d4' },
 ];
 
+// Glass (Theme 4) gem workspaces come from @/utils/glassWorkspaces
+// (GLASS_WORKSPACES: 10 gems with swatch/light/dark tokens).
+const GLASS_NAV_STORAGE_KEY = 'karobar_glass_nav';
+
+// Preview gradient colours for a gem, whatever shape its tokens take:
+// swatch array/string/object, colors/gradient list, or light/dark tokens.
+function gemColors(gem) {
+  const collect = (value) => {
+    if (!value) return [];
+    if (typeof value === 'string') return value.startsWith('#') ? [value] : [];
+    if (Array.isArray(value)) return value.flatMap(collect);
+    if (typeof value === 'object') {
+      return ['primary', 'accent', 'from', 'to', 'start', 'end', 'color', 'glow']
+        .flatMap((key) => collect(value[key]));
+    }
+    return [];
+  };
+  const colors = [
+    ...collect(gem?.swatch),
+    ...collect(gem?.colors),
+    ...collect(gem?.gradient),
+    ...collect(gem?.dark),
+    ...collect(gem?.light),
+  ].filter((color, index, all) => all.indexOf(color) === index);
+  if (colors.length >= 2) return colors.slice(0, 3);
+  if (colors.length === 1) return [colors[0], colors[0]];
+  return ['#3D63FF', '#2447D6'];
+}
+
+function glassWorkspaceIdOf(value) {
+  if (!value) return null;
+  return typeof value === 'string' ? value : value.id || null;
+}
+
+// Small segmented control (Appearance / Navigation) using inline styles so
+// it inherits whichever Glass workspace colours are active.
+function GlassSegmented({ label, options, value, onChange, disabled }) {
+  return (
+    <div>
+      <span className="settings-option-title block" style={{ marginBottom: '8px' }}>{label}</span>
+      <div
+        role="group"
+        aria-label={label}
+        style={{
+          display: 'inline-flex',
+          gap: '4px',
+          padding: '4px',
+          borderRadius: '9999px',
+          border: '1px solid var(--workspace-border)',
+          background: 'var(--workspace-reading-fill)',
+          maxWidth: '100%',
+          flexWrap: 'wrap',
+        }}
+      >
+        {options.map((option) => {
+          const isActive = value === option.id;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => onChange(option.id)}
+              disabled={disabled}
+              aria-pressed={isActive}
+              style={{
+                border: 'none',
+                borderRadius: '9999px',
+                padding: '7px 16px',
+                fontSize: '13px',
+                fontWeight: 600,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+                opacity: disabled ? 0.55 : 1,
+                background: isActive ? 'var(--workspace-accent)' : 'transparent',
+                color: isActive ? '#FFFFFF' : 'var(--workspace-ink)',
+                transition: 'background-color .15s ease-out, color .15s ease-out',
+              }}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function generateVariants(baseColor) {
   const hex = baseColor.replace('#', '');
   const r = parseInt(hex.substring(0, 2), 16);
@@ -156,8 +242,90 @@ function generateVariants(baseColor) {
 }
 
 export default function ThemeSetting({ disableInputs }) {
-  const { theme, saveTheme, activateTheme, loading: themeLoading, isDark } = useTheme();
+  const {
+    theme,
+    saveTheme,
+    activateTheme,
+    loading: themeLoading,
+    isDark,
+    setDarkMode,
+    glassWorkspace,
+    setGlassWorkspace,
+  } = useTheme();
   const [bottomMascotEnabled, setBottomMascotEnabled] = useBottomMascotEnabledState();
+
+  // Glass workspace + navigation choices (local mirrors so the picker
+  // works even before ThemeContext exposes the workspace setter).
+  const [glassWorkspaceId, setGlassWorkspaceId] = useState(() => {
+    try {
+      return (
+        glassWorkspaceIdOf(glassWorkspace) ||
+        localStorage.getItem(GLASS_WORKSPACE_STORAGE_KEY) ||
+        'sapphire'
+      );
+    } catch {
+      return 'sapphire';
+    }
+  });
+  const [glassNav, setGlassNav] = useState(() => {
+    try {
+      const saved = localStorage.getItem(GLASS_NAV_STORAGE_KEY);
+      if (saved === 'sidebar' || saved === 'dock') return saved;
+      // No explicit Glass choice yet: pinned sidebar shows as Sidebar,
+      // otherwise the current default (floating dock) is shown.
+      return localStorage.getItem('karobar_sidebar_pinned') === 'true' ? 'sidebar' : 'dock';
+    } catch {
+      return 'dock';
+    }
+  });
+
+  useEffect(() => {
+    const fromContext = glassWorkspaceIdOf(glassWorkspace);
+    if (fromContext) setGlassWorkspaceId(fromContext);
+  }, [glassWorkspace]);
+
+  const handleSelectGlassWorkspace = (gem) => {
+    if (disableInputs) {
+      toast.error("You don't have permission to update settings.");
+      return;
+    }
+    setGlassWorkspaceId(gem.id);
+    if (typeof setGlassWorkspace === 'function') {
+      setGlassWorkspace(gem.id);
+    } else {
+      try {
+        localStorage.setItem(GLASS_WORKSPACE_STORAGE_KEY, gem.id);
+      } catch {
+        /* ignore quota errors */
+      }
+      window.dispatchEvent(
+        new CustomEvent('glassWorkspaceChanged', { detail: { id: gem.id, workspace: gem.id } })
+      );
+    }
+    toast.success(`Glass workspace: ${gem.name}`);
+  };
+
+  const handleGlassAppearance = (mode) => {
+    if (disableInputs) {
+      toast.error("You don't have permission to update settings.");
+      return;
+    }
+    if (typeof setDarkMode === 'function') setDarkMode(mode === 'dark');
+  };
+
+  const handleGlassNav = (nav) => {
+    if (disableInputs) {
+      toast.error("You don't have permission to update settings.");
+      return;
+    }
+    setGlassNav(nav);
+    try {
+      localStorage.setItem(GLASS_NAV_STORAGE_KEY, nav);
+    } catch {
+      /* ignore quota errors */
+    }
+    window.dispatchEvent(new CustomEvent('glassNavChanged', { detail: { nav } }));
+  };
 
   const handleToggleBottomMascot = (nextChecked) => {
     setBottomMascotEnabled(nextChecked);
@@ -263,9 +431,11 @@ export default function ThemeSetting({ disableInputs }) {
       name:
         themeKey === 'windows'
           ? 'Windows'
-          : themeKey === 'neumorphism'
-            ? 'Neumorphism UI'
-            : 'Apothecary Slate',
+          : themeKey === 'glass'
+            ? 'Glass'
+            : themeKey === 'neumorphism'
+              ? 'Neumorphism UI'
+              : 'Apothecary Slate',
       sidebar_template: theme?.sidebar_template || defaults.sidebar_template,
       topbar_template: theme?.topbar_template || defaults.topbar_template,
     };
@@ -280,9 +450,11 @@ export default function ThemeSetting({ disableInputs }) {
       toast.success(
         themeKey === 'windows'
           ? 'Switched to Theme 3: Windows'
-          : themeKey === 'neumorphism'
-            ? 'Switched to Theme 2: Neumorphism UI'
-            : 'Switched to Theme 1: Apothecary Slate'
+          : themeKey === 'glass'
+            ? 'Switched to Theme 4: Glass'
+            : themeKey === 'neumorphism'
+              ? 'Switched to Theme 2: Neumorphism UI'
+              : 'Switched to Theme 1: Apothecary Slate'
       );
     } catch (err) {
       toast.error('Failed to switch theme: ' + (err.message || 'Unknown error'));
@@ -424,7 +596,7 @@ export default function ThemeSetting({ disableInputs }) {
 
   return (
     <>
-      {/* ===== App Theme (2-Theme Selector) ===== */}
+      {/* ===== App Theme (4-Theme Selector) ===== */}
       <div className="settings-block">
         <div className="settings-block-heading">
           <div className="flex items-center gap-3 min-w-0">
@@ -434,7 +606,7 @@ export default function ThemeSetting({ disableInputs }) {
             <div className="min-w-0">
               <h2 className="settings-block-title">App Theme</h2>
               <p className="settings-block-note">
-                Choose between Theme 1 (Apothecary Slate, locked), Theme 2 (Neumorphism UI) and Theme 3 (Windows).
+                Choose between Theme 1 (Apothecary Slate, locked), Theme 2 (Neumorphism UI), Theme 3 (Windows) and Theme 4 (Glass).
               </p>
             </div>
           </div>
@@ -682,7 +854,211 @@ export default function ThemeSetting({ disableInputs }) {
                 </div>
               </div>
             </button>
+
+            {/* Option 4: Theme 4 — Glass (royal navy glassmorphism) */}
+            <button
+              type="button"
+              onClick={() => handleSelectAppTheme('glass')}
+              disabled={disableInputs || saving}
+              aria-pressed={themeSettings.theme_key === 'glass'}
+              className={`settings-choice-button text-left p-4 flex flex-col gap-3 ${
+                themeSettings.theme_key === 'glass' ? 'is-active' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
+                <div>
+                  <span className="settings-option-title block">Theme 4: Glass</span>
+                  <span className="settings-option-tagline">Frosted glass in 10 gem workspaces — Sapphire to Diamond</span>
+                </div>
+                {themeSettings.theme_key === 'glass' && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-white shrink-0"
+                    style={{ background: 'linear-gradient(145deg, #3D63FF, #2447D6)', color: '#FFFFFF' }}
+                  >
+                    <CheckIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    Active
+                  </span>
+                )}
+              </div>
+
+              {/* Theme 4 Preview — navy glow canvas, frosted panel, gradient button */}
+              <div
+                className="w-full p-3 border flex flex-col gap-2"
+                style={{
+                  background:
+                    'radial-gradient(220px 120px at 14% -16%, rgba(43,74,220,0.72), transparent 62%), linear-gradient(160deg, #050A24 0%, #0A1233 100%)',
+                  borderColor: 'rgba(255,255,255,0.10)',
+                  borderRadius: '18px',
+                  color: '#F4F6FF',
+                  fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+                }}
+              >
+                <div
+                  className="p-2.5 flex flex-col gap-2"
+                  style={{
+                    backgroundColor: 'rgba(13,20,48,0.58)',
+                    border: '1px solid rgba(255,255,255,0.10)',
+                    borderRadius: '18px',
+                    boxShadow: '0 18px 44px rgba(2,4,18,0.45)',
+                  }}
+                >
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className="px-3 py-1.5 text-xs font-semibold"
+                      style={{
+                        background: 'linear-gradient(145deg, #3D63FF, #2447D6)',
+                        color: '#FFFFFF',
+                        borderRadius: '12px',
+                        boxShadow: '0 10px 30px rgba(61,99,255,0.45)',
+                      }}
+                    >
+                      Primary
+                    </span>
+                    <span
+                      className="px-3 py-1.5 text-xs font-semibold border"
+                      style={{
+                        backgroundColor: 'rgba(255,255,255,0.06)',
+                        borderColor: 'rgba(255,255,255,0.10)',
+                        borderRadius: '12px',
+                        color: '#F4F6FF',
+                      }}
+                    >
+                      Ghost
+                    </span>
+                    <span
+                      className="px-2.5 py-1 text-xs font-medium"
+                      style={{ backgroundColor: 'rgba(61,214,140,0.13)', color: '#3DD68C', borderRadius: '9999px' }}
+                    >
+                      Badge
+                    </span>
+                  </div>
+                  <div
+                    className="px-2.5 py-1.5 text-xs"
+                    style={{
+                      backgroundColor: 'rgba(5,10,36,0.55)',
+                      border: '1px solid rgba(255,255,255,0.09)',
+                      borderRadius: '12px',
+                      color: '#98A3C4',
+                      boxShadow: 'inset 0 1px 4px rgba(0,0,0,0.45)',
+                    }}
+                  >
+                    Frosted input field…
+                  </div>
+                </div>
+              </div>
+            </button>
           </div>
+
+          {/* ===== Glass workspace picker (Theme 4 only) ===== */}
+          {themeSettings.theme_key === 'glass' && (
+            <div
+              className="glass-workspace-picker"
+              style={{
+                marginTop: '20px',
+                paddingTop: '20px',
+                borderTop: '1px solid var(--workspace-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <h3 className="settings-option-title block">Glass workspace</h3>
+                  <p className="settings-hint">
+                    Pick one of 10 gem workspaces — the whole Glass theme recolours around it.
+                  </p>
+                </div>
+                <span className="settings-chip">
+                  {GLASS_WORKSPACES.find((gem) => gem.id === glassWorkspaceId)?.name || 'Sapphire'}
+                </span>
+              </div>
+
+              <div
+                role="group"
+                aria-label="Glass workspace"
+                className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3"
+                style={{ marginTop: '14px' }}
+              >
+                {GLASS_WORKSPACES.map((gem) => {
+                  const isActive = glassWorkspaceId === gem.id;
+                  const colors = gemColors(gem);
+                  return (
+                    <button
+                      key={gem.id}
+                      type="button"
+                      onClick={() => handleSelectGlassWorkspace(gem)}
+                      disabled={disableInputs}
+                      aria-pressed={isActive}
+                      aria-label={`Glass workspace: ${gem.name}`}
+                      className={`settings-choice-button text-left ${isActive ? 'is-active' : ''}`}
+                      style={
+                        isActive
+                          ? { boxShadow: `0 0 0 2px ${colors[0]}, 0 10px 26px ${colors[0]}55` }
+                          : undefined
+                      }
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          display: 'block',
+                          height: '44px',
+                          borderRadius: '12px',
+                          background: `linear-gradient(145deg, ${colors.join(', ')})`,
+                          border: '1px solid rgba(255,255,255,0.22)',
+                          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.35), 0 8px 20px ${colors[0]}44`,
+                        }}
+                      />
+                      <span className="flex items-center justify-between gap-2 w-full">
+                        <span className="settings-option-title">{gem.name}</span>
+                        {isActive && (
+                          <span
+                            className="inline-flex items-center justify-center shrink-0"
+                            style={{
+                              width: '20px',
+                              height: '20px',
+                              borderRadius: '9999px',
+                              background: `linear-gradient(145deg, ${colors.join(', ')})`,
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            <CheckIcon className="w-3 h-3" aria-hidden="true" />
+                          </span>
+                        )}
+                      </span>
+                      <span className="settings-option-tagline">{gem.tagline}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="grid grid-cols-1 md:grid-cols-2 gap-5"
+                style={{ marginTop: '20px' }}
+              >
+                <GlassSegmented
+                  label="Appearance"
+                  options={[
+                    { id: 'dark', label: 'Dark' },
+                    { id: 'light', label: 'Light' },
+                  ]}
+                  value={isDark ? 'dark' : 'light'}
+                  onChange={handleGlassAppearance}
+                  disabled={disableInputs}
+                />
+                <GlassSegmented
+                  label="Navigation"
+                  options={[
+                    { id: 'sidebar', label: 'Sidebar' },
+                    { id: 'dock', label: 'Floating dock' },
+                  ]}
+                  value={glassNav}
+                  onChange={handleGlassNav}
+                  disabled={disableInputs}
+                />
+              </div>
+              <p className="settings-hint" style={{ marginTop: '10px' }}>
+                Sidebar keeps navigation pinned open; Floating dock is a bottom-center pill — main sections as icons, the active one expands with its label, everything else under More. Drag sections between More and the dock to customize it (saved per user), pin one to keep it there, or reset from the More menu.
+              </p>
+            </div>
+          )}
         </div>
       </div>
 

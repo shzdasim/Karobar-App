@@ -2,6 +2,23 @@ import { createContext, useContext, useState, useEffect, useCallback, useRef, us
 import { flushSync } from 'react-dom';
 import axios from 'axios';
 import { getButtonTextColor, deriveBrandVariants } from '@/utils/buttonStyles';
+import {
+  GLASS_WORKSPACES,
+  GLASS_WORKSPACE_STORAGE_KEY,
+  getGlassWorkspace,
+  isGlassWorkspaceId,
+  readStoredGlassWorkspaceId,
+  glassWorkspaceTokens,
+  buildGlassWorkspacePreset,
+  applyGlassWorkspaceVariables,
+  clearGlassWorkspaceVariables,
+} from '@/utils/glassWorkspaces';
+
+export {
+  GLASS_WORKSPACES,
+  GLASS_WORKSPACE_STORAGE_KEY,
+  getGlassWorkspace,
+} from '@/utils/glassWorkspaces';
 
 const ThemeCurtainStage = lazy(() =>
   import('@/mascot').then((m) => ({ default: m.ThemeCurtainStage }))
@@ -182,6 +199,65 @@ export const WINDOWS_DARK = {
   topbar_template: 'classic',
 };
 
+
+// Theme 4: Glass (royal navy glassmorphism) — Light mode defaults.
+// Canvas #DCE6FB, white glass, ink #101736; accent family #3D63FF/#5B7CFF/
+// #2447D6 with white button ink. IRON RULE: readable text everywhere.
+export const GLASS_LIGHT = {
+  theme_key: 'glass',
+  name: 'Glass',
+  primary_color: '#3D63FF',
+  primary_hover: '#2447D6',
+  primary_light: '#DCE6FB',
+  secondary_color: '#2C3763',
+  secondary_hover: '#101736',
+  secondary_light: '#E4EBFC',
+  tertiary_color: '#5B7CFF',
+  tertiary_hover: '#3D63FF',
+  tertiary_light: '#E4EBFC',
+  background_color: '#DCE6FB',
+  surface_color: '#FFFFFF',
+  text_primary: '#101736',
+  text_secondary: '#2C3763',
+  success_color: '#0E7A4D',
+  warning_color: '#8A5A00',
+  danger_color: '#C81E3A',
+  border_color: '#B9C8F2',
+  shadow_color: '#2447D6',
+  button_style: 'modern',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
+// Theme 4: Glass — Dark mode defaults (the reference Glass Dashboard).
+// Canvas #050A24/#0A1233, glass rgba(13,20,48,.58), text #F4F6FF/#D6DBEE,
+// muted #A7B0C8. White ink on the #3D63FF -> #2447D6 gradient clears AA.
+export const GLASS_DARK = {
+  theme_key: 'glass',
+  name: 'Glass',
+  primary_color: '#3D63FF',
+  primary_hover: '#2B50E0',
+  primary_light: '#16225C',
+  secondary_color: '#D6DBEE',
+  secondary_hover: '#F4F6FF',
+  secondary_light: '#141E47',
+  tertiary_color: '#5B7CFF',
+  tertiary_hover: '#8FA8FF',
+  tertiary_light: '#16225C',
+  background_color: '#050A24',
+  surface_color: '#0D1430',
+  text_primary: '#F4F6FF',
+  text_secondary: '#D6DBEE',
+  success_color: '#3DD68C',
+  warning_color: '#FFC24D',
+  danger_color: '#FF8FA3',
+  border_color: '#2A3770',
+  shadow_color: '#020412',
+  button_style: 'modern',
+  sidebar_template: 'classic',
+  topbar_template: 'classic',
+};
+
 export const APOTHECARY_LIGHT = LIGHT_THEME;
 export const APOTHECARY_DARK = DARK_THEME;
 
@@ -205,14 +281,72 @@ export function withWindowsPalette(theme, isDark) {
   return forced;
 }
 
-export function getThemePresetDefaults(themeKey, isDark) {
+// Glass owns its colours outright too: the selected gem workspace palette
+// always wins over any stored brand colour from another theme. Sapphire
+// (the default) is the original royal navy palette, kept exact. The
+// workspace id resolves explicit arg > theme.glass_workspace > stored
+// selection (localStorage karobar_glass_workspace) > sapphire, and is
+// preserved on the returned theme object.
+export function resolveGlassWorkspaceId(theme, workspaceId) {
+  if (isGlassWorkspaceId(workspaceId)) return workspaceId;
+  if (isGlassWorkspaceId(theme?.glass_workspace)) return theme.glass_workspace;
+  return readStoredGlassWorkspaceId();
+}
+
+export function glassPresetFor(workspaceId, isDark) {
+  const id = getGlassWorkspace(workspaceId).id;
+  if (id === 'sapphire') {
+    return { ...(isDark ? GLASS_DARK : GLASS_LIGHT), glass_workspace: 'sapphire' };
+  }
+  return buildGlassWorkspacePreset(id, isDark, isDark ? GLASS_DARK : GLASS_LIGHT);
+}
+
+export function withGlassPalette(theme, isDark, workspaceId) {
+  if (!theme || theme.theme_key !== 'glass') return theme;
+  const id = resolveGlassWorkspaceId(theme, workspaceId);
+  const preset = glassPresetFor(id, isDark);
+  const forced = { ...theme, theme_key: 'glass', glass_workspace: id };
+  for (const field of WINDOWS_PALETTE_FIELDS) forced[field] = preset[field];
+  return forced;
+}
+
+// Apply whichever locked palette (Windows / Glass) the theme carries.
+export function withThemePalette(theme, isDark, workspaceId) {
+  return withGlassPalette(withWindowsPalette(theme, isDark), isDark, workspaceId);
+}
+
+export function getThemePresetDefaults(themeKey, isDark, workspaceId) {
   if (themeKey === 'windows') {
     return isDark ? WINDOWS_DARK : WINDOWS_LIGHT;
+  }
+  if (themeKey === 'glass') {
+    return glassPresetFor(resolveGlassWorkspaceId(null, workspaceId), isDark);
   }
   if (themeKey === 'neumorphism') {
     return isDark ? NEUMORPHISM_DARK : NEUMORPHISM_LIGHT;
   }
   return isDark ? DARK_THEME : LIGHT_THEME;
+}
+
+// Standalone workspace switch (outside React): persist the selection and,
+// when Glass is the active theme, repaint the --gws-* variables at once.
+// The provider's setGlassWorkspace is the primary path — it also updates
+// theme state so components reading theme colours follow.
+export function applyGlassWorkspace(id, isDark) {
+  const workspace = getGlassWorkspace(id);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(GLASS_WORKSPACE_STORAGE_KEY, workspace.id);
+    }
+  } catch { /* ignore */ }
+  if (typeof document !== 'undefined' &&
+      document.documentElement.getAttribute('data-theme') === 'glass') {
+    const dark = typeof isDark === 'boolean'
+      ? isDark
+      : document.documentElement.classList.contains('dark');
+    applyGlassWorkspaceVariables(document.documentElement, workspace.id, dark);
+  }
+  return workspace;
 }
 
 const DEFAULT_THEME = LIGHT_THEME;
@@ -240,7 +374,7 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
     root.classList.toggle('dark', darkFlag);
   }
   const themeKey = targetTheme.theme_key || 'apothecary-slate';
-  targetTheme = withWindowsPalette({ ...targetTheme, theme_key: themeKey }, isDark);
+  targetTheme = withThemePalette({ ...targetTheme, theme_key: themeKey }, isDark);
   root.setAttribute('data-theme', themeKey);
   // Windows lite mode: Acrylic blur is expensive on low-memory devices
   // and pointless where backdrop-filter is unsupported — flag it on <html>
@@ -250,12 +384,35 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   } else {
     delete root.dataset.winLite;
   }
+  // Glass lite mode: same low-memory / no-backdrop-filter guard — flag it
+  // on <html> (data-glass-lite) so glass.css swaps blur for solid surfaces.
+  if (themeKey === 'glass' && isWindowsLite()) {
+    root.dataset.glassLite = 'true';
+  } else {
+    delete root.dataset.glassLite;
+  }
+  // Gem workspace: paint data-glass-workspace + inline --gws-* variables
+  // (glass.css consumes them with Sapphire fallbacks); clear both when
+  // another theme is active so nothing leaks across themes.
+  const glassWorkspaceId = themeKey === 'glass'
+    ? resolveGlassWorkspaceId(targetTheme)
+    : null;
+  const glassTokens = glassWorkspaceId
+    ? glassWorkspaceTokens(glassWorkspaceId, isDark)
+    : null;
+  if (glassWorkspaceId) {
+    applyGlassWorkspaceVariables(root, glassWorkspaceId, isDark);
+  } else {
+    clearGlassWorkspaceVariables(root);
+  }
   const primaryFallback =
     themeKey === 'windows'
       ? (isDark ? '#4CC2FF' : '#0067C0')
-      : themeKey === 'neumorphism'
-        ? '#2D4CC8'
-        : '#0F766E';
+      : themeKey === 'glass'
+        ? (glassTokens?.accentBase || '#3D63FF')
+        : themeKey === 'neumorphism'
+          ? '#2D4CC8'
+          : '#0F766E';
   const brand = deriveBrandVariants(targetTheme.primary_color || primaryFallback, isDark);
 
   // Legacy-compatible CSS variables
@@ -315,11 +472,59 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
     root.style.setProperty('--color-brand-primary-ink', isDark ? '#4CC2FF' : '#005A9E');
     root.style.setProperty('--color-text-link', isDark ? '#4CC2FF' : '#005A9E');
   }
+  if (themeKey === 'glass' && glassTokens) {
+    // Gem gradient primary with white ink (AA on both stops); inline
+    // text vars must not be weaker than glass.css (iron rule).
+    root.style.setProperty('--btn-primary-bg', glassTokens.accentBase);
+    root.style.setProperty('--btn-primary-hover', glassTokens.accentDeep);
+    root.style.setProperty('--btn-primary-active', glassTokens.accentDeep);
+    root.style.setProperty('--btn-primary-ink', '#FFFFFF');
+    root.style.setProperty('--color-on-primary', '#FFFFFF');
+    root.style.setProperty('--color-on-accent', '#FFFFFF');
+    root.style.setProperty('--color-on-success', isDark ? '#04150B' : '#FFFFFF');
+    root.style.setProperty('--color-on-warning', isDark ? '#1A1000' : '#FFFFFF');
+    root.style.setProperty('--color-on-error', '#FFFFFF');
+    root.style.setProperty('--color-on-info', '#FFFFFF');
+    root.style.setProperty('--color-button-text', '#FFFFFF');
+    root.style.setProperty('--color-text-tertiary', glassTokens.muted);
+    root.style.setProperty('--color-text-muted', glassTokens.muted);
+    root.style.setProperty('--color-text-placeholder', glassTokens.faint);
+    root.style.setProperty('--color-text-disabled', glassTokens.faint);
+    root.style.setProperty('--color-brand-primary-ink', glassTokens.link);
+    root.style.setProperty('--color-text-link', glassTokens.link);
+    root.style.setProperty('--btn-radius', '12px');
+  }
   root.style.setProperty('--input-focus-ring', brand.focusRing);
-  root.style.setProperty('--btn-radius', RADIUS_MAP[targetTheme.button_style] || '6px');
+  root.style.setProperty('--btn-radius',
+    themeKey === 'glass' ? '12px' : (RADIUS_MAP[targetTheme.button_style] || '6px'));
 }
 
 const THEME_CACHE_KEY = 'karobar_active_theme_v1';
+
+// Every cache write carries the gem workspace (and glass_nav) alongside
+// the theme fields, so a reload restores the exact selection. Both are
+// per-device preferences: cached locally, never sent to the server.
+function writeThemeCache(themeObj) {
+  try {
+    localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
+      theme_key: themeObj.theme_key,
+      name: themeObj.name,
+      primary_color: themeObj.primary_color,
+      primary_hover: themeObj.primary_hover,
+      secondary_color: themeObj.secondary_color,
+      secondary_hover: themeObj.secondary_hover,
+      tertiary_color: themeObj.tertiary_color,
+      tertiary_hover: themeObj.tertiary_hover,
+      button_style: themeObj.button_style,
+      sidebar_template: themeObj.sidebar_template,
+      topbar_template: themeObj.topbar_template,
+      glass_workspace: resolveGlassWorkspaceId(themeObj),
+      ...(themeObj.glass_nav !== undefined ? { glass_nav: themeObj.glass_nav } : {}),
+    }));
+  } catch {
+    /* ignore */
+  }
+}
 
 export function ThemeProvider({ children }) {
   const [theme, setTheme] = useState(() => {
@@ -329,17 +534,18 @@ export function ThemeProvider({ children }) {
         if (cached) {
           const parsed = JSON.parse(cached);
           const isDarkSaved = localStorage.getItem('theme_mode') === 'dark';
-          const base = getThemePresetDefaults(parsed.theme_key || 'apothecary-slate', isDarkSaved);
-          return withWindowsPalette({ ...base, ...parsed }, isDarkSaved);
+          const workspaceId = resolveGlassWorkspaceId(parsed);
+          const base = getThemePresetDefaults(parsed.theme_key || 'apothecary-slate', isDarkSaved, workspaceId);
+          return withThemePalette({ ...base, ...parsed, glass_workspace: workspaceId }, isDarkSaved, workspaceId);
         }
       } catch {
         /* ignore */
       }
       if (localStorage.getItem('theme_mode') === 'dark') {
-        return DARK_THEME;
+        return { ...DARK_THEME, glass_workspace: readStoredGlassWorkspaceId() };
       }
     }
-    return DEFAULT_THEME;
+    return { ...DEFAULT_THEME, glass_workspace: readStoredGlassWorkspaceId() };
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -349,6 +555,9 @@ export function ThemeProvider({ children }) {
     }
     return false;
   });
+  const [glassWorkspace, setGlassWorkspaceState] = useState(() =>
+    readStoredGlassWorkspaceId()
+  );
   const [curtainTransition, setCurtainTransition] = useState(null);
   const transitionTimersRef = useRef([]);
 
@@ -381,10 +590,13 @@ export function ThemeProvider({ children }) {
     const newIsDark = !isDark;
     const direction = newIsDark ? 'to-dark' : 'to-light';
     const themeKey = theme.theme_key || 'apothecary-slate';
-    const basePreset = getThemePresetDefaults(themeKey, newIsDark);
-    const newTheme = withWindowsPalette({
+    const workspaceId = resolveGlassWorkspaceId(theme, glassWorkspace);
+    const basePreset = getThemePresetDefaults(themeKey, newIsDark, workspaceId);
+    const newTheme = withThemePalette({
       ...basePreset,
       theme_key: themeKey,
+      glass_workspace: workspaceId,
+      ...(theme.glass_nav !== undefined ? { glass_nav: theme.glass_nav } : {}),
       primary_color: theme.primary_color || basePreset.primary_color,
       primary_hover: theme.primary_hover || basePreset.primary_hover,
       secondary_color: theme.secondary_color || basePreset.secondary_color,
@@ -394,7 +606,7 @@ export function ThemeProvider({ children }) {
       button_style: theme.button_style || basePreset.button_style,
       sidebar_template: theme.sidebar_template || basePreset.sidebar_template,
       topbar_template: theme.topbar_template || basePreset.topbar_template,
-    }, newIsDark);
+    }, newIsDark, workspaceId);
 
     const btnEl =
       (triggerElement instanceof Element ? triggerElement : null) ||
@@ -415,6 +627,7 @@ export function ThemeProvider({ children }) {
       setTheme(newTheme);
       applyThemeCssVariables(newTheme, newIsDark);
       localStorage.setItem('theme_mode', newIsDark ? 'dark' : 'light');
+      writeThemeCache(newTheme);
       window.dispatchEvent(
         new CustomEvent('themeChanged', { detail: { theme: newTheme, isDark: newIsDark } })
       );
@@ -493,7 +706,7 @@ export function ThemeProvider({ children }) {
     }
 
     return newTheme;
-  }, [isDark, theme, curtainTransition, clearTransitionTimers]);
+  }, [isDark, theme, glassWorkspace, curtainTransition, clearTransitionTimers]);
 
   // Set dark mode directly
   const setDarkMode = useCallback((dark) => {
@@ -502,15 +715,45 @@ export function ThemeProvider({ children }) {
     }
   }, [isDark, toggleTheme]);
 
+  // Switch gem workspace: state + localStorage + CSS variables at once
+  // (glass.css transitions crossfade the palette). Works before Glass is
+  // active too — the selection is stored and applied on switch to Glass.
+  const setGlassWorkspace = useCallback((id) => {
+    const workspace = getGlassWorkspace(id);
+    try {
+      localStorage.setItem(GLASS_WORKSPACE_STORAGE_KEY, workspace.id);
+    } catch { /* ignore */ }
+    setGlassWorkspaceState(workspace.id);
+    const nextTheme = withThemePalette(
+      { ...theme, glass_workspace: workspace.id }, isDark, workspace.id
+    );
+    setTheme(nextTheme);
+    applyThemeCssVariables(nextTheme, isDark);
+    writeThemeCache(nextTheme);
+    window.dispatchEvent(
+      new CustomEvent('themeChanged', {
+        detail: { theme: nextTheme, isDark, glassWorkspace: workspace.id },
+      })
+    );
+    window.dispatchEvent(
+      new CustomEvent('glassWorkspaceChanged', {
+        detail: { id: workspace.id, workspace: workspace.id },
+      })
+    );
+    return workspace;
+  }, [theme, isDark]);
+
   // Load saved theme mode from localStorage on mount
   useEffect(() => {
     const savedMode = localStorage.getItem('theme_mode');
     const initialDark = savedMode === 'dark';
     setIsDark(initialDark);
-    const initialTheme = withWindowsPalette({
-      ...getThemePresetDefaults(theme.theme_key || 'apothecary-slate', initialDark),
+    const initialWorkspace = resolveGlassWorkspaceId(theme, glassWorkspace);
+    const initialTheme = withThemePalette({
+      ...getThemePresetDefaults(theme.theme_key || 'apothecary-slate', initialDark, initialWorkspace),
       ...theme,
-    }, initialDark);
+      glass_workspace: initialWorkspace,
+    }, initialDark, initialWorkspace);
     setTheme(initialTheme);
     applyThemeCssVariables(initialTheme, initialDark);
   }, []);
@@ -528,12 +771,16 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
   if (
     data?.theme_key === 'neumorphism' ||
     data?.theme_key === 'windows' ||
+    data?.theme_key === 'glass' ||
     data?.theme_key === 'apothecary-slate'
   ) {
     return data.theme_key;
   }
   if (typeof data?.name === 'string' && data.name.toLowerCase().includes('windows')) {
     return 'windows';
+  }
+  if (typeof data?.name === 'string' && data.name.toLowerCase().includes('glass')) {
+    return 'glass';
   }
   if (typeof data?.name === 'string' && data.name.toLowerCase().includes('neumorphism')) {
     return 'neumorphism';
@@ -552,13 +799,20 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       if (data) {
         const savedDark = localStorage.getItem('theme_mode') === 'dark';
         let cachedKey = 'apothecary-slate';
+        let cachedTheme = null;
         try {
           const cachedRaw = localStorage.getItem(THEME_CACHE_KEY);
-          if (cachedRaw) cachedKey = JSON.parse(cachedRaw)?.theme_key || cachedKey;
+          if (cachedRaw) {
+            cachedTheme = JSON.parse(cachedRaw);
+            cachedKey = cachedTheme?.theme_key || cachedKey;
+          }
         } catch { /* ignore */ }
         const themeKey = resolveThemeKey(data, cachedKey);
-        const modeBase = getThemePresetDefaults(themeKey, savedDark);
-        const resolvedTheme = withWindowsPalette({
+        // Gem workspace is a per-device preference: the local selection
+        // always wins over anything the server returns.
+        const workspaceId = resolveGlassWorkspaceId(cachedTheme);
+        const modeBase = getThemePresetDefaults(themeKey, savedDark, workspaceId);
+        const resolvedTheme = withThemePalette({
           theme_key: themeKey,
           name: data.name || modeBase.name || 'Apothecary Slate',
           primary_color: data.primary_color || modeBase.primary_color,
@@ -582,26 +836,14 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
           button_style: data.button_style || modeBase.button_style,
           sidebar_template: data.sidebar_template || modeBase.sidebar_template,
           topbar_template: data.topbar_template || modeBase.topbar_template,
-        }, savedDark);
+          glass_workspace: workspaceId,
+          ...(cachedTheme?.glass_nav !== undefined
+            ? { glass_nav: cachedTheme.glass_nav } : {}),
+        }, savedDark, workspaceId);
+        setGlassWorkspaceState(workspaceId);
         setTheme(resolvedTheme);
         applyThemeCssVariables(resolvedTheme, savedDark);
-        try {
-          localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
-            theme_key: resolvedTheme.theme_key,
-            name: resolvedTheme.name,
-            primary_color: resolvedTheme.primary_color,
-            primary_hover: resolvedTheme.primary_hover,
-            secondary_color: resolvedTheme.secondary_color,
-            secondary_hover: resolvedTheme.secondary_hover,
-            tertiary_color: resolvedTheme.tertiary_color,
-            tertiary_hover: resolvedTheme.tertiary_hover,
-            button_style: resolvedTheme.button_style,
-            sidebar_template: resolvedTheme.sidebar_template,
-            topbar_template: resolvedTheme.topbar_template,
-          }));
-        } catch {
-          /* ignore */
-        }
+        writeThemeCache(resolvedTheme);
       }
     } catch (err) {
       console.error('Failed to fetch theme:', err);
@@ -618,18 +860,58 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     // Listen for theme changes from other tabs/windows
     const handleThemeChange = (e) => {
       if (e.detail && e.detail.theme) {
-        setTheme(withWindowsPalette(e.detail.theme, localStorage.getItem('theme_mode') === 'dark'));
+        const workspaceId = resolveGlassWorkspaceId(e.detail.theme, e.detail.glassWorkspace);
+        setGlassWorkspaceState(workspaceId);
+        setTheme(withThemePalette(
+          { ...e.detail.theme, glass_workspace: workspaceId },
+          localStorage.getItem('theme_mode') === 'dark',
+          workspaceId
+        ));
       }
     };
-    
+    // Cross-tab workspace switches arrive via the storage event.
+    const handleStorage = (e) => {
+      if (e.key === GLASS_WORKSPACE_STORAGE_KEY && isGlassWorkspaceId(e.newValue)) {
+        setGlassWorkspaceState(e.newValue);
+        setTheme((prev) => {
+          const next = withThemePalette(
+            { ...prev, glass_workspace: e.newValue },
+            localStorage.getItem('theme_mode') === 'dark',
+            e.newValue
+          );
+          applyThemeCssVariables(next, localStorage.getItem('theme_mode') === 'dark');
+          return next;
+        });
+      }
+    };
+
+    const handleGlassWorkspaceChanged = (e) => {
+      const id = e.detail?.id || e.detail?.workspace;
+      if (!isGlassWorkspaceId(id)) return;
+      setGlassWorkspaceState(id);
+      setTheme((prev) => {
+        if (prev.glass_workspace === id && prev.theme_key === 'glass') return prev;
+        const dark = localStorage.getItem('theme_mode') === 'dark';
+        const next = withThemePalette({ ...prev, glass_workspace: id }, dark, id);
+        applyThemeCssVariables(next, dark);
+        return next;
+      });
+    };
+
     window.addEventListener('themeChanged', handleThemeChange);
-    return () => window.removeEventListener('themeChanged', handleThemeChange);
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('glassWorkspaceChanged', handleGlassWorkspaceChanged);
+    return () => {
+      window.removeEventListener('themeChanged', handleThemeChange);
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('glassWorkspaceChanged', handleGlassWorkspaceChanged);
+    };
   }, [fetchTheme]);
 
   // Apply CSS variables to document
   useEffect(() => {
     const root = document.documentElement;
-    const effectiveTheme = withWindowsPalette(theme, isDark);
+    const effectiveTheme = withThemePalette(theme, isDark);
 
     // Primary colors
     root.style.setProperty('--color-primary', effectiveTheme.primary_color);
@@ -663,8 +945,11 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     root.style.setProperty('--color-border', effectiveTheme.border_color);
     root.style.setProperty('--color-shadow', effectiveTheme.shadow_color);
     
-    root.style.setProperty('--btn-radius', RADIUS_MAP[effectiveTheme.button_style] || '6px');
-    
+    root.style.setProperty('--btn-radius',
+      effectiveTheme.theme_key === 'glass'
+        ? '12px'
+        : (RADIUS_MAP[effectiveTheme.button_style] || '6px'));
+
     // Sidebar template
     root.style.setProperty('--sidebar-template', effectiveTheme.sidebar_template || 'classic');
     
@@ -690,23 +975,31 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       // Windows: accent #0067C0 -> white ink; #4CC2FF (dark) -> black ink.
       theme.theme_key === 'windows'
         ? (isDark ? '#000000' : '#FFFFFF')
-        : getButtonTextColor(withWindowsPalette(theme, isDark).primary_color || '#0067C0')
+        : theme.theme_key === 'glass'
+          ? '#FFFFFF'
+          : getButtonTextColor(withThemePalette(theme, isDark).primary_color || '#0067C0')
     );
   }, [theme, isDark]);
 
   // Update theme
   const updateTheme = useCallback(async (updates) => {
     try {
-      const newTheme = withWindowsPalette({ ...theme, ...updates }, isDark);
+      const workspaceId = resolveGlassWorkspaceId({ ...theme, ...updates }, updates?.glass_workspace);
+      if (isGlassWorkspaceId(updates?.glass_workspace)) {
+        setGlassWorkspaceState(workspaceId);
+        try {
+          localStorage.setItem(GLASS_WORKSPACE_STORAGE_KEY, workspaceId);
+        } catch { /* ignore */ }
+      }
+      const newTheme = withThemePalette(
+        { ...theme, ...updates, glass_workspace: workspaceId }, isDark, workspaceId
+      );
       setTheme(newTheme);
-      
-      // Apply CSS variables immediately for responsive feel
-      const root = document.documentElement;
-      Object.entries(updates).forEach(([key, value]) => {
-        const cssVar = `--color-${key.replace(/_/g, '-')}`;
-        root.style.setProperty(cssVar, value);
-      });
-      
+
+      // Apply CSS variables immediately for responsive feel (full apply
+      // so gem workspace variables follow too).
+      applyThemeCssVariables(newTheme, isDark);
+
       return newTheme;
     } catch (err) {
       console.error('Failed to update theme locally:', err);
@@ -719,77 +1012,67 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     try {
       // Immediately update local state & cache for instant feedback
       const nextKey = resolveThemeKey(themeData, theme.theme_key || 'apothecary-slate');
-      const updatedTheme = withWindowsPalette({
+      const workspaceId = resolveGlassWorkspaceId(
+        { ...theme, ...themeData }, themeData?.glass_workspace
+      );
+      if (isGlassWorkspaceId(themeData?.glass_workspace)) {
+        setGlassWorkspaceState(workspaceId);
+        try {
+          localStorage.setItem(GLASS_WORKSPACE_STORAGE_KEY, workspaceId);
+        } catch { /* ignore */ }
+      }
+      const glassNav = themeData?.glass_nav !== undefined
+        ? themeData.glass_nav : theme.glass_nav;
+      const updatedTheme = withThemePalette({
         ...theme,
         ...themeData,
         theme_key: nextKey,
-      }, isDark);
+        glass_workspace: workspaceId,
+        ...(glassNav !== undefined ? { glass_nav: glassNav } : {}),
+      }, isDark, workspaceId);
       setTheme(updatedTheme);
       
       // Apply CSS variables immediately
       const root = document.documentElement;
       root.setAttribute('data-theme', nextKey);
       applyThemeCssVariables(updatedTheme, isDark);
-      try {
-        localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
-          theme_key: nextKey,
-          name: updatedTheme.name,
-          primary_color: updatedTheme.primary_color,
-          primary_hover: updatedTheme.primary_hover,
-          secondary_color: updatedTheme.secondary_color,
-          secondary_hover: updatedTheme.secondary_hover,
-          tertiary_color: updatedTheme.tertiary_color,
-          tertiary_hover: updatedTheme.tertiary_hover,
-          button_style: updatedTheme.button_style,
-          sidebar_template: updatedTheme.sidebar_template,
-          topbar_template: updatedTheme.topbar_template,
-        }));
-      } catch {
-        /* ignore */
-      }
+      writeThemeCache(updatedTheme);
       
-      // Save to server and use the response directly (no refetch to avoid race conditions)
+      // Save to server and use the response directly (no refetch to avoid
+      // race conditions). glass_workspace / glass_nav are per-device
+      // preferences — strip them from the server payload entirely.
+      const {
+        glass_workspace: _omitWorkspace,
+        glass_nav: _omitNav,
+        ...serverThemeData
+      } = themeData || {};
       let data;
       try {
-        ({ data } = await axios.put('/api/theme-settings/active', { ...themeData, theme_key: nextKey }));
+        ({ data } = await axios.put('/api/theme-settings/active', { ...serverThemeData, theme_key: nextKey }));
       } catch (firstErr) {
         // Fallback if an older backend rejects theme_key before migration
-        const { theme_key: _omit, ...legacyPayload } = themeData;
+        const { theme_key: _omit, ...legacyPayload } = serverThemeData;
         ({ data } = await axios.put('/api/theme-settings/active', legacyPayload));
       }
       
       const savedKey = resolveThemeKey(data, nextKey);
-      const modeBase = getThemePresetDefaults(savedKey, isDark);
-      const merged = withWindowsPalette({
+      const modeBase = getThemePresetDefaults(savedKey, isDark, workspaceId);
+      const merged = withThemePalette({
         ...modeBase,
         ...data,
         theme_key: savedKey,
+        glass_workspace: workspaceId,
+        ...(glassNav !== undefined ? { glass_nav: glassNav } : {}),
         background_color: modeBase.background_color,
         surface_color: modeBase.surface_color,
         text_primary: modeBase.text_primary,
         text_secondary: modeBase.text_secondary,
         border_color: modeBase.border_color,
         shadow_color: modeBase.shadow_color,
-      }, isDark);
+      }, isDark, workspaceId);
       setTheme(merged);
       applyThemeCssVariables(merged, isDark);
-      try {
-        localStorage.setItem(THEME_CACHE_KEY, JSON.stringify({
-          theme_key: merged.theme_key,
-          name: merged.name,
-          primary_color: merged.primary_color,
-          primary_hover: merged.primary_hover,
-          secondary_color: merged.secondary_color,
-          secondary_hover: merged.secondary_hover,
-          tertiary_color: merged.tertiary_color,
-          tertiary_hover: merged.tertiary_hover,
-          button_style: merged.button_style,
-          sidebar_template: merged.sidebar_template,
-          topbar_template: merged.topbar_template,
-        }));
-      } catch {
-        /* ignore */
-      }
+      writeThemeCache(merged);
       
       // Apply sidebar & topbar templates and button style
       root.style.setProperty('--sidebar-template', merged.sidebar_template || 'classic');
@@ -798,7 +1081,9 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       root.setAttribute('data-theme', merged.theme_key || 'apothecary-slate');
       
       // Dispatch event with merged theme (preserving resolved theme_key)
-      window.dispatchEvent(new CustomEvent('themeChanged', { detail: { theme: merged } }));
+      window.dispatchEvent(new CustomEvent('themeChanged', {
+        detail: { theme: merged, glassWorkspace: workspaceId },
+      }));
       
       return merged;
     } catch (err) {
@@ -813,13 +1098,22 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
   const activateTheme = useCallback(async (id) => {
     try {
       const { data: rawData } = await axios.put(`/api/theme-settings/${id}/activate`);
-      const data = withWindowsPalette(
-        { ...rawData, theme_key: resolveThemeKey(rawData, theme.theme_key || 'apothecary-slate') },
-        isDark
+      const workspaceId = resolveGlassWorkspaceId(theme, glassWorkspace);
+      const data = withThemePalette(
+        {
+          ...rawData,
+          theme_key: resolveThemeKey(rawData, theme.theme_key || 'apothecary-slate'),
+          glass_workspace: workspaceId,
+          ...(theme.glass_nav !== undefined ? { glass_nav: theme.glass_nav } : {}),
+        },
+        isDark,
+        workspaceId
       );
-      
+
       // Immediately update local state for instant feedback
       setTheme(data);
+      applyThemeCssVariables(data, isDark);
+      writeThemeCache(data);
       
       // Apply CSS variables immediately
       const root = document.documentElement;
@@ -847,20 +1141,25 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
       root.style.setProperty('--btn-radius', activateRadiusMap[data.button_style] || '0.75rem');
       
       // Dispatch event for other components
-      window.dispatchEvent(new CustomEvent('themeChanged', { detail: { theme: data } }));
-      
+      window.dispatchEvent(new CustomEvent('themeChanged', {
+        detail: { theme: data, glassWorkspace: workspaceId },
+      }));
+
       return data;
     } catch (err) {
       console.error('Failed to activate theme:', err);
       throw err;
     }
-  }, [isDark, theme.theme_key]);
+  }, [isDark, theme, glassWorkspace]);
 
   const isTransitioning = Boolean(curtainTransition?.active);
 
   const value = useMemo(
     () => ({
-      theme: withWindowsPalette(theme, isDark),
+      theme: withThemePalette(theme, isDark, glassWorkspace),
+      glassWorkspace,
+      glassWorkspaces: GLASS_WORKSPACES,
+      setGlassWorkspace,
       loading,
       error,
       fetchTheme,
@@ -874,6 +1173,8 @@ function resolveThemeKey(data, fallbackKey = 'apothecary-slate') {
     }),
     [
       theme,
+      glassWorkspace,
+      setGlassWorkspace,
       loading,
       error,
       fetchTheme,

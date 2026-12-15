@@ -81,6 +81,43 @@ const fmtCompact = (n) => {
   return `${v.toFixed(0)}`;
 };
 
+
+/* Glass theme KPI count-up: 1000ms cubic ease-out, only under Theme 4
+   (Glass) and never with prefers-reduced-motion. Other themes render the
+   final value immediately, exactly as before. */
+function useGlassCountUp(value, enabled) {
+  const target = Number(value || 0);
+  const [display, setDisplay] = useState(target);
+  const fromRef = useRef(0);
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined" ||
+        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      fromRef.current = target;
+      setDisplay(target);
+      return undefined;
+    }
+    const from = fromRef.current;
+    if (from === target) { setDisplay(target); return undefined; }
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now) => {
+      const t = Math.min(1, (now - start) / 1000);
+      const eased = 1 - Math.pow(1 - t, 3); // cubic ease-out
+      const current = from + (target - from) * eased;
+      setDisplay(current);
+      if (t < 1) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        fromRef.current = target;
+        setDisplay(target);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target, enabled]);
+  return enabled ? display : target;
+}
+
 const dateKey = (d) =>
   typeof d === "string" ? d.substring(0, 10) : new Date(d).toISOString().substring(0, 10);
 
@@ -523,6 +560,10 @@ export default function Dashboard() {
   const netPurchases = useMemo(() => (cards.purchases || 0) - (cards.purchaseReturns || 0)
     - (cards.advanceTaxPaid || 0) + (cards.advanceTaxAbsorbed || 0), [cards]);
   const grossMargin = useMemo(() => netSales - netPurchases, [netSales, netPurchases]);
+  const glassCountUp = theme?.theme_key === "glass" && booted;
+  const netSalesShown = useGlassCountUp(netSales, glassCountUp);
+  const purchasesShown = useGlassCountUp(cards.purchases, glassCountUp);
+  const grossMarginShown = useGlassCountUp(grossMargin, glassCountUp);
   const grossMarginPct = useMemo(() => {
     return netSales > 0 ? ((grossMargin / netSales) * 100).toFixed(1) : "0.0";
   }, [grossMargin, netSales]);
@@ -1043,7 +1084,7 @@ export default function Dashboard() {
                   </div>
                 </div>
                 <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)]">
-                  {booted ? `Rs ${fmtCurrency(netSales)}` : "—"}
+                  {booted ? `Rs ${fmtCurrency(netSalesShown)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
                   <span>Cash: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.salesDebit)}</strong></span>
@@ -1076,7 +1117,7 @@ export default function Dashboard() {
                   </div>
                 </div>
                 <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)]">
-                  {booted ? `Rs ${fmtCurrency(cards.purchases)}` : "—"}
+                  {booted ? `Rs ${fmtCurrency(purchasesShown)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
                   <span>Paid: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(cards.purchasesDebit)}</strong></span>
@@ -1105,7 +1146,7 @@ export default function Dashboard() {
                   </div>
                 </div>
                 <div className="text-2xl font-bold font-mono text-[var(--workspace-ink)]">
-                  {booted ? `Rs ${fmtCurrency(grossMargin)}` : "—"}
+                  {booted ? `Rs ${fmtCurrency(grossMarginShown)}` : "—"}
                 </div>
                 <div className="text-xs text-[var(--workspace-muted)] mt-1.5 flex items-center justify-between gap-2 flex-wrap font-medium">
                   <span>Net: <strong className="text-[var(--workspace-ink)] font-mono font-semibold">{money(netSales)}</strong></span>

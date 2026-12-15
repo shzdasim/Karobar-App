@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { ShieldExclamationIcon, XMarkIcon } from "@heroicons/react/24/solid";
@@ -59,6 +59,17 @@ export default function DeleteConfirmationModal({
 
   const handleProceedToPassword = () => setStep(2);
 
+  // Escape closes (unless a delete is in flight), like other modals.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") handleClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, isDeleting]);
+
   const handleConfirmDelete = async () => {
     if (!onConfirm) return;
     try {
@@ -89,7 +100,7 @@ export default function DeleteConfirmationModal({
     >
       <div className="absolute inset-0 bg-black/40" />
       <div className="relative w-full max-w-md">
-        <GlassCard>
+        <GlassCard className="g-modal" role="dialog" aria-modal="true" aria-label={title}>
           <GlassSectionHeader
             title={
               <span className="inline-flex items-center gap-2">

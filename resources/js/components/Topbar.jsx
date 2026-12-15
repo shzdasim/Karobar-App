@@ -816,6 +816,15 @@ export default function Topbar({
     onNewInbound: handleNewWhatsApp,
   });
 
+  // Broadcast for the Glass bottom dock badge — same single poll, no
+  // second fetch (mirrors the expiry-alert-count event below).
+  useEffect(() => {
+    window.__karobarWhatsappUnreadCount = whatsappUnreadCount;
+    window.dispatchEvent(
+      new CustomEvent("whatsapp-unread-count", { detail: whatsappUnreadCount })
+    );
+  }, [whatsappUnreadCount]);
+
   // License status
   const { loading: licLoading, valid: licValid, remainingMs } = useLicense();
   const leftTxt = formatRemaining(remainingMs);

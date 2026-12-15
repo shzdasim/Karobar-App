@@ -108,7 +108,7 @@ test('picker lists Windows with Fluent preview', () => {
 
 test('server allows theme_key windows wherever neumorphism is validated', () => {
   const allowlists = settingsRoute.match(
-    /\['apothecary-slate', 'neumorphism', 'windows'\]/g
+    /\['apothecary-slate', 'neumorphism', 'windows', 'glass'\]/g
   );
   assert.ok(allowlists, 'windows present in a theme_key allowlist');
   assert.equal(allowlists.length, 2);

@@ -3,6 +3,8 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import Sidebar from "../components/Sidebar.jsx";
+import GlassBottomDock from "../components/GlassBottomDock.jsx";
+import { useTheme } from "../context/ThemeContext.jsx";
 import Topbar from "../components/Topbar.jsx";
 import ProtectedRoute from "../components/ProtectedRoute.jsx";
 import PageSkeleton from "../components/PageSkeleton.jsx";
@@ -11,10 +13,13 @@ import AppUpdateNotification from "../components/AppUpdateNotification.jsx";
 import { Toaster } from "react-hot-toast";
 
 const SIDEBAR_PIN_STORAGE_KEY = "karobar_sidebar_pinned";
+const GLASS_NAV_STORAGE_KEY = "karobar_glass_nav";
 
 export default function DashboardLayout({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
+  const { theme } = useTheme();
+  const isGlassTheme = theme?.theme_key === "glass";
 
   // Brand from /api/settings
   const [appName, setAppName] = useState("Karobar-App");
@@ -26,12 +31,43 @@ export default function DashboardLayout({ children }) {
   // Desktop macOS Dock auto-hide state vs Pinned state (defaults to unpinned auto-hide dock)
   const [sidebarPinned, setSidebarPinned] = useState(() => {
     try {
+      // Glass navigation choice wins when it has been set explicitly;
+      // otherwise keep the existing pinned/dock behaviour untouched.
+      const glassNav = localStorage.getItem(GLASS_NAV_STORAGE_KEY);
+      if (glassNav === "sidebar") return true;
+      if (glassNav === "dock") return false;
       return localStorage.getItem(SIDEBAR_PIN_STORAGE_KEY) === "true";
     } catch {
       return false;
     }
   });
   const [dockOpen, setDockOpen] = useState(false);
+  // Glass navigation choice: "sidebar" (pinned) vs "dock" (bottom-center
+  // floating pill, TwoFactory-demo style). Explicit choice wins; otherwise
+  // it follows the pinned flag, matching the Settings picker default.
+  const [glassNav, setGlassNav] = useState(() => {
+    try {
+      const saved = localStorage.getItem(GLASS_NAV_STORAGE_KEY);
+      if (saved === "sidebar" || saved === "dock") return saved;
+      return localStorage.getItem(SIDEBAR_PIN_STORAGE_KEY) === "true" ? "sidebar" : "dock";
+    } catch {
+      return "dock";
+    }
+  });
+  const showGlassBottomDock = isGlassTheme && glassNav === "dock";
+
+  // Flag on <html> so glass.css can lift the roaming Guide Bot mascot
+  // above the bottom pill instead of behind it.
+  useEffect(() => {
+    if (showGlassBottomDock) {
+      document.documentElement.dataset.glassBottomDock = "true";
+    } else {
+      delete document.documentElement.dataset.glassBottomDock;
+    }
+    return () => {
+      delete document.documentElement.dataset.glassBottomDock;
+    };
+  }, [showGlassBottomDock]);
   const openTimerRef = useRef(null);
   const closeTimerRef = useRef(null);
 
@@ -99,6 +135,30 @@ export default function DashboardLayout({ children }) {
       return next;
     });
   }, []);
+
+  // Glass Settings navigation choice (Sidebar vs Floating dock) applies
+  // live without a reload, and stays in sync with the pinned flag.
+  useEffect(() => {
+    const onGlassNavChanged = (event) => {
+      const nav = event?.detail?.nav;
+      if (nav !== "sidebar" && nav !== "dock") return;
+      const pinned = nav === "sidebar";
+      setGlassNav(nav);
+      setSidebarPinned(pinned);
+      try {
+        localStorage.setItem(SIDEBAR_PIN_STORAGE_KEY, String(pinned));
+        localStorage.setItem(GLASS_NAV_STORAGE_KEY, nav);
+      } catch {
+        /* ignore quota errors */
+      }
+      if (pinned) {
+        setDockOpen(false);
+        clearDockTimers();
+      }
+    };
+    window.addEventListener("glassNavChanged", onGlassNavChanged);
+    return () => window.removeEventListener("glassNavChanged", onGlassNavChanged);
+  }, [clearDockTimers]);
 
   // Fetch lightweight branding from shared /api/sale-system endpoint
   useEffect(() => {
@@ -292,8 +352,12 @@ export default function DashboardLayout({ children }) {
   //  • Mobile (< lg):  sidebar becomes a slide-over overlay
   //  • Desktop (≥ lg):  macOS Dock auto-hide on left edge hover by default, or fixed when pinned
   return (
-    <div className="workspace-shell">
-      {sidebarPinned ? (
+    <div className={`workspace-shell${showGlassBottomDock ? " workspace-shell--glass-bottom-dock" : ""}`}>
+      {showGlassBottomDock ? (
+        /* Glass Floating dock — bottom-center frosted pill (demo style).
+           Rendered after main content below; no left panel at all. */
+        null
+      ) : sidebarPinned ? (
         /* Desktop Pinned Mode — docked side-by-side on lg+ */
         <div className="workspace-sidebar-slot hidden lg:block lg:shrink-0">
           <div className="workspace-sidebar-position">
@@ -405,6 +469,8 @@ export default function DashboardLayout({ children }) {
         <SessionExpiryModal />
         <AppUpdateNotification />
       </div>
+
+      {showGlassBottomDock && <GlassBottomDock />}
     </div>
   );
 }
