@@ -626,7 +626,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
               <ShieldCheckIcon aria-hidden="true" />
               <div>
                 <span className="settings-note-title">How review works</span>
-                Open <Link to="/image-finder" className="font-bold underline">Image Finder</Link> to
+                Open <Link to="/products?tab=images" className="font-bold underline">Products → Product Images</Link> to
                 see products and brands without an image. Search only collects
                 candidate pictures — each labelled with its source, match score
                 and reasons — in batches of 20; change any card, use the
@@ -639,9 +639,9 @@ export default function ImageFinderSetting({ disableInputs = false }) {
             </div>
 
             <div className="settings-actions settings-actions-between">
-              <Link to="/image-finder" className="products-action theme-btn-secondary">
+              <Link to="/products?tab=images" className="products-action theme-btn-secondary">
                 <PhotoIcon className="w-4 h-4" />
-                <span>Open Image Finder queue</span>
+                <span>Open Product Images queue</span>
               </Link>
               <button
                 type="button"

@@ -235,16 +235,37 @@ test('settings card: no-API chain default, Google optional collapsed, setup step
   assert.ok(!card.includes('data.api_key') && !card.includes('settings.apiKey}'));
 });
 
-test('route + sidebar + settings tab wiring', () => {
+test('no sidebar entry; Products tabs host the batch; /image-finder redirects', () => {
   const routes = read('resources/js/routes/index.jsx');
-  assert.ok(routes.includes('path="/image-finder"'));
-  assert.ok(routes.includes('pages/ImageFinder/index.jsx'));
+  assert.ok(routes.includes(
+    '<Route path="/image-finder" element={<LegacyRedirect to="/products?tab=images" />} />'),
+    'old route redirects to the Product Images tab');
+  assert.ok(!routes.includes('ImageFinderPage'), 'no standalone image-finder page route');
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
-  assert.ok(sidebar.includes('name: "Image Finder"'));
-  assert.ok(sidebar.includes('path: "/image-finder"'));
+  assert.ok(!sidebar.includes('name: "Image Finder"'), 'sidebar entry removed');
+  assert.ok(!sidebar.includes('path: "/image-finder"'));
+  const products = read('resources/js/pages/Products/index.jsx');
+  for (const bit of ['data-products-tabs', 'data-products-tab={value}',
+                     '"Product Images"', 'tab") === "images"',
+                     'import("../ImageFinder/index.jsx")', 'm.ImageFinderBatch',
+                     '<ProductImagesBatch embedded />']) {
+    assert.ok(products.includes(bit), bit);
+  }
+  // Embedded queue: products-only by default, clearly labelled toggle.
+  const page = read('resources/js/pages/ImageFinder/index.jsx');
+  assert.ok(page.includes('export function ImageFinderBatch({ embedded = false }'));
+  assert.ok(page.includes('useState(embedded ? "product" : "all")'),
+    'embedded default is products only');
+  for (const label of ['Find images for:', 'Products only', 'Brands only',
+                       'All (products + brands)', 'data-image-queue-toggle']) {
+    assert.ok(page.includes(label), label);
+  }
   const setting = read('resources/js/pages/Setting.jsx');
   assert.ok(setting.includes('ImageFinderSetting'));
   assert.ok(setting.includes('image finder photo picture'));
+  const card = read('resources/js/components/settings/ImageFinderSetting.jsx');
+  assert.ok(card.includes('to="/products?tab=images"'), 'settings links to new home');
+  assert.ok(!card.includes('to="/image-finder"'));
 });
 
 test('candidate provider badge labels + providers tried/errors normalisation', async () => {
@@ -331,4 +352,71 @@ test('manual Google candidate: URL validation + card merge, never auto-applied',
     provider: 'manual_google', score: 30, low_confidence: true,
   });
   assert.equal(lowPatch.checked, false);
+});
+
+test('agent verdict fields: normalised when present, graceful when absent', async () => {
+  const { normalizeCandidate, normalizeAiVerdict, isAiMismatch, sortCandidates,
+          normalizeBatchItem, buildBatchApplyPayload, batchCounts,
+          defaultBatchChecked } = await util();
+  // Absent (today's backend): empty fields, no badge data, normal ticking.
+  const plain = normalizeCandidate({ id: 1, image_url: 'https://x.example/a.jpg', score: 90 });
+  assert.equal(plain.aiVerdict, '');
+  assert.equal(plain.aiExplanation, '');
+  assert.equal(plain.aiChecked, false);
+  assert.equal(defaultBatchChecked(plain), true);
+  assert.deepEqual(normalizeAiVerdict({}), {
+    aiVerdict: '', aiVerdictLabel: '', aiVerdictTone: '',
+    aiExplanation: '', aiChecked: false, aiCheckedAt: '',
+  });
+  // Present: match / mismatch / uncertain + explanation + checked stamp.
+  const match = normalizeCandidate({ id: 2, image_url: 'https://x.example/b.jpg', score: 70,
+    ai_verdict: 'match', ai_explanation: 'Pack shows Panadol Extra 500mg, 100 tablets.',
+    ai_checked: '2026-12-15T10:00:00Z' });
+  assert.equal(match.aiVerdictLabel, 'Agent: Match');
+  assert.equal(match.aiVerdictTone, 'positive');
+  assert.ok(match.aiExplanation.includes('Panadol Extra'));
+  assert.equal(match.aiChecked, true);
+  assert.equal(match.aiCheckedAt, '2026-12-15T10:00:00Z');
+  const wrong = normalizeCandidate({ id: 3, image_url: 'https://x.example/c.jpg', score: 95,
+    ai_verdict: 'mismatch', ai_explanation: 'This is the syrup, not tablets.', ai_checked: true });
+  assert.equal(wrong.aiVerdictLabel, 'Agent: Mismatch');
+  assert.equal(isAiMismatch(wrong), true);
+  assert.equal(defaultBatchChecked(wrong), false, 'agent mismatch never pre-ticked');
+  const unsure = normalizeCandidate({ id: 4, image_url: 'https://x.example/d.jpg',
+    ai_verdict: 'uncertain', ai_checked: 1 });
+  assert.equal(unsure.aiVerdictTone, 'uncertain');
+  assert.equal(defaultBatchChecked(unsure), false, 'agent uncertain never pre-ticked');
+  assert.equal(unsure.aiChecked, true);
+  // Free-form verdict still displays (humanised, neutral tone).
+  const odd = normalizeAiVerdict({ ai_verdict: 'needs-review', ai_explanation: 'Blurry pack.' });
+  assert.equal(odd.aiVerdictLabel, 'Agent: Needs review');
+  assert.equal(odd.aiVerdictTone, 'neutral');
+  // Explanation alone (no verdict) still surfaces.
+  const noteOnly = normalizeAiVerdict({ ai_explanation: 'Same brand, strength unreadable.' });
+  assert.equal(noteOnly.aiExplanation, 'Same brand, strength unreadable.');
+  // Sorting: agent match beats higher score; mismatch sinks last.
+  assert.deepEqual(sortCandidates([wrong, plain, match]).map((c) => c.id), [2, 1, 3]);
+  // Batch: mismatch card unticked, held out of payload until human override.
+  const card = normalizeBatchItem({
+    entity: { entity_type: 'product', id: 9, name: 'Panadol Extra' },
+    candidates: [{ id: 90, image_url: 'https://x.example/c.jpg', score: 95,
+      ai_verdict: 'mismatch', ai_explanation: 'Syrup, not tablets.', ai_checked: true }],
+  });
+  assert.equal(card.checked, false);
+  card.checked = true; // force-tick without the confirm override
+  assert.deepEqual(buildBatchApplyPayload([card]).approve, []);
+  card.lowConfirmed = true; // human confirmed in the tick dialog
+  assert.deepEqual(buildBatchApplyPayload([card]).approve.map((a) => a.candidate_id), [90]);
+  const counts = batchCounts([card]);
+  assert.equal(counts.agentChecked, 1);
+  assert.equal(counts.agentMismatch, 1);
+  // Page renders badge/reason only when present.
+  const page = read('resources/js/pages/ImageFinder/index.jsx');
+  for (const bit of ['function AgentVerdict', 'data-ai-verdict', 'data-ai-explanation',
+                     'Checked by the agent', 'data-agent-summary',
+                     'Agent says this is a different product']) {
+    assert.ok(page.includes(bit), bit);
+  }
+  assert.ok(page.includes('(!candidate.aiVerdict && !candidate.aiExplanation && !candidate.aiChecked)'),
+    'badge hidden when agent fields absent');
 });

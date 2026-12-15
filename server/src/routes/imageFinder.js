@@ -89,6 +89,9 @@ async function scanHandler(req, res) {
       entity: result.entity, query: result.query, provider: result.provider,
       providers_tried: result.providers_tried || [],
       provider_errors: result.provider_errors || [],
+      // Bounded Cube-AI check of the top candidates (verdicts ride on
+      // each candidate as ai_* fields); null-safe for older callers.
+      ai_verification: result.ai_verification || null,
       candidates: result.candidates,
       message: result.candidates.length
         ? 'Candidates found. Nothing was applied — approve one to use it.'

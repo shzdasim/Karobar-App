@@ -27,7 +27,9 @@
 //
 // Candidate: { id, title, image_url, thumbnail_url, source_url,
 //   source_domain, provider, score (0-100), confidence, low_confidence,
-//   score_reasons: [codes], status, requires_approval: true }
+//   score_reasons: [codes], status, requires_approval: true,
+//   ai_verdict?, ai_explanation?, ai_checked? }  (agent fields optional —
+//   the UI shows the agent badge/reason only when present)
 //
 // Safety rule baked into the UI: an image is only ever applied when a person
 // clicks Approve on one candidate for one item. There is no auto-apply and
@@ -186,6 +188,61 @@ export function normalizeQueueItem(raw = {}) {
   };
 }
 
+
+// ------------------------------------------------------- agent verdict
+// Optional per-candidate agent check (backend may add these fields; older
+// payloads simply lack them and the UI shows nothing extra):
+//   ai_verdict     e.g. "match" | "mismatch" | "uncertain" (free-form ok)
+//   ai_explanation short human reason from the agent
+//   ai_checked     true/1, or an ISO timestamp of when it was checked
+const AI_POSITIVE = new Set(["match", "matched", "correct", "verified", "approve",
+  "approved", "yes", "true", "good", "exact", "exact_match", "same", "same_product"]);
+const AI_NEGATIVE = new Set(["mismatch", "no_match", "not_match", "wrong",
+  "incorrect", "reject", "rejected", "no", "false", "bad", "different",
+  "different_product", "not_same"]);
+const AI_UNCERTAIN = new Set(["uncertain", "unsure", "maybe", "unclear",
+  "partial", "partial_match", "possible", "possible_match", "unknown"]);
+
+/**
+ * Normalise the optional agent fields on a raw candidate.
+ * Returns { aiVerdict, aiVerdictLabel, aiVerdictTone, aiExplanation,
+ * aiChecked, aiCheckedAt } — all empty/false when the backend sent none,
+ * so callers can render conditionally without special-casing.
+ * Tone: "positive" | "negative" | "uncertain" | "neutral" | "" (absent).
+ */
+export function normalizeAiVerdict(raw = {}) {
+  const verdictRaw = raw.ai_verdict ?? raw.aiVerdict ?? "";
+  const verdict = String(verdictRaw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const explanation = String(raw.ai_explanation ?? raw.aiExplanation ?? "").trim();
+  const checkedRaw = raw.ai_checked ?? raw.aiChecked;
+  const checkedAt = typeof checkedRaw === "string" && /\d{4}-\d{2}-\d{2}/.test(checkedRaw)
+    ? checkedRaw : "";
+  const aiChecked = Boolean(checkedAt) || truthy(checkedRaw, false) || Boolean(verdict);
+  if (!verdict && !explanation && !aiChecked) {
+    return { aiVerdict: "", aiVerdictLabel: "", aiVerdictTone: "",
+             aiExplanation: "", aiChecked: false, aiCheckedAt: "" };
+  }
+  let tone = "neutral";
+  let label = verdict ? verdict.replace(/_/g, " ") : "checked";
+  if (AI_POSITIVE.has(verdict)) { tone = "positive"; label = "match"; }
+  else if (AI_NEGATIVE.has(verdict)) { tone = "negative"; label = "mismatch"; }
+  else if (AI_UNCERTAIN.has(verdict)) { tone = "uncertain"; label = "uncertain"; }
+  label = label.charAt(0).toUpperCase() + label.slice(1);
+  return {
+    aiVerdict: verdict,
+    aiVerdictLabel: `Agent: ${label}`,
+    aiVerdictTone: tone,
+    aiExplanation: explanation,
+    aiChecked,
+    aiCheckedAt: checkedAt,
+  };
+}
+
+/** True when the agent explicitly says this image is the wrong product. */
+export function isAiMismatch(candidate) {
+  return candidate?.aiVerdictTone === "negative";
+}
+
 export function normalizeCandidate(raw = {}, index = 0) {
   const rawReasons = Array.isArray(raw.score_reasons)
     ? raw.score_reasons
@@ -207,6 +264,7 @@ export function normalizeCandidate(raw = {}, index = 0) {
     confidence: raw.confidence || "",
     lowConfidence: truthy(raw.low_confidence, false),
     reasons: rawReasons.filter(Boolean).map(humanizeReason),
+    ...normalizeAiVerdict(raw),
     width: raw.width || null,
     height: raw.height || null,
   };
@@ -220,9 +278,17 @@ export function hostOf(url) {
   }
 }
 
-/** Sort candidates best-first; unscored candidates go last, order kept. */
+/**
+ * Sort candidates best-first: an agent "match" outranks score alone and an
+ * agent "mismatch" sinks below everything (it stays reachable via Next,
+ * never pre-ticked). Without agent fields this is plain score order,
+ * unscored last, original order kept on ties.
+ */
 export function sortCandidates(candidates = []) {
+  const tier = (c) => (c?.aiVerdictTone === "positive" ? 0
+    : c?.aiVerdictTone === "negative" ? 2 : 1);
   return [...candidates].sort((a, b) => {
+    if (tier(a) !== tier(b)) return tier(a) - tier(b);
     if (a.score === null && b.score === null) return 0;
     if (a.score === null) return 1;
     if (b.score === null) return -1;
@@ -298,9 +364,14 @@ export function itemDetailRows(item) {
 // ------------------------------------------------------------- batch mode
 export const BATCH_SIZE = 20;
 
-/** A card is pre-ticked only when it has a candidate that is NOT low confidence. */
+/**
+ * A card is pre-ticked only when it has a candidate that is NOT low
+ * confidence and the agent has not flagged it as a mismatch.
+ */
 export function defaultBatchChecked(candidate) {
-  return Boolean(candidate) && !candidate.lowConfidence && !isLowConfidence(candidate.score);
+  return Boolean(candidate) && !candidate.lowConfidence
+    && !isLowConfidence(candidate.score) && !isAiMismatch(candidate)
+    && candidate.aiVerdictTone !== "uncertain";
 }
 
 export function normalizeBatchItem(raw = {}) {
@@ -392,6 +463,7 @@ export function buildBatchApplyPayload(cards = []) {
     }
     const low = cand.lowConfidence || isLowConfidence(cand.score);
     if (low && !card.lowConfirmed) continue; // never auto-accept low confidence
+    if (isAiMismatch(cand) && !card.lowConfirmed) continue; // agent mismatch needs explicit human override
     approve.push({ candidate_id: cand.id, confirm_low_confidence: Boolean(low && card.lowConfirmed) });
   }
   return { approve, reject: [], skip: [], placeholders };
@@ -405,6 +477,8 @@ export function batchCounts(cards = []) {
     noCandidates: cards.length - withCand.length,
     checked: cards.filter((c) => c.checked && (c.candidates?.[c.candidateIdx || 0] || c.usePlaceholder)).length,
     placeholders: cards.filter((c) => c.checked && !c.candidates?.length && c.usePlaceholder).length,
+    agentChecked: withCand.filter((c) => c.candidates[c.candidateIdx || 0].aiChecked).length,
+    agentMismatch: withCand.filter((c) => isAiMismatch(c.candidates[c.candidateIdx || 0])).length,
     lowConfidence: withCand.filter((c) => {
       const cand = c.candidates[c.candidateIdx || 0];
       return cand.lowConfidence || isLowConfidence(cand.score);

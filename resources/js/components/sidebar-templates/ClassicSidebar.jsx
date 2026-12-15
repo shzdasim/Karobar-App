@@ -53,7 +53,6 @@ import {
   BookOpenIcon,
   PrinterIcon,
   ArrowUpTrayIcon,
-  PhotoIcon,
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarSolidIcon } from "@heroicons/react/24/solid";
 import { usePermissions } from "@/api/usePermissions";
@@ -219,12 +218,6 @@ export default function ClassicSidebar({
             path: "/barcode-labels",
             icon: <QrCodeIcon className="w-5 h-5" />,
             permAny: ["barcode.view", "barcode.print"],
-          },
-          {
-            name: "Image Finder",
-            path: "/image-finder",
-            icon: <PhotoIcon className="w-5 h-5" />,
-            permAny: ["product.view", "product.update", "brand.view", "brand.update"],
           },
         ],
       },

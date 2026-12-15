@@ -18,6 +18,15 @@
 // accepts an image URL they paste back as a pending candidate.
 // When nothing is found, the batch card offers a generated placeholder:
 // black background, white product/brand name, applied only on batch accept.
+// AI VERIFICATION (2026-12-15, optional): after a scan, the top 3
+// candidates per entity get one bounded Cube-AI check (existing Cube
+// settings only — Gemini vision inline image when a Gemini key is set,
+// else Groq vision only for a vision-capable configured model, else
+// Groq text on title/source; no key = deterministic scoring stands).
+// Verdicts re-rank pending candidates and force "wrong" ones
+// low-confidence/unticked; they never apply an image. See
+// imageFinderAiVerify.js. Tests mock it via setAiFetchForTests.
+//
 // Tests inject a mock provider/fetch/downloader via setSearchProviderForTests
 // / setFetchForTests / setDownloaderForTests — no network, no key needed.
 'use strict';
@@ -27,6 +36,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { pool } = require('../db');
 const providers = require('./imageFinderProviders');
+const aiVerify = require('./imageFinderAiVerify');
 
 const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
 
@@ -38,6 +48,12 @@ const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MIN_IMAGE_BYTES = 256;
 const SEARCH_TIMEOUT_MS = 15000;
 const DOWNLOAD_TIMEOUT_MS = 20000;
+// AI verification bound: only the top candidates per entity are checked,
+// in ONE AI call per entity (a 20-item batch = at most 20 calls, never
+// 12 candidates x 20 entities), at most 2 calls in flight at once.
+const AI_VERIFY_TOP_N = 3;
+const AI_MAX_CONCURRENT = 2;
+const AI_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 
 const SETTINGS_COLUMNS = [
   ['image_finder_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
@@ -49,6 +65,20 @@ const SETTINGS_COLUMNS = [
   ['image_finder_max_bytes', 'INT NOT NULL DEFAULT 5242880'],
   ['image_finder_trusted_domains', 'TEXT NULL'],
 ];
+
+// AI-verification columns on candidates (2026-12-15). ai_verdict:
+// correct|wrong|uncertain|unchecked (NULL = not yet checked);
+// ai_checked_by: e.g. 'gemini-vision:<model>', 'groq-text:<model>' or
+// 'deterministic'; ai_mismatches: JSON array of clear differences.
+function candidateAiColumns(sqlite) {
+  return [
+    ['ai_verdict', 'VARCHAR(16) NULL'],
+    ['ai_score', `${sqlite ? 'NUMERIC(5,2)' : 'DECIMAL(5,2)'} NULL`],
+    ['ai_explanation', 'TEXT NULL'],
+    ['ai_checked_by', 'VARCHAR(128) NULL'],
+    ['ai_mismatches', 'TEXT NULL'],
+  ];
+}
 
 function candidatesTableSql(sqlite) {
   const pk = sqlite ? 'id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL' : 'id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY';
@@ -69,6 +99,11 @@ function candidatesTableSql(sqlite) {
     confidence VARCHAR(16) NOT NULL DEFAULT 'low',
     low_confidence INTEGER NOT NULL DEFAULT 1,
     score_reasons TEXT NULL,
+    ai_verdict VARCHAR(16) NULL,
+    ai_score ${sqlite ? 'NUMERIC(5,2)' : 'DECIMAL(5,2)'} NULL,
+    ai_explanation TEXT NULL,
+    ai_checked_by VARCHAR(128) NULL,
+    ai_mismatches TEXT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'pending',
     created_by INTEGER NULL,
     reviewed_by INTEGER NULL,
@@ -111,6 +146,19 @@ function ensureImageFinderSchema() {
         }
       }
       await pool.query(candidatesTableSql(isSqlite));
+      // Existing installs: add the AI-verification columns in place
+      // (migration files are the backstop; this keeps a not-yet-migrated
+      // DB working, same pattern as the settings columns above).
+      try {
+        const [candCols] = await pool.query('SHOW COLUMNS FROM image_finder_candidates');
+        const haveCand = new Set(candCols.map((c) => c.Field));
+        for (const [col, def] of candidateAiColumns(isSqlite)) {
+          if (!haveCand.has(col)) {
+            try { await pool.query(`ALTER TABLE image_finder_candidates ADD COLUMN \`${col}\` ${def}`); }
+            catch (_) { /* concurrent ensure: migrator is the backstop */ }
+          }
+        }
+      } catch (_) { /* table just created above carries the columns */ }
       // No-API chain migration: pending candidates are NEVER retired for
       // coming from a non-Google provider — they stay reviewable. The old
       // google-only build forced provider='google' on every install; where
@@ -737,6 +785,139 @@ async function searchImages(settings, query, entity) {
   });
 }
 
+// ------------------------------------------------------- AI verification
+// Bounded second opinion on the top candidates (see header). Uses the
+// EXISTING Cube settings only; with no key (or Cube AI disabled, or a
+// provider failure) the deterministic score stands and the candidate is
+// marked ai_verdict='unchecked', ai_checked_by='deterministic' with the
+// deterministic mismatches as its explanation. Verdicts only re-rank
+// PENDING candidates — this code has no path to products/brands.image.
+let aiInFlight = 0;
+const aiWaiters = [];
+async function acquireAiSlot() {
+  if (aiInFlight < AI_MAX_CONCURRENT && !aiWaiters.length) { aiInFlight++; return; }
+  await new Promise((resolve) => aiWaiters.push(resolve)); // slot handed over
+}
+function releaseAiSlot() {
+  const next = aiWaiters.shift();
+  if (next) next(); // hand the slot over; in-flight count unchanged
+  else aiInFlight--;
+}
+async function withAiSlot(fn) {
+  await acquireAiSlot();
+  try { return await fn(); } finally { releaseAiSlot(); }
+}
+function setAiFetchForTests(fn) { aiVerify.setAiFetchForTests(fn); }
+
+// Download a candidate image for vision input (SSRF-guarded via
+// downloadImage; approved-cache local files work too). Full image
+// first, thumbnail as the smaller fallback; null when neither is a
+// readable image — that candidate is then judged on title/source.
+async function loadAiImage(candidate, settings) {
+  const cap = Math.min(settings.image_finder_max_bytes || DEFAULT_MAX_BYTES, AI_IMAGE_MAX_BYTES);
+  const urls = [...new Set([candidate.image_url, candidate.thumbnail_url].filter(Boolean))];
+  for (const url of urls) {
+    try {
+      const buf = await downloadImage(url, cap);
+      if (buf.length < MIN_IMAGE_BYTES) continue;
+      const type = detectImageType(buf);
+      if (type) return { buf, mime: type.mime };
+    } catch { /* try the thumbnail, then text-only */ }
+  }
+  return null;
+}
+
+// Verify the top AI_VERIFY_TOP_N unchecked candidates of one entity in
+// ONE AI call. `candidates` are presented candidates (listCandidates
+// shape). Returns a summary; never throws for provider problems.
+async function verifyTopCandidates(entity, candidates, settings) {
+  const ranked = [...(candidates || [])]
+    .sort((a, b) => (b.score - a.score) || (a.id - b.id))
+    .slice(0, AI_VERIFY_TOP_N);
+  if (!ranked.length) return { checked: 0, checked_by: null, verdicts: {} };
+
+  let cubeConfig = {};
+  try {
+    // Lazy require: Cube config is optional for this feature and a
+    // broken Cube module must never break scanning.
+    cubeConfig = await require('./cubeAi').getCubeConfig();
+  } catch { cubeConfig = {}; }
+  const plans = aiVerify.aiVerificationPlans(cubeConfig);
+  // Real verdicts are never re-checked. 'unchecked' (recorded when no
+  // key was configured or the provider failed) is upgraded to a real
+  // AI verdict once a key exists; without a key it is left as-is so
+  // batch resume does not churn.
+  const top = ranked.filter((c) => !c.ai_verdict
+    || (plans.length && c.ai_verdict === 'unchecked'));
+  if (!top.length) return { checked: 0, checked_by: null, verdicts: {} };
+
+  let verdicts = null;
+  if (plans.length) {
+    const scrub = (msg) => {
+      let out = String(msg || '');
+      for (const k of [cubeConfig.geminiKey, cubeConfig.groqKey]) {
+        if (k) out = out.split(k).join('[key]');
+      }
+      return out.slice(0, 200);
+    };
+    const entries = top.map((candidate) => ({ candidate, rawImage: null }));
+    let imagesLoaded = false;
+    const errors = [];
+    for (const plan of plans) {
+      try {
+        if (plan.mode === 'vision' && !imagesLoaded) {
+          const images = await Promise.all(top.map((c) => loadAiImage(c, settings)));
+          entries.forEach((entry, i) => { entry.rawImage = images[i]; });
+          imagesLoaded = true;
+        }
+        const allowedMimes = plan.provider === 'gemini'
+          ? aiVerify.GEMINI_INLINE_MIMES : aiVerify.GROQ_VISION_MIMES;
+        const planEntries = entries.map((entry) => ({
+          candidate: entry.candidate,
+          image: plan.mode === 'vision' && entry.rawImage
+            && allowedMimes.includes(entry.rawImage.mime) ? entry.rawImage : null,
+        }));
+        verdicts = await withAiSlot(() => aiVerify.callAiVerification(plan, entity, planEntries));
+        break;
+      } catch (e) {
+        errors.push(scrub(e.message));
+      }
+    }
+    if (!verdicts) {
+      const note = `AI verification unavailable (${errors.join('; ') || 'provider error'}) — ranked by deterministic title/source scoring only.`;
+      verdicts = top.map((c) => aiVerify.deterministicVerification(c.score_reasons, note));
+    }
+  } else {
+    verdicts = top.map((c) => aiVerify.deterministicVerification(c.score_reasons));
+  }
+
+  const counts = {};
+  for (let i = 0; i < top.length; i++) {
+    const candidate = top[i];
+    const v = verdicts[i];
+    counts[v.verdict] = (counts[v.verdict] || 0) + 1;
+    const { score, extra_reasons } = aiVerify.applyAiToScore(
+      candidate.score, candidate.score_reasons, v);
+    const confidence = score >= HIGH_CONFIDENCE_FROM ? 'high'
+      : score >= LOW_CONFIDENCE_BELOW ? 'medium' : 'low';
+    const reasons = [...(candidate.score_reasons || [])];
+    for (const r of extra_reasons) if (!reasons.includes(r)) reasons.push(r);
+    // A "wrong" verdict is forced low-confidence: unticked in batch
+    // review and explicit-confirm to approve, like any low match.
+    const lowConfidence = v.verdict === 'wrong' || score < LOW_CONFIDENCE_BELOW;
+    await pool.query(
+      `UPDATE image_finder_candidates
+          SET score = ?, confidence = ?, low_confidence = ?, score_reasons = ?,
+              ai_verdict = ?, ai_score = ?, ai_explanation = ?,
+              ai_checked_by = ?, ai_mismatches = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'pending'`,
+      [score, v.verdict === 'wrong' ? 'low' : confidence, lowConfidence ? 1 : 0,
+       JSON.stringify(reasons), v.verdict, v.ai_score, v.explanation,
+       v.checked_by, JSON.stringify(v.mismatches || []), candidate.id]);
+  }
+  return { checked: top.length, checked_by: verdicts[0]?.checked_by || null, verdicts: counts };
+}
+
 // -------------------------------------------------------------------- scan
 // Inserts PENDING candidates only. Deliberately has no path that touches
 // products.image / brands.image — approval is a separate human action.
@@ -784,16 +965,30 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
        JSON.stringify(scored.reasons), userId]);
     inserted.push(res.insertId);
   }
-  const candidates = await listCandidates({ entityType, entityId, status: 'pending' });
+  let candidates = await listCandidates({ entityType, entityId, status: 'pending' });
+  // Bounded AI verification of the top candidates, then re-list so the
+  // response is already re-ranked (wrong verdicts sink, low/unticked).
+  // Verification failure never fails the scan: deterministic stands.
+  let aiVerification = { checked: 0, checked_by: null, verdicts: {} };
+  try {
+    aiVerification = await verifyTopCandidates(entity, candidates, settings);
+    if (aiVerification.checked) {
+      candidates = await listCandidates({ entityType, entityId, status: 'pending' });
+    }
+  } catch { /* deterministic ranking stands */ }
   return {
     entity, query: q, provider: providerName, candidates,
     inserted: inserted.length, providers_tried, provider_errors,
+    ai_verification: aiVerification,
   };
 }
 
 function presentCandidate(r) {
   let reasons = [];
   try { reasons = JSON.parse(r.score_reasons || '[]'); } catch { reasons = []; }
+  let aiMismatches = [];
+  try { aiMismatches = JSON.parse(r.ai_mismatches || '[]'); } catch { aiMismatches = []; }
+  if (!Array.isArray(aiMismatches)) aiMismatches = [];
   return {
     id: r.id, entity_type: r.entity_type, entity_id: r.entity_id,
     query: r.query, title: r.title, image_url: r.image_url,
@@ -801,6 +996,12 @@ function presentCandidate(r) {
     source_domain: r.source_domain, provider: r.provider,
     score: Number(r.score), confidence: r.confidence,
     low_confidence: !!r.low_confidence, score_reasons: reasons,
+    ai_verdict: r.ai_verdict || null,
+    ai_checked: !!r.ai_verdict,
+    ai_score: r.ai_score === null || r.ai_score === undefined ? null : Number(r.ai_score),
+    ai_explanation: r.ai_explanation || null,
+    ai_checked_by: r.ai_checked_by || null,
+    ai_mismatches: aiMismatches,
     status: r.status, created_by: r.created_by,
     reviewed_by: r.reviewed_by, reviewed_at: r.reviewed_at,
     created_at: r.created_at,
@@ -1182,6 +1383,7 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
   // a distinct entity; DB writes stay serialized by the event loop
   // (SQLite) / pool (MySQL). Item order is preserved.
   const items = new Array(chosen.length);
+  const batchSettings = await loadSettings().catch(() => normalizeSettings({}));
   let nextIndex = 0;
   const worker = async () => {
     while (nextIndex < chosen.length) {
@@ -1189,15 +1391,35 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
       const item = chosen[index];
       let candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
       let error = null; let scanned = false; let providerErrors = []; let providersTried = [];
+      let aiVerification = { checked: 0, checked_by: null, verdicts: {} };
       if (!candidates.length) {
         try {
           const r = await scanEntity(item.entity_type, item.id, { userId });
           candidates = r.candidates; scanned = true;
+          // Fresh scan ran AI verification inside scanEntity — surface
+          // its summary on the batch card (live test 2026-12-15: this
+          // was dropped, so every fresh card reported checked: 0).
+          aiVerification = r.ai_verification || aiVerification;
           providerErrors = r.provider_errors || [];
           providersTried = r.providers_tried || [];
         } catch (e) { error = e.message; }
+      } else if (candidates.slice(0, AI_VERIFY_TOP_N)
+        .some((c) => !c.ai_verdict || c.ai_verdict === 'unchecked')) {
+        // Resumed card whose top candidates predate AI verification (or
+        // were added manually): verify them now, same bound (top 3, one
+        // call). Already-checked candidates are never re-verified.
+        try {
+          const entity = await loadEntity(item.entity_type, item.id);
+          if (entity) {
+            aiVerification = await verifyTopCandidates(entity, candidates, batchSettings);
+            if (aiVerification.checked) {
+              candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
+            }
+          }
+        } catch { /* deterministic ranking stands */ }
       }
       items[index] = {
+        ai_verification: aiVerification,
         entity: item, candidates, error, scanned,
         providers_tried: providersTried,
         provider_errors: providerErrors,
@@ -1342,7 +1564,8 @@ module.exports = {
   isConfigured, loadEntity, buildQuery, scoreCandidate, normalizeResults,
   scanEntity, queue, listCandidates, approveCandidate, reviewCandidate,
   listProvenance, getCandidate, detectImageType, assertPublicHttpUrl,
-  setSearchProviderForTests, setDownloaderForTests,
+  setSearchProviderForTests, setDownloaderForTests, setAiFetchForTests,
+  AI_VERIFY_TOP_N, verifyTopCandidates, candidateAiColumns, aiVerify,
   setFetchForTests, setPacingForTests, resetProviderStateForTests,
   approvedCacheCandidates, normalizedEntityKey, searchImages,
   googleAssist, googleAssistUrl, addManualCandidate,

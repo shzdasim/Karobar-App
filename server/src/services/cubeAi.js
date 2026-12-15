@@ -14,7 +14,16 @@ async function getCubeConfig(overrides = {}) {
   const groqModel = String(merged.cube_groq_model || 'llama-3.3-70b-versatile').trim();
   const geminiModel = String(merged.cube_gemini_model || 'gemini-2.5-flash').trim();
   const storeName = String(merged.store_name || 'Karobar App').trim();
-  return { provider, groqKey, geminiKey, groqModel, geminiModel, storeName };
+  // Enabled flags (Settings toggles) for consumers that must honour them
+  // (Image Finder AI verification). Missing column = enabled, matching
+  // the schema defaults; an explicit 0/'0'/false disables.
+  const flag = (v) => !(v === 0 || v === '0' || v === false);
+  return {
+    provider, groqKey, geminiKey, groqModel, geminiModel, storeName,
+    aiEnabled: flag(merged.cube_ai_enabled),
+    groqEnabled: flag(merged.cube_groq_enabled),
+    geminiEnabled: flag(merged.cube_gemini_enabled),
+  };
 }
 
 async function callProvider(cfg, messages) {

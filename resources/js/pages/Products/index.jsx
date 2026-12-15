@@ -1,5 +1,5 @@
 // src/pages/products/index.jsx
-import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback, Suspense, lazy } from "react";
 import axios from "axios";
 import Select from "react-select";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -16,6 +16,7 @@ import {
   XMarkIcon,
   QrCodeIcon,
   HomeIcon,
+  PhotoIcon,
 } from "@heroicons/react/24/solid";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 
@@ -30,6 +31,12 @@ import {
 import { useTheme } from "@/context/ThemeContext";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+
+// Product Images tab: the existing Image Finder batch queue, embedded.
+// Lazy so the products list does not pay for it until the tab is opened.
+const ProductImagesBatch = lazy(() =>
+  import("../ImageFinder/index.jsx").then((m) => ({ default: m.ImageFinderBatch }))
+);
 
 /** ---- helpers ---- */
 // Helper to determine text color based on background brightness
@@ -70,8 +77,12 @@ export default function ProductsIndex() {
   // search filters
   const [search, setSearch] = useState("");
 
-  // Low-stock filter (enabled via /products?low_stock=1)
+  // Tabs: Products | Product Images (?tab=images; /image-finder redirects here)
   const [searchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "images" ? "images" : "products";
+  const isImagesTab = activeTab === "images";
+
+  // Low-stock filter (enabled via /products?low_stock=1)
   const [lowStockOnly, setLowStockOnly] = useState(() => searchParams.get("low_stock") === "1");
 
   // pagination (server-side)
@@ -176,13 +187,13 @@ export default function ProductsIndex() {
       const tag = (e.target?.tagName || "").toLowerCase();
       const isTyping = ["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable;
       if (isTyping) return;
-      if (!can.create) return;
+      if (!can.create || isImagesTab) return;
       e.preventDefault();
       navigate("/products/create");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigate, can.create]);
+  }, [navigate, can.create, isImagesTab]);
 
   const handleExport = async () => {
     if (!can.export) return toast.error("You don't have permission to export products.");
@@ -242,28 +253,28 @@ const didMountFiltersRef = useRef(false);
 
 // Fetch when page or pageSize changes
 useEffect(() => {
-  if (permsLoading) return;
+  if (permsLoading || isImagesTab) return;
   if (!can.view) { setLoading(false); return; }
   const ctrl = new AbortController();
   controllerRef.current = ctrl;
   fetchProducts(ctrl.signal);
   return () => ctrl.abort();
-}, [page, pageSize, permsLoading, can.view]);
+}, [page, pageSize, permsLoading, can.view, isImagesTab]);
 
 // Auto-refresh products list when Cube AI creates/edits products or finishes a background formulation batch
 useEffect(() => {
-  if (permsLoading || !can.view) return;
+  if (permsLoading || !can.view || isImagesTab) return;
   const handleCubeProductRefresh = () => {
     const ctrl = new AbortController();
     fetchProducts(ctrl.signal);
   };
   window.addEventListener("karobar:products-updated", handleCubeProductRefresh);
   return () => window.removeEventListener("karobar:products-updated", handleCubeProductRefresh);
-}, [permsLoading, can.view, fetchProducts]);
+}, [permsLoading, can.view, fetchProducts, isImagesTab]);
 
 // Debounce only when filters change after initial mount (reset to page 1)
 useEffect(() => {
-  if (permsLoading || !can.view) return;
+  if (permsLoading || !can.view || isImagesTab) return;
   if (!didMountFiltersRef.current) {
     didMountFiltersRef.current = true;
     return;
@@ -279,7 +290,7 @@ useEffect(() => {
     clearTimeout(debounceRef.current);
     ctrl.abort();
   };
-}, [search, lowStockOnly, permsLoading, can.view]);
+}, [search, lowStockOnly, permsLoading, can.view, isImagesTab]);
 
 
   const start = rows.length ? (page - 1) * pageSize + 1 : 0;
@@ -377,11 +388,74 @@ useEffect(() => {
   const visibleColumns =
     1 /*select*/ + 1 /*name*/ + 1 /*category*/ + 1 /*brand*/ + 1 /*supplier*/ + 1 /*quantity*/ + (hasActions ? 1 : 0);
 
+  // Product Images was reachable with brand permissions too (old sidebar
+  // entry), so the images tab keeps that wider gate; the list stays product.view.
+  const canImages = !permsLoading && (can.view || can.update
+    || has("brand.view") || has("brand.update"));
+  const switchTab = (tab) => {
+    const sp = new URLSearchParams(searchParams);
+    if (tab === "images") sp.set("tab", "images");
+    else sp.delete("tab");
+    const qs = sp.toString();
+    navigate(`/products${qs ? `?${qs}` : ""}`);
+  };
+  const tabsBar = (
+    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Products sections" data-products-tabs>
+      {[
+        ["products", "Products", CubeIcon],
+        ["images", "Product Images", PhotoIcon],
+      ].map(([value, label, Icon]) => (
+        <button
+          key={value}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === value}
+          data-products-tab={value}
+          onClick={() => switchTab(value)}
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold border transition-colors ${
+            activeTab === value
+              ? "bg-indigo-600 border-indigo-600 text-white"
+              : "bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100 hover:border-indigo-400"
+          }`}
+        >
+          <Icon className="w-4 h-4" /> {label}
+        </button>
+      ))}
+      {isImagesTab && (
+        <span className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+          Find missing product &amp; brand images in batches of 20 — nothing applies until you accept a batch.
+        </span>
+      )}
+    </div>
+  );
+
   if (permsLoading) return <div className="p-6">Loading…</div>;
-  if (!can.view) return <div className="p-6 text-sm text-gray-700">You don't have permission to view products.</div>;
+  if (isImagesTab) {
+    return (
+      <div className="products-page">
+        {tabsBar}
+        {canImages ? (
+          <Suspense fallback={<div className="p-6 text-sm font-semibold">Loading Product Images…</div>}>
+            <ProductImagesBatch embedded />
+          </Suspense>
+        ) : (
+          <div className="p-6 text-sm text-gray-700">You don't have permission to view product images.</div>
+        )}
+      </div>
+    );
+  }
+  if (!can.view) {
+    return (
+      <div className="products-page">
+        {tabsBar}
+        <div className="p-6 text-sm text-gray-700">You don't have permission to view products.</div>
+      </div>
+    );
+  }
 
   return (
     <div className="products-page">
+      {tabsBar}
       <div className="products-panel products-overview">
         {/* Top row */}
         <div className="products-heading">

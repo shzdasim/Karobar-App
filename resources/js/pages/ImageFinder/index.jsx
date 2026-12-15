@@ -1,4 +1,6 @@
-// AI Image Finder — BATCH mode (Malik): find 20 products/brands at a time,
+// Product Images (Image Finder) — BATCH mode (Malik): embedded as the
+// "Product Images" tab on the Products page (/products?tab=images); the old
+// /image-finder route redirects there. Find 20 products/brands at a time,
 // show all 20 in a grid with candidate/provider badge/source/score, change
 // any card (next candidate / search again / reject / skip / untick / manual
 // Google pick), then "Accept batch" applies only ticked cards and loads the
@@ -20,6 +22,7 @@ import {
   scorePercent, isLowConfidence, buildBatchApplyPayload, batchCounts,
   defaultBatchChecked, BATCH_SIZE, providerLabel, providersTriedLabel,
   normalizeProviderErrors, validateManualImageUrl, withManualCandidate,
+  isAiMismatch,
 } from "@/utils/imageFinder.js";
 
 const card = "rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900";
@@ -60,11 +63,49 @@ function ProviderBadge({ candidate }) {
   );
 }
 
+const AI_TONE_STYLES = {
+  positive: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200",
+  negative: "bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200",
+  uncertain: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
+  neutral: "bg-violet-100 text-violet-800 dark:bg-violet-900/50 dark:text-violet-200",
+};
+
+/**
+ * Optional agent check on a candidate (ai_verdict / ai_explanation /
+ * ai_checked). Renders nothing when the backend sent none of those fields.
+ */
+function AgentVerdict({ candidate }) {
+  if (!candidate || (!candidate.aiVerdict && !candidate.aiExplanation && !candidate.aiChecked)) {
+    return null;
+  }
+  const checkedOn = candidate.aiCheckedAt
+    ? new Date(candidate.aiCheckedAt).toLocaleDateString(undefined,
+        { day: "numeric", month: "short", year: "numeric" })
+    : "";
+  return (
+    <div className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/40 px-2 py-1.5 space-y-1"
+      data-ai-verdict={candidate.aiVerdict || "checked"}>
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold ${AI_TONE_STYLES[candidate.aiVerdictTone] || AI_TONE_STYLES.neutral}`}>
+        <SparklesIcon className="w-3.5 h-3.5" />
+        {candidate.aiVerdictLabel || "Agent checked"}
+      </span>
+      {candidate.aiExplanation && (
+        <p className="text-xs font-semibold text-gray-700 dark:text-slate-200" data-ai-explanation>
+          {candidate.aiExplanation}
+        </p>
+      )}
+      <p className="text-[11px] text-gray-500 dark:text-slate-400">
+        Checked by the agent{checkedOn ? ` on ${checkedOn}` : ""} — your tick still decides.
+      </p>
+    </div>
+  );
+}
+
 const loadExclude = () => {
   try { return JSON.parse(sessionStorage.getItem(EXCLUDE_KEY) || "[]"); } catch { return []; }
 };
 
-export default function ImageFinderPage() {
+export function ImageFinderBatch({ embedded = false } = {}) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [enabled, setEnabled] = useState(null);
@@ -72,7 +113,9 @@ export default function ImageFinderPage() {
   const [googleConfigured, setGoogleConfigured] = useState(false);
   const [cards, setCards] = useState([]);
   const [progress, setProgress] = useState(null);
-  const [typeFilter, setTypeFilter] = useState("all");
+  // Embedded under Products, the queue defaults to products only; the
+  // labelled toggle inside switches to brands (or both) when wanted.
+  const [typeFilter, setTypeFilter] = useState(embedded ? "product" : "all");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(""); // batch | accept | card key
   const [batchNo, setBatchNo] = useState(1);
@@ -108,7 +151,7 @@ export default function ImageFinderPage() {
   }, [typeFilter, search]);
 
   useEffect(() => { loadBatch(); }, [loadBatch]);
-  useEffect(() => { document.title = "Image Finder - Karobar App"; }, []);
+  useEffect(() => { if (!embedded) document.title = "Product Images - Karobar App"; }, [embedded]);
 
   const onSearchChange = (value) => {
     clearTimeout(searchTimer.current);
@@ -219,11 +262,11 @@ export default function ImageFinderPage() {
     const payload = buildBatchApplyPayload(cards);
     const lowUnchecked = cards.filter((c) => {
       const cand = c.candidates[c.candidateIdx];
-      return cand && (cand.lowConfidence || isLowConfidence(cand.score)) && !c.checked;
+      return cand && (cand.lowConfidence || isLowConfidence(cand.score) || isAiMismatch(cand)) && !c.checked;
     }).length;
     if (!window.confirm(
       `Accept this batch?\n\n${payload.approve.length} image(s) and ${payload.placeholders.length} name placeholder(s) will be applied.` +
-      (lowUnchecked ? `\n${lowUnchecked} low-confidence card(s) are unticked and will NOT be applied.` : "") +
+      (lowUnchecked ? `\n${lowUnchecked} low-confidence / agent-mismatch card(s) are unticked and will NOT be applied.` : "") +
       `\n${cards.length - payload.approve.length} card(s) left for later. The next batch of ${BATCH_SIZE} will load.`
     )) return;
     setBusy("accept");
@@ -254,14 +297,20 @@ export default function ImageFinderPage() {
   };
 
   return (
-    <div className="p-4 sm:p-6 space-y-4 text-gray-900 dark:text-slate-100" data-image-finder>
+    <div className={`${embedded ? "" : "p-4 sm:p-6 "}space-y-4 text-gray-900 dark:text-slate-100`} data-image-finder data-product-images>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold flex items-center gap-2">
-            <PhotoIcon className="w-7 h-7" /> AI Image Finder
-          </h1>
+          {embedded ? (
+            <h2 className="text-2xl font-extrabold flex items-center gap-2">
+              <PhotoIcon className="w-7 h-7" /> Product Images
+            </h2>
+          ) : (
+            <h1 className="text-2xl font-extrabold flex items-center gap-2">
+              <PhotoIcon className="w-7 h-7" /> Product Images
+            </h1>
+          )}
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
-            No API key needed. Batch mode: {BATCH_SIZE} products/brands at a time, searched through the
+            No API key needed. Batch mode: {BATCH_SIZE} at a time — products by default, switch the toggle below to brand logos or both — searched through the
             free chain — your approved images, barcode databases, Wikimedia logos, Pakistani pharmacy
             sites (ChemistDirect, Servaid, Healthwire…), DuckDuckGo{googleConfigured ? ", plus your configured Google" : ""}.
             Check the grid, change any card you do not like, then accept the batch — the next {BATCH_SIZE} load
@@ -331,9 +380,17 @@ export default function ImageFinderPage() {
         </p>
       )}
 
+      {counts.agentChecked > 0 && (
+        <p className="text-xs font-semibold text-violet-700 dark:text-violet-300" data-agent-summary>
+          Agent checked {counts.agentChecked} of {counts.total} shown
+          {counts.agentMismatch ? ` · ${counts.agentMismatch} flagged as mismatch (unticked — tick only if you disagree)` : ""}.
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-gray-300 dark:border-slate-600 overflow-hidden" role="tablist" aria-label="Queue type">
-          {[["all", "All"], ["product", "Products"], ["brand", "Brands"]].map(([value, label]) => (
+        <span className="text-sm font-bold" id="product-images-queue-label">Find images for:</span>
+        <div className="inline-flex rounded-lg border border-gray-300 dark:border-slate-600 overflow-hidden" role="tablist" aria-label="Find images for" aria-labelledby="product-images-queue-label" data-image-queue-toggle>
+          {[["product", "Products only"], ["brand", "Brands only"], ["all", "All (products + brands)"]].map(([value, label]) => (
             <button key={value} type="button" role="tab" aria-selected={typeFilter === value}
               onClick={() => setTypeFilter(value)}
               className={`px-3 py-2 text-sm font-bold ${typeFilter === value
@@ -377,10 +434,11 @@ export default function ImageFinderPage() {
             {cards.map((item) => {
               const cand = item.candidates[item.candidateIdx] || null;
               const low = cand && (cand.lowConfidence || isLowConfidence(cand.score));
+              const aiMismatch = isAiMismatch(cand);
               const cardBusy = busy === item.key;
               return (
                 <article key={item.key}
-                  className={`${card} p-3 space-y-2 ${low ? "ring-2 ring-red-500" : item.checked && cand ? "ring-2 ring-emerald-500" : ""}`}
+                  className={`${card} p-3 space-y-2 ${low || aiMismatch ? "ring-2 ring-red-500" : item.checked && cand ? "ring-2 ring-emerald-500" : ""}`}
                   data-batch-card={item.key}>
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -412,6 +470,13 @@ export default function ImageFinderPage() {
                     )}
                   </div>
 
+                  <AgentVerdict candidate={cand} />
+                  {aiMismatch && (
+                    <p className="flex items-start gap-1.5 text-xs font-bold text-red-700 dark:text-red-300" role="alert">
+                      <ExclamationTriangleIcon className="w-4 h-4 shrink-0" />
+                      Agent says this is a different product — not ticked. Try Next / Search again, or tick only if you have checked the pack yourself.
+                    </p>
+                  )}
                   {low && (
                     <p className="flex items-start gap-1.5 text-xs font-bold text-red-700 dark:text-red-300" role="alert">
                       <ExclamationTriangleIcon className="w-4 h-4 shrink-0" />
@@ -480,10 +545,12 @@ export default function ImageFinderPage() {
                       checked={Boolean(item.checked && (cand || item.usePlaceholder))}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        if (checked && low && !window.confirm(
-                          `Low-confidence match for ${item.name}. The picture may show a different strength or pack.\n\nTick it for this batch anyway?`
+                        if (checked && (low || aiMismatch) && !window.confirm(
+                          aiMismatch
+                            ? `The agent flagged this image for ${item.name} as a mismatch${cand?.aiExplanation ? `: ${cand.aiExplanation}` : ""}.\n\nTick it for this batch anyway?`
+                            : `Low-confidence match for ${item.name}. The picture may show a different strength or pack.\n\nTick it for this batch anyway?`
                         )) return;
-                        updateCard(item.key, { checked, lowConfirmed: Boolean(checked && low) });
+                        updateCard(item.key, { checked, lowConfirmed: Boolean(checked && (low || aiMismatch)) });
                       }} />
                     {cand ? "Apply this image" : "Apply name placeholder"}
                   </label>
@@ -546,4 +613,8 @@ export default function ImageFinderPage() {
       )}
     </div>
   );
+}
+
+export default function ImageFinderPage() {
+  return <ImageFinderBatch />;
 }
