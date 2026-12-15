@@ -484,7 +484,7 @@ CREATE TABLE IF NOT EXISTS settings (
   zakat_anniversary_type VARCHAR(16) NOT NULL DEFAULT 'hijri',
   zakat_anniversary_date TEXT NULL,
   image_finder_enabled INTEGER NOT NULL DEFAULT 0,
-  image_finder_provider VARCHAR(32) NOT NULL DEFAULT 'none',
+  image_finder_provider VARCHAR(32) NOT NULL DEFAULT 'chain',
   image_finder_api_key TEXT NULL,
   image_finder_google_cx VARCHAR(255) NULL,
   image_finder_endpoint VARCHAR(1024) NULL,

@@ -51,7 +51,7 @@ router.put('/image-finder/settings', requirePerm('setting.update'), async (req, 
   } catch (e) { return fail(res, e); }
 });
 
-// Test connection from the settings guide: one Google search (1 of the
+// Test connection for the OPTIONAL Google provider: one Google search (1 of the
 // 100/day free quota). Accepts unsaved key/cx so Malik can test before
 // saving; blank fields fall back to the saved values. Key never echoed.
 router.post('/image-finder/test-connection', requirePerm('setting.update'), async (req, res) => {
@@ -87,6 +87,8 @@ async function scanHandler(req, res) {
     });
     return res.json({
       entity: result.entity, query: result.query, provider: result.provider,
+      providers_tried: result.providers_tried || [],
+      provider_errors: result.provider_errors || [],
       candidates: result.candidates,
       message: result.candidates.length
         ? 'Candidates found. Nothing was applied — approve one to use it.'
@@ -176,7 +178,42 @@ router.post('/image-finder/batch/apply', requirePerm('product.update', 'brand.up
   } catch (e) { return fail(res, e); }
 });
 
-// Name placeholder (black bg, white name) for an item Google found nothing for.
+// Manual Google assist: hand the user a Google Images URL to open
+// themselves (no automated Google scraping), then accept an image URL
+// they paste back as a pending candidate. Approval still applies it.
+router.get('/image-finder/google-assist', requirePerm('product.update', 'brand.update'), async (req, res) => {
+  try {
+    const { entityType, entityId } = parseEntity({
+      entity_type: req.query.entity_type, entity_id: req.query.entity_id,
+    });
+    if (!entityPerm(req.user, entityType, 'update')) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    return res.json(await finder.googleAssist(entityType, entityId));
+  } catch (e) { return fail(res, e); }
+});
+router.post('/image-finder/manual-candidate', requirePerm('product.update', 'brand.update'), async (req, res) => {
+  try {
+    const { entityType, entityId } = parseEntity(req.body || {});
+    if (!entityPerm(req.user, entityType, 'update')) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    const result = await finder.addManualCandidate(entityType, entityId, {
+      imageUrl: req.body?.image_url || null,
+      sourceUrl: req.body?.source_url || null,
+      title: req.body?.title || null,
+      userId: req.user?.id || null,
+    });
+    return res.json({
+      ...result,
+      message: result.existing
+        ? 'That image is already a pending candidate for this item.'
+        : 'Manual candidate added. Nothing was applied — approve it to use it.',
+    });
+  } catch (e) { return fail(res, e); }
+});
+
+// Name placeholder (black bg, white name) for an item search found nothing for.
 router.post('/image-finder/placeholder', requirePerm('product.update', 'brand.update'), async (req, res) => {
   try {
     const { entityType, entityId } = parseEntity(req.body || {});

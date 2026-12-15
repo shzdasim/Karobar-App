@@ -52,13 +52,16 @@ test('queue item + candidate normalisation is tolerant of backend shapes', async
     source_url: 'https://www.pharmacy.example.com/panadol',
     source_domain: 'pharmacy.example.com',
     title: 'Panadol Extra 100 tablets', score: 88, low_confidence: false,
-    score_reasons: ['exact_name_match', 'pack_size_match', 'partial_name_match_2_of_3'],
+    score_reasons: ['exact_name_match', 'pack_size_match', 'partial_name_match_2_of_3',
+      'local_pharmacy_exact_match', 'generic_image_filename'],
   });
   assert.equal(c.score, 0.88);
   assert.equal(c.sourceName, 'pharmacy.example.com');
   assert.deepEqual(c.reasons, [
     'Product name matches exactly', 'Pack size matches',
     'Name partly matches (2 of 3 words)',
+    'Exact product listing at a trusted Pakistani pharmacy',
+    'Image looks like a generic upload — check the pack carefully',
   ]);
 
   const sorted = sortCandidates([
@@ -69,22 +72,40 @@ test('queue item + candidate normalisation is tolerant of backend shapes', async
   assert.deepEqual(sorted.map((x) => x.id), [3, 2, 1]);
 });
 
-test('settings parse: disabled by default, real provider list, key write-only', async () => {
-  const { parseImageFinderSettings, providerMeta } = await util();
+test('settings parse: disabled by default, no-API chain default, Google optional', async () => {
+  const { parseImageFinderSettings, providerMeta, settingsNeedsGoogleKey, CHAIN_SOURCES } = await util();
   const d = parseImageFinderSettings({});
   assert.equal(d.enabled, false);
-  assert.equal(d.provider, 'google');
+  assert.equal(d.provider, 'chain', 'no-API chain is the default — no key required');
   assert.equal(d.hasApiKey, false);
-  assert.deepEqual(d.providers.map((p) => p.value), ['google'],
-    'Google only — no DuckDuckGo/Bing/custom provider');
+  assert.equal(d.googleConfigured, false);
+  assert.deepEqual(d.providers.map((p) => p.value), ['chain', 'google']);
+  assert.equal(providerMeta(d).needs_key, false, 'chain needs no key');
+  assert.equal(settingsNeedsGoogleKey(d), false);
+  // Legacy/unknown stored providers fall back to the chain, like the backend.
+  assert.equal(parseImageFinderSettings({ image_finder_provider: 'duckduckgo' }).provider, 'chain');
+  assert.equal(parseImageFinderSettings({ image_finder_provider: 'none' }).provider, 'chain');
+  // Chain sources are explained in walk order.
+  const chainText = CHAIN_SOURCES.map((x) => `${x.label} ${x.detail}`).join(' ');
+  for (const src of ['approved', 'Barcode', 'Wikimedia', 'DVago', 'Naheed', 'Servaid',
+                     'ChemistDirect', 'Healthwire', 'Google', 'DuckDuckGo', 'placeholder']) {
+    assert.ok(chainText.includes(src), src);
+  }
+  assert.ok(chainText.indexOf('ChemistDirect') < chainText.indexOf('DVago'),
+    'chain text lists fastest local pharmacies first');
+  assert.match(chainText, /stopping as soon as a confident local pack/);
 
   const on = parseImageFinderSettings({
-    image_finder_enabled: 1, image_finder_provider: 'google', has_api_key: true, image_finder_google_cx: 'cx-123',
+    image_finder_enabled: 1, image_finder_provider: 'google', has_api_key: true,
+    google_configured: true, image_finder_google_cx: 'cx-123',
   });
   assert.equal(on.enabled, true);
+  assert.equal(on.provider, 'google');
   assert.equal(providerMeta(on).needs_key, true);
   assert.equal(providerMeta(on).needs_cx, true);
+  assert.equal(settingsNeedsGoogleKey(on), true, 'only Google-only needs key+cx');
   assert.equal(on.googleCx, 'cx-123');
+  assert.equal(on.googleConfigured, true);
 });
 
 test('settings payload: blank key keeps stored key, clear flag explicit', async () => {
@@ -92,8 +113,11 @@ test('settings payload: blank key keeps stored key, clear flag explicit', async 
   // Blank key = omitted (backend keeps stored key); clear = "" explicitly.
   assert.deepEqual(
     buildSettingsPayload({ enabled: true, maxResults: 12, apiKey: '  ', googleCx: ' cx-9 ' }),
-    { image_finder_enabled: 1, image_finder_provider: 'google', image_finder_google_cx: 'cx-9', image_finder_max_results: 12 },
+    { image_finder_enabled: 1, image_finder_provider: 'chain', image_finder_google_cx: 'cx-9', image_finder_max_results: 12 },
+    'default payload is the no-API chain',
   );
+  assert.equal(buildSettingsPayload({ enabled: true, provider: 'google' }).image_finder_provider, 'google');
+  assert.equal(buildSettingsPayload({ enabled: true, provider: 'bing' }).image_finder_provider, 'chain');
   assert.equal(
     buildSettingsPayload({ enabled: true, apiKey: ' secret-key ' }).image_finder_api_key,
     'secret-key',
@@ -107,14 +131,19 @@ test('settings payload: blank key keeps stored key, clear flag explicit', async 
 test('page: batch grid of 20, change any card, accept batch, low never auto', () => {
   const page = read('resources/js/pages/ImageFinder/index.jsx');
   for (const ep of ['/api/image-finder/batch/next', '/api/image-finder/batch/apply',
-                    '/api/image-finder/search', '/reject', '/skip']) {
+                    '/api/image-finder/search', '/reject', '/skip',
+                    '/api/image-finder/google-assist', '/api/image-finder/manual-candidate']) {
     assert.ok(page.includes(ep), ep);
   }
   for (const label of ['Batch mode', 'Accept batch', 'load next', 'Search again',
-                       'Reject', 'Skip', 'Apply this Google image', 'Apply name placeholder',
-                       'Google Images only', 'data-name-placeholder', 'Low-confidence match',
-                       'Nothing is applied automatically', 'data-image-finder-batch-grid',
-                       'sessionStorage']) {
+                       'Reject', 'Skip', 'Apply this image', 'Apply name placeholder',
+                       'No API key needed', 'No-API chain', 'data-name-placeholder',
+                       'Low-confidence match', 'Nothing is applied automatically',
+                       'data-image-finder-batch-grid', 'sessionStorage',
+                       'data-provider-badge', 'Found via', 'Sources tried',
+                       'data-providers-tried', 'Google Images', 'data-google-assist',
+                       'Paste image URL from Google Images', 'data-manual-candidate',
+                       'withManualCandidate', 'validateManualImageUrl']) {
     assert.ok(page.includes(label), label);
   }
   assert.ok(page.includes('size: BATCH_SIZE'));
@@ -143,7 +172,7 @@ test('batch helpers: low confidence unticked + excluded from payload, partial ac
   assert.deepEqual(p2.approve.map((a) => a.candidate_id), [10, 20]);
   assert.equal(p2.approve[1].confirm_low_confidence, true);
   assert.equal(batchCounts(cards).lowConfidence, 1);
-  // No Google image -> black/white name placeholder, pre-ticked, in payload.
+  // Chain found nothing -> black/white name placeholder, pre-ticked, in payload.
   const noImg = normalizeBatchItem({
     entity: { entity_type: 'brand', id: 7, name: 'Abbott' },
     candidates: [], no_image_found: true,
@@ -158,12 +187,12 @@ test('batch helpers: low confidence unticked + excluded from payload, partial ac
   // Search error is NOT "not found": placeholder not pre-ticked.
   const errCard = normalizeBatchItem({
     entity: { entity_type: 'brand', id: 8, name: 'Getz' },
-    candidates: [], error: 'Google Images search failed', no_image_found: false,
+    candidates: [], error: 'Search failed', no_image_found: false,
   });
   assert.equal(errCard.checked, false);
 });
 
-test('settings card: Google only, cx + masked key, setup steps', () => {
+test('settings card: no-API chain default, Google optional collapsed, setup steps', () => {
   const card = read('resources/js/components/settings/ImageFinderSetting.jsx');
   assert.ok(card.includes('/api/image-finder/settings'));
   assert.ok(card.includes('type={showKey ? "text" : "password"}'), 'key field masked');
@@ -171,10 +200,21 @@ test('settings card: Google only, cx + masked key, setup steps', () => {
   assert.ok(card.includes('never sent back to the browser'));
   assert.ok(card.includes('Leave the field blank to'));
   assert.ok(card.includes('data-image-finder-settings'));
-  assert.ok(card.includes('Google Images only'));
+  assert.ok(card.includes('no API key needed'));
+  assert.ok(card.includes('data-image-finder-chain-sources'));
+  assert.ok(card.includes('How the no-API chain searches (no key required)'));
+  assert.ok(card.includes('CHAIN_SOURCES'));
+  assert.ok(card.includes('data-image-finder-provider={prov.value}'));
+  // Google is optional + collapsed by default.
+  assert.ok(card.includes('data-image-finder-google-optional'));
+  assert.ok(card.includes('Google Images API (optional — not required)'));
+  assert.ok(card.includes('data-image-finder-google-toggle'));
+  assert.ok(card.includes('useState(false)'), 'google section starts collapsed');
+  assert.ok(card.includes('{googleOpen && ('), 'cx/key/guide only render when opened');
+  assert.ok(card.includes('You do not need this'));
+  assert.ok(card.includes('settingsNeedsGoogleKey'));
   assert.ok(card.includes('Search Engine ID (cx)'));
   assert.ok(card.includes('Custom Search API'));
-  assert.ok(!/DuckDuckGo|Bing/.test(card), 'no other search engine in settings');
   // In-page guide: how to get cx + API key, official links, test button.
   assert.ok(card.includes('data-image-finder-google-guide'));
   assert.ok(card.includes('How to get the Search Engine ID (cx) and Google API key'));
@@ -184,9 +224,9 @@ test('settings card: Google only, cx + masked key, setup steps', () => {
     'https://console.cloud.google.com/apis/library/customsearch.googleapis.com',
     'https://console.cloud.google.com/apis/credentials',
   ]) assert.ok(card.includes(link), link);
-  for (const step of ['Sites to search', '50 domains', 'naheed.pk', 'dvago.pk', 'chemistdirect.pk', 'khalidpharmacy.com', 'servaid.com.pk', 'gsk.com', 'abbott.com.pk', 'Copy sites list', 'data-image-finder-sites-to-search', 'only these domains', 'Image search ON',
+  for (const step of ['Sites to search', '50 domains', '*.naheed.pk/*', '*.dvago.pk/*', 'whole domain', 'chemistdirect.pk', 'khalidpharmacy.com', 'servaid.com.pk', 'gsk.com', 'abbott.com.pk', 'Copy sites list', 'data-image-finder-sites-to-search', 'only these domains', 'Image search ON',
                       'Create credentials → API key', 'Restrict key → Custom Search API',
-                      'Paste it into', 'Test connection', '100 free searches per day',
+                      'Paste it into', 'Test Google connection', '100 free searches per day',
                       '1 Jan 2027', 'data-image-finder-test-connection',
                       '/api/image-finder/test-connection', 'data-image-finder-test-result']) {
     assert.ok(card.includes(step), step);
@@ -205,4 +245,90 @@ test('route + sidebar + settings tab wiring', () => {
   const setting = read('resources/js/pages/Setting.jsx');
   assert.ok(setting.includes('ImageFinderSetting'));
   assert.ok(setting.includes('image finder photo picture'));
+});
+
+test('candidate provider badge labels + providers tried/errors normalisation', async () => {
+  const { normalizeCandidate, providerLabel, normalizeBatchItem,
+          normalizeProviderErrors, providersTriedLabel, batchCounts } = await util();
+  const cases = {
+    cache: 'Your approved image', dvago: 'DVago', naheed: 'Naheed',
+    servaid: 'Servaid', chemistdirect: 'ChemistDirect', healthwire: 'Healthwire',
+    duckduckgo: 'DuckDuckGo', google: 'Google Images',
+    manual_google: 'Manual Google pick', wikimedia: 'Wikimedia logo',
+    openfoodfacts: 'Open Food Facts', upcitemdb: 'UPCitemdb (barcode)',
+  };
+  for (const [provider, label] of Object.entries(cases)) {
+    assert.equal(providerLabel(provider), label, provider);
+    const c = normalizeCandidate({ id: 1, image_url: 'https://x.example/a.jpg', provider, score: 80 });
+    assert.equal(c.provider, provider);
+    assert.equal(c.providerLabel, label);
+  }
+  assert.equal(providerLabel(''), 'Unknown source');
+  assert.equal(providersTriedLabel(['cache', 'dvago', 'duckduckgo']),
+    'Your approved image · DVago · DuckDuckGo');
+  assert.deepEqual(
+    normalizeProviderErrors([{ provider: 'naheed', code: 'robots_disallowed', message: 'robots' }, null]),
+    [{ provider: 'naheed', providerLabel: 'Naheed', code: 'robots_disallowed', message: 'robots' }],
+  );
+  const card = normalizeBatchItem({
+    entity: { entity_type: 'product', id: 5, name: 'Panadol Extra 500mg' },
+    candidates: [{ id: 50, image_url: 'https://dvago.pk/a.jpg', provider: 'dvago', score: 90 }],
+    providers_tried: ['cache', 'dvago'],
+    provider_errors: [{ provider: 'naheed', code: 'robots_disallowed', message: 'robots' }],
+  });
+  assert.deepEqual(card.providersTried, ['cache', 'dvago']);
+  assert.equal(card.providerErrors[0].providerLabel, 'Naheed');
+  assert.deepEqual(batchCounts([card]).byProvider, { dvago: 1 });
+  // Chain reason codes read as plain English.
+  const reasons = normalizeCandidate({
+    id: 2, image_url: 'https://x.example/b.jpg', provider: 'cache', score: 95,
+    score_reasons: ['cache_same_barcode', 'barcode_exact_match', 'manual_google_pick', 'wikimedia_logo'],
+  }).reasons;
+  assert.ok(reasons[0].includes('already approved'));
+  assert.ok(reasons[1].includes('barcode'));
+  assert.ok(reasons[2].includes('picked this image yourself'));
+});
+
+test('manual Google candidate: URL validation + card merge, never auto-applied', async () => {
+  const { normalizeBatchItem, validateManualImageUrl, withManualCandidate,
+          buildBatchApplyPayload } = await util();
+  assert.equal(validateManualImageUrl('https://cdn.example.pk/pack.jpg'), '');
+  assert.ok(validateManualImageUrl('').includes('Paste the image URL'));
+  assert.ok(validateManualImageUrl('not a url').includes('not a valid URL'));
+  assert.ok(validateManualImageUrl('ftp://x.example/a.jpg').includes('http'));
+  assert.ok(validateManualImageUrl('https://example.pk/product.html').includes('web page URL'));
+
+  const card = normalizeBatchItem({
+    entity: { entity_type: 'product', id: 9, name: 'Brufen 400mg' },
+    candidates: [{ id: 90, image_url: 'https://dvago.pk/brufen.jpg', provider: 'dvago', score: 88 }],
+  });
+  card.manualUrl = 'https://cdn.example.pk/manual-brufen.jpg';
+  const patch = withManualCandidate(card, {
+    id: 91, image_url: 'https://cdn.example.pk/manual-brufen.jpg',
+    provider: 'manual_google', score: 60, low_confidence: false,
+    score_reasons: ['manual_google_pick'],
+  });
+  assert.equal(patch.candidates.length, 2);
+  assert.equal(patch.candidateIdx, 0, 'manual pick is selected');
+  assert.equal(patch.candidates[0].providerLabel, 'Manual Google pick');
+  assert.equal(patch.checked, true, 'medium manual pick pre-ticked like other candidates');
+  assert.equal(patch.manualUrl, '');
+  // Still only a candidate: payload applies it only via Accept batch, and
+  // unticking removes it — there is no auto-apply path.
+  const merged = { ...card, ...patch };
+  assert.deepEqual(buildBatchApplyPayload([merged]).approve.map((a) => a.candidate_id), [91]);
+  merged.checked = false;
+  assert.deepEqual(buildBatchApplyPayload([merged]).approve, []);
+  // Re-adding the same image dedupes instead of duplicating the card.
+  const again = withManualCandidate(merged, {
+    id: 91, image_url: 'https://cdn.example.pk/manual-brufen.jpg',
+    provider: 'manual_google', score: 60,
+  });
+  assert.equal(again.candidates.length, 2);
+  // A low-confidence manual candidate would start unticked (normal rule).
+  const lowPatch = withManualCandidate(card, {
+    id: 92, image_url: 'https://cdn.example.pk/low.jpg',
+    provider: 'manual_google', score: 30, low_confidence: true,
+  });
+  assert.equal(lowPatch.checked, false);
 });

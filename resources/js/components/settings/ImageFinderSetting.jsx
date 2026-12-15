@@ -1,46 +1,48 @@
 // Settings card for the AI Image Finder. Self-contained: loads and saves via
 // /api/image-finder/settings (its own Save button, separate from the main
-// Settings save). The API key is stored on the server only — the browser
-// only ever sees a masked hint ("••••••••a1b2"), never the full key. Leaving
-// the key field blank keeps the stored key.
+// Settings save). Default is the NO-API chain: no key, no signup, no setup.
+// Google Custom Search is optional and collapsed below; if a key is saved it
+// is stored on the server only — the browser only ever sees a masked hint,
+// never the full key. Leaving the key field blank keeps the stored key.
 import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
 import {
   PhotoIcon, KeyIcon, ShieldCheckIcon, EyeIcon, EyeSlashIcon,
-  ExclamationTriangleIcon,
+  ExclamationTriangleIcon, ChevronDownIcon,
 } from "@heroicons/react/24/solid";
 import {
   parseImageFinderSettings, buildSettingsPayload, providerMeta,
+  CHAIN_SOURCES, settingsNeedsGoogleKey,
 } from "@/utils/imageFinder.js";
 
 const GOOGLE_SITES_TO_SEARCH = [
-  "naheed.pk",
-  "dvago.pk",
-  "chemistdirect.pk",
-  "khalidpharmacy.com",
-  "servaid.com.pk",
-  "gsk.com",
-  "abbott.com.pk",
-  "searle.com.pk",
-  "getzpharma.com",
-  "hiltonpharma.com",
-  "martindow.com",
-  "sami.com.pk",
-  "ferozsons-labs.com",
-  "pharmevo.com",
-  "agp.com.pk",
-  "indus-pharma.com",
-  "tabrospharma.com",
-  "novartis.com.pk",
-  "pfizer.com.pk",
-  "sanofi.com.pk",
-  "roche.com.pk",
-  "macter.com",
-  "highnoon-labs.com",
-  "boschpharma.com",
-  "wilshirelabs.com",
+  "*.naheed.pk/*",
+  "*.dvago.pk/*",
+  "*.chemistdirect.pk/*",
+  "*.khalidpharmacy.com/*",
+  "*.servaid.com.pk/*",
+  "*.gsk.com/*",
+  "*.abbott.com.pk/*",
+  "*.searle.com.pk/*",
+  "*.getzpharma.com/*",
+  "*.hiltonpharma.com/*",
+  "*.martindow.com/*",
+  "*.sami.com.pk/*",
+  "*.ferozsons-labs.com/*",
+  "*.pharmevo.com/*",
+  "*.agp.com.pk/*",
+  "*.indus-pharma.com/*",
+  "*.tabrospharma.com/*",
+  "*.novartis.com.pk/*",
+  "*.pfizer.com.pk/*",
+  "*.sanofi.com.pk/*",
+  "*.roche.com.pk/*",
+  "*.macter.com/*",
+  "*.highnoon-labs.com/*",
+  "*.boschpharma.com/*",
+  "*.wilshirelabs.com/*",
 ];
 
 export default function ImageFinderSetting({ disableInputs = false }) {
@@ -54,12 +56,17 @@ export default function ImageFinderSetting({ disableInputs = false }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [copiedSites, setCopiedSites] = useState(false);
+  // Google is optional: its key/cx/guide stay collapsed unless the user
+  // opens them or has explicitly chosen Google-only search.
+  const [googleOpen, setGoogleOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const { data } = await axios.get("/api/image-finder/settings");
-      setSettings(parseImageFinderSettings(data || {}));
+      const parsed = parseImageFinderSettings(data || {});
+      setSettings(parsed);
+      if (parsed.provider === "google") setGoogleOpen(true);
       setUnavailable(false);
     } catch (err) {
       if (err?.response?.status === 404) setUnavailable(true);
@@ -72,10 +79,12 @@ export default function ImageFinderSetting({ disableInputs = false }) {
   useEffect(() => { load(); }, [load]);
 
   const meta = providerMeta(settings);
-  const needsKey = true;
   const providerNote = meta.note;
-  const missingKey = settings.enabled && !settings.hasApiKey && !apiKey.trim();
-  const missingCx = settings.enabled && !settings.googleCx.trim();
+  // Only the explicit Google-only provider needs a key+cx. The default
+  // no-API chain searches with no key at all.
+  const needsGoogleKey = settingsNeedsGoogleKey(settings);
+  const missingKey = needsGoogleKey && settings.enabled && !settings.hasApiKey && !apiKey.trim();
+  const missingCx = needsGoogleKey && settings.enabled && !settings.googleCx.trim();
   const notConfigured = missingKey || missingCx;
 
   const save = async () => {
@@ -86,6 +95,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
         "/api/image-finder/settings",
         buildSettingsPayload({
           enabled: settings.enabled,
+          provider: settings.provider,
           maxResults: settings.maxResults,
           apiKey,
           clearApiKey: clearKey,
@@ -146,10 +156,13 @@ export default function ImageFinderSetting({ disableInputs = false }) {
           <div className="min-w-0">
             <h2 className="settings-block-title">AI Image Finder</h2>
             <p className="settings-block-note">
-              Searches <strong>Google Images only</strong> for products and brands
-              that have no image. Every image is reviewed in batches of 20 —
-              nothing is applied automatically. If Google finds nothing, the
-              product/brand name is placed instead: black background, white text.
+              Finds images for products and brands that have none —{" "}
+              <strong>no API key needed</strong>. The default no-API chain checks
+              your approved images, barcode databases, Wikimedia brand logos,
+              Pakistani pharmacy sites and DuckDuckGo. Every image is reviewed
+              in batches of 20 — nothing is applied automatically. If nothing
+              is found, the product/brand name is placed instead: black
+              background, white text.
             </p>
           </div>
         </div>
@@ -158,7 +171,10 @@ export default function ImageFinderSetting({ disableInputs = false }) {
           style={{ "--settings-chip": settings.enabled && !unavailable ? "#10b981" : "#64748b" }}
         >
           <ShieldCheckIcon aria-hidden="true" />
-          {unavailable ? "Not installed" : settings.enabled ? "Enabled" : "Disabled"}
+          {unavailable ? "Not installed"
+            : settings.enabled
+              ? (needsGoogleKey ? "Enabled · Google only" : "Enabled · No-API chain")
+              : "Disabled"}
         </span>
       </div>
 
@@ -170,7 +186,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
               <span className="settings-note-title">Image Finder service not available yet</span>
               This server does not have the Image Finder backend installed, so
               there is nothing to configure here yet. Once it is installed, the
-              enable switch and Google API key fields will appear in this card.
+              enable switch and search settings will appear in this card.
             </div>
           </div>
         ) : loading ? (
@@ -204,16 +220,99 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   </span>
                 </label>
                 <p className="settings-hint">
-                  Off by default. While off, no Google searches are made and no
-                  Google quota is used.
+                  Off by default. Turn it on and search straight away — the
+                  default chain needs no API key, no signup and no setup.
+                  While off, no searches are made at all.
                 </p>
               </div>
 
-              <div className="settings-field">
-                <label className="settings-label">Image search engine</label>
-                <p className="text-sm font-bold">Google Images only</p>
+              <div className="settings-field settings-field-wide">
+                <label className="settings-label">Image search</label>
+                <div className="grid gap-2" role="radiogroup" aria-label="Image search provider">
+                  {settings.providers.map((prov) => (
+                    <label
+                      key={prov.value}
+                      className="flex items-start gap-2.5 rounded-xl border px-3 py-2.5 cursor-pointer"
+                      style={{
+                        borderColor: settings.provider === prov.value ? "#10b981" : undefined,
+                      }}
+                      data-image-finder-provider={prov.value}
+                    >
+                      <input
+                        type="radio"
+                        name="image-finder-provider"
+                        value={prov.value}
+                        checked={settings.provider === prov.value}
+                        disabled={disableInputs}
+                        onChange={() => {
+                          setSettings((st) => ({ ...st, provider: prov.value }));
+                          if (prov.value === "google") setGoogleOpen(true);
+                        }}
+                        className="mt-1"
+                      />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-bold">{prov.label}</span>
+                        <span className="settings-hint">{prov.note}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
                 <p className="settings-hint">{providerNote}</p>
               </div>
+            </div>
+
+            <div className="settings-note" data-image-finder-chain-sources>
+              <ShieldCheckIcon aria-hidden="true" />
+              <div>
+                <span className="settings-note-title">
+                  How the no-API chain searches (no key required)
+                </span>
+                <ol className="list-none space-y-1.5 mt-1">
+                  {CHAIN_SOURCES.map((src) => (
+                    <li key={src.step}>
+                      <strong>{src.step}. {src.label}</strong> — {src.detail}
+                    </li>
+                  ))}
+                </ol>
+                <p className="mt-2">
+                  The chain stops early once it has a confident set of
+                  candidates, and a source that fails or blocks is skipped —
+                  one dead site never fails the search. Every candidate card
+                  shows which source it came from.
+                </p>
+              </div>
+            </div>
+
+            <div className="settings-note" data-image-finder-google-optional>
+              <KeyIcon aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setGoogleOpen((v) => !v)}
+                  aria-expanded={googleOpen}
+                  data-image-finder-google-toggle
+                  className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="settings-note-title">
+                    Google Images API (optional — not required)
+                    {settings.googleConfigured ? " · key + cx saved" : ""}
+                  </span>
+                  <ChevronDownIcon
+                    aria-hidden="true"
+                    className={`w-5 h-5 shrink-0 transition-transform ${googleOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+                <p>
+                  {needsGoogleKey
+                    ? "You chose Google-only search, so a Google API key + Search Engine ID (cx) are needed below. Switch back to the no-API chain to search without any key."
+                    : "You do not need this. The chain searches free with no key. Only open this if you already have a Google API key + cx — then Google is added inside the chain as one more source."}
+                </p>
+              </div>
+            </div>
+
+            {googleOpen && (
+            <>
+            <div className="settings-fields">
 
               <div className="settings-field settings-field-wide">
                 <label className="settings-label" htmlFor="setting-image-finder-cx">
@@ -230,7 +329,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   autoComplete="off" spellCheck={false}
                 />
                 <p className="settings-hint">
-                  From your Programmable Search Engine (programmablesearchengine.google.com):
+                  Optional. From your Programmable Search Engine (programmablesearchengine.google.com):
                   create one with the Sites to search list in the guide below,
                   turn ON “Image search”, then copy its Search Engine ID here.
                   Google removed “Search the entire web” for new engines.
@@ -292,16 +391,15 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   <p className="settings-hint" role="alert">
                     <ExclamationTriangleIcon className="inline w-4 h-4 align-text-bottom text-amber-600" />{" "}
                     {missingCx
-                      ? "Google search needs the Search Engine ID (cx) above before searches can run."
-                      : "Google search needs an API key before searches can run."}
+                      ? "Google-only search needs the Search Engine ID (cx) above before searches can run — or switch to the no-API chain to search with no key."
+                      : "Google-only search needs an API key before searches can run — or switch to the no-API chain to search with no key."}
                   </p>
                 )}
-                {missingKey && (
-                  <p className="settings-hint" role="alert">
-                    <ExclamationTriangleIcon className="inline w-4 h-4 align-text-bottom text-amber-600" />{" "}
-                    Google Images search needs an API key (Google Cloud project with
-                    the Custom Search API enabled). Searches will fail until you
-                    paste one above and save.
+                {!needsGoogleKey && (
+                  <p className="settings-hint">
+                    No key is required for the no-API chain. If you save a key
+                    + cx here, Google simply joins the chain as one more
+                    source; clearing them returns to the free sources only.
                   </p>
                 )}
               </div>
@@ -314,7 +412,10 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   How to get the Search Engine ID (cx) and Google API key
                 </span>
                 <p>
-                  You need two things from Google, both free: a{" "}
+                  <strong>Optional:</strong> skip this whole guide if you use
+                  the no-API chain — it needs no key. To add Google as an
+                  extra source (or use Google-only search) you need two
+                  things from Google, both free: a{" "}
                   <strong>Search Engine ID (cx)</strong> and an{" "}
                   <strong>API key</strong>. Do Part 1, then Part 2, paste both
                   into the fields above, then press{" "}
@@ -346,7 +447,9 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                     engines (January 2026) — a new engine can search a maximum
                     of <strong>50 domains</strong>. Copy the trusted pharmacy /
                     manufacturer list below and paste it into{" "}
-                    <strong>Sites to search</strong> (one domain per line).
+                    <strong>Sites to search</strong> (one per line — the{" "}
+                    <em>*.</em> and <em>/*</em> mean the whole domain, every
+                    product page, not just the homepage).
                     <span className="block mt-2">
                       <textarea
                         readOnly
@@ -447,7 +550,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                 <p className="font-bold mt-3">Part 3 — Connect it here</p>
                 <ol className="list-decimal ml-5 space-y-1">
                   <li>
-                    Press <strong>Test connection</strong> below. It runs one
+                    Press <strong>Test Google connection</strong> below. It runs one
                     real Google image search with the cx + key you pasted
                     (no need to save first) and tells you if Google accepted them.
                   </li>
@@ -465,7 +568,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                 <p className="mt-3">
                   <strong>Quota:</strong> Google gives{" "}
                   <strong>100 free searches per day</strong> — every product or
-                  brand scanned uses one search, and each Test connection uses
+                  brand scanned uses one search, and each test uses
                   one too. A batch of 20 uses about 20. Extra searches are
                   billed by Google only if you turn on billing in Cloud Console.
                 </p>
@@ -474,9 +577,8 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                   <strong>Honest warning:</strong> Google has closed this API to{" "}
                   <em>new</em> customers and announced it stops on{" "}
                   <strong>1 Jan 2027</strong> — an existing key/cx works until
-                  then. If Google will not let you enable the Custom Search API
-                  or create the engine, tell us and we will plan the
-                  replacement. There is no keyless Google route.
+                  then. That is exactly why Google is only optional here: the
+                  no-API chain above keeps working with no key at all.
                 </p>
               </div>
             </div>
@@ -505,25 +607,7 @@ export default function ImageFinderSetting({ disableInputs = false }) {
               </div>
             )}
 
-            <div className="settings-note">
-              <ShieldCheckIcon aria-hidden="true" />
-              <div>
-                <span className="settings-note-title">How review works</span>
-                Open <Link to="/image-finder" className="font-bold underline">Image Finder</Link> to
-                see products and brands without an image. Bulk scan only collects
-                Google candidate pictures with a match score and reasons, in
-                batches of 20; change any card, then accept the batch. Where
-                Google found nothing, the card shows the black name placeholder
-                (white text) pre-ticked — untick it if you do not want it.
-                Low-confidence matches need an extra confirmation.
-              </div>
-            </div>
-
-            <div className="settings-actions settings-actions-between">
-              <Link to="/image-finder" className="products-action theme-btn-secondary">
-                <PhotoIcon className="w-4 h-4" />
-                <span>Open Image Finder queue</span>
-              </Link>
+            <div className="settings-actions">
               <button
                 type="button"
                 onClick={testConnection}
@@ -532,8 +616,33 @@ export default function ImageFinderSetting({ disableInputs = false }) {
                 data-image-finder-test-connection
               >
                 <KeyIcon className="w-4 h-4" />
-                <span>{testing ? "Testing Google…" : "Test connection"}</span>
+                <span>{testing ? "Testing Google…" : "Test Google connection"}</span>
               </button>
+            </div>
+            </>
+            )}
+
+            <div className="settings-note">
+              <ShieldCheckIcon aria-hidden="true" />
+              <div>
+                <span className="settings-note-title">How review works</span>
+                Open <Link to="/image-finder" className="font-bold underline">Image Finder</Link> to
+                see products and brands without an image. Search only collects
+                candidate pictures — each labelled with its source, match score
+                and reasons — in batches of 20; change any card, use the
+                Google Images button on a card to pick one yourself, then
+                accept the batch. Where nothing was found, the card shows the
+                black name placeholder (white text) pre-ticked — untick it if
+                you do not want it. Low-confidence matches need an extra
+                confirmation. Nothing is ever applied automatically.
+              </div>
+            </div>
+
+            <div className="settings-actions settings-actions-between">
+              <Link to="/image-finder" className="products-action theme-btn-secondary">
+                <PhotoIcon className="w-4 h-4" />
+                <span>Open Image Finder queue</span>
+              </Link>
               <button
                 type="button"
                 onClick={save}

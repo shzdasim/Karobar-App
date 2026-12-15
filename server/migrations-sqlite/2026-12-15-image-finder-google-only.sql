@@ -1,8 +1,8 @@
--- Image Finder Google-only (Malik, 2026-12-15): DuckDuckGo/Bing removed.
--- Google Custom Search needs API key (image_finder_api_key) + Programmable
--- Search Engine ID (image_finder_google_cx). Pending non-Google candidates
--- are retired so they are never shown/applied. Idempotent-ish: duplicate
--- column errors ignored by migrate.js; UPDATE is safe to re-run.
+-- Image Finder optional Google provider (2026-12-15, superseded same day
+-- by 2026-12-15-image-finder-no-api-chain.sql): the Programmable Search
+-- Engine ID column for the OPTIONAL Google Custom Search provider.
+-- The earlier google-only UPDATEs (force provider='google', retire pending
+-- non-Google candidates) are REMOVED: Malik ordered a no-API-key chain as
+-- the default, and pending candidates must never be retired for coming
+-- from a non-Google provider. Duplicate-column errors ignored by migrate.js.
 ALTER TABLE settings ADD COLUMN image_finder_google_cx VARCHAR(255) NULL;
-UPDATE settings SET image_finder_provider = 'google';
-UPDATE image_finder_candidates SET status = 'skipped' WHERE status = 'pending' AND provider <> 'google';

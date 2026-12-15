@@ -6,26 +6,31 @@
 // Every approval writes an append-only provenance row (source URL, score,
 // approver) so a wrong pack photo can always be traced and replaced.
 //
-// GOOGLE ONLY (Malik, 2026-12-15): the one and only search engine is Google
-// Images via the official Custom Search JSON API (searchType=image), which
-// needs a Google API key + Programmable Search Engine ID (cx) in settings.
-// DuckDuckGo/Bing/custom endpoints were removed — do not re-add them.
+// NO-API CHAIN BY DEFAULT (Malik, 2026-12-15): no key, no signup, no setup.
+// Default provider 'chain' walks approved cache -> barcode DBs -> Wikimedia
+// brand logos -> Pakistani pharmacy adapters -> DuckDuckGo, degrading per
+// provider (see imageFinderProviders.js). Google Custom Search stays as an
+// OPTIONAL provider: provider 'google' uses it alone, and inside the chain
+// it runs only when a key+cx happen to be configured — never required.
 // Scraping google.com/search is NOT used: it is captcha-blocked (HTTP 429,
-// verified 2026-12-15) and against Google's terms.
-// When Google finds nothing, the batch card offers a generated placeholder:
+// verified 2026-12-15) and against Google's terms. Instead the manual
+// Google assist hands the user a Google Images URL to open themselves and
+// accepts an image URL they paste back as a pending candidate.
+// When nothing is found, the batch card offers a generated placeholder:
 // black background, white product/brand name, applied only on batch accept.
-// Tests inject a mock provider/downloader via setSearchProviderForTests /
-// setDownloaderForTests — no network, no key needed there.
+// Tests inject a mock provider/fetch/downloader via setSearchProviderForTests
+// / setFetchForTests / setDownloaderForTests — no network, no key needed.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { pool } = require('../db');
+const providers = require('./imageFinderProviders');
 
 const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
 
-const PROVIDERS = ['google']; // Google only — no other search engine, ever
+const PROVIDERS = ['chain', 'google']; // 'chain' = no-API default; 'google' = optional key+cx
 const ENTITY_TYPES = ['product', 'brand'];
 const LOW_CONFIDENCE_BELOW = 50;
 const HIGH_CONFIDENCE_FROM = 75;
@@ -36,7 +41,7 @@ const DOWNLOAD_TIMEOUT_MS = 20000;
 
 const SETTINGS_COLUMNS = [
   ['image_finder_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
-  ['image_finder_provider', "VARCHAR(32) NOT NULL DEFAULT 'none'"],
+  ['image_finder_provider', "VARCHAR(32) NOT NULL DEFAULT 'chain'"],
   ['image_finder_api_key', 'TEXT NULL'],
   ['image_finder_google_cx', 'VARCHAR(255) NULL'],
   ['image_finder_endpoint', 'VARCHAR(1024) NULL'],
@@ -106,13 +111,18 @@ function ensureImageFinderSchema() {
         }
       }
       await pool.query(candidatesTableSql(isSqlite));
-      // Google-only migration: pending candidates found by the removed
-      // DuckDuckGo/Bing providers must never be shown or applied again.
+      // No-API chain migration: pending candidates are NEVER retired for
+      // coming from a non-Google provider — they stay reviewable. The old
+      // google-only build forced provider='google' on every install; where
+      // no key+cx was ever configured that was never a real choice, so fall
+      // back to the no-key chain. A configured Google setup is untouched.
       try {
-        await pool.query(`UPDATE image_finder_candidates SET status = 'skipped',
-          reviewed_at = CURRENT_TIMESTAMP
-          WHERE status = 'pending' AND provider <> 'google'`);
-      } catch (_) { /* table just created above; nothing to purge */ }
+        await pool.query(`UPDATE settings SET image_finder_provider = 'chain'
+          WHERE image_finder_provider NOT IN ('chain', 'google')
+             OR (image_finder_provider = 'google'
+                 AND (image_finder_api_key IS NULL OR image_finder_api_key = ''
+                      OR image_finder_google_cx IS NULL OR image_finder_google_cx = ''))`);
+      } catch (_) { /* settings row may not exist yet; defaults apply */ }
       await pool.query(provenanceTableSql(isSqlite));
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status)',
@@ -128,7 +138,10 @@ function ensureImageFinderSchema() {
 
 // ---------------------------------------------------------------- settings
 function normalizeSettings(row = {}) {
-  const provider = 'google'; // forced: old duckduckgo/bing values migrate to Google
+  // Default is the no-API chain; legacy values (none/duckduckgo/bing/...)
+  // migrate to it. 'google' survives only as an explicit choice.
+  const provider = PROVIDERS.includes(row.image_finder_provider)
+    ? row.image_finder_provider : 'chain';
   const clampInt = (v, dflt, min, max) => {
     const n = parseInt(v, 10);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt;
@@ -148,7 +161,12 @@ function normalizeSettings(row = {}) {
 // Public shape: never leak the API key back out.
 function publicSettings(s) {
   const { image_finder_api_key, ...rest } = s;
-  return { ...rest, has_api_key: !!image_finder_api_key, configured: isConfigured(s).ok };
+  return {
+    ...rest,
+    has_api_key: !!image_finder_api_key,
+    google_configured: !!(image_finder_api_key && s.image_finder_google_cx),
+    configured: isConfigured(s).ok,
+  };
 }
 
 async function loadSettings() {
@@ -188,10 +206,13 @@ async function saveSettings(patch) {
 
 function isConfigured(s) {
   if (!s.image_finder_enabled) {
-    return { ok: false, reason: 'Image Finder is disabled. Enable it in Settings (Google Images search).' };
+    return { ok: false, reason: 'Image Finder is disabled. Enable it in Settings — the default search needs no API key.' };
   }
-  if (!s.image_finder_api_key || !s.image_finder_google_cx) {
-    return { ok: false, reason: 'Google Images search needs a Google API key and a Programmable Search Engine ID (cx) in Image Finder settings. No other search engine is used.' };
+  // The chain needs no key at all. Only the explicit Google-only provider
+  // requires key+cx; inside the chain Google is skipped when unconfigured.
+  if (s.image_finder_provider === 'google'
+    && (!s.image_finder_api_key || !s.image_finder_google_cx)) {
+    return { ok: false, reason: 'Google-only search needs a Google API key and a Programmable Search Engine ID (cx). Switch the provider to the no-API chain to search without a key.' };
   }
   return { ok: true };
 }
@@ -241,7 +262,12 @@ function buildQuery(entity) {
 const FORM_WORDS = ['tablet', 'tablets', 'capsule', 'capsules', 'syrup', 'suspension',
   'injection', 'cream', 'ointment', 'gel', 'drops', 'inhaler', 'powder', 'sachet',
   'sachets', 'lotion', 'spray', 'solution', 'suppository', 'patch'];
-const FORM_SINGULAR = Object.fromEntries(FORM_WORDS.map((w) => [w, w.replace(/s$/, '')]));
+const FORM_SINGULAR = {
+  ...Object.fromEntries(FORM_WORDS.map((w) => [w, w.replace(/s$/, '')])),
+  // Local listings abbreviate: "Brufen 400mg Tab", "Risek 20mg Cap".
+  tab: 'tablet', tabs: 'tablet', cap: 'capsule', caps: 'capsule',
+  syp: 'syrup', susp: 'suspension', inj: 'injection',
+};
 
 // Known manufacturer / pharmacy-retailer domains get a small trust bump;
 // marketplaces/social (anyone can upload anything) get a small penalty.
@@ -249,7 +275,8 @@ const FORM_SINGULAR = Object.fromEntries(FORM_WORDS.map((w) => [w, w.replace(/s$
 const TRUSTED_DOMAINS = ['gsk.com', 'pfizer.com', 'abbott.com', 'novartis.com',
   'sanofi.com', 'astrazeneca.com', 'searle.pk', 'sami.com.pk', 'getzpharma.com',
   'hiltonpharma.com', 'fresenius-kabi.com', 'dawaai.pk', 'dvago.pk', 'servaid.pk',
-  'shifamart.com', 'marham.pk', 'oladoc.com'];
+  'shifamart.com', 'marham.pk', 'oladoc.com', 'naheed.pk', 'servaid.com.pk',
+  'chemistdirect.pk', 'healthwire.pk', 'wikimedia.org', 'wikipedia.org'];
 const UNTRUSTED_DOMAINS = ['pinterest.com', 'alibaba.com', 'aliexpress.com',
   'ebay.com', 'facebook.com', 'instagram.com', 'tiktok.com'];
 
@@ -265,18 +292,29 @@ function domainOf(url) {
 function domainMatches(domain, list) {
   return !!domain && list.some((d) => domain === d || domain.endsWith('.' + d));
 }
-// Strengths like 500mg / 5 ml / 250mcg mentioned in a text.
+// Strengths like 500mg / 5 ml / 250mcg mentioned in a text, including
+// combination strengths "500/65 Mg" (Panadol Extra on Healthwire — the
+// old parser read only 65mg and scored a strength MISMATCH).
 function strengthsIn(text) {
   const out = new Set();
-  const re = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|%)/gi;
+  const t = String(text || '');
+  const combo = /(\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+)\s*(mg|mcg|g|ml|iu|%)/gi;
   let m;
-  while ((m = re.exec(String(text || '')))) out.add(`${m[1]}${m[2].toLowerCase()}`);
+  while ((m = combo.exec(t))) {
+    for (const part of m[1].split('/')) out.add(`${part.trim()}${m[2].toLowerCase()}`);
+  }
+  const re = /(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|%)/gi;
+  while ((m = re.exec(t))) out.add(`${m[1]}${m[2].toLowerCase()}`);
   return out;
 }
 // Pack counts: "pack of 10", "10 tablets", "x10", "10's", "strip of 10".
 function packCountsIn(text) {
   const out = new Set();
-  const t = String(text || '').toLowerCase();
+  // "10x10" / "2x50" is strips x units = total pack (Arinac/Lasix live:
+  // read as pack-of-10/2, a false mismatch that blocked the local floor).
+  const t = String(text || '').toLowerCase()
+    .replace(/\b(\d{1,3})\s*x\s*(\d{1,3})\b/g,
+      (_, a, b) => `pack of ${parseInt(a, 10) * parseInt(b, 10)}`);
   const patterns = [
     /pack of\s*(\d{1,4})/g, /strip of\s*(\d{1,4})/g, /box of\s*(\d{1,4})/g,
     /(\d{1,4})\s*(?:tablets|capsules|sachets|strips|pcs|pieces)\b/g,
@@ -291,52 +329,113 @@ function packCountsIn(text) {
 
 // Score one candidate against the entity. Pure + exported for tests.
 // Returns { score 0..100, confidence, low_confidence, reasons[] }.
+// Trusted Pakistani pharmacy sources: a listing there is a real local
+// pack photo for the named product, even when its terse title omits the
+// manufacturer/pack words DuckDuckGo titles carry. Exact distinctive
+// name words from one of these floors the score (see below) so the
+// local pack wins the card and the chain can stop early.
+const LOCAL_PHARMACY_PROVIDERS = ['chemistdirect', 'servaid', 'healthwire', 'dvago', 'naheed'];
+const LOCAL_PHARMACY_DOMAINS = ['chemistdirect.pk', 'servaid.com.pk', 'servaid.pk',
+  'healthwire.pk', 'dvago.pk', 'naheed.pk'];
+const LOCAL_EXACT_FLOOR = 85;
+// Manufacturer names as listings state them vs the brand on file
+// (ChemistDirect: "Manufactured By: Glaxosmithkline Pakistan Limited";
+// Healthwire lists Panadol under Haleon, GSK's consumer spin-off).
+const BRAND_ALIASES = {
+  gsk: ['glaxosmithkline', 'glaxo smith kline', 'haleon'],
+  astrazeneca: ['astra zeneca'],
+  'martin dow': ['martindow'],
+  sanofi: ['sanofi aventis'],
+  reckitt: ['reckitt benckiser'],
+};
+const GENERIC_BRAND_TOKENS = new Set(['pharma', 'pharmaceuticals', 'pharmaceutical',
+  'laboratories', 'labs', 'pakistan', 'limited', 'ltd', 'company', 'co',
+  'healthcare', 'consumer', 'industries']);
+
 function scoreCandidate(entity, candidate, settings = {}) {
   const reasons = [];
   let score = 0;
   const title = String(candidate.title || '');
-  const hay = normText(`${title} ${candidate.source_url || ''} ${candidate.image_url || ''}`);
-  const titleNorm = normText(title);
+  // "500 MG" and "500mg" are the same token; join number+unit everywhere.
+  const joinUnits = (s) => normText(s).replace(/(\d+(?:\.\d+)?) (mg|mcg|ml|iu)\b/g, '$1$2');
+  const hay = joinUnits(`${title} ${candidate.source_url || ''} ${candidate.image_url || ''}`);
+  const hayTokens = hay.split(' ');
+  const titleNorm = joinUnits(title);
+  // Strength/pack/form are read from title + product slug (the slug is
+  // the site's own product identifier: /products/brufen-400mg-tab).
+  let slugText = '';
+  try { slugText = decodeURIComponent(new URL(candidate.source_url).pathname); } catch { /* no slug */ }
+  const factText = `${title} ${slugText}`;
 
   // Name: exact phrase is the strongest signal.
-  const nameNorm = normText(entity.name);
+  const nameNorm = joinUnits(entity.name);
   const nameTokens = tokens(entity.name).filter((t) => !/^\d+$/.test(t));
+  const gotStrengths = strengthsIn(factText);
   if (nameNorm && titleNorm.includes(nameNorm)) {
     score += 40; reasons.push('exact_name_match');
   } else if (nameTokens.length) {
-    const hit = nameTokens.filter((t) => hay.split(' ').includes(t)).length;
+    const hit = nameTokens.filter((t) => hayTokens.includes(t)
+      || gotStrengths.has(t)).length;
     const ratio = hit / nameTokens.length;
     score += Math.round(ratio * 30);
     reasons.push(ratio >= 0.99 ? 'all_name_words_match' : `partial_name_match_${hit}_of_${nameTokens.length}`);
     if (ratio < 0.5) { score -= 10; reasons.push('name_mostly_missing'); }
   }
 
+  // Local pharmacy exact-name detection (floor applied at the end,
+  // after mismatch checks have had their say).
+  const domain = candidate.source_domain || domainOf(candidate.source_url || candidate.image_url);
+  const isLocalPharmacy = LOCAL_PHARMACY_PROVIDERS.includes(String(candidate.provider || '').toLowerCase())
+    || domainMatches(domain, LOCAL_PHARMACY_DOMAINS);
+  const distinctive = providers.distinctiveNameTokens(entity.name);
+  const exactLocalName = entity.entity_type === 'product' && isLocalPharmacy
+    && distinctive.length > 0
+    && distinctive.every((w) => hayTokens.includes(w)
+      || (w.length > 2 && hay.includes(w)));
+
   // Brand (for a brand entity the name IS the brand; already scored).
   if (entity.entity_type === 'product' && entity.brand_name) {
-    const brandTokens = tokens(entity.brand_name);
-    const brandHit = brandTokens.length
-      && brandTokens.every((t) => hay.split(' ').includes(t));
+    const brandTokens = tokens(entity.brand_name)
+      .filter((t) => !GENERIC_BRAND_TOKENS.has(t));
+    const aliases = BRAND_ALIASES[normText(entity.brand_name)] || [];
+    const brandHit = (brandTokens.length
+        && brandTokens.every((t) => hayTokens.includes(t)))
+      || aliases.some((a) => hay.includes(a));
     if (brandHit) { score += 20; reasons.push('brand_match'); }
-    else { score -= 15; reasons.push('brand_missing_or_different'); }
+    else if (exactLocalName) {
+      // Local listings routinely omit the manufacturer; that is not
+      // evidence of a different brand, so no penalty (floor below).
+      reasons.push('brand_not_listed_local_pharmacy');
+    } else { score -= 15; reasons.push('brand_missing_or_different'); }
   } else if (entity.entity_type === 'brand') {
     score += 20; reasons.push('brand_entity');
   }
 
   // Strength (500mg vs 250mg is a different product on the shelf).
   const wantStrengths = strengthsIn(`${entity.name} ${entity.formulation || ''}`);
-  const gotStrengths = strengthsIn(title);
+  let strengthMismatch = false;
   if (wantStrengths.size && gotStrengths.size) {
     const overlap = [...wantStrengths].some((s) => gotStrengths.has(s));
     if (overlap) { score += 10; reasons.push('strength_match'); }
-    else { score -= 25; reasons.push('strength_mismatch'); }
+    else {
+      // Only comparable units can mismatch: Calpol 120mg (concentration)
+      // vs a 100ml bottle is not a different strength.
+      const unitOf = (s) => s.replace(/^[\d.]+/, '');
+      const wantUnits = new Set([...wantStrengths].map(unitOf));
+      const comparable = [...gotStrengths].some((s) => wantUnits.has(unitOf(s)));
+      if (comparable) {
+        score -= 25; strengthMismatch = true; reasons.push('strength_mismatch');
+      }
+    }
   }
 
   // Pack size.
+  let packMismatch = false;
   if (entity.pack_size) {
-    const packs = packCountsIn(title);
+    const packs = packCountsIn(factText);
     if (packs.size) {
       if (packs.has(Number(entity.pack_size))) { score += 15; reasons.push('pack_size_match'); }
-      else { score -= 25; reasons.push('pack_size_mismatch'); }
+      else { score -= 25; packMismatch = true; reasons.push('pack_size_mismatch'); }
     } else {
       reasons.push('pack_size_unverified');
     }
@@ -345,15 +444,15 @@ function scoreCandidate(entity, candidate, settings = {}) {
   // Formulation form (tablet vs syrup).
   const wantForms = new Set(tokens(entity.formulation || '')
     .filter((t) => FORM_SINGULAR[t]).map((t) => FORM_SINGULAR[t]));
-  const gotForms = new Set(tokens(title)
+  const gotForms = new Set(tokens(factText)
     .filter((t) => FORM_SINGULAR[t]).map((t) => FORM_SINGULAR[t]));
+  let formMismatch = false;
   if (wantForms.size && gotForms.size) {
     if ([...wantForms].some((f) => gotForms.has(f))) { score += 10; reasons.push('formulation_match'); }
-    else { score -= 15; reasons.push('formulation_mismatch'); }
+    else { score -= 15; formMismatch = true; reasons.push('formulation_mismatch'); }
   }
 
   // Source trust.
-  const domain = candidate.source_domain || domainOf(candidate.source_url || candidate.image_url);
   const extraTrusted = String(settings.image_finder_trusted_domains || '')
     .split(/[,\s]+/).map((d) => d.trim().toLowerCase()).filter(Boolean);
   if (domainMatches(domain, [...TRUSTED_DOMAINS, ...extraTrusted])) {
@@ -367,23 +466,52 @@ function scoreCandidate(entity, candidate, settings = {}) {
   else reasons.push('non_https_image');
 
   score = Math.max(0, Math.min(100, Math.round(score)));
+
+  // Exact barcode stated on the product page (JSON-LD gtin) is identity.
+  const candidateBarcode = String(candidate.barcode || '').replace(/\D/g, '');
+  const entityBarcode = String(entity.barcode || '').replace(/\D/g, '');
+  if (candidateBarcode && entityBarcode && candidateBarcode === entityBarcode) {
+    score = Math.max(score, 95);
+    reasons.push('barcode_exact_match');
+  } else if (exactLocalName && !strengthMismatch && !packMismatch && !formMismatch
+    && !candidate.generic_image_filename && !candidate.image_reused) {
+    // Trusted local pharmacy listing for the exact product name, with
+    // nothing contradicting strength/pack/form: confident local pack.
+    // This is what lets the chain stop before DuckDuckGo.
+    if (score < LOCAL_EXACT_FLOOR) {
+      score = LOCAL_EXACT_FLOOR;
+      reasons.push('local_pharmacy_exact_match');
+    }
+  }
+
+  // A generically-named or cross-listing-reused image cannot be the
+  // exact pack for every listing that shows it (ChemistDirect reuses
+  // one WhatsApp upload across Brufen strengths live): cap it so it
+  // never wins a card or stops the chain on its own. Human can still
+  // pick it after eyeballing the pack.
+  if (candidate.generic_image_filename || candidate.image_reused) {
+    if (candidate.generic_image_filename) reasons.push('generic_image_filename');
+    if (candidate.image_reused) reasons.push('image_reused_across_listings');
+    score = Math.min(score, 60);
+  }
+
   const confidence = score >= HIGH_CONFIDENCE_FROM ? 'high'
     : score >= LOW_CONFIDENCE_BELOW ? 'medium' : 'low';
   return { score, confidence, low_confidence: score < LOW_CONFIDENCE_BELOW, reasons };
 }
 
 // --------------------------------------------------------------- providers
-let injectedSearchProvider = null; // tests only
+let injectedSearchProvider = null; // tests only: replaces the whole search
 let injectedDownloader = null; // tests only
 function setSearchProviderForTests(fn) { injectedSearchProvider = fn; }
 function setDownloaderForTests(fn) { injectedDownloader = fn; }
+// Tests mock the network at fetch level so the real adapters/chain run.
+function setFetchForTests(fn) { providers.setFetchForTests(fn); }
+function setPacingForTests(ms) { providers.setPacingForTests(ms); }
+function resetProviderStateForTests() { providers.resetProviderStateForTests(); }
 
 async function fetchWithTimeout(url, opts = {}, timeoutMs = SEARCH_TIMEOUT_MS) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...opts, signal: ctrl.signal, redirect: 'follow' });
-  } finally { clearTimeout(timer); }
+  return providers.fetchWithTimeout(url, opts, timeoutMs);
 }
 
 // Normalize the many shapes image-search APIs return into one candidate shape.
@@ -466,7 +594,8 @@ async function providerGoogle(settings, query) {
     e.status = 422; e.code = 'google_search_failed';
     throw e;
   }
-  return normalizeResults(body, settings.image_finder_max_results);
+  return normalizeResults(body, settings.image_finder_max_results)
+    .map((c) => ({ ...c, provider: 'google' }));
 }
 
 // Test the Google key + cx from the settings guide. Uses ONE search from
@@ -506,10 +635,85 @@ async function testGoogleConnection({ apiKey = null, googleCx = null } = {}) {
   }
 }
 
-async function searchImages(settings, query) {
+// ------------------------------------------------------- approved cache
+// Step 1 of the chain: an image a human already approved (provenance) or
+// that already sits on a product/brand with the same barcode, or the same
+// normalised name+brand+strength, is offered again instantly. The
+// candidate points at the local stored file; approveCandidate copies it.
+// Placeholders are never reused as if they were real pack images.
+function normalizedEntityKey(entity) {
+  const strengths = [...strengthsIn(`${entity.name} ${entity.formulation || ''}`)].sort().join(',');
+  return [normText(entity.name), normText(entity.brand_name || ''), strengths].join('|');
+}
+
+async function approvedCacheCandidates(entity) {
+  const out = [];
+  const wantKey = normalizedEntityKey(entity);
+  const wantBarcode = String(entity.barcode || '').trim();
+  const consider = (row, matchKind) => {
+    const stored = String(row.image || row.stored_path || '').trim();
+    if (!stored || /^https?:\/\//i.test(stored)) return; // local files only
+    if (row.provider === 'placeholder') return;
+    out.push({
+      title: row.name || entity.name,
+      image_url: stored,
+      thumbnail_url: null,
+      source_url: row.source_url || null,
+      provider: 'cache',
+      score_floor: matchKind === 'barcode' ? 95 : 90,
+      extra_reasons: [matchKind === 'barcode' ? 'cache_same_barcode' : 'cache_same_name_brand_strength'],
+    });
+  };
+
+  if (entity.entity_type === 'product') {
+    const [rows] = await pool.query(
+      `SELECT p.id, p.name, p.image, p.barcode, p.formulation, b.name AS brand_name
+         FROM products p LEFT JOIN brands b ON b.id = p.brand_id
+        WHERE p.id <> ? AND p.image IS NOT NULL AND p.image <> ''
+        ORDER BY p.id DESC LIMIT 1000`, [entity.id]);
+    for (const r of rows) {
+      if (wantBarcode && String(r.barcode || '').trim() === wantBarcode) consider(r, 'barcode');
+      else if (normalizedEntityKey({ ...r, brand_name: r.brand_name }) === wantKey) consider(r, 'name');
+      if (out.length >= 3) break;
+    }
+    if (!out.length) {
+      const [prov] = await pool.query(
+        `SELECT pr.stored_path, pr.source_url, pr.provider, p.name, p.barcode,
+                p.formulation, b.name AS brand_name
+           FROM image_finder_provenance pr
+           JOIN products p ON p.id = pr.entity_id
+           LEFT JOIN brands b ON b.id = p.brand_id
+          WHERE pr.entity_type = 'product' AND pr.entity_id <> ?
+          ORDER BY pr.id DESC LIMIT 500`, [entity.id]);
+      for (const r of prov) {
+        if (wantBarcode && String(r.barcode || '').trim() === wantBarcode) consider(r, 'barcode');
+        else if (normalizedEntityKey(r) === wantKey) consider(r, 'name');
+        if (out.length >= 3) break;
+      }
+    }
+  } else {
+    const [rows] = await pool.query(
+      `SELECT id, name, image FROM brands
+        WHERE id <> ? AND image IS NOT NULL AND image <> ''
+        ORDER BY id DESC LIMIT 1000`, [entity.id]);
+    for (const r of rows) {
+      if (normText(r.name) === normText(entity.name)) consider(r, 'name');
+      if (out.length >= 3) break;
+    }
+  }
+  return providers.dedupeCandidates(out);
+}
+
+// Search dispatch. Returns { candidates, providers_tried, provider_errors }
+// where every candidate carries its OWN provider name. Provider failures
+// inside the chain degrade into provider_errors; only a disabled feature
+// or an unconfigured Google-only choice throws.
+async function searchImages(settings, query, entity) {
   if (injectedSearchProvider) {
-    return normalizeResults(await injectedSearchProvider(query, settings),
-      settings.image_finder_max_results);
+    const results = normalizeResults(await injectedSearchProvider(query, settings),
+      settings.image_finder_max_results)
+      .map((c) => ({ provider: 'mock', ...c }));
+    return { candidates: results, providers_tried: ['mock'], provider_errors: [] };
   }
   const cfg = isConfigured(settings);
   if (!cfg.ok) {
@@ -517,7 +721,20 @@ async function searchImages(settings, query) {
     e.status = 422; e.code = 'image_finder_not_configured';
     throw e;
   }
-  return providerGoogle(settings, query); // Google only
+  if (settings.image_finder_provider === 'google') {
+    const candidates = await providerGoogle(settings, query);
+    return { candidates, providers_tried: ['google'], provider_errors: [] };
+  }
+  return providers.runChain({
+    entity,
+    query,
+    settings,
+    score: (c) => scoreCandidate(entity,
+      { ...c, source_domain: domainOf(c.source_url || c.image_url) }, settings),
+    cacheCandidates: () => approvedCacheCandidates(entity),
+    // Optional inside the chain: runChain calls this only when key+cx exist.
+    googleSearch: () => providerGoogle(settings, query),
+  });
 }
 
 // -------------------------------------------------------------------- scan
@@ -529,7 +746,8 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
   if (!entity) { const e = new Error(`${entityType} not found`); e.status = 404; throw e; }
   const settings = await loadSettings();
   const q = String(query || buildQuery(entity)).slice(0, 512);
-  const results = await searchImages(settings, q);
+  const { candidates: results, providers_tried, provider_errors } =
+    await searchImages(settings, q, entity);
   const providerName = injectedSearchProvider ? 'mock' : settings.image_finder_provider;
 
   // Fresh scan supersedes still-pending candidates for this entity so the
@@ -541,7 +759,16 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
 
   const inserted = [];
   for (const r of results) {
-    const scored = scoreCandidate(entity, { ...r, source_domain: domainOf(r.source_url || r.image_url) }, settings);
+    const base = scoreCandidate(entity, { ...r, source_domain: domainOf(r.source_url || r.image_url) }, settings);
+    // Exact-match providers (cache/barcode/manual pick) carry a score floor:
+    // the title text alone cannot express "same barcode".
+    const score = Math.max(base.score, Math.min(100, r.score_floor || 0));
+    const scored = {
+      score,
+      confidence: score >= HIGH_CONFIDENCE_FROM ? 'high' : score >= LOW_CONFIDENCE_BELOW ? 'medium' : 'low',
+      low_confidence: score < LOW_CONFIDENCE_BELOW,
+      reasons: [...base.reasons, ...(r.extra_reasons || [])],
+    };
     const [res] = await pool.query(
       `INSERT INTO image_finder_candidates
          (entity_type, entity_id, query, title, image_url, thumbnail_url, source_url,
@@ -549,13 +776,19 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
           status, created_by)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
       [entityType, entityId, q, r.title, r.image_url, r.thumbnail_url, r.source_url,
-       domainOf(r.source_url || r.image_url), providerName, scored.score,
+       domainOf(r.source_url || r.image_url),
+       // Per-result provider provenance: cache/dvago/duckduckgo/... — never
+       // one scan-wide name stamped over every candidate.
+       String(r.provider || providerName).slice(0, 32), scored.score,
        scored.confidence, scored.low_confidence ? 1 : 0,
        JSON.stringify(scored.reasons), userId]);
     inserted.push(res.insertId);
   }
   const candidates = await listCandidates({ entityType, entityId, status: 'pending' });
-  return { entity, query: q, provider: providerName, candidates, inserted: inserted.length };
+  return {
+    entity, query: q, provider: providerName, candidates,
+    inserted: inserted.length, providers_tried, provider_errors,
+  };
 }
 
 function presentCandidate(r) {
@@ -665,6 +898,13 @@ function detectImageType(buf) {
   if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
     return { ext: 'webp', mime: 'image/webp' };
   }
+  // SVG (Wikimedia brand logos): text format, so check the root element and
+  // refuse anything scriptable — a stored logo must never run code.
+  const head = buf.toString('utf8', 0, Math.min(buf.length, 4096)).trimStart();
+  if ((head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg')))
+    && !/<script|javascript:|\son\w+\s*=/i.test(buf.toString('utf8'))) {
+    return { ext: 'svg', mime: 'image/svg+xml' };
+  }
   return null;
 }
 
@@ -694,9 +934,30 @@ async function downloadImage(url, maxBytes) {
     const buf = await injectedDownloader(url, maxBytes);
     return Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   }
+  // Approved-cache candidates point at an already-stored local file
+  // (relative path under the storage root), not the web. Copy its bytes;
+  // path traversal outside the storage root is refused.
+  if (!/^https?:\/\//i.test(String(url))) {
+    const root = path.resolve(storageRoot());
+    const abs = path.resolve(root, String(url));
+    if (!abs.startsWith(root + path.sep)) {
+      const e = new Error('Cached image path escapes the storage folder and was refused.');
+      e.status = 422; throw e;
+    }
+    let buf;
+    try { buf = fs.readFileSync(abs); } catch {
+      const e = new Error('Cached image file no longer exists on disk.');
+      e.status = 422; e.code = 'cache_file_missing'; throw e;
+    }
+    if (buf.length > maxBytes) {
+      const e = new Error(`Cached image is too large (${buf.length} bytes, limit ${maxBytes}).`);
+      e.status = 422; throw e;
+    }
+    return buf;
+  }
   assertPublicHttpUrl(url);
   const resp = await fetchWithTimeout(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KarobarApp/1.0)', Accept: 'image/*' },
+    headers: { 'User-Agent': providers.USER_AGENT, Accept: 'image/*' },
   }, DOWNLOAD_TIMEOUT_MS);
   if (!resp.ok) {
     const e = new Error(`Downloading the candidate image failed (HTTP ${resp.status}).`);
@@ -746,7 +1007,7 @@ async function approveCandidate(candidateId, { userId = null, confirmLowConfiden
   }
   const type = detectImageType(buf);
   if (!type) {
-    const e = new Error('Downloaded file is not a PNG, JPG, WEBP or GIF image (magic-byte check failed). Nothing was applied.');
+    const e = new Error('Downloaded file is not a PNG, JPG, WEBP, GIF or safe SVG image (magic-byte check failed). Nothing was applied.');
     e.status = 422; e.code = 'invalid_image'; throw e;
   }
 
@@ -905,33 +1166,51 @@ async function applyPlaceholder(entityType, entityId, { userId = null } = {}) {
 // confidence is never pre-ticked (frontend) and never applied here without
 // explicit confirm flag. Resume: pending candidates are reused, not rescanned.
 const BATCH_SIZE = 20;
+const BATCH_CONCURRENCY = 6;
 async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude = [], userId = null, allowedTypes = ENTITY_TYPES } = {}) {
   const limit = Math.min(50, Math.max(1, parseInt(size, 10) || BATCH_SIZE));
   const excluded = new Set((exclude || []).map((e) => `${e.entity_type}:${e.entity_id}`));
   const q = await queue({ type, search, page: 1, perPage: 200 });
   const poolItems = q.data.filter((i) => allowedTypes.includes(i.entity_type) && !excluded.has(`${i.entity_type}:${i.id}`));
   const chosen = poolItems.slice(0, limit);
-  const items = [];
-  for (const item of chosen) {
-    let candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
-    let error = null; let scanned = false;
-    if (!candidates.length) {
-      // Pace Google calls inside a batch (quota-friendly).
-      if (items.length) await new Promise((r) => setTimeout(r, 400));
-      try {
-        const r = await scanEntity(item.entity_type, item.id, { userId });
-        candidates = r.candidates; scanned = true;
-      } catch (e) { error = e.message; }
+  // Scan products in parallel (live sequential batch of 20 took 453s).
+  // Safety: every external request still goes through the providers'
+  // global per-host pacing queue (>= 1s between request starts to the
+  // same host, slots reserved synchronously, robots.txt fetched once
+  // per host), so parallelism overlaps latency across hosts/products
+  // without raising the request rate to any one site. Each worker owns
+  // a distinct entity; DB writes stay serialized by the event loop
+  // (SQLite) / pool (MySQL). Item order is preserved.
+  const items = new Array(chosen.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < chosen.length) {
+      const index = nextIndex++;
+      const item = chosen[index];
+      let candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
+      let error = null; let scanned = false; let providerErrors = []; let providersTried = [];
+      if (!candidates.length) {
+        try {
+          const r = await scanEntity(item.entity_type, item.id, { userId });
+          candidates = r.candidates; scanned = true;
+          providerErrors = r.provider_errors || [];
+          providersTried = r.providers_tried || [];
+        } catch (e) { error = e.message; }
+      }
+      items[index] = {
+        entity: item, candidates, error, scanned,
+        providers_tried: providersTried,
+        provider_errors: providerErrors,
+        reused_pending: !scanned && candidates.length > 0,
+        // Search found nothing (scan ran, no error, zero candidates): the card
+        // offers the black/white name placeholder, pre-ticked in the UI.
+        no_image_found: !error && candidates.length === 0,
+        placeholder: { name: item.name, background: '#000000', text_color: '#ffffff' },
+      };
     }
-    items.push({
-      entity: item, candidates, error, scanned,
-      reused_pending: !scanned && candidates.length > 0,
-      // Google found nothing (scan ran, no error, zero candidates): the card
-      // offers the black/white name placeholder, pre-ticked in the UI.
-      no_image_found: !error && candidates.length === 0,
-      placeholder: { name: item.name, background: '#000000', text_color: '#ffffff' },
-    });
-  }
+  };
+  await Promise.all(Array.from(
+    { length: Math.min(BATCH_CONCURRENCY, chosen.length) }, () => worker()));
   return {
     items, batch_size: limit,
     progress: {
@@ -989,14 +1268,85 @@ async function applyBatch({ approve = [], reject = [], skip = [], placeholders =
   };
 }
 
+// ----------------------------------------------------- manual Google assist
+// Human-in-the-loop Google: the app hands over a Google Images URL for the
+// user to open and browse themselves (no automated scraping — captcha +
+// terms), and accepts an image URL the user pasted back as a PENDING
+// candidate (provider 'manual_google'). Approval still applies it.
+function googleAssistUrl(entity) {
+  const q = buildQuery(entity);
+  return {
+    query: q,
+    url: `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(q)}`,
+  };
+}
+
+async function googleAssist(entityType, entityId) {
+  await ensureImageFinderSchema();
+  const entity = await loadEntity(entityType, entityId);
+  if (!entity) { const e = new Error(`${entityType} not found`); e.status = 404; throw e; }
+  return { entity, ...googleAssistUrl(entity) };
+}
+
+async function addManualCandidate(entityType, entityId,
+  { imageUrl = null, sourceUrl = null, title = null, userId = null } = {}) {
+  await ensureImageFinderSchema();
+  const entity = await loadEntity(entityType, entityId);
+  if (!entity) { const e = new Error(`${entityType} not found`); e.status = 404; throw e; }
+  const cleanImage = String(imageUrl || '').trim().slice(0, 2048);
+  if (!cleanImage) {
+    const e = new Error('Paste the image URL you picked on Google Images first.');
+    e.status = 422; e.code = 'manual_image_url_required'; throw e;
+  }
+  assertPublicHttpUrl(cleanImage); // http(s), no private/loopback hosts
+  if (/\.(html?|php|aspx?|jsp)(\?|#|$)/i.test(cleanImage)) {
+    const e = new Error('That looks like a web page URL, not an image URL. Right-click the image on Google Images and copy the image address.');
+    e.status = 422; e.code = 'manual_image_url_not_image'; throw e;
+  }
+  const cleanSource = sourceUrl ? String(sourceUrl).trim().slice(0, 2048) : null;
+  if (cleanSource) assertPublicHttpUrl(cleanSource);
+
+  // Same image already pending for this entity: return it, don't duplicate.
+  const [existing] = await pool.query(
+    `SELECT * FROM image_finder_candidates
+      WHERE entity_type = ? AND entity_id = ? AND status = 'pending' AND image_url = ?
+      ORDER BY id ASC LIMIT 1`, [entityType, entityId, cleanImage]);
+  if (existing.length) {
+    return { candidate: presentCandidate(existing[0]), existing: true };
+  }
+
+  const cleanTitle = String(title || '').trim().slice(0, 512)
+    || `${entity.name} — manually picked image`;
+  const base = scoreCandidate(entity,
+    { title: cleanTitle, image_url: cleanImage, source_url: cleanSource }, await loadSettings());
+  // A human picked this exact image: floor at medium so approval is not
+  // blocked by the low-confidence gate, but it still needs that approval.
+  const score = Math.max(base.score, 60);
+  const [res] = await pool.query(
+    `INSERT INTO image_finder_candidates
+       (entity_type, entity_id, query, title, image_url, thumbnail_url, source_url,
+        source_domain, provider, score, confidence, low_confidence, score_reasons,
+        status, created_by)
+     VALUES (?, ?, ?, ?, ?, NULL, ?, ?, 'manual_google', ?, ?, 0, ?, 'pending', ?)`,
+    [entityType, entityId, buildQuery(entity), cleanTitle, cleanImage, cleanSource,
+     domainOf(cleanSource || cleanImage), score,
+     score >= HIGH_CONFIDENCE_FROM ? 'high' : 'medium',
+     JSON.stringify([...base.reasons, 'manual_google_pick']), userId]);
+  return { candidate: presentCandidate(await getCandidate(res.insertId)), existing: false };
+}
+
 module.exports = {
-  BATCH_SIZE, nextBatch, applyBatch,
+  BATCH_SIZE, BATCH_CONCURRENCY, nextBatch, applyBatch,
   PROVIDERS, ENTITY_TYPES, LOW_CONFIDENCE_BELOW, HIGH_CONFIDENCE_FROM,
   ensureImageFinderSchema, loadSettings, saveSettings, publicSettings,
   isConfigured, loadEntity, buildQuery, scoreCandidate, normalizeResults,
   scanEntity, queue, listCandidates, approveCandidate, reviewCandidate,
   listProvenance, getCandidate, detectImageType, assertPublicHttpUrl,
   setSearchProviderForTests, setDownloaderForTests,
+  setFetchForTests, setPacingForTests, resetProviderStateForTests,
+  approvedCacheCandidates, normalizedEntityKey, searchImages,
+  googleAssist, googleAssistUrl, addManualCandidate,
+  providers,
   placeholderSvg, generatePlaceholderImage, applyPlaceholder, providerGoogle,
   testGoogleConnection,
   candidatesTableSql, provenanceTableSql, SETTINGS_COLUMNS,

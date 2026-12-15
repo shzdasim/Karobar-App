@@ -1,8 +1,10 @@
 // AI Image Finder — BATCH mode (Malik): find 20 products/brands at a time,
-// show all 20 in a grid with candidate/source/score, change any card
-// (next candidate / search again / reject / skip / untick), then
-// "Accept batch" applies only ticked cards and loads the next batch.
-// Low-confidence cards are highlighted and NEVER pre-ticked or auto-accepted.
+// show all 20 in a grid with candidate/provider badge/source/score, change
+// any card (next candidate / search again / reject / skip / untick / manual
+// Google pick), then "Accept batch" applies only ticked cards and loads the
+// next batch. Default search is the NO-API chain (no key); Google Custom
+// Search is optional. Low-confidence cards are highlighted and NEVER
+// pre-ticked or auto-accepted; nothing applies without Accept batch.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -16,7 +18,8 @@ import {
 import {
   normalizeBatchItem, normalizeCandidate, sortCandidates, scoreBand,
   scorePercent, isLowConfidence, buildBatchApplyPayload, batchCounts,
-  defaultBatchChecked, BATCH_SIZE,
+  defaultBatchChecked, BATCH_SIZE, providerLabel, providersTriedLabel,
+  normalizeProviderErrors, validateManualImageUrl, withManualCandidate,
 } from "@/utils/imageFinder.js";
 
 const card = "rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900";
@@ -44,6 +47,19 @@ function ScoreBadge({ score }) {
   );
 }
 
+function ProviderBadge({ candidate }) {
+  if (!candidate) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200"
+      data-provider-badge={candidate.provider || "unknown"}
+      title={`Found via ${candidate.providerLabel}`}
+    >
+      {candidate.providerLabel}
+    </span>
+  );
+}
+
 const loadExclude = () => {
   try { return JSON.parse(sessionStorage.getItem(EXCLUDE_KEY) || "[]"); } catch { return []; }
 };
@@ -52,7 +68,8 @@ export default function ImageFinderPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [enabled, setEnabled] = useState(null);
-  const [provider, setProvider] = useState("");
+  const [provider, setProvider] = useState("chain");
+  const [googleConfigured, setGoogleConfigured] = useState(false);
   const [cards, setCards] = useState([]);
   const [progress, setProgress] = useState(null);
   const [typeFilter, setTypeFilter] = useState("all");
@@ -75,7 +92,8 @@ export default function ImageFinderPage() {
       const settingsRes = await axios.get("/api/image-finder/settings").catch(() => ({ data: null }));
       if (settingsRes.data) {
         setEnabled(Boolean(settingsRes.data.image_finder_enabled));
-        setProvider(settingsRes.data.image_finder_provider || "");
+        setProvider(settingsRes.data.image_finder_provider === "google" ? "google" : "chain");
+        setGoogleConfigured(Boolean(settingsRes.data.google_configured));
       }
       const { data } = await axios.post("/api/image-finder/batch/next", {
         type: typeFilter, search: search || undefined, size: BATCH_SIZE,
@@ -113,10 +131,51 @@ export default function ImageFinderPage() {
       updateCard(cardItem.key, { candidates: found, candidateIdx: 0,
         checked: found.length ? defaultBatchChecked(found[0]) : true,
         usePlaceholder: found.length === 0, noImageFound: found.length === 0,
-        lowConfirmed: false, error: "" });
-      if (!found.length) toast(`Google found no image for ${cardItem.name} — name placeholder will be placed.`);
+        lowConfirmed: false, error: "",
+        providersTried: data?.providers_tried || [],
+        providerErrors: normalizeProviderErrors(data?.provider_errors) });
+      if (!found.length) toast(`No image found for ${cardItem.name} — name placeholder will be placed, or pick one with the Google Images button.`);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Image search failed.");
+    } finally { setBusy(""); }
+  };
+
+  // Manual Google assist: the USER opens Google Images themselves (no
+  // automated Google scraping) and pastes back the image URL they picked.
+  const openGoogleAssist = async (cardItem) => {
+    // Open the tab synchronously so popup blockers allow it, then point it
+    // at the assist URL the backend built for this exact item.
+    const win = window.open("about:blank", "_blank");
+    try {
+      const { data } = await axios.get("/api/image-finder/google-assist", {
+        params: { entity_type: cardItem.type, entity_id: cardItem.id },
+      });
+      if (!data?.url) throw new Error("No Google Images link returned.");
+      if (win) { win.opener = null; win.location.href = data.url; }
+      else window.open(data.url, "_blank", "noopener,noreferrer");
+      toast(`Google Images opened for ${cardItem.name} — right-click the right picture, copy its image address, and paste it on this card.`);
+    } catch (err) {
+      if (win) win.close();
+      toast.error(err?.response?.data?.message || err?.message || "Could not open Google Images.");
+    }
+  };
+
+  const addManualCandidate = async (cardItem) => {
+    const imageUrl = (cardItem.manualUrl || "").trim();
+    const problem = validateManualImageUrl(imageUrl);
+    if (problem) { toast.error(problem); return; }
+    setBusy(cardItem.key);
+    try {
+      const { data } = await axios.post("/api/image-finder/manual-candidate", {
+        entity_type: cardItem.type, entity_id: cardItem.id, image_url: imageUrl,
+      });
+      if (!data?.candidate) throw new Error("No candidate returned.");
+      updateCard(cardItem.key, (c) => withManualCandidate(c, data.candidate));
+      toast.success(data.existing
+        ? "That image is already a candidate on this card — selected for you. Nothing is applied until you accept the batch."
+        : "Manual Google pick added as a candidate — check it, then accept the batch to apply it.");
+    } catch (err) {
+      toast.error(err?.response?.data?.message || err?.message || "Could not add that image URL.");
     } finally { setBusy(""); }
   };
 
@@ -163,7 +222,7 @@ export default function ImageFinderPage() {
       return cand && (cand.lowConfidence || isLowConfidence(cand.score)) && !c.checked;
     }).length;
     if (!window.confirm(
-      `Accept this batch?\n\n${payload.approve.length} Google image(s) and ${payload.placeholders.length} name placeholder(s) will be applied.` +
+      `Accept this batch?\n\n${payload.approve.length} image(s) and ${payload.placeholders.length} name placeholder(s) will be applied.` +
       (lowUnchecked ? `\n${lowUnchecked} low-confidence card(s) are unticked and will NOT be applied.` : "") +
       `\n${cards.length - payload.approve.length} card(s) left for later. The next batch of ${BATCH_SIZE} will load.`
     )) return;
@@ -202,9 +261,16 @@ export default function ImageFinderPage() {
             <PhotoIcon className="w-7 h-7" /> AI Image Finder
           </h1>
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
-            Google Images only. Batch mode: {BATCH_SIZE} products/brands at a time. Check the grid, change
-            any card you do not like, then accept the batch — the next {BATCH_SIZE} load automatically.
-            Where Google found nothing, the name placeholder (black background, white text) is pre-ticked.
+            No API key needed. Batch mode: {BATCH_SIZE} products/brands at a time, searched through the
+            free chain — your approved images, barcode databases, Wikimedia logos, Pakistani pharmacy
+            sites (ChemistDirect, Servaid, Healthwire…), DuckDuckGo{googleConfigured ? ", plus your configured Google" : ""}.
+            Check the grid, change any card you do not like, then accept the batch — the next {BATCH_SIZE} load
+            automatically. Where nothing was found, the name placeholder (black background, white text) is pre-ticked.
+          </p>
+          <p className="text-xs font-bold mt-1" data-image-finder-provider-mode>
+            Search: {provider === "google"
+              ? "Google Images only (optional key + cx configured in Settings)"
+              : "No-API chain (default — no key required)"}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -233,8 +299,9 @@ export default function ImageFinderPage() {
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm">
           <ExclamationTriangleIcon className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300" />
           <p className="flex-1">
-            Image Finder is switched <strong>off</strong>. Turn it on and add the Google
-            API key + Search Engine ID (cx) in Settings before searching.
+            Image Finder is switched <strong>off</strong>. Turn it on in Settings
+            before searching — the default no-API chain needs no key, no signup
+            and no setup.
           </p>
           <Link to="/settings#cube" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
             Open Image Finder settings
@@ -293,7 +360,7 @@ export default function ImageFinderPage() {
         </div>
       ) : loading ? (
         <div className={`${card} p-6 text-center text-sm font-semibold`}>
-          Searching Google Images for the next batch of {BATCH_SIZE}…
+          Searching the {provider === "google" ? "Google Images" : "no-API chain"} for the next batch of {BATCH_SIZE}… local pharmacies are checked first and the search stops as soon as a confident pack is found, so a batch usually takes about a minute. Found candidates are kept — reloading later resumes from them.
         </div>
       ) : cards.length === 0 ? (
         <div className={`${card} p-6 text-center space-y-2`}>
@@ -322,7 +389,12 @@ export default function ImageFinderPage() {
                         {item.type === "brand" ? "Brand logo" : [item.brandName, item.formulation, item.packSize ? `Pack of ${item.packSize}` : ""].filter(Boolean).join(" · ") || "Product"}
                       </p>
                     </div>
-                    {cand && <ScoreBadge score={cand.score} />}
+                    {cand && (
+                      <span className="flex flex-col items-end gap-1 shrink-0">
+                        <ScoreBadge score={cand.score} />
+                        <ProviderBadge candidate={cand} />
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid place-items-center h-40 rounded-lg bg-gray-50 dark:bg-slate-800 overflow-hidden">
@@ -349,21 +421,23 @@ export default function ImageFinderPage() {
                   {!cand && (
                     <p className="text-xs font-bold">
                       {item.error
-                        ? `Google search error: ${item.error} Tick below only if you want the name placeholder instead.`
-                        : "Google found no image — this black name placeholder will be placed."}
+                        ? `Search error: ${item.error} Tick below only if you want the name placeholder instead.`
+                        : "No image found — this black name placeholder will be placed, or pick one yourself with the Google Images button below."}
                     </p>
                   )}
                   {cand && (
                     <div className="text-xs space-y-1">
                       {cand.title && <p className="font-semibold line-clamp-2" title={cand.title}>{cand.title}</p>}
                       <p className="text-gray-500 dark:text-slate-400">
-                        Source: {cand.sourceUrl ? (
+                        Found via <strong>{cand.providerLabel}</strong>
+                        {cand.sourceName ? <> · Source: </> : null}
+                        {cand.sourceUrl ? (
                           <a href={cand.sourceUrl} target="_blank" rel="noopener noreferrer"
                             className="inline-flex items-center gap-0.5 text-indigo-700 dark:text-indigo-300 hover:underline font-bold">
                             {cand.sourceName || cand.sourceUrl}
                             <ArrowTopRightOnSquareIcon className="w-3 h-3" />
                           </a>
-                        ) : (cand.sourceName || "Unknown")}
+                         ) : (cand.sourceName || "")}
                       </p>
                       {cand.reasons.length > 0 && (
                         <p className="text-gray-500 dark:text-slate-400 line-clamp-2" title={cand.reasons.join("; ")}>
@@ -371,6 +445,18 @@ export default function ImageFinderPage() {
                         </p>
                       )}
                     </div>
+                  )}
+                  {(item.providersTried?.length > 0 || item.providerErrors?.length > 0) && (
+                    <p className="text-[11px] text-gray-500 dark:text-slate-400" data-providers-tried>
+                      {item.providersTried?.length > 0 && (
+                        <>Sources tried: {providersTriedLabel(item.providersTried)}. </>
+                      )}
+                      {item.providerErrors?.length > 0 && (
+                        <span title={item.providerErrors.map((e) => `${e.providerLabel}: ${e.message}`).join("\n")}>
+                          Skipped: {item.providerErrors.map((e) => e.providerLabel).join(", ")}.
+                        </span>
+                      )}
+                    </p>
                   )}
 
                   {item.candidates.length > 1 && (
@@ -399,7 +485,7 @@ export default function ImageFinderPage() {
                         )) return;
                         updateCard(item.key, { checked, lowConfirmed: Boolean(checked && low) });
                       }} />
-                    {cand ? "Apply this Google image" : "Apply name placeholder"}
+                    {cand ? "Apply this image" : "Apply name placeholder"}
                   </label>
 
                   <div className="flex flex-wrap gap-1.5">
@@ -414,6 +500,30 @@ export default function ImageFinderPage() {
                     <button type="button" className={`${btnSmall} ${btnGhost}`}
                       disabled={cardBusy} onClick={() => skipCard(item)}>
                       <ForwardIcon className="w-3.5 h-3.5" /> Skip
+                    </button>
+                    <button type="button" className={`${btnSmall} bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100`}
+                      disabled={cardBusy} onClick={() => openGoogleAssist(item)}
+                      data-google-assist={item.key}
+                      title="Open Google Images for this item in your browser and pick the picture yourself">
+                      <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" /> Google Images
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5" data-manual-candidate={item.key}>
+                    <input
+                      type="url"
+                      value={item.manualUrl || ""}
+                      disabled={cardBusy}
+                      onChange={(e) => updateCard(item.key, { manualUrl: e.target.value })}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addManualCandidate(item); } }}
+                      placeholder="Paste image URL from Google Images…"
+                      aria-label={`Paste an image URL for ${item.name}`}
+                      className="h-8 flex-1 min-w-0 border rounded-lg px-2 text-xs font-semibold bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-900 dark:text-slate-100"
+                    />
+                    <button type="button" className={`${btnSmall} bg-indigo-600 hover:bg-indigo-700 text-white shrink-0`}
+                      disabled={cardBusy || !(item.manualUrl || "").trim()}
+                      onClick={() => addManualCandidate(item)}>
+                      Add
                     </button>
                   </div>
                 </article>

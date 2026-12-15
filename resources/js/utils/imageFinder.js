@@ -5,15 +5,23 @@
 //        -> { data: [{ entity_type, id, name, brand_name, formulation,
 //             pack_size, barcode, pending_candidates, best_score }], total }
 //   POST /api/image-finder/search { entity_type, entity_id }
-//        -> { entity, query, provider, candidates, message }
+//        -> { entity, query, provider, providers_tried, provider_errors,
+//             candidates, message }
+//   GET  /api/image-finder/google-assist?entity_type=&entity_id=
+//        -> { entity, query, url }  (Google Images URL for the USER to open)
+//   POST /api/image-finder/manual-candidate { entity_type, entity_id, image_url }
+//        -> { candidate (provider 'manual_google', pending), existing, message }
+//   POST /api/image-finder/batch/next -> { items: [{ entity, candidates,
+//             providers_tried, provider_errors, no_image_found, ... }], progress }
 //   GET  /api/image-finder/candidates?entity_type=&entity_id=&status=pending
 //        -> { data: [candidate] }
 //   POST /api/image-finder/candidates/:id/approve { confirm_low_confidence }
 //   POST /api/image-finder/candidates/:id/reject | /skip
 //   GET  /api/image-finder/settings
-//        -> { image_finder_enabled, image_finder_provider,
-//             image_finder_endpoint, image_finder_max_results,
-//             image_finder_trusted_domains, has_api_key, configured }
+//        -> { image_finder_enabled, image_finder_provider ('chain' default |
+//             'google'), image_finder_google_cx, image_finder_max_results,
+//             image_finder_trusted_domains, has_api_key, google_configured,
+//             configured }
 //   PUT  /api/image-finder/settings { image_finder_* }  (API key write-only:
 //        omitted = keep stored key, "" = clear it, never sent back out)
 //
@@ -30,18 +38,66 @@
 export const LOW_CONFIDENCE_THRESHOLD = 0.5;
 export const HIGH_CONFIDENCE_THRESHOLD = 0.75;
 
-// GOOGLE ONLY (Malik): Google Images is the one and only search engine.
-// No DuckDuckGo, no Bing, no custom endpoint.
+// NO-API CHAIN BY DEFAULT (Malik, 2026-12-15): no key, no signup, no setup.
+// 'chain' walks the free sources below and degrades per source; Google
+// Custom Search is OPTIONAL — inside the chain it runs only when a key+cx
+// happen to be configured, and 'google' alone is an explicit opt-in.
 export const PROVIDERS = [
   {
+    value: "chain",
+    label: "No-API chain (default — no key needed)",
+    needs_key: false,
+    needs_cx: false,
+    needs_endpoint: false,
+    note: "Free sources in order, no API key, no signup. Google is added inside the chain only if you have already configured a key + cx — never required.",
+  },
+  {
     value: "google",
-    label: "Google Images (Custom Search API)",
+    label: "Google Images only (optional — needs key + cx)",
     needs_key: true,
     needs_cx: true,
     needs_endpoint: false,
-    note: "Searches Google Images only. Needs a Google API key and a Programmable Search Engine ID (cx) with Image search turned ON.",
+    note: "Searches Google Images only via the Custom Search API. Needs a Google API key and a Programmable Search Engine ID (cx) with Image search turned ON.",
   },
 ];
+
+// The chain, in the order the backend walks it (imageFinderProviders.js).
+// Shown in Settings so the user can see exactly where pictures come from.
+export const CHAIN_SOURCES = [
+  { step: "1", label: "Your approved images", detail: "An image you already approved for the same barcode or same name + brand + strength is reused first." },
+  { step: "2", label: "Barcode databases", detail: "Open Food / Products / Beauty Facts and UPCitemdb — only when the product has a real barcode. Exact product, free, no key." },
+  { step: "3", label: "Wikimedia logos (brands)", detail: "Brand logos from Wikipedia / Wikimedia Commons." },
+  { step: "4", label: "Pakistani pharmacy sites (products)", detail: "ChemistDirect, Servaid, Healthwire, DVago, Naheed — local Pakistani pack photos, searched one site at a time and stopping as soon as a confident local pack is found. A site that blocks or fails is skipped, never fatal." },
+  { step: "5", label: "Google Images (only if configured)", detail: "Runs inside the chain only when a Google API key + cx are already saved below. No key = this step is simply skipped." },
+  { step: "6", label: "DuckDuckGo image search", detail: "General image search for whatever the steps above missed — brands, logos and general items." },
+  { step: "7", label: "Manual Google pick + name placeholder", detail: "Every card has a Google Images button you open yourself and a box to paste the image URL you picked. If nothing is found at all, the black name placeholder (white text) is offered instead." },
+];
+
+// Per-candidate provider -> badge label. Every candidate carries its OWN
+// provider from the backend; the badge is that provenance, not the scan's.
+export const PROVIDER_LABELS = {
+  cache: "Your approved image",
+  openfacts: "Barcode database",
+  openfoodfacts: "Open Food Facts",
+  openproductsfacts: "Open Products Facts",
+  openbeautyfacts: "Open Beauty Facts",
+  upcitemdb: "UPCitemdb (barcode)",
+  wikimedia: "Wikimedia logo",
+  dvago: "DVago",
+  naheed: "Naheed",
+  servaid: "Servaid",
+  chemistdirect: "ChemistDirect",
+  healthwire: "Healthwire",
+  google: "Google Images",
+  duckduckgo: "DuckDuckGo",
+  manual_google: "Manual Google pick",
+  placeholder: "Name placeholder",
+};
+
+export function providerLabel(provider) {
+  const key = String(provider || "").toLowerCase();
+  return PROVIDER_LABELS[key] || (key ? key.replace(/_/g, " ") : "Unknown source");
+}
 
 const truthy = (v, dflt) =>
   v === undefined || v === null
@@ -93,6 +149,15 @@ const REASON_LABELS = {
   untrusted_source: "From a marketplace / social source — anyone can upload there",
   unknown_source: "Source is not a known trusted site",
   non_https_image: "Image is not served over HTTPS",
+  barcode_exact_match: "Exact barcode match in a product database",
+  cache_same_barcode: "Same barcode as an image you already approved",
+  cache_same_name_brand_strength: "Same name, brand and strength as an image you already approved",
+  wikimedia_logo: "Logo from Wikimedia / Wikipedia",
+  manual_google_pick: "You picked this image yourself on Google Images",
+  local_pharmacy_exact_match: "Exact product listing at a trusted Pakistani pharmacy",
+  brand_not_listed_local_pharmacy: "Pharmacy listing does not name the manufacturer",
+  generic_image_filename: "Image looks like a generic upload — check the pack carefully",
+  image_reused_across_listings: "Same image is reused for other listings — check the pack carefully",
 };
 
 /** Turn a backend score-reason code into readable text. */
@@ -135,6 +200,8 @@ export function normalizeCandidate(raw = {}, index = 0) {
     thumbnailUrl: raw.thumbnail_url || raw.thumbnail || raw.image_url || raw.url || "",
     sourceUrl: raw.source_url || raw.page_url || raw.link || "",
     sourceName: raw.source_domain || raw.source_name || raw.source || hostOf(raw.source_url || ""),
+    provider: String(raw.provider || "").toLowerCase(),
+    providerLabel: providerLabel(raw.provider),
     title: raw.title || "",
     score: normalizeScore(raw.score ?? raw.confidence_score),
     confidence: raw.confidence || "",
@@ -164,17 +231,26 @@ export function sortCandidates(candidates = []) {
 }
 
 export function parseImageFinderSettings(data = {}) {
+  // Default is the no-API chain; 'google' survives only as an explicit
+  // choice (legacy/unknown values fall back to the chain, like the backend).
+  const provider = data.image_finder_provider === "google" ? "google" : "chain";
   return {
     enabled: truthy(data.image_finder_enabled ?? data.enabled, false),
-    provider: "google",
+    provider,
     googleCx: data.image_finder_google_cx || "",
     endpoint: "",
     maxResults: Number(data.image_finder_max_results) || 12,
     trustedDomains: data.image_finder_trusted_domains || "",
     hasApiKey: truthy(data.has_api_key, false),
+    googleConfigured: truthy(data.google_configured, false),
     configured: truthy(data.configured, false),
     providers: PROVIDERS,
   };
+}
+
+/** True only for the explicit Google-only provider — the chain needs no key. */
+export function settingsNeedsGoogleKey(settings) {
+  return settings?.provider === "google";
 }
 
 export function providerMeta(settings) {
@@ -186,10 +262,10 @@ export function providerMeta(settings) {
  * key" — it is omitted entirely; clearing sends "" explicitly (backend
  * treats "" as clear, undefined as keep).
  */
-export function buildSettingsPayload({ enabled, maxResults, apiKey, clearApiKey, googleCx }) {
+export function buildSettingsPayload({ enabled, provider, maxResults, apiKey, clearApiKey, googleCx }) {
   const payload = {
     image_finder_enabled: enabled ? 1 : 0,
-    image_finder_provider: "google",
+    image_finder_provider: provider === "google" ? "google" : "chain",
     image_finder_google_cx: (googleCx || "").trim(),
     image_finder_max_results: Number(maxResults) || 12,
   };
@@ -230,7 +306,7 @@ export function defaultBatchChecked(candidate) {
 export function normalizeBatchItem(raw = {}) {
   const item = normalizeQueueItem(raw.entity || raw);
   const candidates = sortCandidates((raw.candidates || []).map(normalizeCandidate));
-  // Google found nothing -> black/white name placeholder, pre-ticked so
+  // Chain found nothing -> black/white name placeholder, pre-ticked so
   // Accept batch places the name; user can untick or search again.
   const noImageFound = Boolean(raw.no_image_found) && candidates.length === 0 && !raw.error;
   return {
@@ -243,6 +319,63 @@ export function normalizeBatchItem(raw = {}) {
     lowConfirmed: false,
     error: raw.error || "",
     reusedPending: Boolean(raw.reused_pending),
+    providersTried: Array.isArray(raw.providers_tried) ? raw.providers_tried : [],
+    providerErrors: normalizeProviderErrors(raw.provider_errors),
+  };
+}
+
+/** Backend provider_errors: [{ provider, code, message }] -> labelled rows. */
+export function normalizeProviderErrors(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(Boolean).map((e) => ({
+    provider: String(e.provider || "").toLowerCase(),
+    providerLabel: providerLabel(e.provider),
+    code: e.code || "",
+    message: e.message || "",
+  }));
+}
+
+/** "DVago · Servaid · DuckDuckGo" for a providers_tried list. */
+export function providersTriedLabel(list) {
+  return (Array.isArray(list) ? list : []).map(providerLabel).join(" · ");
+}
+
+/**
+ * Client-side check for a pasted manual image URL (backend re-validates:
+ * public http(s) only, page URLs refused). Returns "" when acceptable.
+ */
+export function validateManualImageUrl(url) {
+  const clean = String(url || "").trim();
+  if (!clean) return "Paste the image URL you picked on Google Images first.";
+  let parsed;
+  try { parsed = new URL(clean); } catch { return "That is not a valid URL — copy the image address and paste it again."; }
+  if (!/^https?:$/.test(parsed.protocol)) return "The image URL must start with http:// or https://.";
+  if (/\.(html?|php|aspx?|jsp)$/i.test(parsed.pathname)) {
+    return "That looks like a web page URL, not an image URL. Right-click the image on Google Images and copy the image address.";
+  }
+  return "";
+}
+
+/**
+ * Card patch after POST /manual-candidate: the pasted image becomes the
+ * selected candidate (deduped against what is already on the card). It is
+ * still only a pending candidate — ticking follows the normal confidence
+ * rule and nothing applies until Accept batch.
+ */
+export function withManualCandidate(card, rawCandidate) {
+  const manual = normalizeCandidate(rawCandidate || {});
+  const rest = (card?.candidates || []).filter(
+    (c) => c.id !== manual.id && c.imageUrl !== manual.imageUrl,
+  );
+  return {
+    candidates: [manual, ...rest],
+    candidateIdx: 0,
+    checked: defaultBatchChecked(manual),
+    usePlaceholder: false,
+    noImageFound: false,
+    lowConfirmed: false,
+    error: "",
+    manualUrl: "",
   };
 }
 
@@ -276,5 +409,11 @@ export function batchCounts(cards = []) {
       const cand = c.candidates[c.candidateIdx || 0];
       return cand.lowConfidence || isLowConfidence(cand.score);
     }).length,
+    // Selected-candidate provider breakdown, e.g. { dvago: 9, duckduckgo: 8 }.
+    byProvider: withCand.reduce((acc, c) => {
+      const p = c.candidates[c.candidateIdx || 0]?.provider || "unknown";
+      acc[p] = (acc[p] || 0) + 1;
+      return acc;
+    }, {}),
   };
 }
