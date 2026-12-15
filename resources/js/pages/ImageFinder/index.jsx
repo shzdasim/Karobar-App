@@ -312,14 +312,17 @@ export function ImageFinderBatch({ embedded = false } = {}) {
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
             No API key needed. Batch mode: {BATCH_SIZE} at a time — products by default, switch the toggle below to brand logos or both — searched through the
             free chain — your approved images, barcode databases, Wikimedia logos, Pakistani pharmacy
-            sites (ChemistDirect, Servaid, Healthwire…), DuckDuckGo{googleConfigured ? ", plus your configured Google" : ""}.
+            sites (ChemistDirect, Servaid, Healthwire…), then <strong>both DuckDuckGo and Gemini</strong>:
+            Gemini writes the search queries, DuckDuckGo fetches the images for both queries, the same
+            image from independent sources is merged and scored higher, and Gemini reads the top packs
+            to flag wrong ones{googleConfigured ? ", plus your configured Google" : ""}.
             Check the grid, change any card you do not like, then accept the batch — the next {BATCH_SIZE} load
             automatically. Where nothing was found, the name placeholder (black background, white text) is pre-ticked.
           </p>
           <p className="text-xs font-bold mt-1" data-image-finder-provider-mode>
             Search: {provider === "google"
               ? "Google Images only (optional key + cx configured in Settings)"
-              : "No-API chain (default — no key required)"}
+              : "Dual source — DuckDuckGo + Gemini queries, pharmacy sites first (no Google key required)"}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -451,6 +454,13 @@ export function ImageFinderBatch({ embedded = false } = {}) {
                       <span className="flex flex-col items-end gap-1 shrink-0">
                         <ScoreBadge score={cand.score} />
                         <ProviderBadge candidate={cand} />
+                        {cand.agreementCount >= 2 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
+                            data-source-agreement={cand.agreementCount}
+                            title="The same image was found by independent sources">
+                            {cand.agreementCount} sources agree
+                          </span>
+                        )}
                       </span>
                     )}
                   </div>
@@ -515,6 +525,9 @@ export function ImageFinderBatch({ embedded = false } = {}) {
                     <p className="text-[11px] text-gray-500 dark:text-slate-400" data-providers-tried>
                       {item.providersTried?.length > 0 && (
                         <>Sources tried: {providersTriedLabel(item.providersTried)}. </>
+                      )}
+                      {item.geminiQueries?.length > 0 && (
+                        <>Gemini query: “{item.geminiQueries[0]}”. </>
                       )}
                       {item.providerErrors?.length > 0 && (
                         <span title={item.providerErrors.map((e) => `${e.providerLabel}: ${e.message}`).join("\n")}>

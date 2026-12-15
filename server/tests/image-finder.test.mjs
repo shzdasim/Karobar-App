@@ -716,7 +716,7 @@ test('chain: adapter title enriched from product page, site query simplified', a
   assert.equal(productImage(product2Id), '', 'scan still applies nothing');
 });
 
-test('chain: exact local pack floors at 85 and stops before other sites/DDG', async () => {
+test('chain: exact local pack floors at 85, stops other adapters, DDG still runs (dual source)', async () => {
   // Same product, listing pack now matches the entity (100): confident.
   mockFetch([
     [/robots\.txt$/, { status: 404, body: '' }],
@@ -733,8 +733,8 @@ test('chain: exact local pack floors at 85 and stops before other sites/DDG', as
     method: 'POST', body: { entity_type: 'product', entity_id: product2Id },
   });
   assert.equal(r.status, 200, r.text.slice(0, 500));
-  assert.deepEqual(r.json.providers_tried, ['cache', 'chemistdirect'],
-    'confident local pack stops the chain — no Servaid/Healthwire/DVago/Naheed/Google/DDG');
+  assert.deepEqual(r.json.providers_tried, ['cache', 'chemistdirect', 'duckduckgo'],
+    'confident local pack stops other adapters, but DuckDuckGo always runs (dual source)');
   assert.equal(r.json.candidates.length, 1);
   assert.equal(r.json.candidates[0].provider, 'chemistdirect');
   assert.ok(r.json.candidates[0].score >= 85, `score ${r.json.candidates[0].score}`);
@@ -796,9 +796,17 @@ test('chain: weak local candidates walk every adapter then DDG, robots degrade, 
   assert.equal(r.json.provider_errors.find((e) => e.provider === 'naheed').code, 'robots_disallowed');
 
   const byProvider = Object.fromEntries(r.json.candidates.map((c) => [c.provider, c]));
-  assert.ok(byProvider.chemistdirect);
-  assert.ok(byProvider.chemistdirect.score <= 60, 'generic WhatsApp upload capped');
-  assert.ok(byProvider.chemistdirect.score_reasons.includes('generic_image_filename'));
+  // Same generic image from ChemistDirect + DVago merges into ONE
+  // candidate carrying both provenances (dual-source agreement), still
+  // capped for the generic filename.
+  const merged = r.json.candidates.find((c) => c.image_url === genericImg);
+  assert.ok(merged);
+  assert.equal(merged.provider, 'chemistdirect+dvago');
+  assert.deepEqual(merged.source_providers, ['chemistdirect', 'dvago']);
+  assert.equal(merged.agreement_count, 2);
+  assert.ok(merged.score <= 60, 'generic WhatsApp upload capped despite agreement');
+  assert.ok(merged.score_reasons.includes('generic_image_filename'));
+  assert.ok(merged.score_reasons.includes('dual_source_agreement'));
   assert.ok(byProvider.servaid, 'Servaid prod-* image offered');
   assert.match(byProvider.servaid.title, /Glaxo Smith Kline/, 'Servaid maker enriched');
   assert.match(byProvider.servaid.title, /pack of 30/, 'Servaid pack enriched');
@@ -808,8 +816,8 @@ test('chain: weak local candidates walk every adapter then DDG, robots degrade, 
   assert.ok(!r.json.candidates.some((c) => /Evion/.test(c.title || '')),
     'unrelated search-page recommendations filtered out');
   assert.ok(byProvider.duckduckgo);
-  // Same generic image from ChemistDirect + DVago deduped to one copy.
-  assert.equal(r.json.candidates.filter((c) => c.image_url === genericImg).length, 1);
+  assert.equal(r.json.candidates.filter((c) => c.image_url === genericImg).length, 1,
+    'merged duplicate appears once');
   assert.equal(r.json.candidates[0].provider, 'duckduckgo', 'best score first when local is weak');
   assert.equal(productImage(product2Id), '', 'scan still applies nothing');
 });

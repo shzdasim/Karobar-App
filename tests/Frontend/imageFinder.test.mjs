@@ -93,7 +93,9 @@ test('settings parse: disabled by default, no-API chain default, Google optional
   }
   assert.ok(chainText.indexOf('ChemistDirect') < chainText.indexOf('DVago'),
     'chain text lists fastest local pharmacies first');
-  assert.match(chainText, /stopping as soon as a confident local pack/);
+  assert.match(chainText, /Gemini \+ DuckDuckGo \(both, always\)/);
+  assert.match(chainText, /cannot return image URLs/);
+  assert.match(chainText, /source agreement/);
 
   const on = parseImageFinderSettings({
     image_finder_enabled: 1, image_finder_provider: 'google', has_api_key: true,
@@ -137,7 +139,7 @@ test('page: batch grid of 20, change any card, accept batch, low never auto', ()
   }
   for (const label of ['Batch mode', 'Accept batch', 'load next', 'Search again',
                        'Reject', 'Skip', 'Apply this image', 'Apply name placeholder',
-                       'No API key needed', 'No-API chain', 'data-name-placeholder',
+                       'No API key needed', 'both DuckDuckGo and Gemini', 'sources agree', 'data-name-placeholder',
                        'Low-confidence match', 'Nothing is applied automatically',
                        'data-image-finder-batch-grid', 'sessionStorage',
                        'data-provider-badge', 'Found via', 'Sources tried',
@@ -200,7 +202,9 @@ test('settings card: no-API chain default, Google optional collapsed, setup step
   assert.ok(card.includes('never sent back to the browser'));
   assert.ok(card.includes('Leave the field blank to'));
   assert.ok(card.includes('data-image-finder-settings'));
-  assert.ok(card.includes('no API key needed'));
+  assert.ok(card.includes('no Google API key needed'));
+  assert.ok(card.includes('both DuckDuckGo and Gemini'));
+  assert.ok(card.includes('cannot return image URLs'));
   assert.ok(card.includes('data-image-finder-chain-sources'));
   assert.ok(card.includes('How the no-API chain searches (no key required)'));
   assert.ok(card.includes('CHAIN_SOURCES'));
@@ -275,6 +279,10 @@ test('candidate provider badge labels + providers tried/errors normalisation', a
     cache: 'Your approved image', dvago: 'DVago', naheed: 'Naheed',
     servaid: 'Servaid', chemistdirect: 'ChemistDirect', healthwire: 'Healthwire',
     duckduckgo: 'DuckDuckGo', google: 'Google Images',
+    gemini: 'Gemini queries',
+    gemini_query_duckduckgo: 'Gemini query → DuckDuckGo',
+    'chemistdirect+duckduckgo+gemini_query_duckduckgo':
+      'ChemistDirect + DuckDuckGo + Gemini query → DuckDuckGo',
     manual_google: 'Manual Google pick', wikimedia: 'Wikimedia logo',
     openfoodfacts: 'Open Food Facts', upcitemdb: 'UPCitemdb (barcode)',
   };
@@ -287,6 +295,18 @@ test('candidate provider badge labels + providers tried/errors normalisation', a
   assert.equal(providerLabel(''), 'Unknown source');
   assert.equal(providersTriedLabel(['cache', 'dvago', 'duckduckgo']),
     'Your approved image · DVago · DuckDuckGo');
+  assert.equal(providersTriedLabel(['gemini', 'duckduckgo', 'gemini_query_duckduckgo']),
+    'Gemini queries · DuckDuckGo · Gemini query → DuckDuckGo');
+  const dual = normalizeCandidate({
+    id: 9, image_url: 'https://x.example/dual.jpg',
+    provider: 'chemistdirect+duckduckgo', agreement_count: 2,
+    source_providers: ['chemistdirect', 'duckduckgo'], score: 93,
+    score_reasons: ['dual_source_agreement', 'found_by_gemini_query_duckduckgo'],
+  });
+  assert.equal(dual.agreementCount, 2);
+  assert.deepEqual(dual.sourceProviders, ['chemistdirect', 'duckduckgo']);
+  assert.ok(dual.reasons[0].includes('2 independent sources'));
+  assert.ok(dual.reasons[1].includes('Gemini-written query'));
   assert.deepEqual(
     normalizeProviderErrors([{ provider: 'naheed', code: 'robots_disallowed', message: 'robots' }, null]),
     [{ provider: 'naheed', providerLabel: 'Naheed', code: 'robots_disallowed', message: 'robots' }],

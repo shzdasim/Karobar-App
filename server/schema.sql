@@ -2770,7 +2770,7 @@ CREATE TABLE IF NOT EXISTS image_finder_candidates (
     thumbnail_url VARCHAR(2048) NULL,
     source_url VARCHAR(2048) NULL,
     source_domain VARCHAR(255) NULL,
-    provider VARCHAR(32) NOT NULL DEFAULT 'none',
+    provider VARCHAR(128) NOT NULL DEFAULT 'none',
     score DECIMAL(5,2) NOT NULL DEFAULT 0,
     confidence VARCHAR(16) NOT NULL DEFAULT 'low',
     low_confidence INTEGER NOT NULL DEFAULT 1,
@@ -2795,7 +2795,7 @@ CREATE TABLE IF NOT EXISTS image_finder_provenance (
     stored_path VARCHAR(512) NOT NULL,
     source_url VARCHAR(2048) NULL,
     image_url VARCHAR(2048) NULL,
-    provider VARCHAR(32) NULL,
+    provider VARCHAR(128) NULL,
     score DECIMAL(5,2) NULL,
     approved_by INTEGER NULL,
     created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP

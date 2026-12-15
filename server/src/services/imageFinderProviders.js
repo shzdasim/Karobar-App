@@ -7,10 +7,20 @@
 //   product: approved cache -> barcode DBs (Open*Facts, UPCitemdb trial)
 //            -> Pakistani pharmacy adapters (ChemistDirect, Servaid,
 //               Healthwire, DVago, Naheed — fastest/highest-yield first,
-//               measured live 2026-12-15) -> Google API (ONLY if a key+cx
-//               happen to be configured; never required) -> DuckDuckGo i.js
-//   brand:   approved cache -> Wikimedia logos -> Google (if configured)
-//            -> DuckDuckGo i.js
+//               measured live 2026-12-15) -> Gemini-written search queries
+//               (Gemini cannot return image URLs on this model — web
+//               grounding returns citation pages only and its terms bar
+//               harvesting them; verified 2026-12-15) -> DuckDuckGo i.js
+//               with BOTH the base query and the Gemini query -> Google API
+//               (ONLY if a key+cx happen to be configured; never required)
+//   brand:   approved cache -> Wikimedia logos -> Gemini assistance
+//            -> DuckDuckGo (base + Gemini query) -> Google (if configured)
+// DUAL SOURCE (Malik, 2026-12-15): DuckDuckGo and Gemini are BOTH always
+// consulted (Gemini when a Cube Gemini key is configured) — a confident
+// pharmacy pack no longer stops the chain before them, because the same
+// image turning up from independent sources is itself a match signal
+// (agreement boost in imageFinder.scoreCandidate). Only an identity
+// match (approved cache / exact barcode) still short-circuits.
 //   then:    black/white name placeholder (existing, in imageFinder.js)
 //
 // Rules that hold for every step:
@@ -53,6 +63,8 @@ function setPacingForTests(ms) { paceMs = ms == null ? DEFAULT_PACE_MS : Math.ma
 function resetProviderStateForTests() {
   lastRequestAt.clear();
   robotsCache.clear();
+  ddgConsecutiveTimeouts = 0;
+  ddgCircuitUntil = 0;
 }
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
@@ -742,10 +754,23 @@ async function providerWikimedia(entity) {
 // Restored i.js provider (proven live 2026-12-14: 20/20 medicines).
 // Unofficial endpoint: vqd token from the HTML page, then i.js JSON.
 // One retry on 403 (rate-limit bursts); pacing does the rest.
-async function providerDuckDuckGo(query, limit = 12) {
+// DuckDuckGo circuit breaker: live 2026-12-15 DDG hung for 15s on 18/20
+// products (rate-limit/egress), and dual-source doubles DDG queries, so
+// a dead DDG must degrade fast instead of adding ~60s per product.
+// After 3 consecutive timeouts DDG is skipped for 60s (recorded as a
+// provider error, pharmacy/Gemini candidates still show).
+let ddgConsecutiveTimeouts = 0;
+let ddgCircuitUntil = 0;
+const DDG_TIMEOUT_MS = 8000;
+async function providerDuckDuckGo(query, limit = 12, providerName = 'duckduckgo') {
+  if (Date.now() < ddgCircuitUntil) {
+    const e = new Error('DuckDuckGo is timing out right now; skipped for this scan (pharmacy/Gemini results still shown).');
+    e.code = 'duckduckgo_unavailable';
+    throw e;
+  }
   const pageUrl = `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`;
   const attempt = async () => {
-    const { text } = await fetchText(pageUrl);
+    const { text } = await fetchText(pageUrl, {}, DDG_TIMEOUT_MS);
     const m = /vqd=["']?([\d-]+)["']?/.exec(text) || /vqd=([\d-]+)&/.exec(text);
     if (!m) {
       const e = new Error('DuckDuckGo did not return a search token (bot check?).');
@@ -757,7 +782,7 @@ async function providerDuckDuckGo(query, limit = 12) {
     });
     const body = await fetchJson(`https://duckduckgo.com/i.js?${params}`, {
       headers: { Referer: pageUrl },
-    });
+    }, DDG_TIMEOUT_MS);
     return (body?.results || [])
       .filter((r) => r?.image && /^https?:\/\//i.test(String(r.image)))
       .slice(0, limit)
@@ -766,15 +791,27 @@ async function providerDuckDuckGo(query, limit = 12) {
         image_url: String(r.image),
         thumbnail_url: r.thumbnail ? String(r.thumbnail) : null,
         source_url: r.url && /^https?:\/\//i.test(String(r.url)) ? String(r.url) : null,
-        provider: 'duckduckgo',
+        // 'duckduckgo' for the base query; 'gemini_query_duckduckgo' when
+        // Gemini wrote the query but DuckDuckGo fetched the images — the
+        // label must never claim Gemini returned the image itself.
+        provider: providerName,
       }));
   };
   try {
-    return await attempt();
+    const results = await attempt();
+    ddgConsecutiveTimeouts = 0;
+    return results;
   } catch (e) {
     if (e.status === 403 || e.code === 'duckduckgo_blocked') {
       await sleep(Math.max(paceMs, 1000));
       return attempt(); // exactly one retry, then degrade
+    }
+    if (e.name === 'AbortError' || e.code === 20 || /aborted/i.test(e.message || '')) {
+      ddgConsecutiveTimeouts += 1;
+      if (ddgConsecutiveTimeouts >= 3) ddgCircuitUntil = Date.now() + 60000;
+      const err = new Error('DuckDuckGo timed out; skipped (pharmacy/Gemini results still shown).');
+      err.code = 'duckduckgo_timeout';
+      throw err;
     }
     throw e;
   }
@@ -806,6 +843,78 @@ function dedupeCandidates(candidates) {
   return out;
 }
 
+// Independent source family of a provider name, for agreement scoring.
+// A Gemini-written query fetched by DuckDuckGo is still DuckDuckGo
+// evidence — it must NOT count as a second independent source agreeing
+// with plain DuckDuckGo. Pharmacy adapters are one family each (two
+// pharmacies showing the same pack IS independent agreement).
+function sourceFamily(provider) {
+  const p = String(provider || '').toLowerCase();
+  if (p === 'gemini_query_duckduckgo' || p === 'duckduckgo') return 'duckduckgo';
+  return p || 'unknown';
+}
+
+function sourcePageKey(candidate) {
+  try {
+    const u = new URL(candidate.source_url || '');
+    return `${u.hostname.toLowerCase()}${decodeURIComponent(u.pathname).replace(/\/$/, '').toLowerCase()}`;
+  } catch { return null; }
+}
+
+// Merge duplicates across providers instead of dropping them: the same
+// image (or same product page) found by independent sources keeps every
+// provenance, and imageFinder.scoreCandidate adds an agreement boost.
+// Union-find over image identity + source-page identity.
+function mergeCandidates(candidates) {
+  const list = (candidates || []).filter((c) => c?.image_url);
+  const parent = list.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a, b) => { parent[find(a)] = find(b); };
+  const byImage = new Map();
+  const byPage = new Map();
+  list.forEach((c, i) => {
+    const ik = dedupeKey(c);
+    if (byImage.has(ik)) union(i, byImage.get(ik)); else byImage.set(ik, i);
+    const pk = sourcePageKey(c);
+    if (pk) {
+      if (byPage.has(pk)) union(i, byPage.get(pk)); else byPage.set(pk, i);
+    }
+  });
+  const groups = new Map();
+  list.forEach((c, i) => {
+    const root = find(i);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(c);
+  });
+  return [...groups.values()].map((group) => {
+    // Earliest copy is the highest-priority provider's; keep its fields,
+    // fill gaps (thumbnail/title/source) from the others.
+    const base = { ...group[0] };
+    for (const c of group.slice(1)) {
+      if (!base.thumbnail_url && c.thumbnail_url) base.thumbnail_url = c.thumbnail_url;
+      if (!base.title && c.title) base.title = c.title;
+      if (!base.source_url && c.source_url) base.source_url = c.source_url;
+      if (!base.barcode && c.barcode) base.barcode = c.barcode;
+      if (c.generic_image_filename) base.generic_image_filename = true;
+      if (c.image_reused) base.image_reused = true;
+      base.score_floor = Math.max(base.score_floor || 0, c.score_floor || 0) || undefined;
+    }
+    const providers = [...new Set(group.map((c) => String(c.provider || 'unknown').toLowerCase()))];
+    const families = [...new Set(providers.map(sourceFamily))];
+    base.source_providers = providers;
+    base.source_families = families;
+    base.agreement_count = families.length;
+    base.provider = providers.join('+');
+    const reasons = new Set(base.extra_reasons || []);
+    for (const c of group) for (const r of c.extra_reasons || []) reasons.add(r);
+    for (const p of providers) reasons.add(`found_by_${p}`);
+    if (families.length >= 2) reasons.add('dual_source_agreement');
+    if (families.length >= 3) reasons.add('multi_source_agreement');
+    base.extra_reasons = [...reasons];
+    return base;
+  });
+}
+
 // Confident enough to stop walking the chain? A single exact local
 // pharmacy pack floors at 85 (imageFinder.scoreCandidate) and stops the
 // walk — no more adapters, no Google, no DuckDuckGo for that product.
@@ -815,95 +924,150 @@ function chainSatisfied(scored) {
   return best >= CONFIDENT_SCORE || (best >= 75 && scored.length >= 3);
 }
 
-// Run the no-API chain for one entity.
+// Run the dual-source chain for one entity.
 //   entity: { entity_type, name, brand_name, formulation, pack_size, barcode }
 //   query:  search text (buildQuery output)
 //   settings: image finder settings (max_results; google key/cx optional)
 //   score:  (candidate) => { score, ... } from imageFinder.scoreCandidate
 //   cacheCandidates: () => Promise<candidate[]> approved-cache lookup
+//   geminiQueries: optional () => Promise<{queries:[...]}|string[]> —
+//                 Gemini-written search queries (imageFinder supplies
+//                 this only when a Cube Gemini key is configured).
+//                 Gemini never supplies image URLs (it cannot on this
+//                 model); its queries are fetched through DuckDuckGo and
+//                 labelled gemini_query_duckduckgo.
 //   googleSearch: optional () => Promise<candidate[]> — called ONLY when
 //                 settings carry a key+cx; candidates must carry
 //                 provider:'google' (imageFinder supplies this).
-// Returns { candidates (deduped, capped, each with .provider),
-//           providers_tried: [...], provider_errors: [{provider, code, message}] }
-async function runChain({ entity, query, settings, score, cacheCandidates, googleSearch }) {
+// Returns { candidates (merged/deduped, capped, each with .provider,
+//           .source_providers, .agreement_count),
+//           providers_tried, provider_errors, gemini_queries }
+async function runChain({ entity, query, settings, score, cacheCandidates, geminiQueries, googleSearch }) {
   const maxResults = Math.min(50, Math.max(1, settings?.image_finder_max_results || 12));
-  const collected = [];
+  let collected = [];
   const providersTried = [];
   const providerErrors = [];
+  let geminiQueryList = [];
 
+  const rescore = (c) => {
+    const scored = score ? score(c) : { score: 0 };
+    return { ...c, _score: Math.max(scored.score || 0, c.score_floor || 0) };
+  };
+  // Merge, never drop: a duplicate from another source is agreement
+  // evidence, so re-merge the whole pool and re-score (agreement boost).
   const consider = (list) => {
-    for (const c of dedupeCandidates(list || [])) {
-      if (collected.some((x) => dedupeKey(x) === dedupeKey(c))) continue;
-      const scored = score ? score(c) : { score: 0 };
-      collected.push({ ...c, _score: Math.max(scored.score || 0, c.score_floor || 0) });
-    }
+    if (!list?.length) return;
+    collected = mergeCandidates([...collected, ...list]).map(rescore);
   };
   const step = async (name, fn) => {
     providersTried.push(name);
     try {
       consider(await fn());
+      step.lastError = null;
     } catch (e) {
+      step.lastError = e;
       providerErrors.push({ provider: name, code: e.code || null, message: e.message });
     }
     return chainSatisfied(collected);
   };
+  const identityMatch = () => collected.some((c) => (c.extra_reasons || [])
+    .some((r) => r === 'barcode_exact_match' || r.startsWith('cache_same_')));
 
   // 1. Approved cache (same barcode / normalised name+brand+strength).
-  if (cacheCandidates && await step('cache', cacheCandidates)) return finish();
+  // Identity match short-circuits: a human already approved this image.
+  if (cacheCandidates) { await step('cache', cacheCandidates); if (identityMatch()) return finish(); }
   // 2. Barcode databases (products with a real EAN/UPC only).
   if (entity.entity_type === 'product' && isBarcodeLike(entity.barcode)) {
-    if (await step('openfacts', () => providerOpenFacts(entity.barcode))) return finish();
-    if (await step('upcitemdb', () => providerUpcItemDb(entity.barcode))) return finish();
+    await step('openfacts', () => providerOpenFacts(entity.barcode));
+    if (identityMatch()) return finish();
+    await step('upcitemdb', () => providerUpcItemDb(entity.barcode));
+    if (identityMatch()) return finish();
   }
-  // 3. Brand logos from Wikimedia.
+  // 3. Brand logos from Wikimedia (dual-source steps still follow).
   if (entity.entity_type === 'brand') {
-    if (await step('wikimedia', () => providerWikimedia(entity))) return finish();
+    await step('wikimedia', () => providerWikimedia(entity));
   }
-  // 4. Pakistani pharmacy adapters (products: local pack images).
+  // 4. Pakistani pharmacy adapters (products: local pack images). Stop
+  // walking adapters once a confident local pack exists — but do NOT
+  // stop the chain: DuckDuckGo + Gemini still run for agreement.
   if (entity.entity_type === 'product') {
     for (const adapter of PHARMACY_ADAPTERS) {
-      // Adapter query: the full product name (strength included) for
-      // link ranking/scoring; the adapter simplifies it for site search
-      // and stops fetching product pages once a candidate is confident.
-      if (await step(adapter.name, () => providerPharmacyAdapter(adapter, entity.name, {
+      const satisfied = await step(adapter.name, () => providerPharmacyAdapter(adapter, entity.name, {
         scoreCandidate: score
           ? (c) => Math.max(score(c).score || 0, c.score_floor || 0)
           : null,
-      }))) return finish();
+      }));
+      if (satisfied) break;
     }
   }
-  // 5. Google API — optional, only when key+cx are already configured.
-  if (googleSearch && settings?.image_finder_api_key && settings?.image_finder_google_cx) {
-    if (await step('google', googleSearch)) return finish();
+  // 5. Gemini-written queries (only when a Cube Gemini key exists).
+  // Failure degrades to base-query DuckDuckGo; it never fails the scan.
+  if (geminiQueries) {
+    providersTried.push('gemini');
+    try {
+      const out = await geminiQueries();
+      const list = Array.isArray(out) ? out : (out?.queries || []);
+      const seen = new Set([String(query || '').trim().toLowerCase()]);
+      for (const q of list) {
+        const clean = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 256);
+        if (!clean || seen.has(clean.toLowerCase())) continue;
+        seen.add(clean.toLowerCase());
+        geminiQueryList.push(clean);
+        if (geminiQueryList.length >= 2) break;
+      }
+    } catch (e) {
+      providerErrors.push({ provider: 'gemini', code: e.code || null, message: e.message });
+    }
   }
-  // 6. DuckDuckGo general image search (brands/logos + whatever missed).
-  // Reached only when no confident local pack was found; if a decent
-  // local candidate exists, take fewer DDG results so they cannot crowd
-  // the local packs out of the review set.
+  // 6. DuckDuckGo ALWAYS: base query, plus the best Gemini query when
+  // Gemini supplied one. Limits keep DDG from crowding local packs out
+  // of the capped review set while still giving agreement a chance.
   const bestSoFar = collected.length
     ? Math.max(...collected.map((c) => c._score ?? 0)) : 0;
-  const ddgLimit = bestSoFar >= 60 ? Math.min(6, maxResults) : maxResults;
+  const ddgLimit = bestSoFar >= 60 ? Math.min(8, maxResults) : maxResults;
   await step('duckduckgo', () => providerDuckDuckGo(query, ddgLimit));
+  // If DuckDuckGo just timed out, the Gemini-query fetch to the same
+  // host will too — skip it and say so, instead of doubling the wait.
+  if (geminiQueryList.length && step.lastError
+    && ['duckduckgo_timeout', 'duckduckgo_unavailable'].includes(step.lastError.code)) {
+    providersTried.push('gemini_query_duckduckgo');
+    providerErrors.push({
+      provider: 'gemini_query_duckduckgo', code: 'duckduckgo_timeout',
+      message: 'Gemini query not fetched: DuckDuckGo is timing out right now.',
+    });
+  } else if (geminiQueryList.length) {
+    await step('gemini_query_duckduckgo',
+      () => providerDuckDuckGo(geminiQueryList[0], Math.min(8, maxResults), 'gemini_query_duckduckgo'));
+  }
+  // 7. Google API — optional, only when key+cx are already configured.
+  if (googleSearch && settings?.image_finder_api_key && settings?.image_finder_google_cx) {
+    await step('google', googleSearch);
+  }
   return finish();
 
   function finish() {
-    // Cap with provider diversity: DDG returns 12 at once and must not
+    // Cap with provider diversity: DDG returns many at once and must not
     // crowd the local pharmacy pack images out of the review set.
-    // Round-robin by provider (chain order), best score first per provider.
+    // Round-robin by first source provider, best score first per provider.
+    // Agreement candidates (found by 2+ sources) are always kept.
     const byProvider = new Map();
     for (const c of collected) {
-      if (!byProvider.has(c.provider)) byProvider.set(c.provider, []);
-      byProvider.get(c.provider).push(c);
+      const key = (c.source_providers || [c.provider])[0] || 'unknown';
+      if (!byProvider.has(key)) byProvider.set(key, []);
+      byProvider.get(key).push(c);
     }
     for (const list of byProvider.values()) list.sort((a, b) => (b._score || 0) - (a._score || 0));
     const selected = [];
+    const keep = (c) => { if (c && !selected.includes(c) && selected.length < maxResults) selected.push(c); };
+    for (const c of [...collected].sort((a, b) => (b._score || 0) - (a._score || 0))) {
+      if ((c.agreement_count || 1) >= 2) keep(c);
+    }
     let round = 0;
     while (selected.length < maxResults) {
       let progressed = false;
       for (const list of byProvider.values()) {
         if (list[round] && selected.length < maxResults) {
-          selected.push(list[round]);
+          keep(list[round]);
           progressed = true;
         }
       }
@@ -913,7 +1077,10 @@ async function runChain({ entity, query, settings, score, cacheCandidates, googl
     const candidates = selected
       .sort((a, b) => (b._score || 0) - (a._score || 0))
       .map(({ _score, ...c }) => c);
-    return { candidates, providers_tried: providersTried, provider_errors: providerErrors };
+    return {
+      candidates, providers_tried: providersTried, provider_errors: providerErrors,
+      gemini_queries: geminiQueryList,
+    };
   }
 }
 
@@ -928,5 +1095,6 @@ module.exports = {
   providerWikimedia, providerDuckDuckGo,
   CONFIDENT_SCORE, distinctiveNameTokens, adapterSearchQuery,
   slugFacts, descriptionFacts, enrichTitle, markSuspectImages,
-  isBarcodeLike, dedupeCandidates, dedupeKey, chainSatisfied, runChain,
+  isBarcodeLike, dedupeCandidates, dedupeKey, mergeCandidates, sourceFamily,
+  chainSatisfied, runChain,
 };

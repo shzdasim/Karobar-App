@@ -157,9 +157,13 @@ export default function ImageFinderSetting({ disableInputs = false }) {
             <h2 className="settings-block-title">AI Image Finder</h2>
             <p className="settings-block-note">
               Finds images for products and brands that have none —{" "}
-              <strong>no API key needed</strong>. The default no-API chain checks
-              your approved images, barcode databases, Wikimedia brand logos,
-              Pakistani pharmacy sites and DuckDuckGo. Every image is reviewed
+              <strong>no Google API key needed</strong>. The default chain checks
+              your approved images, barcode databases, Wikimedia brand logos and
+              Pakistani pharmacy sites, then <strong>both DuckDuckGo and Gemini</strong> —
+              Gemini writes the search queries (it cannot return image URLs
+              itself), DuckDuckGo fetches both queries, duplicate images from
+              independent sources merge with a higher score, and Gemini reads
+              the top packs to flag wrong ones. Every image is reviewed
               in batches of 20 — nothing is applied automatically. If nothing
               is found, the product/brand name is placed instead: black
               background, white text.

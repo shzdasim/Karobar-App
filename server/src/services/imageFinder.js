@@ -18,6 +18,12 @@
 // accepts an image URL they paste back as a pending candidate.
 // When nothing is found, the batch card offers a generated placeholder:
 // black background, white product/brand name, applied only on batch accept.
+// DUAL SOURCE (Malik, 2026-12-15): DuckDuckGo and Gemini are both always
+// consulted. Gemini cannot return image URLs on this model (grounding =
+// citation pages only, terms bar harvesting; live 429 quota), so Gemini
+// writes search queries that DuckDuckGo fetches (labelled
+// gemini_query_duckduckgo) and vision-verifies the merged top candidates.
+// Duplicates from independent sources merge and earn an agreement boost.
 // AI VERIFICATION (2026-12-15, optional): after a scan, the top 3
 // candidates per entity get one bounded Cube-AI check (existing Cube
 // settings only — Gemini vision inline image when a Gemini key is set,
@@ -94,7 +100,7 @@ function candidatesTableSql(sqlite) {
     thumbnail_url VARCHAR(2048) NULL,
     source_url VARCHAR(2048) NULL,
     source_domain VARCHAR(255) NULL,
-    provider VARCHAR(32) NOT NULL DEFAULT 'none',
+    provider VARCHAR(128) NOT NULL DEFAULT 'none',
     score ${sqlite ? 'NUMERIC(5,2)' : 'DECIMAL(5,2)'} NOT NULL DEFAULT 0,
     confidence VARCHAR(16) NOT NULL DEFAULT 'low',
     low_confidence INTEGER NOT NULL DEFAULT 1,
@@ -125,7 +131,7 @@ function provenanceTableSql(sqlite) {
     stored_path VARCHAR(512) NOT NULL,
     source_url VARCHAR(2048) NULL,
     image_url VARCHAR(2048) NULL,
-    provider VARCHAR(32) NULL,
+    provider VARCHAR(128) NULL,
     score ${sqlite ? 'NUMERIC(5,2)' : 'DECIMAL(5,2)'} NULL,
     approved_by INTEGER NULL,
     created_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP
@@ -171,6 +177,12 @@ function ensureImageFinderSchema() {
                  AND (image_finder_api_key IS NULL OR image_finder_api_key = ''
                       OR image_finder_google_cx IS NULL OR image_finder_google_cx = ''))`);
       } catch (_) { /* settings row may not exist yet; defaults apply */ }
+      if (!isSqlite) {
+        // Merged dual-source provenance ("chemistdirect+duckduckgo+...")
+        // needs more than the original VARCHAR(32).
+        try { await pool.query('ALTER TABLE image_finder_candidates MODIFY provider VARCHAR(128) NOT NULL DEFAULT \'none\''); } catch (_) { /* already wide */ }
+        try { await pool.query('ALTER TABLE image_finder_provenance MODIFY provider VARCHAR(128) NULL'); } catch (_) { /* already wide */ }
+      }
       await pool.query(provenanceTableSql(isSqlite));
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status)',
@@ -433,7 +445,9 @@ function scoreCandidate(entity, candidate, settings = {}) {
   // Local pharmacy exact-name detection (floor applied at the end,
   // after mismatch checks have had their say).
   const domain = candidate.source_domain || domainOf(candidate.source_url || candidate.image_url);
-  const isLocalPharmacy = LOCAL_PHARMACY_PROVIDERS.includes(String(candidate.provider || '').toLowerCase())
+  const candidateProviders = candidate.source_providers
+    || String(candidate.provider || '').toLowerCase().split('+').filter(Boolean);
+  const isLocalPharmacy = candidateProviders.some((pr) => LOCAL_PHARMACY_PROVIDERS.includes(pr))
     || domainMatches(domain, LOCAL_PHARMACY_DOMAINS);
   const distinctive = providers.distinctiveNameTokens(entity.name);
   const exactLocalName = entity.entity_type === 'product' && isLocalPharmacy
@@ -531,6 +545,17 @@ function scoreCandidate(entity, candidate, settings = {}) {
       reasons.push('local_pharmacy_exact_match');
     }
   }
+
+  // Dual-source agreement: the same image/product page found by
+  // independent sources (e.g. a Pakistani pharmacy AND DuckDuckGo) is
+  // stronger evidence than either alone. A Gemini-written query fetched
+  // by DuckDuckGo is the same family as DuckDuckGo and never counts as
+  // independent agreement (see providers.sourceFamily).
+  const families = candidate.source_families
+    || [...new Set(candidateProviders.map((pr) => providers.sourceFamily(pr)))];
+  const agreement = candidate.agreement_count || families.length;
+  if (agreement >= 3) { score = Math.min(98, score + 12); reasons.push('multi_source_agreement'); }
+  else if (agreement >= 2) { score = Math.min(98, score + 8); reasons.push('dual_source_agreement'); }
 
   // A generically-named or cross-listing-reused image cannot be the
   // exact pack for every listing that shows it (ChemistDirect reuses
@@ -773,6 +798,25 @@ async function searchImages(settings, query, entity) {
     const candidates = await providerGoogle(settings, query);
     return { candidates, providers_tried: ['google'], provider_errors: [] };
   }
+  // Gemini dual source: only when a Cube Gemini key is configured.
+  // Gemini writes queries; DuckDuckGo fetches them (honest labelling).
+  let geminiQueries = null;
+  try {
+    const cubeConfig = await require('./cubeAi').getCubeConfig();
+    const plan = aiVerify.geminiQueryPlan(cubeConfig);
+    if (plan) {
+      geminiQueries = async () => {
+        try {
+          return await withAiSlot(() => aiVerify.callGeminiQueries(plan, entity, query));
+        } catch (e) {
+          // Scrub the key from any provider error before it is stored/shown.
+          const clean = new Error(String(e.message || e).split(plan.key).join('[key]').slice(0, 300));
+          clean.code = e.code || 'gemini_query_failed';
+          throw clean;
+        }
+      };
+    }
+  } catch { geminiQueries = null; }
   return providers.runChain({
     entity,
     query,
@@ -780,6 +824,7 @@ async function searchImages(settings, query, entity) {
     score: (c) => scoreCandidate(entity,
       { ...c, source_domain: domainOf(c.source_url || c.image_url) }, settings),
     cacheCandidates: () => approvedCacheCandidates(entity),
+    geminiQueries,
     // Optional inside the chain: runChain calls this only when key+cx exist.
     googleSearch: () => providerGoogle(settings, query),
   });
@@ -927,7 +972,7 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
   if (!entity) { const e = new Error(`${entityType} not found`); e.status = 404; throw e; }
   const settings = await loadSettings();
   const q = String(query || buildQuery(entity)).slice(0, 512);
-  const { candidates: results, providers_tried, provider_errors } =
+  const { candidates: results, providers_tried, provider_errors, gemini_queries } =
     await searchImages(settings, q, entity);
   const providerName = injectedSearchProvider ? 'mock' : settings.image_finder_provider;
 
@@ -960,7 +1005,7 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
        domainOf(r.source_url || r.image_url),
        // Per-result provider provenance: cache/dvago/duckduckgo/... — never
        // one scan-wide name stamped over every candidate.
-       String(r.provider || providerName).slice(0, 32), scored.score,
+       String(r.provider || providerName).slice(0, 128), scored.score,
        scored.confidence, scored.low_confidence ? 1 : 0,
        JSON.stringify(scored.reasons), userId]);
     inserted.push(res.insertId);
@@ -979,6 +1024,7 @@ async function scanEntity(entityType, entityId, { query = null, userId = null } 
   return {
     entity, query: q, provider: providerName, candidates,
     inserted: inserted.length, providers_tried, provider_errors,
+    gemini_queries: gemini_queries || [],
     ai_verification: aiVerification,
   };
 }
@@ -994,6 +1040,9 @@ function presentCandidate(r) {
     query: r.query, title: r.title, image_url: r.image_url,
     thumbnail_url: r.thumbnail_url, source_url: r.source_url,
     source_domain: r.source_domain, provider: r.provider,
+    source_providers: String(r.provider || '').split('+').filter(Boolean),
+    agreement_count: reasons.includes('multi_source_agreement') ? 3
+      : reasons.includes('dual_source_agreement') ? 2 : 1,
     score: Number(r.score), confidence: r.confidence,
     low_confidence: !!r.low_confidence, score_reasons: reasons,
     ai_verdict: r.ai_verdict || null,
@@ -1390,7 +1439,7 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
       const index = nextIndex++;
       const item = chosen[index];
       let candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
-      let error = null; let scanned = false; let providerErrors = []; let providersTried = [];
+      let error = null; let scanned = false; let providerErrors = []; let providersTried = []; let geminiQueries = [];
       let aiVerification = { checked: 0, checked_by: null, verdicts: {} };
       if (!candidates.length) {
         try {
@@ -1402,6 +1451,7 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
           aiVerification = r.ai_verification || aiVerification;
           providerErrors = r.provider_errors || [];
           providersTried = r.providers_tried || [];
+          geminiQueries = r.gemini_queries || [];
         } catch (e) { error = e.message; }
       } else if (candidates.slice(0, AI_VERIFY_TOP_N)
         .some((c) => !c.ai_verdict || c.ai_verdict === 'unchecked')) {
@@ -1423,6 +1473,7 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
         entity: item, candidates, error, scanned,
         providers_tried: providersTried,
         provider_errors: providerErrors,
+        gemini_queries: geminiQueries,
         reused_pending: !scanned && candidates.length > 0,
         // Search found nothing (scan ran, no error, zero candidates): the card
         // offers the black/white name placeholder, pre-ticked in the UI.

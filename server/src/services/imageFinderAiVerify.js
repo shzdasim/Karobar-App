@@ -25,6 +25,16 @@
 // Bounded by design: the caller verifies only the top ~3 candidates per
 // entity, in a single AI call, so a 20-item batch costs at most 20
 // calls — never 12 candidates x 20 entities.
+//
+// GEMINI QUERY GENERATION (Malik, 2026-12-15 — dual source): Gemini on
+// this model CANNOT return image candidates. Google Search grounding
+// returns citation web pages only (no image URLs; live probe 2026-12-15
+// also returned HTTP 429 quota on the shop key), image-search grounding
+// exists only on image-generation models, and grounding terms bar
+// harvesting its links. So Gemini's fetching contribution is writing
+// better search queries, which DuckDuckGo then fetches; candidates are
+// labelled gemini_query_duckduckgo, never "Gemini images". Gemini also
+// vision-verifies the merged top candidates (above).
 'use strict';
 
 const AI_TIMEOUT_MS = 45000;
@@ -337,6 +347,84 @@ async function callAiVerification(plan, entity, entries) {
   return verdicts.map((v) => ({ ...v, checked_by: checkedBy }));
 }
 
+
+// ------------------------------------------------- Gemini query writing
+// One cheap text call: Gemini normalises the item (Pakistan market name
+// variants, manufacturer aliases) and writes image-search queries that
+// DuckDuckGo will fetch. It is explicitly forbidden from returning URLs
+// — any URL in its reply is discarded, never entered as a candidate.
+function geminiQueryPlan(cubeConfig = {}) {
+  if (cubeConfig.aiEnabled === false) return null;
+  if (!cubeConfig.geminiKey || cubeConfig.geminiEnabled === false) return null;
+  return {
+    provider: 'gemini', mode: 'query',
+    model: cubeConfig.geminiModel || 'gemini-3.5-flash-lite',
+    key: cubeConfig.geminiKey,
+  };
+}
+
+function buildGeminiQueryPrompt(entity, baseQuery) {
+  const lines = [
+    'You write image-search queries for a Pakistani pharmacy catalogue.',
+    'Write 3 short DuckDuckGo image-search queries that will find the',
+    'EXACT retail pack photo (or exact brand logo) for the item below,',
+    'preferably the Pakistani pack. Include brand/manufacturer and',
+    'strength/form/pack when known. Use Pakistan market name variants',
+    'only when you are sure of them. First query = most exact.',
+    '',
+    ...entityFacts(entity),
+    `Base query already being searched: ${baseQuery || entity.name}`,
+    '',
+    'Reply with ONLY this JSON (no markdown, NO URLs):',
+    '{"queries":["...","...","..."]}',
+  ];
+  return lines.join('\n');
+}
+
+function parseGeminiQueries(rawText) {
+  const txt = String(rawText || '').trim();
+  const fenced = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : txt;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return [];
+  let parsed;
+  try { parsed = JSON.parse(candidate.slice(start, end + 1)); } catch { return []; }
+  const list = Array.isArray(parsed?.queries) ? parsed.queries : [];
+  const out = [];
+  for (const q of list) {
+    const clean = String(q || '').replace(/\s+/g, ' ').trim().slice(0, 256);
+    // Never accept a URL as a "query" — model-invented URLs are not search.
+    if (!clean || /https?:\/\//i.test(clean) || clean.includes('www.')) continue;
+    if (!out.some((x) => x.toLowerCase() === clean.toLowerCase())) out.push(clean);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+async function callGeminiQueries(plan, entity, baseQuery) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(plan.model)}:generateContent`;
+  const resp = await aiFetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': plan.key },
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: buildGeminiQueryPrompt(entity, baseQuery) }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+    }),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw providerError('Gemini query', resp.status, json?.error?.message);
+  const rawText = (json?.candidates?.[0]?.content?.parts || [])
+    .map((part) => part?.text || '').join('');
+  const queries = parseGeminiQueries(rawText);
+  if (!queries.length) {
+    const e = new Error('Gemini query generation returned no usable queries.');
+    e.status = 502;
+    throw e;
+  }
+  return { queries, checked_by: `gemini-query:${plan.model}` };
+}
+
 // No-AI fallback record: deterministic score stands, with the
 // deterministic mismatch reasons surfaced as the explanation.
 function deterministicVerification(detReasons = [], note = null) {
@@ -386,4 +474,5 @@ module.exports = {
   setAiFetchForTests, setAiRetryDelayForTests, groqModelSupportsVision, aiVerificationPlans,
   buildVerificationPrompt, normalizeVerdict, parseAiVerdicts,
   callAiVerification, deterministicVerification, applyAiToScore,
+  geminiQueryPlan, buildGeminiQueryPrompt, parseGeminiQueries, callGeminiQueries,
 };

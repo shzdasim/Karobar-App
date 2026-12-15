@@ -429,3 +429,111 @@ test('live-test regressions: 503 retried; fresh batch card carries ai_verificati
     aiVerify.setAiRetryDelayForTests(null);
   }
 });
+
+test('dual source: Gemini writes query, DuckDuckGo fetches both, agreement merges+boosts', async () => {
+  // Malik 2026-12-15: fetch from BOTH DuckDuckGo and Gemini. Gemini
+  // cannot return image URLs, so it writes queries; DDG fetches base +
+  // Gemini query; pharmacy + DDG same image merges with agreement boost.
+  const catId = Number(dbq("SELECT id FROM categories WHERE name='TEST AIVERIFY CAT';"));
+  const brandId2 = Number(dbq("SELECT id FROM brands WHERE name='GSK';"));
+  dbq(`INSERT INTO products (product_code, name, formulation, pack_size, quantity,
+         pack_purchase_price, pack_sale_price, unit_purchase_price, unit_sale_price,
+         category_id, brand_id, barcode)
+       VALUES ('AIV-H','Dualmed 500mg','Tablet',100,1000,500,1000,5,10,${catId},${brandId2},'AIV-H-BC');`);
+  const dualId = Number(dbq("SELECT id FROM products WHERE product_code='AIV-H';"));
+  setCubeSettings({ geminiKey: 'test-gemini-key' });
+  finder.setSearchProviderForTests(null);
+  finder.setPacingForTests(0);
+  const sharedImg = 'https://chemistdirect.pk/cdn/dualmed-500mg.jpg';
+  const fetched = [];
+  finder.setFetchForTests(async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    const reply = (body, status = 200, contentType = 'text/html') => ({
+      ok: status >= 200 && status < 300, status, url: u,
+      headers: { get: () => contentType },
+      text: async () => body,
+      json: async () => JSON.parse(body),
+    });
+    if (/robots\.txt$/.test(u)) return reply('', 404, 'text/plain');
+    if (u.includes('chemistdirect.pk/search')) {
+      return reply('<html><body><a href="/products/dualmed-500mg-tab">Dualmed</a></body></html>');
+    }
+    if (u.includes('chemistdirect.pk/products/dualmed-500mg-tab')) {
+      return reply(`<html><head><script type="application/ld+json">${JSON.stringify({
+        '@type': 'Product', name: 'Dualmed 500mg Tab', image: sharedImg,
+        url: 'https://chemistdirect.pk/products/dualmed-500mg-tab',
+        description: "Product Form: TabletsPack Size: 100'sManufactured By: GSK",
+      })}</script></head></html>`);
+    }
+    if (u.includes('duckduckgo.com/?q=')) return reply('<html>vqd="55-66"</html>');
+    if (u.includes('duckduckgo.com/i.js')) {
+      const q = new URL(u).searchParams.get('q') || '';
+      const isGeminiQuery = q.includes('Dualmed 500mg GSK Pakistan pack');
+      return reply(JSON.stringify({ results: [
+        // Same image the pharmacy showed: independent agreement.
+        { title: 'Dualmed 500mg Tablet pack of 100 GSK', image: sharedImg,
+          thumbnail: sharedImg, url: 'https://chemistdirect.pk/products/dualmed-500mg-tab' },
+        ...(isGeminiQuery ? [{
+          title: 'Dualmed 500mg GSK Pakistan pack of 100 tablets',
+          image: 'https://cdn.example.pk/dualmed-gemini-query.jpg',
+          thumbnail: 'https://cdn.example.pk/dualmed-gemini-query.jpg',
+          url: 'https://example.pk/dualmed',
+        }] : []),
+      ] }), 200, 'application/json');
+    }
+    throw new Error(`unexpected URL ${u}`);
+  });
+  const aiCalls = [];
+  finder.setAiFetchForTests(async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    aiCalls.push({ url: String(url), headers: opts.headers || {}, body });
+    const prompt = body.contents[0].parts[0].text;
+    const payload = prompt.includes('write image-search queries')
+      ? JSON.stringify({ queries: [
+          'Dualmed 500mg GSK Pakistan pack of 100 tablets',
+          'https://invented.example/dualmed.jpg', // must be discarded
+        ] })
+      : JSON.stringify({ results: [
+          { index: 1, verdict: 'correct', score: 97, explanation: 'Pack reads Dualmed 500mg GSK.', mismatches: [] },
+          { index: 2, verdict: 'correct', score: 95, explanation: 'Pack reads Dualmed 500mg GSK.', mismatches: [] },
+          { index: 3, verdict: 'uncertain', score: 40, explanation: 'Unreadable.', mismatches: [] },
+        ] });
+    return { ok: true, status: 200,
+      json: async () => ({ candidates: [{ content: { parts: [{ text: payload }] } }] }) };
+  });
+  try {
+    const r = await finder.scanEntity('product', dualId, {});
+    // Both engines consulted, in order, after the pharmacy.
+    assert.deepEqual(r.providers_tried,
+      ['cache', 'chemistdirect', 'gemini', 'duckduckgo', 'gemini_query_duckduckgo']);
+    assert.deepEqual(r.gemini_queries, ['Dualmed 500mg GSK Pakistan pack of 100 tablets'],
+      'invented URL query discarded');
+    assert.ok(fetched.some((u) => u.includes('duckduckgo.com/i.js')
+      && decodeURIComponent(u.replace(/\+/g, ' ')).includes('Dualmed 500mg GSK Pakistan pack')),
+      'DDG fetched the Gemini query');
+    // Gemini query call + vision call, key in header only.
+    assert.equal(aiCalls.length, 2);
+    assert.ok(aiCalls.every((c) => c.headers['x-goog-api-key'] === 'test-gemini-key'
+      && !c.url.includes('test-gemini-key')));
+    // Merged agreement candidate: pharmacy + DDG + Gemini-query DDG.
+    const merged = r.candidates.find((c) => c.image_url === sharedImg);
+    assert.ok(merged, JSON.stringify(r.candidates));
+    assert.equal(merged.provider, 'chemistdirect+duckduckgo+gemini_query_duckduckgo');
+    assert.equal(merged.agreement_count, 2,
+      'Gemini-query DDG is same family as DDG — agreement counts pharmacy+DDG only');
+    assert.ok(merged.score_reasons.includes('dual_source_agreement'));
+    assert.ok(merged.score_reasons.includes('found_by_gemini_query_duckduckgo'));
+    assert.equal(merged.ai_verdict, 'correct');
+    assert.ok(merged.score >= 90, `agreement+AI score ${merged.score}`);
+    assert.ok(r.candidates.slice(0, 2).some((c) => c.id === merged.id), 'agreement candidate in top 2');
+    // Gemini-query-only candidate honestly labelled.
+    const gq = r.candidates.find((c) => c.image_url.includes('dualmed-gemini-query'));
+    assert.ok(gq);
+    assert.equal(gq.provider, 'gemini_query_duckduckgo');
+    assert.equal(productImage(dualId), '', 'nothing auto-applied');
+  } finally {
+    finder.setFetchForTests(null);
+    finder.setPacingForTests(null);
+  }
+});

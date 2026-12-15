@@ -69,9 +69,9 @@ export const CHAIN_SOURCES = [
   { step: "1", label: "Your approved images", detail: "An image you already approved for the same barcode or same name + brand + strength is reused first." },
   { step: "2", label: "Barcode databases", detail: "Open Food / Products / Beauty Facts and UPCitemdb — only when the product has a real barcode. Exact product, free, no key." },
   { step: "3", label: "Wikimedia logos (brands)", detail: "Brand logos from Wikipedia / Wikimedia Commons." },
-  { step: "4", label: "Pakistani pharmacy sites (products)", detail: "ChemistDirect, Servaid, Healthwire, DVago, Naheed — local Pakistani pack photos, searched one site at a time and stopping as soon as a confident local pack is found. A site that blocks or fails is skipped, never fatal." },
-  { step: "5", label: "Google Images (only if configured)", detail: "Runs inside the chain only when a Google API key + cx are already saved below. No key = this step is simply skipped." },
-  { step: "6", label: "DuckDuckGo image search", detail: "General image search for whatever the steps above missed — brands, logos and general items." },
+  { step: "4", label: "Pakistani pharmacy sites (products)", detail: "ChemistDirect, Servaid, Healthwire, DVago, Naheed — local Pakistani pack photos. A site that blocks or fails is skipped, never fatal." },
+  { step: "5", label: "Gemini + DuckDuckGo (both, always)", detail: "Gemini cannot return image URLs itself, so Gemini writes the best search queries and DuckDuckGo fetches images for BOTH the standard query and Gemini's query. The same image found by independent sources is merged and scored higher (source agreement). Gemini then checks the top packs by reading the pack text. Needs the Cube Gemini key; without it DuckDuckGo still runs alone." },
+  { step: "6", label: "Google Images (only if configured)", detail: "Runs inside the chain only when a Google API key + cx are already saved below. No key = this step is simply skipped." },
   { step: "7", label: "Manual Google pick + name placeholder", detail: "Every card has a Google Images button you open yourself and a box to paste the image URL you picked. If nothing is found at all, the black name placeholder (white text) is offered instead." },
 ];
 
@@ -92,13 +92,19 @@ export const PROVIDER_LABELS = {
   healthwire: "Healthwire",
   google: "Google Images",
   duckduckgo: "DuckDuckGo",
+  gemini: "Gemini queries",
+  gemini_query_duckduckgo: "Gemini query → DuckDuckGo",
   manual_google: "Manual Google pick",
   placeholder: "Name placeholder",
 };
 
 export function providerLabel(provider) {
   const key = String(provider || "").toLowerCase();
-  return PROVIDER_LABELS[key] || (key ? key.replace(/_/g, " ") : "Unknown source");
+  if (!key) return "Unknown source";
+  // Merged dual-source provenance: "chemistdirect+duckduckgo" etc.
+  return key.split("+").filter(Boolean)
+    .map((part) => PROVIDER_LABELS[part] || part.replace(/_/g, " "))
+    .join(" + ");
 }
 
 const truthy = (v, dflt) =>
@@ -160,6 +166,18 @@ const REASON_LABELS = {
   brand_not_listed_local_pharmacy: "Pharmacy listing does not name the manufacturer",
   generic_image_filename: "Image looks like a generic upload — check the pack carefully",
   image_reused_across_listings: "Same image is reused for other listings — check the pack carefully",
+  dual_source_agreement: "Same image found by 2 independent sources — stronger match",
+  multi_source_agreement: "Same image found by 3+ independent sources — stronger match",
+  found_by_duckduckgo: "Found via DuckDuckGo",
+  found_by_gemini_query_duckduckgo: "Found via a Gemini-written query on DuckDuckGo",
+  found_by_chemistdirect: "Found at ChemistDirect",
+  found_by_servaid: "Found at Servaid",
+  found_by_healthwire: "Found at Healthwire",
+  found_by_dvago: "Found at DVago",
+  found_by_naheed: "Found at Naheed",
+  found_by_google: "Found via Google Images",
+  found_by_wikimedia: "Found via Wikimedia",
+  found_by_cache: "From your approved images",
 };
 
 /** Turn a backend score-reason code into readable text. */
@@ -259,6 +277,10 @@ export function normalizeCandidate(raw = {}, index = 0) {
     sourceName: raw.source_domain || raw.source_name || raw.source || hostOf(raw.source_url || ""),
     provider: String(raw.provider || "").toLowerCase(),
     providerLabel: providerLabel(raw.provider),
+    sourceProviders: Array.isArray(raw.source_providers) && raw.source_providers.length
+      ? raw.source_providers.map((x) => String(x).toLowerCase())
+      : String(raw.provider || "").toLowerCase().split("+").filter(Boolean),
+    agreementCount: Number(raw.agreement_count) || 1,
     title: raw.title || "",
     score: normalizeScore(raw.score ?? raw.confidence_score),
     confidence: raw.confidence || "",
@@ -391,6 +413,7 @@ export function normalizeBatchItem(raw = {}) {
     error: raw.error || "",
     reusedPending: Boolean(raw.reused_pending),
     providersTried: Array.isArray(raw.providers_tried) ? raw.providers_tried : [],
+    geminiQueries: Array.isArray(raw.gemini_queries) ? raw.gemini_queries : [],
     providerErrors: normalizeProviderErrors(raw.provider_errors),
   };
 }
