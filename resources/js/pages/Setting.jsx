@@ -43,6 +43,7 @@ import DocumentSharingSetting, {
   DEFAULT_WHATSAPP_MESSAGE_UR,
 } from "@/components/settings/DocumentSharingSetting.jsx";
 import CubeAiSetting from "@/components/settings/CubeAiSetting.jsx";
+import ImageFinderSetting from "@/components/settings/ImageFinderSetting.jsx";
 import LicenseSetting from "@/components/settings/LicenseSetting.jsx";
 import OperatorPinSetting from "@/components/settings/OperatorPinSetting.jsx";
 import PharmacyClinicalSetting, { DEFAULT_STICKER_CONFIG } from "@/components/settings/PharmacyClinicalSetting.jsx";
@@ -114,8 +115,8 @@ const SETTING_GROUPS = [
         keywords: "backup restore database system server sessions diagnostics terminals storage import export" },
       { id: "license", label: "License", subtitle: "Activation & machine binding", icon: DocumentTextIcon,
         keywords: "license licence activation key machine binding plan expiry" },
-      { id: "cube", label: "AI Assistant", subtitle: "Cube AI Co-Pilot & provider configuration", icon: SparklesIcon,
-        keywords: "ai assistant cube groq gemini provider model api key copilot" },
+      { id: "cube", label: "AI Assistant", subtitle: "Cube AI Co-Pilot, Image Finder & provider configuration", icon: SparklesIcon,
+        keywords: "ai assistant cube groq gemini provider model api key copilot image finder photo picture product brand logo missing" },
       { id: "user-manual", label: "Help", subtitle: "In-app documentation & guides", icon: BookOpenIcon,
         keywords: "help manual guide training documentation how to tutorial" },
     ],
@@ -1189,6 +1190,7 @@ export default function Setting() {
           )}
 
           {activeTab === "cube" && (
+            <>
             <CubeAiSetting
               form={form}
               setForm={setForm}
@@ -1196,6 +1198,8 @@ export default function Setting() {
               disableInputs={disableInputs}
               usageSummary={cubeUsageSummary}
             />
+            <ImageFinderSetting disableInputs={disableInputs} />
+            </>
           )}
 
           {activeTab === "license" && (

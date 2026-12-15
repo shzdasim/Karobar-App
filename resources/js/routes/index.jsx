@@ -170,6 +170,7 @@ const LiveBilling = registerLazy(() => import("../pages/LiveBilling.jsx"), ["/li
 const SqliteImportPage = registerLazy(() => import("../pages/SqliteImportPage.jsx"), ["/sqlite-import"]);
 const SetupWizard = registerLazy(() => import("../pages/SetupWizard.jsx"), ["/setup"]);
 const BackgroundTasksPage = registerLazy(() => import("../pages/BackgroundTasks/Index.jsx"), ["/background-tasks"]);
+const ImageFinderPage = registerLazy(() => import("../pages/ImageFinder/index.jsx"), ["/image-finder"]);
 
 function RouteFallback() {
   return <PageSkeleton fullScreen />;
@@ -312,6 +313,7 @@ export default function AppRoutes() {
           <Route path="/products/create" element={<CreateProduct />} />
           <Route path="/products/:id/edit" element={<EditProduct />} />
           <Route path="/background-tasks" element={<BackgroundTasksPage />} />
+          <Route path="/image-finder" element={<ImageFinderPage />} />
           <Route path="/user-manual" element={<LegacyRedirect to="/settings#user-manual" />} />
           <Route path="/print-previews" element={<LegacyRedirect to="/settings#printer" />} />
           <Route path="/server-dashboard" element={<LegacyRedirect to="/settings#server-dashboard" />} />

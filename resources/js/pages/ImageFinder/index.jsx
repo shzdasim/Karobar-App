@@ -1,0 +1,426 @@
+// AI Image Finder — BATCH mode (Malik): find 20 products/brands at a time,
+// show all 20 in a grid with candidate/source/score, change any card
+// (next candidate / search again / reject / skip / untick), then
+// "Accept batch" applies only ticked cards and loads the next batch.
+// Low-confidence cards are highlighted and NEVER pre-ticked or auto-accepted.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import axios from "axios";
+import toast from "react-hot-toast";
+import { Link } from "react-router-dom";
+import {
+  PhotoIcon, MagnifyingGlassIcon, CheckCircleIcon, XCircleIcon,
+  ForwardIcon, ExclamationTriangleIcon, ArrowPathIcon, Cog6ToothIcon,
+  ArrowTopRightOnSquareIcon, ShieldCheckIcon, ChevronLeftIcon,
+  ChevronRightIcon, SparklesIcon,
+} from "@heroicons/react/24/solid";
+import {
+  normalizeBatchItem, normalizeCandidate, sortCandidates, scoreBand,
+  scorePercent, isLowConfidence, buildBatchApplyPayload, batchCounts,
+  defaultBatchChecked, BATCH_SIZE,
+} from "@/utils/imageFinder.js";
+
+const card = "rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900";
+const btn = "inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-bold disabled:opacity-50 disabled:cursor-not-allowed";
+const btnGhost = `${btn} bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100`;
+const btnSmall = "inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-bold disabled:opacity-50";
+const inputClass = "h-10 border rounded-lg px-3 text-sm font-semibold bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-900 dark:text-slate-100";
+const EXCLUDE_KEY = "image-finder-batch-exclude";
+
+const BAND_STYLES = {
+  high: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200",
+  medium: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
+  low: "bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200",
+  unknown: "bg-gray-100 text-gray-700 dark:bg-slate-800 dark:text-slate-300",
+};
+const BAND_LABELS = { high: "High match", medium: "Possible match", low: "Low confidence", unknown: "Unscored" };
+
+function ScoreBadge({ score }) {
+  const band = scoreBand(score);
+  const pct = scorePercent(score);
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold ${BAND_STYLES[band]}`}>
+      {BAND_LABELS[band]}{pct !== null ? ` · ${pct}%` : ""}
+    </span>
+  );
+}
+
+const loadExclude = () => {
+  try { return JSON.parse(sessionStorage.getItem(EXCLUDE_KEY) || "[]"); } catch { return []; }
+};
+
+export default function ImageFinderPage() {
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [enabled, setEnabled] = useState(null);
+  const [provider, setProvider] = useState("");
+  const [cards, setCards] = useState([]);
+  const [progress, setProgress] = useState(null);
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [busy, setBusy] = useState(""); // batch | accept | card key
+  const [batchNo, setBatchNo] = useState(1);
+  const [doneSession, setDoneSession] = useState(0);
+  const excludeRef = useRef(loadExclude());
+  const searchTimer = useRef(null);
+  const counts = useMemo(() => batchCounts(cards), [cards]);
+
+  const loadBatch = useCallback(async ({ resetExclude = false } = {}) => {
+    if (resetExclude) {
+      excludeRef.current = [];
+      sessionStorage.removeItem(EXCLUDE_KEY);
+      setBatchNo(1); setDoneSession(0);
+    }
+    setLoading(true);
+    try {
+      const settingsRes = await axios.get("/api/image-finder/settings").catch(() => ({ data: null }));
+      if (settingsRes.data) {
+        setEnabled(Boolean(settingsRes.data.image_finder_enabled));
+        setProvider(settingsRes.data.image_finder_provider || "");
+      }
+      const { data } = await axios.post("/api/image-finder/batch/next", {
+        type: typeFilter, search: search || undefined, size: BATCH_SIZE,
+        exclude: excludeRef.current,
+      });
+      setCards((data?.items || []).map(normalizeBatchItem));
+      setProgress(data?.progress || null);
+      setLoadError("");
+    } catch (err) {
+      setLoadError(err?.response?.data?.message || "Could not load the next batch.");
+    } finally { setLoading(false); }
+  }, [typeFilter, search]);
+
+  useEffect(() => { loadBatch(); }, [loadBatch]);
+  useEffect(() => { document.title = "Image Finder - Karobar App"; }, []);
+
+  const onSearchChange = (value) => {
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => setSearch(value), 350);
+  };
+
+  const updateCard = (key, patch) =>
+    setCards((prev) => prev.map((c) => (c.key === key ? { ...c, ...(typeof patch === "function" ? patch(c) : patch) } : c)));
+
+  const moveCandidate = (cardItem, delta) => updateCard(cardItem.key, (c) => {
+    const idx = Math.min(Math.max(c.candidateIdx + delta, 0), Math.max(c.candidates.length - 1, 0));
+    return { candidateIdx: idx, checked: defaultBatchChecked(c.candidates[idx]), lowConfirmed: false };
+  });
+
+  const searchAgain = async (cardItem) => {
+    setBusy(cardItem.key);
+    try {
+      const { data } = await axios.post("/api/image-finder/search", { entity_type: cardItem.type, entity_id: cardItem.id });
+      const found = sortCandidates((data?.candidates || []).map(normalizeCandidate));
+      updateCard(cardItem.key, { candidates: found, candidateIdx: 0, checked: defaultBatchChecked(found[0]), lowConfirmed: false, error: "" });
+      if (!found.length) toast(`No candidates found for ${cardItem.name}.`);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Image search failed.");
+    } finally { setBusy(""); }
+  };
+
+  const rejectCandidate = async (cardItem) => {
+    const cand = cardItem.candidates[cardItem.candidateIdx];
+    if (!cand) return;
+    setBusy(cardItem.key);
+    try {
+      await axios.post(`/api/image-finder/candidates/${cand.id}/reject`, {});
+      updateCard(cardItem.key, (c) => {
+        const remaining = c.candidates.filter((_, i) => i !== c.candidateIdx);
+        const idx = Math.min(c.candidateIdx, Math.max(remaining.length - 1, 0));
+        return { candidates: remaining, candidateIdx: idx, checked: defaultBatchChecked(remaining[idx]), lowConfirmed: false };
+      });
+      toast.success("Candidate rejected — next candidate shown.");
+    } catch (err) { toast.error(err?.response?.data?.message || "Could not reject."); }
+    finally { setBusy(""); }
+  };
+
+  const skipCard = async (cardItem) => {
+    setBusy(cardItem.key);
+    try {
+      for (const c of cardItem.candidates) {
+        await axios.post(`/api/image-finder/candidates/${c.id}/skip`, {});
+      }
+      excludeRef.current = [...excludeRef.current, { entity_type: cardItem.type, entity_id: cardItem.id }];
+      sessionStorage.setItem(EXCLUDE_KEY, JSON.stringify(excludeRef.current));
+      setCards((prev) => prev.filter((c) => c.key !== cardItem.key));
+      toast(`Skipped ${cardItem.name} for now — it stays in the queue for later.`);
+    } catch (err) { toast.error(err?.response?.data?.message || "Could not skip."); }
+    finally { setBusy(""); }
+  };
+
+  // Accept batch: apply ticked cards only (partial accept OK), unticked /
+  // no-candidate cards are excluded this session so the next batch moves on,
+  // then the next batch of 20 loads automatically.
+  const acceptBatch = async () => {
+    if (busy) return;
+    const payload = buildBatchApplyPayload(cards);
+    const lowUnchecked = cards.filter((c) => {
+      const cand = c.candidates[c.candidateIdx];
+      return cand && (cand.lowConfidence || isLowConfidence(cand.score)) && !c.checked;
+    }).length;
+    if (!window.confirm(
+      `Accept this batch?\n\n${payload.approve.length} image(s) will be applied.` +
+      (lowUnchecked ? `\n${lowUnchecked} low-confidence card(s) are unticked and will NOT be applied.` : "") +
+      `\n${cards.length - payload.approve.length} card(s) left for later. The next batch of ${BATCH_SIZE} will load.`
+    )) return;
+    setBusy("accept");
+    try {
+      let approved = 0; let failed = 0;
+      if (payload.approve.length) {
+        const { data } = await axios.post("/api/image-finder/batch/apply", payload);
+        approved = data?.counts?.approved || 0;
+        failed = data?.counts?.failed || 0;
+        const failedIds = new Set((data?.results || []).filter((r) => !r.ok).map((r) => r.candidate_id));
+        if (failed) toast.error(`${failed} image(s) failed to apply — they stay in the queue.`);
+        // Cards that failed stay eligible later; everything else moves on.
+        const approvedKeys = new Set(cards.filter((c) => c.checked && c.candidates[c.candidateIdx]
+          && !failedIds.has(c.candidates[c.candidateIdx].id)).map((c) => c.key));
+        excludeRef.current = [...excludeRef.current,
+          ...cards.filter((c) => !approvedKeys.has(c.key)).map((c) => ({ entity_type: c.type, entity_id: c.id }))];
+      } else {
+        excludeRef.current = [...excludeRef.current, ...cards.map((c) => ({ entity_type: c.type, entity_id: c.id }))];
+      }
+      sessionStorage.setItem(EXCLUDE_KEY, JSON.stringify(excludeRef.current));
+      setDoneSession((n) => n + approved);
+      toast.success(`Batch ${batchNo} accepted: ${approved} applied${failed ? `, ${failed} failed` : ""}. Loading next batch…`);
+      setBatchNo((n) => n + 1);
+      await loadBatch();
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Could not accept this batch.");
+    } finally { setBusy(""); }
+  };
+
+  return (
+    <div className="p-4 sm:p-6 space-y-4 text-gray-900 dark:text-slate-100" data-image-finder>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold flex items-center gap-2">
+            <PhotoIcon className="w-7 h-7" /> AI Image Finder
+          </h1>
+          <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
+            Batch mode: {BATCH_SIZE} products/brands at a time. Check the grid, change
+            any card you do not like, then accept the batch — the next {BATCH_SIZE} load automatically.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={btnGhost} onClick={() => loadBatch()} disabled={loading || Boolean(busy)}>
+            <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Reload batch
+          </button>
+          <button type="button" className={btnGhost} onClick={() => loadBatch({ resetExclude: true })} disabled={loading || Boolean(busy)}>
+            Start over
+          </button>
+          <Link to="/settings#cube" className={btnGhost}>
+            <Cog6ToothIcon className="w-4 h-4" /> Settings
+          </Link>
+        </div>
+      </div>
+
+      <div className="flex items-start gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-sm">
+        <ShieldCheckIcon className="w-5 h-5 shrink-0 text-emerald-700 dark:text-emerald-300" />
+        <p>
+          <strong>Nothing is applied automatically.</strong> Only ticked cards are applied
+          when you click <strong>Accept batch</strong>. Low-confidence cards are highlighted
+          red and start unticked — tick one only after checking the pack yourself.
+        </p>
+      </div>
+
+      {enabled === false && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm">
+          <ExclamationTriangleIcon className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300" />
+          <p className="flex-1">
+            Image Finder is switched <strong>off</strong>. Turn it on and choose a provider
+            {provider ? <> (currently <strong>{provider}</strong>)</> : null} in Settings before searching.
+          </p>
+          <Link to="/settings#cube" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
+            Open Image Finder settings
+          </Link>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[
+          [`Batch ${batchNo} · cards`, counts.total],
+          ["Ticked to apply", counts.checked],
+          ["Low confidence in batch", counts.lowConfidence],
+          ["Applied this session", doneSession],
+          ["Still missing after batch", progress?.remaining_after_batch ?? "—"],
+        ].map(([label, value]) => (
+          <div key={label} className={`${card} p-3`}>
+            <div className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-400">{label}</div>
+            <div className="text-2xl font-extrabold mt-1">{value}</div>
+          </div>
+        ))}
+      </div>
+      {progress && (
+        <p className="text-xs font-semibold text-gray-500 dark:text-slate-400">
+          Progress: {progress.total_missing} missing in total · {progress.in_batch} in this batch ·
+          {" "}{progress.with_candidates} with candidates · {progress.without_candidates} without ·
+          {" "}{progress.remaining_after_batch} after this batch. Reloading resumes — found candidates are kept.
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-lg border border-gray-300 dark:border-slate-600 overflow-hidden" role="tablist" aria-label="Queue type">
+          {[["all", "All"], ["product", "Products"], ["brand", "Brands"]].map(([value, label]) => (
+            <button key={value} type="button" role="tab" aria-selected={typeFilter === value}
+              onClick={() => setTypeFilter(value)}
+              className={`px-3 py-2 text-sm font-bold ${typeFilter === value
+                ? "bg-indigo-600 text-white"
+                : "bg-white dark:bg-slate-800 text-gray-800 dark:text-slate-100"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <input type="search" placeholder="Search missing items by name…" aria-label="Search missing items"
+          className={`${inputClass} flex-1 min-w-[200px]`} onChange={(e) => onSearchChange(e.target.value)} />
+        <button type="button" onClick={acceptBatch} disabled={loading || Boolean(busy) || cards.length === 0}
+          className={`${btn} bg-emerald-600 hover:bg-emerald-700 text-white`}>
+          <CheckCircleIcon className="w-5 h-5" />
+          {busy === "accept" ? "Applying…" : `Accept batch (${counts.checked} ticked)`}
+        </button>
+      </div>
+
+      {loadError ? (
+        <div className={`${card} p-6 text-center space-y-3`}>
+          <PhotoIcon className="w-10 h-10 mx-auto text-gray-400" />
+          <p className="text-sm font-semibold">{loadError}</p>
+          <button type="button" className={btnGhost} onClick={() => loadBatch()}>Try again</button>
+        </div>
+      ) : loading ? (
+        <div className={`${card} p-6 text-center text-sm font-semibold`}>
+          Finding images for the next batch of {BATCH_SIZE}…
+        </div>
+      ) : cards.length === 0 ? (
+        <div className={`${card} p-6 text-center space-y-2`}>
+          <CheckCircleIcon className="w-10 h-10 mx-auto text-emerald-600" />
+          <p className="font-bold">No more missing images in this queue.</p>
+          <p className="text-sm text-gray-600 dark:text-slate-400">
+            {doneSession ? `${doneSession} applied this session. ` : ""}
+            Skipped items return on Start over.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3" data-image-finder-batch-grid>
+            {cards.map((item) => {
+              const cand = item.candidates[item.candidateIdx] || null;
+              const low = cand && (cand.lowConfidence || isLowConfidence(cand.score));
+              const cardBusy = busy === item.key;
+              return (
+                <article key={item.key}
+                  className={`${card} p-3 space-y-2 ${low ? "ring-2 ring-red-500" : item.checked && cand ? "ring-2 ring-emerald-500" : ""}`}
+                  data-batch-card={item.key}>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="font-extrabold text-sm truncate" title={item.name}>{item.name}</h2>
+                      <p className="text-xs text-gray-500 dark:text-slate-400 truncate">
+                        {item.type === "brand" ? "Brand logo" : [item.brandName, item.formulation, item.packSize ? `Pack of ${item.packSize}` : ""].filter(Boolean).join(" · ") || "Product"}
+                      </p>
+                    </div>
+                    {cand && <ScoreBadge score={cand.score} />}
+                  </div>
+
+                  <div className="grid place-items-center h-40 rounded-lg bg-gray-50 dark:bg-slate-800 overflow-hidden">
+                    {cand ? (
+                      <img src={cand.imageUrl} alt={cand.title || `Candidate for ${item.name}`}
+                        className="max-h-40 max-w-full object-contain"
+                        onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                    ) : (
+                      <span className="text-center text-gray-400 px-3">
+                        <PhotoIcon className="w-9 h-9 mx-auto" />
+                        <span className="block text-xs font-bold mt-1">
+                          {item.error || "No candidate found"}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {low && (
+                    <p className="flex items-start gap-1.5 text-xs font-bold text-red-700 dark:text-red-300" role="alert">
+                      <ExclamationTriangleIcon className="w-4 h-4 shrink-0" />
+                      Low-confidence match — not ticked. Check name, strength and pack before ticking.
+                    </p>
+                  )}
+                  {cand && (
+                    <div className="text-xs space-y-1">
+                      {cand.title && <p className="font-semibold line-clamp-2" title={cand.title}>{cand.title}</p>}
+                      <p className="text-gray-500 dark:text-slate-400">
+                        Source: {cand.sourceUrl ? (
+                          <a href={cand.sourceUrl} target="_blank" rel="noopener noreferrer"
+                            className="inline-flex items-center gap-0.5 text-indigo-700 dark:text-indigo-300 hover:underline font-bold">
+                            {cand.sourceName || cand.sourceUrl}
+                            <ArrowTopRightOnSquareIcon className="w-3 h-3" />
+                          </a>
+                        ) : (cand.sourceName || "Unknown")}
+                      </p>
+                      {cand.reasons.length > 0 && (
+                        <p className="text-gray-500 dark:text-slate-400 line-clamp-2" title={cand.reasons.join("; ")}>
+                          Why: {cand.reasons.join("; ")}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {item.candidates.length > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      <button type="button" className={`${btnSmall} ${btnGhost}`} disabled={item.candidateIdx === 0 || cardBusy}
+                        onClick={() => moveCandidate(item, -1)} aria-label={`Previous candidate for ${item.name}`}>
+                        <ChevronLeftIcon className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="text-xs font-bold flex-1 text-center">
+                        Candidate {item.candidateIdx + 1} of {item.candidates.length}
+                      </span>
+                      <button type="button" className={`${btnSmall} ${btnGhost}`} disabled={item.candidateIdx >= item.candidates.length - 1 || cardBusy}
+                        onClick={() => moveCandidate(item, 1)} aria-label={`Next candidate for ${item.name}`}>
+                        Next <ChevronRightIcon className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <label className={`flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-bold ${cand ? "bg-gray-50 dark:bg-slate-800 cursor-pointer" : "opacity-50"}`}>
+                    <input type="checkbox" className="w-4 h-4" disabled={!cand || cardBusy}
+                      checked={Boolean(item.checked && cand)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        if (checked && low && !window.confirm(
+                          `Low-confidence match for ${item.name}. The picture may show a different strength or pack.\n\nTick it for this batch anyway?`
+                        )) return;
+                        updateCard(item.key, { checked, lowConfirmed: Boolean(checked && low) });
+                      }} />
+                    Apply this image
+                  </label>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    <button type="button" className={`${btnSmall} bg-indigo-600 hover:bg-indigo-700 text-white`}
+                      disabled={cardBusy || enabled === false} onClick={() => searchAgain(item)}>
+                      <MagnifyingGlassIcon className="w-3.5 h-3.5" /> {cardBusy ? "Working…" : "Search again"}
+                    </button>
+                    <button type="button" className={`${btnSmall} bg-red-600 hover:bg-red-700 text-white`}
+                      disabled={!cand || cardBusy} onClick={() => rejectCandidate(item)}>
+                      <XCircleIcon className="w-3.5 h-3.5" /> Reject
+                    </button>
+                    <button type="button" className={`${btnSmall} ${btnGhost}`}
+                      disabled={cardBusy} onClick={() => skipCard(item)}>
+                      <ForwardIcon className="w-3.5 h-3.5" /> Skip
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 sticky bottom-3">
+            <p className="text-sm font-bold bg-white/90 dark:bg-slate-900/90 rounded-lg px-3 py-2 border border-gray-200 dark:border-slate-700">
+              Batch {batchNo}: {counts.checked} of {counts.total} ticked
+              {counts.lowConfidence ? ` · ${counts.lowConfidence} low-confidence (unticked unless you tick them)` : ""}
+            </p>
+            <button type="button" onClick={acceptBatch} disabled={Boolean(busy)}
+              className={`${btn} bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg`}>
+              <SparklesIcon className="w-5 h-5" />
+              {busy === "accept" ? "Applying…" : `Accept batch & load next ${BATCH_SIZE}`}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

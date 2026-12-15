@@ -187,6 +187,9 @@ app.use('/api', require('./routes/advanceTax'));
 // Zakat snapshot (/api/zakat/*): capture/finalise/revision, paid
 // tracking, statement print/PDF, year comparison. Default OFF.
 app.use('/api', require('./routes/zakat'));
+// AI image finder (/api/image-finder/*): pending candidates only,
+// human approve applies; never auto-applies. Default OFF / no provider.
+app.use('/api', require('./routes/imageFinder'));
 // Home / Personal Use issue HU- (/api/home-issues/*): stock out at
 // cost to drawings/welfare/salary/promotion/consumables, categories
 // user-configurable, monthly report, home-customer migration.
