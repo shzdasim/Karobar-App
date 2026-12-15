@@ -168,7 +168,7 @@ test('scan with no provider configured is a clear setup error, applies nothing',
   const settings = await api(adminToken, '/api/image-finder/settings');
   assert.equal(settings.status, 200);
   assert.equal(settings.json.image_finder_enabled, 0);
-  assert.equal(settings.json.image_finder_provider, 'none');
+  assert.equal(settings.json.image_finder_provider, 'google');
   assert.equal(settings.json.configured, false);
   assert.equal(settings.json.has_api_key, false);
   assert.ok(!('image_finder_api_key' in settings.json));
@@ -183,16 +183,18 @@ test('scan with no provider configured is a clear setup error, applies nothing',
 });
 
 test('settings save: key is write-only, provider validated', async () => {
-  const bad = await api(adminToken, '/api/image-finder/settings', {
-    method: 'PUT', body: { image_finder_provider: 'nope' },
-  });
-  assert.equal(bad.status, 422);
+  for (const p of ['nope', 'duckduckgo', 'bing', 'generic_http', 'none']) {
+    const bad = await api(adminToken, '/api/image-finder/settings', {
+      method: 'PUT', body: { image_finder_provider: p },
+    });
+    assert.equal(bad.status, 422, `${p} must be refused — Google only`);
+  }
 
   const saved = await api(adminToken, '/api/image-finder/settings', {
     method: 'PUT',
     body: {
-      image_finder_enabled: 1, image_finder_provider: 'generic_http',
-      image_finder_endpoint: 'https://search.example.test/images?q={query}',
+      image_finder_enabled: 1, image_finder_provider: 'google',
+      image_finder_google_cx: 'test-cx-123',
       image_finder_api_key: 'test-secret-key',
     },
   });
@@ -416,22 +418,63 @@ test('batch mode: 20 grid, resume reuses pending, partial accept, low not auto, 
   assert.ok(b2.json.items.every((i) => i.entity.name >= 'BatchMed 21'));
 });
 
-// Live-test regression (2026-12-14): DuckDuckGo i.js results carry
-// { image, thumbnail, url: <source page>, source: 'Bing' }. The normalizer
-// must take image_url from r.image and source_url from r.url — never the
-// other way round, and never the 'Bing' label as a URL.
-test('normalizeResults maps the real DuckDuckGo shape correctly', () => {
+// Google Custom Search image item shape:
+// { title, link: <image>, image: { contextLink, thumbnailLink } }.
+test('normalizeResults maps the Google Custom Search shape correctly', () => {
   const out = finder.normalizeResults({
-    results: [{
+    items: [{
       title: 'Panadol Extra 500mg GSK',
-      image: 'https://cdn.example.pk/panadol-extra.jpg',
-      thumbnail: 'https://tse.example.net/th?id=panadol',
-      url: 'https://www.naheed.pk/gsk-panadol-extra',
-      source: 'Bing',
+      link: 'https://cdn.example.pk/panadol-extra.jpg',
+      image: {
+        contextLink: 'https://www.naheed.pk/gsk-panadol-extra',
+        thumbnailLink: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:abc',
+        width: 800, height: 800,
+      },
     }],
   }, 12);
   assert.equal(out.length, 1);
   assert.equal(out[0].image_url, 'https://cdn.example.pk/panadol-extra.jpg');
   assert.equal(out[0].source_url, 'https://www.naheed.pk/gsk-panadol-extra');
-  assert.equal(out[0].thumbnail_url, 'https://tse.example.net/th?id=panadol');
+  assert.equal(out[0].thumbnail_url, 'https://encrypted-tbn0.gstatic.com/images?q=tbn:abc');
+  assert.deepEqual(finder.PROVIDERS, ['google']);
+});
+
+test('placeholder: black bg white name PNG, batch no-image applies it', async () => {
+  const svg = finder.placeholderSvg('Abbott');
+  assert.match(svg, /fill="#000000"/);
+  assert.match(svg, /fill="#ffffff"/);
+  assert.match(svg, />Abbott</);
+  const gen = await finder.generatePlaceholderImage('Abbott');
+  assert.equal(gen.ext, 'png');
+  assert.equal(gen.buf[0], 0x89); // PNG magic
+
+  // Brand with no Google results -> no_image_found + placeholder in batch.
+  dbq("INSERT INTO brands (name) VALUES ('NoImageBrandXYZ');");
+  const nbId = Number(dbq("SELECT id FROM brands WHERE name='NoImageBrandXYZ';"));
+  finder.setSearchProviderForTests(async () => []);
+  const batch = await api(adminToken, '/api/image-finder/batch/next', {
+    method: 'POST', body: { type: 'brand', search: 'NoImageBrandXYZ', size: 20, exclude: [] },
+  });
+  assert.equal(batch.status, 200, batch.text.slice(0, 300));
+  assert.equal(batch.json.items.length, 1);
+  assert.equal(batch.json.items[0].no_image_found, true);
+  assert.deepEqual(batch.json.items[0].placeholder,
+    { name: 'NoImageBrandXYZ', background: '#000000', text_color: '#ffffff' });
+  assert.equal(brandImage(nbId), '', 'not applied before batch accept');
+
+  const apply = await api(adminToken, '/api/image-finder/batch/apply', {
+    method: 'POST',
+    body: { placeholders: [{ entity_type: 'brand', entity_id: nbId }] },
+  });
+  assert.equal(apply.status, 200, apply.text.slice(0, 300));
+  assert.equal(apply.json.counts.placeholders, 1);
+  assert.match(brandImage(nbId), new RegExp(`^brands/${nbId}-placeholder-[0-9a-f]+\\.png$`));
+  assert.ok(fs.existsSync(path.join(STORAGE_DIR, brandImage(nbId))));
+  const prov = dbq(`SELECT provider FROM image_finder_provenance WHERE entity_type='brand' AND entity_id=${nbId} ORDER BY id DESC LIMIT 1;`);
+  assert.equal(prov, 'placeholder');
+  // Second placeholder on imaged brand is refused.
+  const again = await api(adminToken, '/api/image-finder/placeholder', {
+    method: 'POST', body: { entity_type: 'brand', entity_id: nbId },
+  });
+  assert.equal(again.status, 409);
 });

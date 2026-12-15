@@ -42,7 +42,7 @@ router.get('/image-finder/settings', requirePerm('setting.view', 'product.view',
 router.put('/image-finder/settings', requirePerm('setting.update'), async (req, res) => {
   try {
     const allowed = ['image_finder_enabled', 'image_finder_provider', 'image_finder_api_key',
-      'image_finder_endpoint', 'image_finder_max_results', 'image_finder_max_bytes',
+      'image_finder_google_cx', 'image_finder_max_results', 'image_finder_max_bytes',
       'image_finder_trusted_domains'];
     const patch = {};
     for (const k of allowed) if (req.body?.[k] !== undefined) patch[k] = req.body[k];
@@ -155,10 +155,23 @@ router.post('/image-finder/batch/apply', requirePerm('product.update', 'brand.up
       approve: Array.isArray(req.body?.approve) ? req.body.approve : [],
       reject: Array.isArray(req.body?.reject) ? req.body.reject : [],
       skip: Array.isArray(req.body?.skip) ? req.body.skip : [],
+      placeholders: Array.isArray(req.body?.placeholders) ? req.body.placeholders : [],
       userId: req.user?.id || null,
       canUpdate: (t) => entityPerm(req.user, t, 'update'),
     });
-    return res.json({ ...result, message: `Batch applied: ${result.counts.approved} approved, ${result.counts.failed} failed.` });
+    return res.json({ ...result, message: `Batch applied: ${result.counts.approved} approved, ${result.counts.placeholders || 0} name placeholders, ${result.counts.failed} failed.` });
+  } catch (e) { return fail(res, e); }
+});
+
+// Name placeholder (black bg, white name) for an item Google found nothing for.
+router.post('/image-finder/placeholder', requirePerm('product.update', 'brand.update'), async (req, res) => {
+  try {
+    const { entityType, entityId } = parseEntity(req.body || {});
+    if (!entityPerm(req.user, entityType, 'update')) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    const result = await finder.applyPlaceholder(entityType, entityId, { userId: req.user?.id || null });
+    return res.json({ ...result, message: 'Name placeholder applied.' });
   } catch (e) { return fail(res, e); }
 });
 

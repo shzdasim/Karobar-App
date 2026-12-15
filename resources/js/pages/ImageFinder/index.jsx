@@ -110,8 +110,11 @@ export default function ImageFinderPage() {
     try {
       const { data } = await axios.post("/api/image-finder/search", { entity_type: cardItem.type, entity_id: cardItem.id });
       const found = sortCandidates((data?.candidates || []).map(normalizeCandidate));
-      updateCard(cardItem.key, { candidates: found, candidateIdx: 0, checked: defaultBatchChecked(found[0]), lowConfirmed: false, error: "" });
-      if (!found.length) toast(`No candidates found for ${cardItem.name}.`);
+      updateCard(cardItem.key, { candidates: found, candidateIdx: 0,
+        checked: found.length ? defaultBatchChecked(found[0]) : true,
+        usePlaceholder: found.length === 0, noImageFound: found.length === 0,
+        lowConfirmed: false, error: "" });
+      if (!found.length) toast(`Google found no image for ${cardItem.name} — name placeholder will be placed.`);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Image search failed.");
     } finally { setBusy(""); }
@@ -126,7 +129,9 @@ export default function ImageFinderPage() {
       updateCard(cardItem.key, (c) => {
         const remaining = c.candidates.filter((_, i) => i !== c.candidateIdx);
         const idx = Math.min(c.candidateIdx, Math.max(remaining.length - 1, 0));
-        return { candidates: remaining, candidateIdx: idx, checked: defaultBatchChecked(remaining[idx]), lowConfirmed: false };
+        return { candidates: remaining, candidateIdx: idx,
+          checked: remaining.length ? defaultBatchChecked(remaining[idx]) : false,
+          usePlaceholder: remaining.length === 0, noImageFound: false, lowConfirmed: false };
       });
       toast.success("Candidate rejected — next candidate shown.");
     } catch (err) { toast.error(err?.response?.data?.message || "Could not reject."); }
@@ -158,16 +163,16 @@ export default function ImageFinderPage() {
       return cand && (cand.lowConfidence || isLowConfidence(cand.score)) && !c.checked;
     }).length;
     if (!window.confirm(
-      `Accept this batch?\n\n${payload.approve.length} image(s) will be applied.` +
+      `Accept this batch?\n\n${payload.approve.length} Google image(s) and ${payload.placeholders.length} name placeholder(s) will be applied.` +
       (lowUnchecked ? `\n${lowUnchecked} low-confidence card(s) are unticked and will NOT be applied.` : "") +
       `\n${cards.length - payload.approve.length} card(s) left for later. The next batch of ${BATCH_SIZE} will load.`
     )) return;
     setBusy("accept");
     try {
       let approved = 0; let failed = 0;
-      if (payload.approve.length) {
+      if (payload.approve.length || payload.placeholders.length) {
         const { data } = await axios.post("/api/image-finder/batch/apply", payload);
-        approved = data?.counts?.approved || 0;
+        approved = (data?.counts?.approved || 0) + (data?.counts?.placeholders || 0);
         failed = data?.counts?.failed || 0;
         const failedIds = new Set((data?.results || []).filter((r) => !r.ok).map((r) => r.candidate_id));
         if (failed) toast.error(`${failed} image(s) failed to apply — they stay in the queue.`);
@@ -197,8 +202,9 @@ export default function ImageFinderPage() {
             <PhotoIcon className="w-7 h-7" /> AI Image Finder
           </h1>
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-1 max-w-2xl">
-            Batch mode: {BATCH_SIZE} products/brands at a time. Check the grid, change
+            Google Images only. Batch mode: {BATCH_SIZE} products/brands at a time. Check the grid, change
             any card you do not like, then accept the batch — the next {BATCH_SIZE} load automatically.
+            Where Google found nothing, the name placeholder (black background, white text) is pre-ticked.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -227,8 +233,8 @@ export default function ImageFinderPage() {
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-sm">
           <ExclamationTriangleIcon className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300" />
           <p className="flex-1">
-            Image Finder is switched <strong>off</strong>. Turn it on and choose a provider
-            {provider ? <> (currently <strong>{provider}</strong>)</> : null} in Settings before searching.
+            Image Finder is switched <strong>off</strong>. Turn it on and add the Google
+            API key + Search Engine ID (cx) in Settings before searching.
           </p>
           <Link to="/settings#cube" className={`${btn} bg-amber-600 hover:bg-amber-700 text-white`}>
             Open Image Finder settings
@@ -287,7 +293,7 @@ export default function ImageFinderPage() {
         </div>
       ) : loading ? (
         <div className={`${card} p-6 text-center text-sm font-semibold`}>
-          Finding images for the next batch of {BATCH_SIZE}…
+          Searching Google Images for the next batch of {BATCH_SIZE}…
         </div>
       ) : cards.length === 0 ? (
         <div className={`${card} p-6 text-center space-y-2`}>
@@ -325,10 +331,10 @@ export default function ImageFinderPage() {
                         className="max-h-40 max-w-full object-contain"
                         onError={(e) => { e.currentTarget.style.display = "none"; }} />
                     ) : (
-                      <span className="text-center text-gray-400 px-3">
-                        <PhotoIcon className="w-9 h-9 mx-auto" />
-                        <span className="block text-xs font-bold mt-1">
-                          {item.error || "No candidate found"}
+                      <span className="grid place-items-center w-full h-full bg-black text-white px-3"
+                        data-name-placeholder={item.name}>
+                        <span className="text-center font-extrabold text-xl leading-tight break-words">
+                          {item.name}
                         </span>
                       </span>
                     )}
@@ -338,6 +344,13 @@ export default function ImageFinderPage() {
                     <p className="flex items-start gap-1.5 text-xs font-bold text-red-700 dark:text-red-300" role="alert">
                       <ExclamationTriangleIcon className="w-4 h-4 shrink-0" />
                       Low-confidence match — not ticked. Check name, strength and pack before ticking.
+                    </p>
+                  )}
+                  {!cand && (
+                    <p className="text-xs font-bold">
+                      {item.error
+                        ? `Google search error: ${item.error} Tick below only if you want the name placeholder instead.`
+                        : "Google found no image — this black name placeholder will be placed."}
                     </p>
                   )}
                   {cand && (
@@ -376,9 +389,9 @@ export default function ImageFinderPage() {
                     </div>
                   )}
 
-                  <label className={`flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-bold ${cand ? "bg-gray-50 dark:bg-slate-800 cursor-pointer" : "opacity-50"}`}>
-                    <input type="checkbox" className="w-4 h-4" disabled={!cand || cardBusy}
-                      checked={Boolean(item.checked && cand)}
+                  <label className="flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-bold bg-gray-50 dark:bg-slate-800 cursor-pointer">
+                    <input type="checkbox" className="w-4 h-4" disabled={cardBusy}
+                      checked={Boolean(item.checked && (cand || item.usePlaceholder))}
                       onChange={(e) => {
                         const checked = e.target.checked;
                         if (checked && low && !window.confirm(
@@ -386,7 +399,7 @@ export default function ImageFinderPage() {
                         )) return;
                         updateCard(item.key, { checked, lowConfirmed: Boolean(checked && low) });
                       }} />
-                    Apply this image
+                    {cand ? "Apply this Google image" : "Apply name placeholder"}
                   </label>
 
                   <div className="flex flex-wrap gap-1.5">

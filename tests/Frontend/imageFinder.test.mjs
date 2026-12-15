@@ -73,34 +73,33 @@ test('settings parse: disabled by default, real provider list, key write-only', 
   const { parseImageFinderSettings, providerMeta } = await util();
   const d = parseImageFinderSettings({});
   assert.equal(d.enabled, false);
-  assert.equal(d.provider, 'none');
+  assert.equal(d.provider, 'google');
   assert.equal(d.hasApiKey, false);
-  assert.deepEqual(d.providers.map((p) => p.value),
-    ['none', 'duckduckgo', 'bing', 'generic_http']);
-  assert.ok(d.providers.some((p) => !p.needs_key && p.value !== 'none'),
-    'a no-key provider is offered');
+  assert.deepEqual(d.providers.map((p) => p.value), ['google'],
+    'Google only — no DuckDuckGo/Bing/custom provider');
 
   const on = parseImageFinderSettings({
-    image_finder_enabled: 1, image_finder_provider: 'bing', has_api_key: true,
+    image_finder_enabled: 1, image_finder_provider: 'google', has_api_key: true, image_finder_google_cx: 'cx-123',
   });
   assert.equal(on.enabled, true);
   assert.equal(providerMeta(on).needs_key, true);
-  assert.equal(providerMeta({ provider: 'generic_http' }).needs_endpoint, true);
+  assert.equal(providerMeta(on).needs_cx, true);
+  assert.equal(on.googleCx, 'cx-123');
 });
 
 test('settings payload: blank key keeps stored key, clear flag explicit', async () => {
   const { buildSettingsPayload } = await util();
   // Blank key = omitted (backend keeps stored key); clear = "" explicitly.
   assert.deepEqual(
-    buildSettingsPayload({ enabled: true, provider: 'bing', endpoint: '', maxResults: 12, apiKey: '  ' }),
-    { image_finder_enabled: 1, image_finder_provider: 'bing', image_finder_endpoint: '', image_finder_max_results: 12 },
+    buildSettingsPayload({ enabled: true, maxResults: 12, apiKey: '  ', googleCx: ' cx-9 ' }),
+    { image_finder_enabled: 1, image_finder_provider: 'google', image_finder_google_cx: 'cx-9', image_finder_max_results: 12 },
   );
   assert.equal(
-    buildSettingsPayload({ enabled: true, provider: 'bing', apiKey: ' secret-key ' }).image_finder_api_key,
+    buildSettingsPayload({ enabled: true, apiKey: ' secret-key ' }).image_finder_api_key,
     'secret-key',
   );
   assert.equal(
-    buildSettingsPayload({ enabled: false, provider: 'bing', apiKey: 'ignored', clearApiKey: true }).image_finder_api_key,
+    buildSettingsPayload({ enabled: false, apiKey: 'ignored', clearApiKey: true }).image_finder_api_key,
     '',
   );
 });
@@ -112,7 +111,8 @@ test('page: batch grid of 20, change any card, accept batch, low never auto', ()
     assert.ok(page.includes(ep), ep);
   }
   for (const label of ['Batch mode', 'Accept batch', 'load next', 'Search again',
-                       'Reject', 'Skip', 'Apply this image', 'Low-confidence match',
+                       'Reject', 'Skip', 'Apply this Google image', 'Apply name placeholder',
+                       'Google Images only', 'data-name-placeholder', 'Low-confidence match',
                        'Nothing is applied automatically', 'data-image-finder-batch-grid',
                        'sessionStorage']) {
     assert.ok(page.includes(label), label);
@@ -143,9 +143,27 @@ test('batch helpers: low confidence unticked + excluded from payload, partial ac
   assert.deepEqual(p2.approve.map((a) => a.candidate_id), [10, 20]);
   assert.equal(p2.approve[1].confirm_low_confidence, true);
   assert.equal(batchCounts(cards).lowConfidence, 1);
+  // No Google image -> black/white name placeholder, pre-ticked, in payload.
+  const noImg = normalizeBatchItem({
+    entity: { entity_type: 'brand', id: 7, name: 'Abbott' },
+    candidates: [], no_image_found: true,
+    placeholder: { name: 'Abbott', background: '#000000', text_color: '#ffffff' },
+  });
+  assert.equal(noImg.checked, true);
+  assert.equal(noImg.usePlaceholder, true);
+  assert.deepEqual(buildBatchApplyPayload([noImg]).placeholders,
+    [{ entity_type: 'brand', entity_id: 7 }]);
+  noImg.checked = false;
+  assert.deepEqual(buildBatchApplyPayload([noImg]).placeholders, []);
+  // Search error is NOT "not found": placeholder not pre-ticked.
+  const errCard = normalizeBatchItem({
+    entity: { entity_type: 'brand', id: 8, name: 'Getz' },
+    candidates: [], error: 'Google Images search failed', no_image_found: false,
+  });
+  assert.equal(errCard.checked, false);
 });
 
-test('settings card: enable/provider/masked key, server-stored explanation', () => {
+test('settings card: Google only, cx + masked key, setup steps', () => {
   const card = read('resources/js/components/settings/ImageFinderSetting.jsx');
   assert.ok(card.includes('/api/image-finder/settings'));
   assert.ok(card.includes('type={showKey ? "text" : "password"}'), 'key field masked');
@@ -153,6 +171,10 @@ test('settings card: enable/provider/masked key, server-stored explanation', () 
   assert.ok(card.includes('never sent back to the browser'));
   assert.ok(card.includes('Leave the field blank to'));
   assert.ok(card.includes('data-image-finder-settings'));
+  assert.ok(card.includes('Google Images only'));
+  assert.ok(card.includes('Search Engine ID (cx)'));
+  assert.ok(card.includes('Custom Search API'));
+  assert.ok(!/DuckDuckGo|Bing/.test(card), 'no other search engine in settings');
   // The card never renders a full key value from the server.
   assert.ok(!card.includes('data.api_key') && !card.includes('settings.apiKey}'));
 });

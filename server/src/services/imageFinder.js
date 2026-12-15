@@ -6,12 +6,14 @@
 // Every approval writes an append-only provenance row (source URL, score,
 // approver) so a wrong pack photo can always be traced and replaced.
 //
-// Search provider is configurable in settings (image_finder_* columns):
-//   none        -> not configured; scan returns a clear setup error
-//   generic_http-> GET a JSON endpoint ({query} placeholder or ?q=),
-//                  optional API key sent as Bearer + X-Api-Key
-//   bing        -> Bing Image Search v7 (API key required)
-//   duckduckgo  -> DuckDuckGo image search (no key; best-effort, may break)
+// GOOGLE ONLY (Malik, 2026-12-15): the one and only search engine is Google
+// Images via the official Custom Search JSON API (searchType=image), which
+// needs a Google API key + Programmable Search Engine ID (cx) in settings.
+// DuckDuckGo/Bing/custom endpoints were removed — do not re-add them.
+// Scraping google.com/search is NOT used: it is captcha-blocked (HTTP 429,
+// verified 2026-12-15) and against Google's terms.
+// When Google finds nothing, the batch card offers a generated placeholder:
+// black background, white product/brand name, applied only on batch accept.
 // Tests inject a mock provider/downloader via setSearchProviderForTests /
 // setDownloaderForTests — no network, no key needed there.
 'use strict';
@@ -23,7 +25,7 @@ const { pool } = require('../db');
 
 const isSqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
 
-const PROVIDERS = ['none', 'generic_http', 'bing', 'duckduckgo'];
+const PROVIDERS = ['google']; // Google only — no other search engine, ever
 const ENTITY_TYPES = ['product', 'brand'];
 const LOW_CONFIDENCE_BELOW = 50;
 const HIGH_CONFIDENCE_FROM = 75;
@@ -36,6 +38,7 @@ const SETTINGS_COLUMNS = [
   ['image_finder_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
   ['image_finder_provider', "VARCHAR(32) NOT NULL DEFAULT 'none'"],
   ['image_finder_api_key', 'TEXT NULL'],
+  ['image_finder_google_cx', 'VARCHAR(255) NULL'],
   ['image_finder_endpoint', 'VARCHAR(1024) NULL'],
   ['image_finder_max_results', 'INT NOT NULL DEFAULT 12'],
   ['image_finder_max_bytes', 'INT NOT NULL DEFAULT 5242880'],
@@ -103,6 +106,13 @@ function ensureImageFinderSchema() {
         }
       }
       await pool.query(candidatesTableSql(isSqlite));
+      // Google-only migration: pending candidates found by the removed
+      // DuckDuckGo/Bing providers must never be shown or applied again.
+      try {
+        await pool.query(`UPDATE image_finder_candidates SET status = 'skipped',
+          reviewed_at = CURRENT_TIMESTAMP
+          WHERE status = 'pending' AND provider <> 'google'`);
+      } catch (_) { /* table just created above; nothing to purge */ }
       await pool.query(provenanceTableSql(isSqlite));
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status)',
@@ -118,8 +128,7 @@ function ensureImageFinderSchema() {
 
 // ---------------------------------------------------------------- settings
 function normalizeSettings(row = {}) {
-  const provider = PROVIDERS.includes(String(row.image_finder_provider || 'none'))
-    ? String(row.image_finder_provider) : 'none';
+  const provider = 'google'; // forced: old duckduckgo/bing values migrate to Google
   const clampInt = (v, dflt, min, max) => {
     const n = parseInt(v, 10);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt;
@@ -128,7 +137,8 @@ function normalizeSettings(row = {}) {
     image_finder_enabled: row.image_finder_enabled ? 1 : 0,
     image_finder_provider: provider,
     image_finder_api_key: row.image_finder_api_key || null,
-    image_finder_endpoint: row.image_finder_endpoint || null,
+    image_finder_google_cx: row.image_finder_google_cx || null,
+    image_finder_endpoint: null,
     image_finder_max_results: clampInt(row.image_finder_max_results, 12, 1, 50),
     image_finder_max_bytes: clampInt(row.image_finder_max_bytes, DEFAULT_MAX_BYTES, 10240, 20 * 1024 * 1024),
     image_finder_trusted_domains: row.image_finder_trusted_domains || null,
@@ -158,7 +168,8 @@ async function saveSettings(patch) {
   }
   // Empty string clears the key/endpoint; undefined keeps the stored value.
   if (patch.image_finder_api_key === '') next.image_finder_api_key = null;
-  if (patch.image_finder_endpoint === '') next.image_finder_endpoint = null;
+  if (patch.image_finder_google_cx === '') next.image_finder_google_cx = null;
+  next.image_finder_endpoint = null; // legacy custom-endpoint column, unused
   const cols = SETTINGS_COLUMNS.map(([c]) => c);
   const [rows] = await pool.query('SELECT id FROM settings ORDER BY id ASC LIMIT 1');
   if (!rows.length) {
@@ -177,16 +188,10 @@ async function saveSettings(patch) {
 
 function isConfigured(s) {
   if (!s.image_finder_enabled) {
-    return { ok: false, reason: 'Image finder is disabled. Enable it in Image Finder settings and choose a search provider.' };
+    return { ok: false, reason: 'Image Finder is disabled. Enable it in Settings (Google Images search).' };
   }
-  if (s.image_finder_provider === 'none') {
-    return { ok: false, reason: 'No image search provider configured. Choose generic_http, bing or duckduckgo in Image Finder settings.' };
-  }
-  if (s.image_finder_provider === 'generic_http' && !s.image_finder_endpoint) {
-    return { ok: false, reason: 'generic_http provider needs an endpoint URL (use {query} as placeholder) in Image Finder settings.' };
-  }
-  if (s.image_finder_provider === 'bing' && !s.image_finder_api_key) {
-    return { ok: false, reason: 'Bing image search needs an API key in Image Finder settings.' };
+  if (!s.image_finder_api_key || !s.image_finder_google_cx) {
+    return { ok: false, reason: 'Google Images search needs a Google API key and a Programmable Search Engine ID (cx) in Image Finder settings. No other search engine is used.' };
   }
   return { ok: true };
 }
@@ -389,12 +394,22 @@ function normalizeResults(raw, limit) {
   const out = [];
   for (const r of list) {
     if (!r || typeof r !== 'object') continue;
-    // DuckDuckGo i.js shape: { image, thumbnail, url: <source page>,
-    // source: 'Bing' } — r.image must win over r.url, and r.source is a
-    // label there, not a URL (live-test bug 2026-12-14: image_url held the
-    // source page, source_url held 'Bing', domain was null).
+    // Google Custom Search image item: { title, link: <image URL>,
+    // image: { contextLink: <source page>, thumbnailLink, width, height } }.
+    if (r.image && typeof r.image === 'object' && r.link) {
+      if (!/^https?:\/\//i.test(String(r.link))) continue;
+      out.push({
+        title: String(r.title || '').slice(0, 512) || null,
+        image_url: String(r.link).slice(0, 2048),
+        thumbnail_url: r.image.thumbnailLink ? String(r.image.thumbnailLink).slice(0, 2048) : null,
+        source_url: r.image.contextLink ? String(r.image.contextLink).slice(0, 2048) : null,
+        width: r.image.width || null, height: r.image.height || null,
+      });
+      if (out.length >= limit) break;
+      continue;
+    }
     const imageUrl = r.image_url || r.imageUrl || r.contentUrl || r.original
-      || r.image || r.src || r.url || null;
+      || (typeof r.image === 'string' ? r.image : null) || r.src || r.url || null;
     if (!imageUrl || !/^https?:\/\//i.test(String(imageUrl))) continue;
     let sourceUrl = r.source_url || r.sourceUrl || r.hostPageUrl || r.page_url
       || r.pageUrl || r.link || null;
@@ -413,58 +428,43 @@ function normalizeResults(raw, limit) {
   return out;
 }
 
-async function providerGenericHttp(settings, query) {
-  let url = settings.image_finder_endpoint;
-  if (url.includes('{query}')) url = url.replace('{query}', encodeURIComponent(query));
-  else url += (url.includes('?') ? '&' : '?') + 'q=' + encodeURIComponent(query);
-  const headers = { Accept: 'application/json' };
-  if (settings.image_finder_api_key) {
-    headers.Authorization = `Bearer ${settings.image_finder_api_key}`;
-    headers['X-Api-Key'] = settings.image_finder_api_key;
-  }
-  const resp = await fetchWithTimeout(url, { headers });
-  if (!resp.ok) throw new Error(`Image search provider returned HTTP ${resp.status}`);
-  return normalizeResults(await resp.json(), settings.image_finder_max_results);
-}
-
-async function providerBing(settings, query) {
-  const endpoint = settings.image_finder_endpoint
-    || 'https://api.bing.microsoft.com/v7.0/images/search';
-  const url = `${endpoint}${endpoint.includes('?') ? '&' : '?'}q=${encodeURIComponent(query)}`
-    + `&count=${settings.image_finder_max_results}&safeSearch=Strict`;
-  const resp = await fetchWithTimeout(url, {
-    headers: { 'Ocp-Apim-Subscription-Key': settings.image_finder_api_key, Accept: 'application/json' },
+// The ONLY provider: Google Images via Custom Search JSON API.
+// GET https://customsearch.googleapis.com/customsearch/v1
+//   ?key=<Google API key>&cx=<Programmable Search Engine ID>
+//   &q=<query>&searchType=image&num=<1-10>&safe=active
+// The Programmable Search Engine must have "Image search" ON and
+// "Search the entire web" ON, and the API key's project must have the
+// Custom Search API enabled. Note: Google closed this API to new
+// customers and announced discontinuation on 2027-01-01 — existing
+// key/cx pairs keep working until then; there is no keyless Google route.
+async function providerGoogle(settings, query) {
+  const params = new URLSearchParams({
+    key: settings.image_finder_api_key,
+    cx: settings.image_finder_google_cx,
+    q: query,
+    searchType: 'image',
+    num: String(Math.min(10, Math.max(1, settings.image_finder_max_results || 10))),
+    safe: 'active',
   });
-  if (!resp.ok) throw new Error(`Bing image search returned HTTP ${resp.status}`);
-  return normalizeResults(await resp.json(), settings.image_finder_max_results);
-}
-
-async function providerDuckDuckGo(settings, query) {
-  // Best-effort, no key: fetch the vqd token, then the i.js JSON feed.
-  const page = await fetchWithTimeout(
-    `https://duckduckgo.com/?q=${encodeURIComponent(query)}&iax=images&ia=images`,
-    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KarobarApp/1.0)' } });
-  if (!page.ok) throw new Error(`DuckDuckGo returned HTTP ${page.status}`);
-  const html = await page.text();
-  const vqd = (html.match(/vqd=["']?([\d-]+)/) || [])[1];
-  if (!vqd) throw new Error('DuckDuckGo image search is unavailable right now (no token). Try another provider.');
-  const ijs = () => fetchWithTimeout(
-    `https://duckduckgo.com/i.js?l=us-en&o=json&q=${encodeURIComponent(query)}&vqd=${vqd}&f=,,,,,&p=1`,
-    { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KarobarApp/1.0)', Referer: 'https://duckduckgo.com/' } });
-  let resp;
-  try { resp = await ijs(); } catch (e) {
-    if (e?.name !== 'AbortError') throw e;
-    await new Promise((r) => setTimeout(r, 1000));
-    resp = await ijs();
+  const resp = await fetchWithTimeout(
+    `https://customsearch.googleapis.com/customsearch/v1?${params}`,
+    { headers: { Accept: 'application/json' } });
+  let body = null;
+  try { body = await resp.json(); } catch { /* non-JSON error body */ }
+  if (!resp.ok) {
+    const detail = body?.error?.message || '';
+    const hint = /api key not valid/i.test(detail)
+      ? ' Paste a valid Google API key in Image Finder settings.'
+      : resp.status === 403
+        ? ' Check that the Custom Search API is enabled for the key\'s Google Cloud project, and the daily quota (100 free queries/day).'
+        : resp.status === 400
+          ? ' Check the Search Engine ID (cx) and that Image search is turned ON in the Programmable Search Engine.'
+          : '';
+    const e = new Error(`Google Images search failed (HTTP ${resp.status})${detail ? `: ${detail}` : ''}.${hint}`);
+    e.status = 422; e.code = 'google_search_failed';
+    throw e;
   }
-  if (resp.status === 403 || resp.status === 429) {
-    // DDG rate-limits bursts (live test 2026-12-14: batch of 20 tripped it,
-    // single retry after a pause succeeded). One retry, then report honestly.
-    await new Promise((r) => setTimeout(r, 2000));
-    resp = await ijs();
-  }
-  if (!resp.ok) throw new Error(`DuckDuckGo image search returned HTTP ${resp.status}`);
-  return normalizeResults(await resp.json(), settings.image_finder_max_results);
+  return normalizeResults(body, settings.image_finder_max_results);
 }
 
 async function searchImages(settings, query) {
@@ -478,12 +478,7 @@ async function searchImages(settings, query) {
     e.status = 422; e.code = 'image_finder_not_configured';
     throw e;
   }
-  if (settings.image_finder_provider === 'generic_http') return providerGenericHttp(settings, query);
-  if (settings.image_finder_provider === 'bing') return providerBing(settings, query);
-  if (settings.image_finder_provider === 'duckduckgo') return providerDuckDuckGo(settings, query);
-  const e = new Error('No image search provider configured.');
-  e.status = 422; e.code = 'image_finder_not_configured';
-  throw e;
+  return providerGoogle(settings, query); // Google only
 }
 
 // -------------------------------------------------------------------- scan
@@ -781,6 +776,90 @@ async function listProvenance({ entityType = null, entityId = null, limit = 100 
 }
 
 
+// ------------------------------------------------- name placeholder image
+// Malik: when Google finds no image, place the product/brand NAME instead —
+// black background, white text (e.g. "Abbott"). Generated locally, no
+// network, clean bold typography, word-wrapped and auto-sized.
+function escapeXml(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function wrapName(name, maxChars) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  const lines = []; let line = '';
+  for (const w of words) {
+    if (line && (line + ' ' + w).length > maxChars) { lines.push(line); line = w; }
+    else line = line ? line + ' ' + w : w;
+    while (line.length > maxChars) { lines.push(line.slice(0, maxChars)); line = line.slice(maxChars); }
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, 5).length ? lines.slice(0, 5) : ['—'];
+}
+function placeholderSvg(name, size = 800) {
+  const clean = String(name || '').trim() || '—';
+  // Pick the largest font whose wrapped lines fit the square with padding.
+  let font = 150; let lines = wrapName(clean, 8);
+  for (const f of [150, 128, 108, 92, 78, 66, 56, 48, 40]) {
+    const maxChars = Math.max(4, Math.floor((size * 0.84) / (f * 0.58)));
+    lines = wrapName(clean, maxChars); font = f;
+    if (lines.length * f * 1.18 <= size * 0.8) break;
+  }
+  const lineH = font * 1.18;
+  const startY = size / 2 - ((lines.length - 1) * lineH) / 2;
+  const tspans = lines.map((l, i) =>
+    `<tspan x="${size / 2}" y="${Math.round(startY + i * lineH)}">${escapeXml(l)}</tspan>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">`
+    + `<rect width="${size}" height="${size}" fill="#000000"/>`
+    + `<text font-family="Arial, Helvetica, sans-serif" font-size="${font}" font-weight="700" `
+    + `fill="#ffffff" text-anchor="middle" dominant-baseline="middle">${tspans}</text></svg>`;
+}
+async function generatePlaceholderImage(name) {
+  const svg = placeholderSvg(name);
+  try {
+    const sharp = require('sharp');
+    const buf = await sharp(Buffer.from(svg)).png().toBuffer();
+    return { buf, ext: 'png' };
+  } catch (_) {
+    // No rasterizer in this install: the SVG itself is a valid image.
+    return { buf: Buffer.from(svg), ext: 'svg' };
+  }
+}
+// Apply the name placeholder to an entity that has no image. Human-triggered
+// (batch accept / explicit button), provenance recorded as 'placeholder'.
+async function applyPlaceholder(entityType, entityId, { userId = null } = {}) {
+  await ensureImageFinderSchema();
+  const entity = await loadEntity(entityType, entityId);
+  if (!entity) { const e = new Error(`${entityType} not found`); e.status = 404; throw e; }
+  if (entity.image) {
+    const e = new Error(`${entity.name} already has an image; placeholder not applied.`);
+    e.status = 409; e.code = 'already_has_image'; throw e;
+  }
+  const { buf, ext } = await generatePlaceholderImage(entity.name);
+  const folder = entityType === 'product' ? 'products' : 'brands';
+  const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+  const fileName = `${entityId}-placeholder-${hash}.${ext}`;
+  const relPath = `${folder}/${fileName}`;
+  const absDir = path.join(storageRoot(), folder);
+  fs.mkdirSync(absDir, { recursive: true });
+  const absPath = path.join(absDir, fileName);
+  fs.writeFileSync(absPath, buf);
+  try {
+    const table = entityType === 'product' ? 'products' : 'brands';
+    await pool.query(`UPDATE ${table} SET image = ? WHERE id = ?`, [relPath, entityId]);
+    const [prov] = await pool.query(
+      `INSERT INTO image_finder_provenance
+         (entity_type, entity_id, candidate_id, stored_path, source_url, image_url,
+          provider, score, approved_by)
+       VALUES (?, ?, NULL, ?, NULL, NULL, 'placeholder', NULL, ?)`,
+      [entityType, entityId, relPath, userId]);
+    return { entity: { ...entity, image: relPath }, stored_path: relPath, provenance_id: prov.insertId, placeholder: true };
+  } catch (e) {
+    try { fs.unlinkSync(absPath); } catch { /* best effort */ }
+    throw e;
+  }
+}
+
+
 // ------------------------------------------------------------------- batch
 // Batch mode (Malik): next 20 missing items at once, grid review, change any
 // card, Accept batch applies only ticked cards, then next batch. Low
@@ -798,14 +877,21 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
     let candidates = await listCandidates({ entityType: item.entity_type, entityId: item.id, status: 'pending' });
     let error = null; let scanned = false;
     if (!candidates.length) {
-      // Pace provider calls: 20 back-to-back searches trip DDG rate limits.
+      // Pace Google calls inside a batch (quota-friendly).
       if (items.length) await new Promise((r) => setTimeout(r, 400));
       try {
         const r = await scanEntity(item.entity_type, item.id, { userId });
         candidates = r.candidates; scanned = true;
       } catch (e) { error = e.message; }
     }
-    items.push({ entity: item, candidates, error, scanned, reused_pending: !scanned && candidates.length > 0 });
+    items.push({
+      entity: item, candidates, error, scanned,
+      reused_pending: !scanned && candidates.length > 0,
+      // Google found nothing (scan ran, no error, zero candidates): the card
+      // offers the black/white name placeholder, pre-ticked in the UI.
+      no_image_found: !error && candidates.length === 0,
+      placeholder: { name: item.name, background: '#000000', text_color: '#ffffff' },
+    });
   }
   return {
     items, batch_size: limit,
@@ -821,7 +907,7 @@ async function nextBatch({ type = 'all', search = '', size = BATCH_SIZE, exclude
   };
 }
 
-async function applyBatch({ approve = [], reject = [], skip = [], userId = null, canUpdate = () => true } = {}) {
+async function applyBatch({ approve = [], reject = [], skip = [], placeholders = [], userId = null, canUpdate = () => true } = {}) {
   const results = [];
   const run = async (action, id, fn) => {
     try {
@@ -838,6 +924,17 @@ async function applyBatch({ approve = [], reject = [], skip = [], userId = null,
     const id = parseInt(a.candidate_id ?? a.id, 10);
     await run('approve', id, () => approveCandidate(id, { userId, confirmLowConfidence: a.confirm_low_confidence === true }));
   }
+  for (const ph of placeholders) {
+    const entityType = ph.entity_type; const entityId = parseInt(ph.entity_id, 10);
+    try {
+      if (!ENTITY_TYPES.includes(entityType) || !Number.isInteger(entityId)) throw Object.assign(new Error('Invalid placeholder entity.'), { status: 422 });
+      if (!canUpdate(entityType)) throw Object.assign(new Error('This action is unauthorized.'), { status: 403 });
+      const r = await applyPlaceholder(entityType, entityId, { userId });
+      results.push({ action: 'placeholder', candidate_id: null, entity_type: entityType, entity_id: entityId, ok: true, stored_path: r.stored_path });
+    } catch (e) {
+      results.push({ action: 'placeholder', candidate_id: null, entity_type: entityType, entity_id: entityId, ok: false, status: e.status || 500, code: e.code || null, message: e.message });
+    }
+  }
   for (const id0 of reject) { const id = parseInt(id0.candidate_id ?? id0, 10); await run('reject', id, () => reviewCandidate(id, 'rejected', { userId })); }
   for (const id0 of skip) { const id = parseInt(id0.candidate_id ?? id0, 10); await run('skip', id, () => reviewCandidate(id, 'skipped', { userId })); }
   const ok = results.filter((r) => r.ok);
@@ -845,6 +942,7 @@ async function applyBatch({ approve = [], reject = [], skip = [], userId = null,
     results,
     counts: {
       approved: ok.filter((r) => r.action === 'approve').length,
+      placeholders: ok.filter((r) => r.action === 'placeholder').length,
       rejected: ok.filter((r) => r.action === 'reject').length,
       skipped: ok.filter((r) => r.action === 'skip').length,
       failed: results.filter((r) => !r.ok).length,
@@ -860,5 +958,6 @@ module.exports = {
   scanEntity, queue, listCandidates, approveCandidate, reviewCandidate,
   listProvenance, getCandidate, detectImageType, assertPublicHttpUrl,
   setSearchProviderForTests, setDownloaderForTests,
+  placeholderSvg, generatePlaceholderImage, applyPlaceholder, providerGoogle,
   candidatesTableSql, provenanceTableSql, SETTINGS_COLUMNS,
 };

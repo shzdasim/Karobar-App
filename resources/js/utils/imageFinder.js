@@ -30,34 +30,16 @@
 export const LOW_CONFIDENCE_THRESHOLD = 0.5;
 export const HIGH_CONFIDENCE_THRESHOLD = 0.75;
 
+// GOOGLE ONLY (Malik): Google Images is the one and only search engine.
+// No DuckDuckGo, no Bing, no custom endpoint.
 export const PROVIDERS = [
   {
-    value: "none",
-    label: "No provider (searches off)",
-    needs_key: false,
-    needs_endpoint: false,
-    note: "Image searches will not run until a provider is chosen.",
-  },
-  {
-    value: "duckduckgo",
-    label: "DuckDuckGo image search (free, no key)",
-    needs_key: false,
-    needs_endpoint: false,
-    note: "Free and needs no API key. Good first choice; results vary for local brands.",
-  },
-  {
-    value: "bing",
-    label: "Bing image search (API key)",
+    value: "google",
+    label: "Google Images (Custom Search API)",
     needs_key: true,
+    needs_cx: true,
     needs_endpoint: false,
-    note: "Needs a Bing Search API key from Azure. Strong coverage for branded packs.",
-  },
-  {
-    value: "generic_http",
-    label: "Custom HTTP search endpoint",
-    needs_key: false,
-    needs_endpoint: true,
-    note: "Your own search service URL, with {query} as the placeholder. An API key is sent if one is saved.",
+    note: "Searches Google Images only. Needs a Google API key and a Programmable Search Engine ID (cx) with Image search turned ON.",
   },
 ];
 
@@ -184,8 +166,9 @@ export function sortCandidates(candidates = []) {
 export function parseImageFinderSettings(data = {}) {
   return {
     enabled: truthy(data.image_finder_enabled ?? data.enabled, false),
-    provider: data.image_finder_provider || data.provider || "none",
-    endpoint: data.image_finder_endpoint || "",
+    provider: "google",
+    googleCx: data.image_finder_google_cx || "",
+    endpoint: "",
     maxResults: Number(data.image_finder_max_results) || 12,
     trustedDomains: data.image_finder_trusted_domains || "",
     hasApiKey: truthy(data.has_api_key, false),
@@ -203,11 +186,11 @@ export function providerMeta(settings) {
  * key" — it is omitted entirely; clearing sends "" explicitly (backend
  * treats "" as clear, undefined as keep).
  */
-export function buildSettingsPayload({ enabled, provider, endpoint, maxResults, apiKey, clearApiKey }) {
+export function buildSettingsPayload({ enabled, maxResults, apiKey, clearApiKey, googleCx }) {
   const payload = {
     image_finder_enabled: enabled ? 1 : 0,
-    image_finder_provider: provider,
-    image_finder_endpoint: (endpoint || "").trim(),
+    image_finder_provider: "google",
+    image_finder_google_cx: (googleCx || "").trim(),
     image_finder_max_results: Number(maxResults) || 12,
   };
   const key = (apiKey || "").trim();
@@ -247,11 +230,16 @@ export function defaultBatchChecked(candidate) {
 export function normalizeBatchItem(raw = {}) {
   const item = normalizeQueueItem(raw.entity || raw);
   const candidates = sortCandidates((raw.candidates || []).map(normalizeCandidate));
+  // Google found nothing -> black/white name placeholder, pre-ticked so
+  // Accept batch places the name; user can untick or search again.
+  const noImageFound = Boolean(raw.no_image_found) && candidates.length === 0 && !raw.error;
   return {
     ...item,
     candidates,
     candidateIdx: 0,
-    checked: defaultBatchChecked(candidates[0]),
+    checked: candidates.length ? defaultBatchChecked(candidates[0]) : noImageFound,
+    usePlaceholder: candidates.length === 0,
+    noImageFound,
     lowConfirmed: false,
     error: raw.error || "",
     reusedPending: Boolean(raw.reused_pending),
@@ -261,14 +249,19 @@ export function normalizeBatchItem(raw = {}) {
 /** Payload for POST /batch/apply from grid cards (partial accept supported). */
 export function buildBatchApplyPayload(cards = []) {
   const approve = [];
+  const placeholders = [];
   for (const card of cards) {
+    if (!card.checked) continue;
     const cand = card.candidates?.[card.candidateIdx || 0];
-    if (!card.checked || !cand) continue;
+    if (!cand) {
+      if (card.usePlaceholder) placeholders.push({ entity_type: card.type, entity_id: card.id });
+      continue;
+    }
     const low = cand.lowConfidence || isLowConfidence(cand.score);
     if (low && !card.lowConfirmed) continue; // never auto-accept low confidence
     approve.push({ candidate_id: cand.id, confirm_low_confidence: Boolean(low && card.lowConfirmed) });
   }
-  return { approve, reject: [], skip: [] };
+  return { approve, reject: [], skip: [], placeholders };
 }
 
 export function batchCounts(cards = []) {
@@ -277,7 +270,8 @@ export function batchCounts(cards = []) {
     total: cards.length,
     withCandidates: withCand.length,
     noCandidates: cards.length - withCand.length,
-    checked: cards.filter((c) => c.checked && c.candidates?.[c.candidateIdx || 0]).length,
+    checked: cards.filter((c) => c.checked && (c.candidates?.[c.candidateIdx || 0] || c.usePlaceholder)).length,
+    placeholders: cards.filter((c) => c.checked && !c.candidates?.length && c.usePlaceholder).length,
     lowConfidence: withCand.filter((c) => {
       const cand = c.candidates[c.candidateIdx || 0];
       return cand.lowConfidence || isLowConfidence(cand.score);
