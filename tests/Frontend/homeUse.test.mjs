@@ -29,7 +29,7 @@ test('line maths: pack+unit units, cost estimate, PIN rule', () => {
 
 test('wiring: route, sidebar, POS, product row, settings, page tabs', () => {
   assert.match(read('resources/js/routes/index.jsx'), /path="\/home-use"/);
-  assert.match(read('resources/js/components/sidebar-templates/ClassicSidebar.jsx'),
+  assert.match(read('resources/js/utils/navigation.js'),
     /Home \/ Personal Use/);
   const pos = read('resources/js/pages/SaleInvoice/BarcodePos.jsx');
   assert.match(pos, /HomeUseQuickIssue/);

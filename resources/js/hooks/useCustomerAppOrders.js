@@ -7,11 +7,15 @@
 // the desk page itself also polls at 30s). Each cycle is one cheap
 // list call (per_page=1) for the API's per-channel counts, plus — only
 // for users with customer_app.settings — the settings read that tells
-// us whether ordering is enabled. Zero noise rule: when ordering is
-// known OFF, the nav entry and badge are hidden entirely and no alert
-// fires. A desk-only user (orders permission, no settings permission)
-// cannot read the toggle; for them the entry shows (they were given
-// the desk deliberately) and the badge counts open orders.
+// us whether ordering is enabled. When ordering is known OFF the
+// badge reads 0 and no alert fires. A desk-only user (orders
+// permission, no settings permission) cannot read the toggle; their
+// badge counts open orders.
+//
+// Visibility (Malik, 2026-12-16): the Online Orders nav entry is
+// ALWAYS shown to permitted users (Sales & POS) — hiding it while
+// ordering was OFF made the desk impossible to find. OFF only zeroes
+// the badge and silences alerts; the desk page explains the state.
 //
 // Alert: when the "received" count grows after baseline, a toast fires
 // (unless already on /online-orders, where the queue updates itself)
@@ -100,8 +104,8 @@ export function useCustomerAppOrders() {
   }, [permsLoading, canView, poll]);
 
   return {
-    // Nav entry visible only with permission and not known-OFF.
-    showNav: !permsLoading && canView && enabled !== false,
+    // Nav entry visible with permission, ordering ON or OFF.
+    showNav: !permsLoading && canView,
     openCount: enabled === false ? 0 : openCount,
     orderingEnabled: enabled,
     openDesk: () => navigate("/online-orders"),

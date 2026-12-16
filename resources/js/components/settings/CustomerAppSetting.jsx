@@ -291,10 +291,12 @@ export default function CustomerAppSetting() {
                     Enable customer ordering
                   </p>
                   <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
-                    Off by default. While off, customers cannot place orders and
-                    no Online Orders desk, badge or alerts appear in Karobar.
-                    Turning it off again is the kill switch — new orders stop
-                    immediately; orders already received stay on the desk to finish.
+                    Off by default. While off, customers cannot place orders
+                    and no badge or alerts appear; the Online Orders desk
+                    stays in the sidebar (Sales &amp; POS) so staff can always
+                    find it. Turning it off again is the kill switch — new
+                    orders stop immediately; orders already received stay on
+                    the desk to finish.
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-2.5 cursor-pointer select-none shrink-0">

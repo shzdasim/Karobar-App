@@ -122,10 +122,12 @@ test("desk page separates channels; no wholesale conversion path", () => {
   assert.match(detail, /prescription-accept/);
 });
 
-test("nav entry hidden while ordering OFF; badge from hook", () => {
+test("nav entry always visible in Sales & POS; badge from hook", () => {
+  const nav = read("resources/js/utils/navigation.js");
+  assert.match(nav, /name: "Online Orders"/);
+  assert.match(nav, /\/online-orders/);
   const sidebar = read("resources/js/components/sidebar-templates/ClassicSidebar.jsx");
-  assert.match(sidebar, /showOnlineOrders/);
-  assert.match(sidebar, /\/online-orders/);
+  assert.match(sidebar, /NAV_SECTIONS/);
   const hook = read("resources/js/hooks/useCustomerAppOrders.js");
   assert.match(hook, /CUSTOMER_APP_POLL_MS = 30000/);
   assert.match(hook, /currentWhatsAppSoundEnabled/);

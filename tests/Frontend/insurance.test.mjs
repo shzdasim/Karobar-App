@@ -127,7 +127,7 @@ test('wiring: insurance page, route, nav, customer policies', () => {
   }
   const routes = read('resources/js/routes/index.jsx');
   assert.match(routes, /path="\/insurance"/);
-  const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
+  const sidebar = read('resources/js/utils/navigation.js');
   assert.match(sidebar, /\/insurance/);
   assert.match(sidebar, /Insurance \/ TPA/);
   for (const file of [

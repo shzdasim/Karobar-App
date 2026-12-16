@@ -71,11 +71,25 @@ export default function OnlineOrders() {
   const [counts, setCounts] = useState(null);
   const [loading, setLoading] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
+  // Ordering switch state for the OFF banner (null = unknown / no
+  // settings permission — then no banner, desk works as before).
+  const [orderingEnabled, setOrderingEnabled] = useState(null);
   const firstLoadRef = useRef(true);
 
   useEffect(() => {
     document.title = "Online Orders - Karobar App";
   }, []);
+
+  useEffect(() => {
+    if (permsLoading || !has("customer_app.settings")) return undefined;
+    let alive = true;
+    const load = () => axios.get("/api/customer-app/settings")
+      .then(({ data }) => { if (alive) setOrderingEnabled(Boolean(Number(data?.ordering_enabled))); })
+      .catch(() => { /* banner is best-effort */ });
+    load();
+    window.addEventListener("customer-app-settings-changed", load);
+    return () => { alive = false; window.removeEventListener("customer-app-settings-changed", load); };
+  }, [permsLoading, has]);
 
   useEffect(() => {
     if (permsLoading || channel !== null) return;
@@ -183,6 +197,19 @@ export default function OnlineOrders() {
           </GlassBtn>
         </div>
       </GlassCard>
+
+      {orderingEnabled === false && (
+        <GlassCard className="p-4 border-l-4" style={{ borderLeftColor: "#B45309" }}>
+          <p className="text-sm font-bold text-gray-900 dark:text-white">
+            Customer ordering is OFF
+          </p>
+          <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+            Customers cannot place new orders right now. Orders already
+            received below can still be finished. Turn ordering on in{" "}
+            <Link to="/settings" className="font-bold underline">Settings → Customer App</Link>.
+          </p>
+        </GlassCard>
+      )}
 
       {/* Per-channel open counts (from the desk API) */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 max-w-2xl">
