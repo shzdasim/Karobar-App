@@ -282,7 +282,7 @@ class CityPharmacyRepository(
         address = map["address"]?.toString() ?: "",
         deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
         freeDeliveryAbove = (map["free_delivery_above"] as? Number)?.toDouble(),
-        minimumOrder = (map["minimum_order"] as? Number)?.toDouble(),
+        minimumOrder = ((map["minimum_order"] ?: map["min_order"]) as? Number)?.toDouble(),
     )
 
     private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus = OrderStatus(

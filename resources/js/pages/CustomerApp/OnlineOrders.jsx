@@ -191,10 +191,19 @@ export default function OnlineOrders() {
               </p>
             </div>
           </div>
-          <GlassBtn onClick={() => fetchOrders()} disabled={loading}>
-            <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </GlassBtn>
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Approved flat green/gold City Pharmacy wordmark; white
+                chip so it stays readable in dark/glass themes. */}
+            <img
+              src="/city-pharmacy-logo.png"
+              alt="City Pharmacy"
+              className="hidden sm:block h-10 w-auto bg-white rounded-lg border border-gray-200 px-2 py-1 object-contain"
+            />
+            <GlassBtn onClick={() => fetchOrders()} disabled={loading}>
+              <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </GlassBtn>
+          </div>
         </div>
       </GlassCard>
 

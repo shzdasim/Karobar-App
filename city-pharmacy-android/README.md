@@ -1,8 +1,10 @@
 # City Pharmacy — Android customer app (source only)
 
-Native Kotlin + Jetpack Compose, single module. Customers browse **all**
-medicines published by desktop Karobar, order for delivery (COD) or pickup
-(pay at counter), and watch live order status. A prescription reference
+Native Kotlin + Jetpack Compose, single module. Customers **register
+first, then log in** (mobile number + password, email optional, OTP
+sent to the mobile to verify it), browse **all** medicines published
+by desktop Karobar, order for delivery (COD) or pickup (pay at
+counter), and watch live order status. A prescription reference
 **and at least one uploaded prescription photo/PDF** are asked **only**
 when the cart contains a controlled/narcotic medicine
 (`requires_prescription: true`); every other medicine orders normally.
@@ -14,14 +16,16 @@ Stock quantity is never shown — only **Available / Not Available**.
 
 ## How it connects (same Firebase relay idea as Booker)
 
-Anonymous Firebase Auth (no customer accounts). Firestore contract:
+Firebase Auth customer accounts (see "Accounts & OTP" below).
+Firestore contract:
 
 | Collection | Doc | Direction | Shape |
 |---|---|---|---|
-| `customer_catalogue_manifest` | `manifest` | desktop → app | `{ manifest: {version, chunk_ids[] or chunk_count}, profile: {name, phone, address, delivery_fee, free_delivery_above, minimum_order} }` |
+| `customer_catalogue_manifest` | `current` | desktop → app | `{ manifest: {version, chunk_ids[] or chunk_count}, profile: {name, phone, address, delivery_fee, free_delivery_above, minimum_order} }` |
 | `customer_catalogue_chunks` | chunk docs | desktop → app | `{ products: [row, …] }` |
 | `customer_orders` | id = `idempotency_key` | app → desktop | `{ relay_status: "pending", uid, payload: order }` |
 | `customer_order_status` | id = `idempotency_key` | desktop → app | `{ uid, status, reference, message, confirmed_total, delivery_fee }` (app reads its own) |
+| `customer_profiles` | id = uid | app → app | `{ uid, name, phone_e164, email, updated_at }` (own doc only) |
 | Cloud Storage `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` | object | app → desktop | prescription JPG/PNG/WebP/PDF; `orderDraftId` **is** the `idempotency_key` |
 
 Catalogue row:
@@ -93,10 +97,41 @@ Suggested security rules: `firestore.rules.example` (merge with the Booker
 rules; desktop writes via Admin SDK). Note the status doc must carry `uid`
 for the read-own rule.
 
+## Accounts & OTP
+
+- **Register:** name, mobile number, optional email, password
+  (≥8 chars, letter + number). An OTP SMS verifies the mobile;
+  ordering is blocked until verification completes.
+- **Login:** mobile number + password. Session persists; logout is
+  on the Account tab. **Forgot password:** OTP to the registered
+  mobile, then set a new password.
+- Identity: the login credential is Firebase email/password with a
+  synthetic internal email derived from the number
+  (`92300…@phone.citypharmacy.app`, never shown/mailed); the real
+  email, when given, is a contact email on the profile. The OTP
+  phone credential is **linked to the same uid** — including onto a
+  pre-existing anonymous uid, so earlier orders/uploads stay
+  attached. Firestore rules require the order's phone to equal the
+  OTP-verified `phone_number` claim; anonymous ordering is closed.
+- **OTP channel/cost (researched 2026-12-16):** Firebase Phone Auth
+  SMS. First **10 SMS/day are not billed** — effectively free at
+  launch volume — then **US$0.20/SMS to Pakistan** (~Rs 56). The
+  project must be on the **Blaze** plan (card on file) with the SMS
+  region policy restricted to PK only, plus a budget alert
+  (SMS-pumping fraud is the main cost risk). At sustained
+  >10–15 OTPs/day, move OTP delivery to a local PK short-code
+  gateway (~**Rs 4.8/SMS**, e.g. SendPK Rs 10,000/2,083 OTPs, NTN +
+  authorization paperwork) and mint Firebase custom tokens
+  server-side. **Never send OTPs from the shop's WhatsApp number**
+  via unofficial automation — a ban would kill the shop inbox.
+  Email/Google sign-in is the free fallback if OTP is ever down.
+
 ## Firebase setup (config needed from Malik)
 
 1. In the **same Firebase project** the desktop relay/Booker uses, enable
-   **Authentication → Anonymous** sign-in.
+   **Authentication → Anonymous**, **Email/Password**, and **Phone**
+   sign-in. Phone OTP needs the **Blaze** plan; set the SMS region
+   policy to **Pakistan only** and add a budget alert.
 2. Register an Android app in that project. **Package name decision
    needed:** source currently uses placeholder `com.citypharmacy.customer`
    (`app/build.gradle.kts` → `applicationId`/`namespace`). Confirm or change

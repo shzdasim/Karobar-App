@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-Android-12 splash (windowBackground): cream canvas with the
+     flat green/gold wordmark centred. Android 12+ uses the splash
+     attributes in values-v31/themes.xml instead. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+    <item
+        android:width="280dp"
+        android:height="41dp"
+        android:gravity="center">
+        <bitmap
+            android:src="@drawable/city_pharmacy_logo"
+            android:gravity="center"
+            android:antialias="true"
+            android:filter="true" />
+    </item>
+</layer-list>

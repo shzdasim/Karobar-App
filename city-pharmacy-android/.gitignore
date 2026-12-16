@@ -11,3 +11,6 @@ app/google-services.json
 *.keystore
 *.jks
 keystore.properties
+
+app/google-services.json.b64
+local.properties

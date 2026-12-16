@@ -108,10 +108,16 @@ async function handleOrderData(data, relay, deps = {}) {
   }
 
   // Relay bookkeeping fields are not part of the order payload.
+  // Android writes { relay_status, uid, payload: { ...order } }; the
+  // flat shape (order fields at doc root) is also accepted so older
+  // docs/tests keep importing. Nested payload wins when present.
   const {
     doc_id: _docId, relay_status: _rs, relay_updated_at: _ru,
-    uid, created_at: _createdAt, ...payload
+    uid, created_at: _createdAt, payload: nestedPayload, ...flatPayload
   } = data;
+  const payload = (nestedPayload && typeof nestedPayload === 'object')
+    ? nestedPayload
+    : flatPayload;
 
   let result;
   try {

@@ -1,0 +1,42 @@
+# City Pharmacy desktop channel config. Extends the public config so
+# files/asarUnpack/targets stay identical; only channel identity differs.
+# Using a config file instead of -c.* CLI overrides removes all shell
+# quoting from the workflow (PowerShell run #1 mangled the overrides;
+# Git Bash + npx.cmd shim re-parsing is the remaining Windows risk).
+extends: electron-builder.yml
+
+appId: com.citypharmacy.karobar
+productName: City Pharmacy Karobar
+
+# No electron-updater metadata at all: app-update.yml is not generated,
+# so a City install has no pointer to the public GitHub release.
+# Updates are patch-manifest + manual download (build-channel.json).
+publish: null
+
+# Approved flat green/gold City Pharmacy wordmark as the City desktop
+# app icon (public Karobar icon stays in electron-builder.yml).
+win:
+  icon: DATA/city-pharmacy-icon.png
+  artifactName: "CityPharmacyKarobar-Setup-${version}.${ext}"
+
+mac:
+  icon: DATA/city-pharmacy-icon.png
+  artifactName: "CityPharmacyKarobar-${version}-${arch}.${ext}"
+
+linux:
+  icon: DATA/city-pharmacy-icon.png
+  artifactName: "CityPharmacyKarobar-${version}-${arch}.${ext}"
+  # Isolate from the public install on Linux too: distinct binary name
+  # and distinct .deb package name (default was karobar-app for both,
+  # so the City .deb would replace the public .deb).
+  executableName: city-pharmacy-karobar
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+deb:
+  packageName: city-pharmacy-karobar

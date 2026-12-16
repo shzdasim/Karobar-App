@@ -98,6 +98,7 @@ test("settings tab wired with permission gate and search keywords", () => {
   assert.match(card, /Only narcotics require a prescription/);
   assert.match(card, /All medicines are listed/);
   assert.doesNotMatch(card, /never listed|Excluded categories|Strict Rx pickup|rx_listed|strict_rx_pickup_only|excluded_category_ids/);
+  assert.match(card, /\/city-pharmacy-logo\.png/);
   assert.match(card, /\/api\/customer-app\/publish/);
   assert.match(card, /\/api\/customer-app\/blocklist/);
   assert.doesNotMatch(card, /TODO\(blocklist\)/);
@@ -107,6 +108,7 @@ test("settings tab wired with permission gate and search keywords", () => {
 
 test("desk page separates channels; no wholesale conversion path", () => {
   const desk = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
+  assert.match(desk, /\/city-pharmacy-logo\.png/);
   assert.match(desk, /channel=|channel,/);
   assert.match(desk, /Customer App · Retail/);
   assert.match(desk, /Booker · Wholesale/);

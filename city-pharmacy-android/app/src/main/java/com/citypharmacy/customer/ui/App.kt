@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -85,24 +86,45 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
         return
     }
 
+    // Register first, then login (Malik): no catalogue/cart until the
+    // mobile number is OTP-verified on a registered account.
+    if (!state.authReady) {
+        // Splash/loading: approved flat wordmark on cream.
+        Column(
+            Modifier.fillMaxSize().background(CityBackground).padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            CityPharmacyLogo(Modifier.fillMaxWidth(0.85f))
+            Spacer(Modifier.height(28.dp))
+            CircularProgressIndicator(color = CityGreen)
+        }
+        return
+    }
+    if (!state.isRegistered) {
+        AuthGate(state, viewModel)
+        return
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
+                    // Approved flat wordmark. White header: the green
+                    // "CITY" half would vanish on the deep-green bar.
                     Column {
-                        Text(
-                            state.catalogue.profile.name,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                        CityPharmacyLogo(
+                            Modifier.height(28.dp),
+                            contentDescription = state.catalogue.profile.name,
                         )
                         Text(
                             "Order medicines",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            color = Color.Gray,
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CityGreen),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
                 navigationIcon = {
                     if (state.screen == Screen.CHECKOUT || state.screen == Screen.CART) {
                         IconButton(onClick = {
@@ -110,7 +132,7 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                                 if (state.screen == Screen.CHECKOUT) Screen.CART else Screen.PRODUCTS
                             )
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = CityGreen)
                         }
                     }
                 },
@@ -135,6 +157,12 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                     label = { Text("Cart") },
                 )
                 NavigationBarItem(
+                    selected = state.screen == Screen.ACCOUNT,
+                    onClick = { viewModel.go(Screen.ACCOUNT) },
+                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    label = { Text("Account") },
+                )
+                NavigationBarItem(
                     selected = state.screen == Screen.STATUS,
                     onClick = { viewModel.go(Screen.STATUS) },
                     icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
@@ -149,6 +177,7 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                 Screen.CART -> CartScreen(state, viewModel)
                 Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
                 Screen.STATUS -> StatusScreen(state, viewModel)
+                Screen.ACCOUNT -> AccountScreen(state, viewModel)
             }
         }
     }
@@ -160,7 +189,9 @@ private fun NotConfiguredScreen() {
         Modifier.fillMaxSize().background(CityGreen).padding(24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("CITY PHARMACY", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
+            CityPharmacyLogo(Modifier.fillMaxWidth().padding(20.dp))
+        }
         Spacer(Modifier.height(16.dp))
         Text(
             "Firebase is not configured yet.\n\n" +
@@ -440,8 +471,8 @@ private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
 
 @Composable
 private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
-    var name by remember { mutableStateOf("") }
-    var phone by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(state.account?.name ?: "") }
+    var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
     var address by remember { mutableStateOf("") }
     var area by remember { mutableStateOf("") }
     var prescriptionRef by remember { mutableStateOf("") }
@@ -473,8 +504,9 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
         OutlinedTextField(name, { name = it }, label = { Text("Your name *") },
             modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(
-            phone, { phone = it }, label = { Text("Mobile number *") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
+            phone, { phone = it }, label = { Text("Mobile number (verified)") },
+            supportingText = { Text("Orders are placed from your verified mobile number") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, readOnly = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
         )
         if (fulfilment == Fulfilment.DELIVERY) {
@@ -643,6 +675,32 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun Centered(content: @Composable () -> Unit) {
+private fun AccountScreen(state: UiState, viewModel: AppViewModel) {
+    val account = state.account
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("My account", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Card(colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!account?.name.isNullOrBlank()) {
+                    Text(account!!.name, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+                Text("Mobile: ${account?.phoneE164 ?: ""}")
+                if (!account?.email.isNullOrBlank()) Text("Email: ${account!!.email}")
+                Text(
+                    if (account?.phoneVerified == true) "Mobile verified ✓" else "Mobile not verified",
+                    color = CityGreen, fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        OutlinedButton(
+            onClick = { viewModel.logout() },
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text("Log out") }
+    }
+}
+
+@Composable
+fun Centered(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
 }

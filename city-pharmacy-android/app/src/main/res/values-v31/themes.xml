@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ splash: cream background, launcher icon (flat
+         green/gold wordmark on white) as the splash icon. -->
+    <style name="Theme.CityPharmacy" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#064E3B</item>
+        <item name="android:navigationBarColor">#064E3B</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:windowSplashScreenBackground">#FAF8F3</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#FFFFFF</item>
+    </style>
+</resources>

@@ -1,26 +1,33 @@
-// City Pharmacy customer app — Firestore security rules (Phase 2,
-// 2026-12-16). Paste into Firebase console → Firestore Database →
-// Rules, in the SAME Firebase project the shop configured on the
-// Karobar Bookers page (the customer relay shares that project).
+// City Pharmacy customer app — Firestore security rules (updated
+// 2026-12-16 for registered accounts). Paste into Firebase console →
+// Firestore Database → Rules, in the SAME Firebase project the shop
+// configured on the Karobar Bookers page (the customer relay shares
+// that project).
 //
 // IMPORTANT: MERGE these match blocks with the existing Booker rules
 // (booker_pairing_claims etc. from the Bookers page guide) — do not
 // replace the whole file, or Booker pairing will break. The shop PC
 // writes through the Admin SDK (service account), which bypasses
-// these rules; they govern only the customer Android app, which signs
-// in with Firebase Anonymous Auth (enable it in the console:
-// Authentication → Sign-in method → Anonymous).
+// these rules; they govern only the customer Android app.
+//
+// Console prerequisites (Authentication → Sign-in method):
+// - Anonymous: ON (bootstrap; registration links onto the same uid)
+// - Email/Password: ON (mobile+password login credential)
+// - Phone: ON (OTP verification; Blaze plan, SMS region = PK only)
 //
 // Contract:
 // - Catalogue (manifest + chunks): read-only for any signed-in
-//   (anonymous) customer. No client writes, ever.
-// - customer_orders: a customer creates an order doc stamped with
-//   their own uid and relay_status 'pending', and reads back only
-//   their own orders. No client update/delete — the shop PC stamps
-//   relay_status imported/failed via the Admin SDK.
-// - customer_order_status: read-only, own uid only. Only the shop PC
-//   writes status (received/accepted/packing/invoiced/dispatched/
-//   delivered/rejected/cancelled, or failed at import).
+//   customer. No client writes, ever.
+// - customer_profiles/{uid}: own doc only. phone_e164 must match the
+//   OTP-verified phone_number claim when present — a client cannot
+//   claim someone else's number.
+// - customer_orders: REGISTERED + phone-verified customers only
+//   (anonymous ordering is closed). Doc shape written by Android:
+//   { relay_status: 'pending', uid, payload: { idempotency_key,
+//     customer: {name, phone, ...}, fulfilment, payment_method,
+//     lines, prescription_refs, prescription_files } }
+//   payload.customer.phone must equal the verified phone_number.
+// - customer_order_status: read-only, own uid only.
 // - Everything else: denied.
 rules_version = '2';
 service cloud.firestore {
@@ -29,8 +36,14 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
+    function phoneVerified() {
+      return signedIn()
+        && 'phone_number' in request.auth.token
+        && request.auth.token.phone_number is string
+        && request.auth.token.phone_number.size() > 0;
+    }
 
-    // ---- Catalogue: anonymous-auth read, no client writes --------
+    // ---- Catalogue: signed-in read, no client writes -------------
     match /customer_catalogue_manifest/{docId} {
       allow read: if signedIn();
       allow write: if false;
@@ -40,27 +53,43 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // ---- Orders: create-own (pending), read-own ------------------
+    // ---- Customer profile: own doc only --------------------------
+    match /customer_profiles/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 100
+        && (!('email' in request.resource.data)
+            || (request.resource.data.email is string
+                && request.resource.data.email.size() <= 200))
+        && (!('phone_e164' in request.resource.data)
+            || !phoneVerified()
+            || request.resource.data.phone_e164 == request.auth.token.phone_number)
+        && request.resource.size() < 8192;
+      allow delete: if false;
+    }
+
+    // ---- Orders: registered + phone-verified, create-own ---------
     match /customer_orders/{orderId} {
-      allow create: if signedIn()
+      allow create: if phoneVerified()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.relay_status == 'pending'
-        && request.resource.data.idempotency_key is string
-        && request.resource.data.idempotency_key.size() >= 8
-        && request.resource.data.idempotency_key.size() <= 100
-        && request.resource.data.customer is map
-        && request.resource.data.customer.name is string
-        && request.resource.data.customer.phone is string
-        && request.resource.data.fulfilment in ['delivery', 'pickup']
-        && request.resource.data.payment_method in ['cod', 'pay_at_pickup']
-        && request.resource.data.lines is list
-        && request.resource.data.lines.size() <= 50
-        // Prescription uploads: metadata only (storage_path under
-        // prescriptions/{uid}/, see server/storage.rules), max 5.
-        // The shop PC validates path/type/size again at import.
-        && (!('prescription_files' in request.resource.data)
-            || (request.resource.data.prescription_files is list
-                && request.resource.data.prescription_files.size() <= 5))
+        && request.resource.data.payload is map
+        && request.resource.data.payload.idempotency_key == orderId
+        && request.resource.data.payload.customer is map
+        && request.resource.data.payload.customer.name is string
+        && request.resource.data.payload.customer.phone
+             == request.auth.token.phone_number
+        && request.resource.data.payload.fulfilment in ['delivery', 'pickup']
+        && request.resource.data.payload.payment_method in ['cod', 'pay_at_pickup']
+        && request.resource.data.payload.lines is list
+        && request.resource.data.payload.lines.size() >= 1
+        && request.resource.data.payload.lines.size() <= 50
+        && (!('prescription_files' in request.resource.data.payload)
+            || (request.resource.data.payload.prescription_files is list
+                && request.resource.data.payload.prescription_files.size() <= 5))
         && request.resource.size() < 65536;
       allow read: if signedIn()
         && resource.data.uid == request.auth.uid;
@@ -75,8 +104,6 @@ service cloud.firestore {
     }
 
     // ---- Everything else denied ----------------------------------
-    // (Explicit allows above still win when merged with the Booker
-    // rules; this block only closes collections nobody granted.)
     match /{document=**} {
       allow read, write: if false;
     }

@@ -1,8 +1,13 @@
 <resources>
-    <!-- Deep green #064E3B / gold #B45309: locked City Pharmacy colours. -->
+    <color name="splash_background">#FAF8F3</color>
+    <!-- Deep green #064E3B / gold #B45309: locked City Pharmacy colours.
+         windowBackground is the splash (flat wordmark on cream) shown
+         until Compose draws; Android 12+ splash attrs live in
+         values-v31/themes.xml. -->
     <style name="Theme.CityPharmacy" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">#064E3B</item>
         <item name="android:navigationBarColor">#064E3B</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@drawable/splash_background</item>
     </style>
 </resources>

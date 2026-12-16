@@ -330,6 +330,21 @@ test('watcher import: pending order lands on desk, status + stamp written, repla
   assert.deepEqual(queue.map((d) => d.doc_id), ['doc-2']);
 });
 
+test('watcher: Android nested-payload doc imports (uid + payload shape)', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const flat = orderDoc({ doc_id: 'doc-nested', idempotency_key: 'uuid-relay-nested' });
+  const { doc_id, uid, relay_status, ...order } = flat;
+  // Exact Android CityPharmacyRepository.submitOrder shape.
+  const data = { doc_id, uid, relay_status, payload: order };
+  mock.seed('customer_orders', doc_id, { uid, relay_status, payload: order });
+  const outcome = await watcher.handleOrderData(data, relay);
+  assert.equal(outcome.outcome, 'imported');
+  const status = mock.docData('customer_order_status', 'uuid-relay-nested');
+  assert.equal(status.uid, 'anon-uid-1');
+  assert.equal(status.status, 'received');
+});
+
 test('watcher: narcotic without prescription imports HELD, status says so', async () => {
   const mock = new MockFirestore();
   const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
@@ -440,7 +455,7 @@ test('connect-info: permission-gated, public config only, no secrets', async () 
   assert.match(r.json.firestore_rules, /customer_orders/);
 });
 
-test('firestore.rules: anon catalogue read, orders create/read-own, status read-own, rest denied', () => {
+test('firestore.rules: catalogue read, registered phone-verified orders, profile own, status read-own, rest denied', () => {
   const rules = fs.readFileSync(path.join(REPO_ROOT, 'server', 'firestore.rules'), 'utf8');
   assert.match(rules, /rules_version = '2'/);
   assert.match(rules, /MERGE/); // never replace the Booker rules
@@ -450,6 +465,11 @@ test('firestore.rules: anon catalogue read, orders create/read-own, status read-
   assert.match(rules, /request\.resource\.data\.uid == request\.auth\.uid/);
   assert.match(rules, /request\.resource\.data\.relay_status == 'pending'/);
   assert.match(rules, /allow update, delete: if false;/);
+  // Registered accounts: orders need OTP-verified phone matching payload.
+  assert.match(rules, /allow create: if phoneVerified\(\)/);
+  assert.match(rules, /payload\.customer\.phone\s+== request\.auth\.token\.phone_number/);
+  assert.match(rules, /payload\.idempotency_key == orderId/);
+  assert.match(rules, /match \/customer_profiles\/\{uid\}/);
   assert.match(rules, /match \/customer_order_status\/\{statusId\} \{\s+allow read: if signedIn\(\)\s+&& resource\.data\.uid == request\.auth\.uid;\s+allow write: if false;/);
   assert.match(rules, /match \/\{document=\*\*\} \{\s+allow read, write: if false;/);
 });

@@ -5,11 +5,16 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.app.Activity
+import com.citypharmacy.customer.data.AuthProblem
+import com.citypharmacy.customer.data.AuthRepository
 import com.citypharmacy.customer.data.CityPharmacyRepository
 import com.citypharmacy.customer.data.PickedPrescriptionFile
 import com.citypharmacy.customer.data.PrescriptionFileRules
 import com.citypharmacy.customer.data.inspectPrescriptionFile
+import com.citypharmacy.customer.model.AuthValidation
 import com.citypharmacy.customer.model.CartLine
+import com.citypharmacy.customer.model.CustomerAccount
 import com.citypharmacy.customer.model.Catalogue
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
@@ -19,6 +24,8 @@ import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.PrescriptionUploadState
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.SellOption
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.storage.UploadTask
 import kotlinx.coroutines.CancellationException
@@ -33,7 +40,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-enum class Screen { PRODUCTS, CART, CHECKOUT, STATUS }
+enum class Screen { PRODUCTS, CART, CHECKOUT, STATUS, ACCOUNT }
+
+enum class AuthStep { REGISTER, LOGIN, OTP, RESET_OTP, DONE }
 
 data class UiState(
     val loading: Boolean = true,
@@ -49,7 +58,17 @@ data class UiState(
     val orderStatus: OrderStatus? = null,
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
+    // ---- account (register first, then login; OTP-verified mobile) ----
+    val authReady: Boolean = false,
+    val account: CustomerAccount? = null,
+    val authStep: AuthStep = AuthStep.REGISTER,
+    val authBusy: Boolean = false,
+    val authError: String? = null,
+    val authNotice: String? = null,
+    val pendingPhone: String = "",
+    val otpSentAt: Long = 0L,
 ) {
+    val isRegistered: Boolean get() = account != null && account.phoneVerified
     val cartCount: Int get() = cart.sumOf { it.qty }
     val cartTotal: Double get() = cart.sumOf { it.lineTotal }
     val cartHasNarcotic: Boolean get() = cart.any { it.product.requiresPrescription }
@@ -79,6 +98,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val appContext: Context = app.applicationContext
     private val prefs = app.getSharedPreferences("city_pharmacy", Context.MODE_PRIVATE)
     private var repo: CityPharmacyRepository? = null
+    private var authRepo: AuthRepository? = null
+    private var otpVerificationId: String? = null
+    private var otpResendToken: PhoneAuthProvider.ForceResendingToken? = null
+    private var pendingName: String = ""
+    private var pendingEmail: String = ""
     private var statusListener: ListenerRegistration? = null
     private val uploadTasks = mutableMapOf<String, UploadTask>()
     private val uploadJobs = mutableMapOf<String, Job>()
@@ -92,8 +116,323 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun start() {
         if (repo != null) return
         repo = CityPharmacyRepository()
+        authRepo = AuthRepository()
+        viewModelScope.launch {
+            // Anonymous bootstrap first: registration links credentials
+            // onto this uid, preserving any earlier orders/uploads.
+            runCatching { authRepo?.ensureAnonymous() }
+            val account = authRepo?.currentAccount()
+            _state.update {
+                it.copy(
+                    authReady = true,
+                    account = account,
+                    authStep = when {
+                        account != null && account.phoneVerified -> AuthStep.DONE
+                        account != null -> AuthStep.OTP
+                        else -> AuthStep.REGISTER
+                    },
+                    pendingPhone = account?.phoneE164 ?: "",
+                )
+            }
+            if (account != null && account.phoneVerified) {
+                hydrateProfile()
+                loadCatalogue()
+                _state.value.lastOrderKey?.let { listenStatus(it) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ account
+
+    fun showRegister() = _state.update {
+        it.copy(authStep = AuthStep.REGISTER, authError = null, authNotice = null)
+    }
+
+    fun showLogin() = _state.update {
+        it.copy(authStep = AuthStep.LOGIN, authError = null, authNotice = null, pendingPhone = "")
+    }
+
+    fun showReset() = _state.update {
+        it.copy(authStep = AuthStep.RESET_OTP, authError = null, authNotice = null, pendingPhone = "")
+    }
+
+    fun cancelOtp() {
+        otpVerificationId = null
+        otpResendToken = null
+        _state.update {
+            it.copy(authStep = AuthStep.REGISTER, authError = null, pendingPhone = "")
+        }
+    }
+
+    fun register(
+        activity: Activity,
+        name: String,
+        phoneRaw: String,
+        email: String,
+        password: String,
+        confirm: String,
+    ) {
+        val auth = authRepo ?: return
+        val phone = AuthValidation.normalizePkMobile(phoneRaw)
+        val problem = when {
+            name.isBlank() -> "Please enter your name."
+            phone == null -> "Please enter a valid Pakistani mobile number, e.g. 0300 1234567."
+            !AuthValidation.isValidOptionalEmail(email) -> "That email does not look valid."
+            password != confirm -> "Passwords do not match."
+            else -> AuthValidation.passwordProblem(password)
+        }
+        if (problem != null || phone == null) {
+            _state.update { it.copy(authError = problem) }
+            return
+        }
+        pendingName = name.trim()
+        pendingEmail = email.trim()
+        _state.update { it.copy(authBusy = true, authError = null, authNotice = null) }
+        viewModelScope.launch {
+            runCatching { auth.registerWithPassword(phone, password) }
+                .onSuccess {
+                    _state.update { s ->
+                        s.copy(authBusy = false, pendingPhone = phone, authStep = AuthStep.OTP)
+                    }
+                    sendOtpInternal(activity, phone)
+                }
+                .onFailure { e -> authFailed(e) }
+        }
+    }
+
+    fun login(phoneRaw: String, password: String) {
+        val auth = authRepo ?: return
+        val phone = AuthValidation.normalizePkMobile(phoneRaw)
+        if (phone == null) {
+            _state.update {
+                it.copy(authError = "Please enter a valid Pakistani mobile number, e.g. 0300 1234567.")
+            }
+            return
+        }
+        if (password.isEmpty()) {
+            _state.update { it.copy(authError = "Please enter your password.") }
+            return
+        }
+        _state.update { it.copy(authBusy = true, authError = null, authNotice = null) }
+        viewModelScope.launch {
+            runCatching { auth.loginWithPassword(phone, password) }
+                .onSuccess { account ->
+                    if (account.phoneVerified) {
+                        onSignedIn(account)
+                    } else {
+                        // Registered but OTP never finished: verify now.
+                        _state.update { s ->
+                            s.copy(
+                                authBusy = false,
+                                account = account,
+                                pendingPhone = phone,
+                                authStep = AuthStep.OTP,
+                                authNotice = "Please verify your mobile number to continue.",
+                            )
+                        }
+                    }
+                }
+                .onFailure { e -> authFailed(e) }
+        }
+    }
+
+    fun resendOtp(activity: Activity) {
+        val phone = _state.value.pendingPhone
+        if (phone.isBlank()) return
+        sendOtpInternal(activity, phone, resend = true)
+    }
+
+    fun verifyOtp(code: String) {
+        val auth = authRepo ?: return
+        val verificationId = otpVerificationId
+        if (!AuthValidation.isValidOtp(code) || verificationId == null) {
+            _state.update {
+                it.copy(authError = "Please enter the 6-digit OTP code sent to your mobile.")
+            }
+            return
+        }
+        _state.update { it.copy(authBusy = true, authError = null) }
+        viewModelScope.launch {
+            runCatching { auth.linkPhone(auth.credentialFor(verificationId, code)) }
+                .onSuccess { account -> finishVerification(account) }
+                .onFailure { e -> authFailed(e) }
+        }
+    }
+
+    fun sendResetOtp(activity: Activity, phoneRaw: String) {
+        val phone = AuthValidation.normalizePkMobile(phoneRaw)
+        if (phone == null) {
+            _state.update {
+                it.copy(authError = "Please enter a valid Pakistani mobile number, e.g. 0300 1234567.")
+            }
+            return
+        }
+        _state.update {
+            it.copy(authBusy = false, authError = null, authNotice = null, pendingPhone = phone)
+        }
+        sendOtpInternal(activity, phone)
+    }
+
+    fun resetPassword(code: String, newPassword: String, confirm: String) {
+        val auth = authRepo ?: return
+        val verificationId = otpVerificationId
+        val phone = _state.value.pendingPhone
+        val problem = when {
+            !AuthValidation.isValidOtp(code) || verificationId == null ->
+                "Please enter the 6-digit OTP code sent to your mobile."
+            newPassword != confirm -> "Passwords do not match."
+            else -> AuthValidation.passwordProblem(newPassword)
+        }
+        if (problem != null || verificationId == null) {
+            _state.update { it.copy(authError = problem) }
+            return
+        }
+        _state.update { it.copy(authBusy = true, authError = null) }
+        viewModelScope.launch {
+            runCatching {
+                auth.signInWithPhoneCredential(auth.credentialFor(verificationId, code))
+                auth.setNewPassword(phone, newPassword)
+                auth.currentAccount()
+            }.onSuccess { account ->
+                if (account != null) {
+                    _state.update {
+                        it.copy(authNotice = "Password changed. You are logged in.")
+                    }
+                    finishVerification(account)
+                } else {
+                    _state.update {
+                        it.copy(authBusy = false, authStep = AuthStep.LOGIN,
+                            authNotice = "Password changed. Please log in.")
+                    }
+                }
+            }.onFailure { e -> authFailed(e) }
+        }
+    }
+
+    fun logout() {
+        val auth = authRepo ?: return
+        viewModelScope.launch {
+            runCatching { auth.signOut() }
+            statusListener?.remove()
+            statusListener = null
+            prefs.edit().remove(KEY_LAST_ORDER).remove(KEY_PENDING_ORDER).apply()
+            _state.update {
+                it.copy(
+                    account = null,
+                    authStep = AuthStep.LOGIN,
+                    authError = null,
+                    authNotice = "Logged out.",
+                    cart = emptyList(),
+                    prescriptionAttachments = emptyList(),
+                    lastOrderKey = null,
+                    orderStatus = null,
+                    screen = Screen.PRODUCTS,
+                )
+            }
+        }
+    }
+
+    private fun sendOtpInternal(activity: Activity, phone: String, resend: Boolean = false) {
+        val auth = authRepo ?: return
+        _state.update { it.copy(authBusy = true, authError = null) }
+        auth.sendOtp(
+            activity = activity,
+            phoneE164 = phone,
+            resendToken = if (resend) otpResendToken else null,
+            onCodeSent = { verificationId, token ->
+                otpVerificationId = verificationId
+                otpResendToken = token
+                _state.update {
+                    it.copy(
+                        authBusy = false,
+                        otpSentAt = System.currentTimeMillis(),
+                        authNotice = "OTP sent to $phone",
+                    )
+                }
+            },
+            onAutoVerified = { credential: PhoneAuthCredential ->
+                // SMS auto-retrieved: link/sign in without typing.
+                viewModelScope.launch {
+                    val step = _state.value.authStep
+                    runCatching {
+                        if (step == AuthStep.RESET_OTP) {
+                            auth.signInWithPhoneCredential(credential)
+                        } else {
+                            auth.linkPhone(credential)
+                        }
+                    }.onSuccess { account ->
+                        if (step == AuthStep.RESET_OTP) {
+                            _state.update {
+                                it.copy(authBusy = false,
+                                    authNotice = "Mobile verified. Set your new password.")
+                            }
+                        } else {
+                            finishVerification(account)
+                        }
+                    }.onFailure { e -> authFailed(e) }
+                }
+            },
+            onError = { message ->
+                _state.update { it.copy(authBusy = false, authError = message) }
+            },
+        )
+    }
+
+    private suspend fun finishVerification(account: CustomerAccount) {
+        val auth = authRepo
+        if (auth != null && pendingName.isNotBlank()) {
+            runCatching {
+                auth.saveProfile(pendingName, account.phoneE164, pendingEmail)
+            }
+        }
+        onSignedIn(account.copy(name = pendingName.ifBlank { account.name },
+            email = pendingEmail.ifBlank { account.email }))
+    }
+
+    private fun onSignedIn(account: CustomerAccount) {
+        _state.update {
+            it.copy(
+                authBusy = false,
+                authError = null,
+                account = account,
+                authStep = AuthStep.DONE,
+                screen = Screen.PRODUCTS,
+            )
+        }
+        hydrateProfile()
         loadCatalogue()
         _state.value.lastOrderKey?.let { listenStatus(it) }
+    }
+
+    private fun hydrateProfile() {
+        val auth = authRepo ?: return
+        viewModelScope.launch {
+            val profile = auth.loadProfile() ?: return@launch
+            _state.update { s ->
+                val account = s.account ?: return@update s
+                s.copy(
+                    account = account.copy(
+                        name = (profile["name"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: account.name,
+                        email = (profile["email"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: account.email,
+                        phoneE164 = account.phoneE164.ifBlank {
+                            (profile["phone_e164"] as? String) ?: ""
+                        },
+                    )
+                )
+            }
+        }
+    }
+
+    private fun authFailed(e: Throwable) {
+        _state.update {
+            it.copy(
+                authBusy = false,
+                authError = (e as? AuthProblem)?.message
+                    ?: "Something went wrong. Please try again.",
+            )
+        }
     }
 
     fun loadCatalogue() {

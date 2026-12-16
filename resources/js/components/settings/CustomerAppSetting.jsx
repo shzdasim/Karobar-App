@@ -258,6 +258,11 @@ export default function CustomerAppSetting() {
             </p>
           </div>
         </div>
+        <img
+          src="/city-pharmacy-logo.png"
+          alt="City Pharmacy"
+          className="hidden md:block h-9 w-auto bg-white rounded-lg border border-gray-200 px-2 py-1 object-contain shrink-0"
+        />
         <span
           className="settings-chip"
           style={{ "--settings-chip": form.ordering_enabled ? CUSTOMER_APP_GREEN : "#64748b" }}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>City Pharmacy Android — auth design preview (not the APK)</title>
+<style>
+  *{box-sizing:border-box;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+  body{margin:0;background:#e8e4da;display:flex;flex-direction:column;align-items:center;padding:18px}
+  .banner{background:#B45309;color:#fff;font-weight:700;padding:8px 18px;border-radius:999px;font-size:14px;margin-bottom:14px;text-align:center}
+  .phone{width:390px;height:844px;background:#FAF8F3;border-radius:38px;border:10px solid #1c2420;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.25);padding:34px 24px}
+  .brand{display:flex;gap:10px;align-items:center}
+  .brand .icon{font-size:38px}
+  .brand h1{margin:0;font-size:23px;color:#064E3B;letter-spacing:.4px}
+  .brand p{margin:2px 0 0;font-size:12.5px;color:#7a847e}
+  h2{font-size:20px;margin:34px 0 6px;color:#1c2420}
+  .sub{font-size:13px;color:#7a847e;margin:0 0 18px;line-height:1.45}
+  .field{background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;padding:12px 14px;margin-bottom:12px;font-size:14.5px;color:#39423d}
+  .field small{display:block;color:#8a938e;font-size:11.5px;margin-bottom:2px}
+  .field .hint{color:#9a958a;font-size:11.5px;margin-top:4px}
+  .cta{background:#064E3B;color:#fff;text-align:center;border-radius:14px;padding:16px;font-weight:800;font-size:16px;margin-top:8px}
+  .ghost{border:1.5px solid #064E3B;color:#064E3B;text-align:center;border-radius:14px;padding:14px;font-weight:700;margin-top:12px;background:#fff}
+  .switch{margin-top:16px;color:#7a847e;font-size:14px}
+  .switch b{color:#064E3B}
+  .otp{display:flex;gap:8px;margin-bottom:6px}
+  .otp div{flex:1;background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;text-align:center;padding:16px 0;font-size:22px;font-weight:800;color:#064E3B}
+  .notice{color:#064E3B;font-weight:700;font-size:13.5px;margin-top:14px}
+  .sample{font-size:11px;color:#9a958a;text-align:center;margin-top:auto}
+</style></head><body>
+<div class="banner">DESIGN PREVIEW — HTML mockup, NOT the Android APK</div>
+<div class="phone" id="phone"></div>
+<script>
+const screen = new URLSearchParams(location.search).get('screen') || 'register';
+const brand = `<div class="brand"><div class="icon">💊</div><div>
+  <h1>CITY PHARMACY</h1><p>Order medicines from your phone</p></div></div>`;
+const screens = {
+register: `${brand}
+  <h2>Create your account</h2>
+  <p class="sub">We will send an OTP code to your mobile number to verify it.</p>
+  <div class="field"><small>Your name *</small>Malik Asim</div>
+  <div class="field"><small>Mobile number *</small>0300 1234567</div>
+  <div class="field"><small>Email (optional)</small>malik@example.com</div>
+  <div class="field"><small>Password *</small>••••••••<div class="hint">At least 8 characters, with a letter and a number</div></div>
+  <div class="field"><small>Confirm password *</small>••••••••</div>
+  <div class="cta">Register &amp; send OTP</div>
+  <div class="switch">Already registered? <b>Log in</b></div>
+  <div class="sample">Sample details — design preview only</div>`,
+login: `${brand}
+  <h2>Welcome back</h2><p class="sub"></p>
+  <div class="field"><small>Mobile number *</small>0300 1234567</div>
+  <div class="field"><small>Password *</small>••••••••</div>
+  <div class="cta">Log in</div>
+  <div class="switch"><b>Forgot password?</b></div>
+  <div class="switch">New to City Pharmacy? <b>Register</b></div>
+  <div class="sample">Sample details — design preview only</div>`,
+otp: `${brand}
+  <h2>Enter OTP code</h2>
+  <p class="sub">We sent a 6-digit code by SMS to +923001234567. It may take a minute to arrive.</p>
+  <div class="otp"><div>4</div><div>8</div><div>2</div><div>9</div><div>1</div><div>7</div></div>
+  <div class="cta">Verify &amp; continue</div>
+  <div class="ghost">Resend OTP in 42s</div>
+  <div class="switch"><b>Use a different number</b></div>
+  <div class="notice">OTP sent to +923001234567</div>
+  <div class="sample">Sample code — design preview only</div>`,
+};
+document.getElementById('phone').innerHTML = screens[screen] || screens.register;
+</script></body></html>
