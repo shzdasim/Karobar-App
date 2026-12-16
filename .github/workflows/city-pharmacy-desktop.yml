@@ -27,6 +27,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'electron-builder.yml'
+      - 'electron-builder.city.yml'
       - 'vite.config.js'
       - 'postcss.config.cjs'
       - '.github/workflows/city-pharmacy-desktop.yml'
@@ -66,7 +67,7 @@ jobs:
       - name: Checkout city-pharmacy
         uses: actions/checkout@v4
         with:
-          ref: city-pharmacy
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -90,20 +91,13 @@ jobs:
       - name: Build Electron package (${{ matrix.platform }}, City channel)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        # bash on every OS (Git Bash on Windows): the default Windows
-        # shell is PowerShell, which mangles the quoted -c.* overrides
-        # below (productName with spaces, ${version}/${ext} templates)
-        # and electron-builder exits 1 -- run #1 windows job failed in
-        # 47s while linux/mac with the identical command passed.
-        shell: bash
-        run: >
-          npx electron-builder --${{ matrix.platform }} --publish never
-          -c.appId=com.citypharmacy.karobar
-          -c.productName="City Pharmacy Karobar"
-          -c.win.artifactName='CityPharmacyKarobar-Setup-${version}.${ext}'
-          -c.mac.artifactName='CityPharmacyKarobar-${version}-${arch}.${ext}'
-          -c.linux.artifactName='CityPharmacyKarobar-${version}-${arch}.${ext}'
-          -c.publish.releaseType=prerelease
+        # Channel identity lives in electron-builder.city.yml (extends
+        # electron-builder.yml). No -c.* CLI overrides: run #1 failed on
+        # Windows because PowerShell mangled the quoted overrides, and
+        # the run #2 shell:bash workaround still routes a spaced
+        # productName through Git Bash -> npx.cmd shim re-parsing.
+        # A plain command needs no shell override on any OS.
+        run: npx electron-builder --${{ matrix.platform }} --config electron-builder.city.yml --publish never
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -125,7 +119,7 @@ jobs:
       - name: Checkout city-pharmacy
         uses: actions/checkout@v4
         with:
-          ref: city-pharmacy
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
