@@ -1,0 +1,213 @@
+name: City Pharmacy Desktop App
+
+# Malik's CI rule: a desktop push produces a desktop application.
+# This workflow exists ONLY on the city-pharmacy branch and mirrors the
+# public nodejs release build, with hard channel isolation:
+#   - publishes ONLY to the city-pharmacy-desktop-latest prerelease
+#     (make_latest: false), never electron-latest;
+#   - separate appId/productName, so it installs beside the public
+#     Karobar App instead of replacing it;
+#   - version 3.1.<run> so it can never be confused with public 3.0.x;
+#   - electron/build-channel.json points the patch updater at this
+#     channel's manifest and disables electron-updater, so a City
+#     install can never update itself into the public build.
+# The public nodejs workflow (release.yml) is unchanged.
+
+on:
+  push:
+    branches:
+      - city-pharmacy
+    paths:
+      - 'resources/**'
+      - 'server/**'
+      - 'electron/**'
+      - 'public/**'
+      - 'scripts/**'
+      - 'DATA/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'electron-builder.yml'
+      - 'vite.config.js'
+      - 'postcss.config.cjs'
+      - '.github/workflows/city-pharmacy-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: city-pharmacy-desktop
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Determine City desktop version
+        id: meta
+        run: echo "version=3.1.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+          - os: windows-latest
+            platform: win
+          - os: ubuntu-latest
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout city-pharmacy
+        uses: actions/checkout@v4
+        with:
+          ref: city-pharmacy
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Sync package version
+        run: npm version "${{ needs.prepare.outputs.version }}" --no-git-tag-version --allow-same-version
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install server production dependencies
+        working-directory: server
+        run: npm ci --omit=dev
+
+      - name: Build React frontend
+        run: npm run build
+
+      - name: Build Electron package (${{ matrix.platform }}, City channel)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: >
+          npx electron-builder --${{ matrix.platform }} --publish never
+          -c.appId=com.citypharmacy.karobar
+          -c.productName="City Pharmacy Karobar"
+          -c.win.artifactName='CityPharmacyKarobar-Setup-${version}.${ext}'
+          -c.mac.artifactName='CityPharmacyKarobar-${version}-${arch}.${ext}'
+          -c.linux.artifactName='CityPharmacyKarobar-${version}-${arch}.${ext}'
+          -c.publish.releaseType=prerelease
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-pharmacy-desktop-${{ matrix.platform }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/*.blockmap
+          if-no-files-found: error
+
+  build-patch:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout city-pharmacy
+        uses: actions/checkout@v4
+        with:
+          ref: city-pharmacy
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package City channel app patch
+        run: |
+          mkdir -p release
+          # minShellVersion from this branch's package.json: bump it on
+          # city-pharmacy whenever a City release changes anything a
+          # patch cannot deliver (sidecar, root deps, shell).
+          MIN_SHELL=$(node -p "require('./package.json').minShellVersion || '3.0.73'")
+          tar -czf release/karobar-patch.tar.gz \
+            public/build \
+            public/logo.png \
+            public/favicon.ico \
+            public/fonts \
+            server/src \
+            server/schema.sqlite.sql \
+            server/schema.sql \
+            server/migrations-sqlite \
+            electron/shell \
+            electron/updater-popup
+          SHA=$(sha256sum release/karobar-patch.tar.gz | awk '{print $1}')
+          SIZE=$(stat -c%s release/karobar-patch.tar.gz)
+          cat > release/patch-manifest.json <<EOF
+          {
+            "version": "${{ needs.prepare.outputs.version }}",
+            "minShellVersion": "$MIN_SHELL",
+            "size": $SIZE,
+            "sha256": "$SHA",
+            "url": "https://github.com/shzdasim/Karobar-App/releases/download/city-pharmacy-desktop-latest/karobar-patch.tar.gz"
+          }
+          EOF
+
+      - name: Upload patch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-pharmacy-desktop-patch
+          path: |
+            release/karobar-patch.tar.gz
+            release/patch-manifest.json
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build, build-patch]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Publish City Pharmacy desktop prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: city-pharmacy-desktop-latest
+          target_commitish: city-pharmacy
+          name: City Pharmacy Desktop ${{ needs.prepare.outputs.version }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          body: |
+            City Pharmacy desktop build ${{ needs.prepare.outputs.version }}
+            (city-pharmacy branch, run ${{ github.run_number }}).
+            Separate channel: this is NOT the public Karobar App release
+            and never updates public installs.
+          files: dist-artifacts/*
+
+      - name: Remove stale installer assets from the City rolling prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh api "repos/${{ github.repository }}/releases/tags/city-pharmacy-desktop-latest" \
+            --jq '.assets[] | [.id, .name] | @tsv' | while IFS="$(printf '\t')" read -r id name; do
+            case "$name" in
+              karobar-patch.tar.gz|patch-manifest.json) continue ;;
+            esac
+            case "$name" in *"$VERSION"*) continue ;; esac
+            echo "Deleting stale asset: $name"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
+          done

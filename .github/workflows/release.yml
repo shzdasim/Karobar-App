@@ -39,6 +39,16 @@ jobs:
       - name: Determine release metadata
         id: meta
         run: |
+          # Channel guard (city-pharmacy branch copy): this workflow is
+          # the PUBLIC nodejs release. Refuse manual dispatch for any
+          # other branch so a City Pharmacy build can never publish to
+          # electron-latest. City builds use city-pharmacy-desktop.yml /
+          # city-pharmacy-android.yml. Never tag a city-pharmacy commit
+          # v*.*.* either -- that also triggers this public release.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.branch }}" != "nodejs" ]; then
+            echo "::error::release.yml only builds the public nodejs branch. Use the city-pharmacy workflows for City Pharmacy builds."
+            exit 1
+          fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             VER="${{ github.event.inputs.version }}"
             VER="${VER#v}"

@@ -1,0 +1,159 @@
+name: City Pharmacy Android App
+
+# Malik's CI rule: an Android push produces an Android application.
+# This workflow exists ONLY on the city-pharmacy branch. It publishes to
+# its own rolling prerelease (city-pharmacy-android-latest) and can never
+# touch electron-latest or any public nodejs desktop release.
+#
+# Signing: if the ANDROID_* secrets are configured, a signed release APK
+# (+ AAB for Play) is built. Without them, a debug-signed APK is built --
+# installable for Malik's phone testing, NOT a customer/Play release.
+# google-services.json: decoded from CITY_PHARMACY_GOOGLE_SERVICES_JSON_BASE64
+# when present; without it the APK builds and shows "Firebase not
+# configured" at runtime.
+
+on:
+  push:
+    branches:
+      - city-pharmacy
+    paths:
+      - 'city-pharmacy-android/**'
+      - '.github/workflows/city-pharmacy-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: city-pharmacy-android
+  cancel-in-progress: false
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      signed: ${{ steps.meta.outputs.signed }}
+    steps:
+      - name: Checkout city-pharmacy
+        uses: actions/checkout@v4
+        with:
+          ref: city-pharmacy
+
+      - name: Determine version and signing mode
+        id: meta
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "version=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set - building debug-signed APK (testing only, not for Play/customers)."
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Inject google-services.json (if secret configured)
+        env:
+          GOOGLE_SERVICES_B64: ${{ secrets.CITY_PHARMACY_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 -d > city-pharmacy-android/app/google-services.json
+            echo "google-services.json injected from secret."
+          else
+            echo "::warning::CITY_PHARMACY_GOOGLE_SERVICES_JSON_BASE64 secret not set - APK will show Firebase-not-configured screen."
+          fi
+
+      - name: Decode release keystore (if secret configured)
+        if: steps.meta.outputs.signed == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/city-pharmacy-release.keystore"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/city-pharmacy-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        working-directory: city-pharmacy-android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "${{ steps.meta.outputs.signed }}" = "true" ]; then
+            gradle assembleRelease bundleRelease \
+              -PversionCode=${{ github.run_number }} \
+              -PversionName=${{ steps.meta.outputs.version }} \
+              --stacktrace
+          else
+            gradle assembleDebug \
+              -PversionCode=${{ github.run_number }} \
+              -PversionName=${{ steps.meta.outputs.version }} \
+              --stacktrace
+          fi
+
+      - name: Stage APK with clear name
+        run: |
+          mkdir -p dist-android
+          VER="${{ steps.meta.outputs.version }}"
+          if [ "${{ steps.meta.outputs.signed }}" = "true" ]; then
+            cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
+              "dist-android/CityPharmacy-Android-${VER}.apk"
+            cp city-pharmacy-android/app/build/outputs/bundle/release/app-release.aab \
+              "dist-android/CityPharmacy-Android-${VER}.aab"
+          else
+            cp city-pharmacy-android/app/build/outputs/apk/debug/app-debug.apk \
+              "dist-android/CityPharmacy-Android-${VER}-debug.apk"
+          fi
+          ls -la dist-android
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-pharmacy-android-${{ steps.meta.outputs.version }}
+          path: dist-android/*
+          if-no-files-found: error
+
+      - name: Publish to City Pharmacy Android rolling prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: city-pharmacy-android-latest
+          target_commitish: city-pharmacy
+          name: City Pharmacy Android ${{ steps.meta.outputs.version }}
+          draft: false
+          prerelease: true
+          make_latest: false
+          body: |
+            City Pharmacy customer Android app ${{ steps.meta.outputs.version }}
+            (city-pharmacy branch, run ${{ github.run_number }}).
+            Signed release: ${{ steps.meta.outputs.signed }}.
+            Debug-signed builds are for testing only.
+          files: dist-android/*
+
+      - name: Remove stale APK assets from the rolling prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          gh api "repos/${{ github.repository }}/releases/tags/city-pharmacy-android-latest" \
+            --jq '.assets[] | [.id, .name] | @tsv' | while IFS="$(printf '\t')" read -r id name; do
+            case "$name" in *"$VERSION"*) continue ;; esac
+            echo "Deleting stale asset: $name"
+            gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
+          done
