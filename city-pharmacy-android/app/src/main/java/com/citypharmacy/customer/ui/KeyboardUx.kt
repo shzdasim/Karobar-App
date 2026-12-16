@@ -1,5 +1,6 @@
 package com.citypharmacy.customer.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,6 +26,7 @@ import kotlinx.coroutines.launch
  * viewport, then bringIntoView lands the field above the keyboard);
  * a second request covers slow keyboard animations.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.keepVisibleOnFocus(): Modifier {
     val requester = remember { BringIntoViewRequester() }
