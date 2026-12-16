@@ -462,7 +462,7 @@ function createTab(urlPathOrFull = '/') {
     if (url.startsWith(baseUrl)) {
       if (/[?&](?:silent_print=1|__karobar_offscreen_print=1)/i.test(url) || url.startsWith(`${baseUrl}/print/`)) {
         // Print documents open the in-app print popup preview — never
-        // print invisibly (silent printing deleted 2026-12-13).
+        // print invisibly only via popup Enter/Print (no native dialog).
         wc.executeJavaScript(
           `window.dispatchEvent(new CustomEvent('karobar:open-print-popup', { detail: { url: ${JSON.stringify(url)} } }))`
         ).catch(() => {});
@@ -1011,10 +1011,10 @@ async function openMainWindow(config) {
 }
 
 // ---- Dialog Printing ----
-// Malik's rule (2026-12-13): SILENT PRINTING IS DELETED. The renderer
-// print popup is the only entry point; its Print button calls
-// tab:dialogPrint, which loads the document offscreen and opens the
-// system print dialog with silent:false. Returns a structured result
+// Malik's rule (2026-12-16, supersedes 2026-12-13): NO native print
+// dialog at all. Renderer popup is entry; Enter/Print calls
+// tab:dialogPrint, loads offscreen, prints silent:true directly to
+// Settings/counter/default printer. Returns a structured result
 // {status:'printed'|'cancelled'|'error', error?} so the renderer can
 // close on printed, return to the preview on cancel, and show an
 // error banner (preview retained) on failure.
@@ -1183,7 +1183,7 @@ async function resolvePrintOptions(wc) {
       ? mmToMicrons(Number(eff.paperHeightMm))
       : Math.max(60000, contentMicrons + 12000);
     opts = {
-      silent: false,
+      silent: true,
       printBackground: true,
       preferCSSPageSize: false,
       margins: { marginType: 'none' },
@@ -1192,7 +1192,7 @@ async function resolvePrintOptions(wc) {
     };
   } else {
     opts = {
-      silent: false,
+      silent: true,
       printBackground: true,
       preferCSSPageSize: false,
       margins: { marginType: 'none' },
@@ -1234,19 +1234,22 @@ async function dialogPrintWebContents(wc, { fromCounterTerminal } = {}) {
     fromCounterTerminal !== undefined ? fromCounterTerminal : isCounterTerminalSender(wc)
   );
   if (routing.deviceName) opts.deviceName = routing.deviceName;
-  // Main enforces the dialog regardless of anything the renderer sent:
-  // the payload is never consulted for silent/deviceName/etc.
-  opts.silent = false;
+  const printers = await listPrintersFor(wc);
+  if (Array.isArray(printers) && printers.length === 0) {
+    return { status: 'error', error: 'No printer found on this computer. Connect/set a default printer, then press Print again.' };
+  }
+  // Main enforces direct printing regardless of renderer payload.
+  opts.silent = true;
   return new Promise((resolve) => {
     try {
       wc.print(opts, (success, failureReason) => {
         if (success) {
           resolve({ status: 'printed' });
         } else if (isPrintCancellation(failureReason)) {
-          console.log('[print] dialog print cancelled by user:', failureReason);
+          console.log('[print] direct print cancelled:', failureReason);
           resolve({ status: 'cancelled', error: String(failureReason) });
         } else {
-          console.warn('[print] dialog print failed:', failureReason);
+          console.warn('[print] direct print failed:', failureReason);
           resolve({
             status: 'error',
             error: failureReason ? String(failureReason) : 'Printing failed.',
@@ -1294,7 +1297,7 @@ async function dialogPrintTarget(loadTarget, widthHint = 900, { fromCounterTermi
   } catch (err) {
     // Load failure (bad URL, server down, ...) is an error, never a
     // silent cancel: the renderer banners it and keeps the preview.
-    console.warn('[print] offscreen dialog print error:', err?.message || err);
+    console.warn('[print] offscreen direct print error:', err?.message || err);
     return { status: 'error', error: err?.message || String(err) };
   } finally {
     if (!win.isDestroyed()) win.close();
@@ -1340,7 +1343,7 @@ function dialogPrintHtml(html, { fromCounterTerminal = false } = {}) {
 
 // ---- Tab & Updater IPC ----
 
-// The one print IPC: { url } or { html } -> system dialog (silent:false)
+// The one print IPC: { url } or { html } -> direct print (silent:true, no native dialog)
 // in an offscreen window with geometry-v2 pageSize + preferred device.
 // Only url/html are read from the payload — a renderer-supplied
 // silent/deviceName/anything else is stripped here and ignored.

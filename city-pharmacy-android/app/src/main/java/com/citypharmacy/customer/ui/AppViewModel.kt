@@ -25,6 +25,7 @@ import com.citypharmacy.customer.model.OtpPurpose
 import com.citypharmacy.customer.model.OtpRequestUpdate
 import com.citypharmacy.customer.model.OtpStatus
 import com.citypharmacy.customer.model.Product
+import com.citypharmacy.customer.model.QuantitySelection
 import com.citypharmacy.customer.model.WhatsAppOtp
 import com.citypharmacy.customer.model.SellOption
 import com.google.firebase.firestore.ListenerRegistration
@@ -794,6 +795,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 s.cart.map { if (it.key == existing.key) it.copy(qty = it.qty + 1) else it }
             }
             s.copy(cart = cart)
+        }
+    }
+
+    /**
+     * Quantity popup confirm: sets the chosen unit/pack quantity
+     * (unit is the popup default). [editingKind] is the kind the
+     * popup opened with, so switching unit<->pack moves the line
+     * instead of duplicating it. qty <= 0 removes it.
+     */
+    fun setCartQuantity(
+        product: Product,
+        option: SellOption,
+        qty: Int,
+        editingKind: String? = null,
+    ) {
+        _state.update { s ->
+            s.copy(cart = QuantitySelection.apply(s.cart, product, option, qty, editingKind))
         }
     }
 

@@ -1,6 +1,5 @@
-// Print popup redesign (2026-12-13): silent printing deleted, every
-// print opens the global preview popup, user presses Print, system
-// dialog silent:false. Lifecycle: printed closes; cancel returns to
+// Print popup (Malik 2026-12-16): preview first, Enter/Print direct
+// silent:true, NO native dialog. Lifecycle: printed closes; cancel returns to
 // the preview unresolved; failure banners and retains the preview.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -160,11 +159,12 @@ test('popup is mounted once at the app root with picker + Print/Cancel', () => {
   assert.doesNotMatch(popup, /silentPrint|silent: true/);
 });
 
-test('Electron: dialogPrint only, silent:false, no silent IPC/interception', () => {
+test('Electron: direct silent:true, no native dialog', () => {
   const main = readSrc('electron/main.cjs');
-  assert.doesNotMatch(main, /silentPrint|tab:silentPrint|silent: true|Print \(Silent\)/);
+  assert.doesNotMatch(main, /tab:silentPrint|silent: false|silent = false/);
   assert.match(main, /tab:dialogPrint/);
-  assert.equal((main.match(/silent: false/g) || []).length, 2); // thermal + A4
+  assert.equal((main.match(/silent: true/g) || []).length, 2); // thermal + A4
+  assert.match(main, /No printer found/);
   assert.match(main, /karobar:open-print-popup/); // window-open -> popup
   assert.match(main, /karobar:print-shortcut/); // menu Ctrl+P -> popup
   assert.match(main, /resolvePrintOptions/); // geometry v2 pageSize kept
@@ -271,7 +271,7 @@ test('lifecycle: popup state machine — close on printed, preview on cancel/err
   const popup = readSrc('resources/js/components/PrintPopup.jsx');
   assert.match(popup, /useState\("idle"\)/); // idle | printing
   assert.match(popup, /result\.status === "printed"[\s\S]*?closeNow\(true\)/);
-  assert.match(popup, /result\.status === "cancelled"[\s\S]*?returnToPreview\(\{\s*notice: "Print cancelled/);
+  assert.match(popup, /result\.status === "cancelled"[\s\S]*?returnToPreview\(\{\s*notice: "Printing stopped/);
   assert.match(popup, /returnToPreview\(\{\s*error: `Printing failed/);
   // Cancel/failure path must not resolve the job.
   const rtp = popup.slice(popup.indexOf('const returnToPreview'), popup.indexOf('// Never leave the shared lock'));
@@ -336,12 +336,12 @@ test('lifecycle: Electron main structured result, cancel vs error, silent forced
   assert.match(printSection, /function isPrintCancellation\(failureReason\) \{\s*return \/cancel\/i/);
   assert.match(printSection, /isPrintCancellation\(failureReason\)/);
   // Load failure and bad payload are errors, not boolean false.
-  assert.match(printSection, /offscreen dialog print error:[\s\S]*?return \{ status: 'error'/);
+  assert.match(printSection, /offscreen direct print error:[\s\S]*?return \{ status: 'error'/);
   assert.match(printSection, /return \{ status: 'error', error: 'No print document was provided\.' \};/);
   assert.doesNotMatch(printSection, /resolve\(Boolean\(success\)\)/);
-  // silent:false enforced in main regardless of renderer payload;
+  // silent:true enforced in main regardless of renderer payload;
   // payload stripped to url/html only.
-  assert.match(printSection, /opts\.silent = false;/);
+  assert.match(printSection, /opts\.silent = true;/);
   assert.match(printSection, /const safePayload = \{/);
   assert.doesNotMatch(printSection, /payload\.silent\s*[,)=]/);
   const preload = readSrc('electron/shell/tab-preload.cjs');

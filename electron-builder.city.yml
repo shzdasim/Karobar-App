@@ -13,18 +13,19 @@ productName: City Pharmacy Karobar
 # Updates are patch-manifest + manual download (build-channel.json).
 publish: null
 
-# Approved flat green/gold City Pharmacy wordmark as the City desktop
-# app icon (public Karobar icon stays in electron-builder.yml).
+# Desktop branding stays Karobar-App (icon/sidebar/login) per Malik;
+# City Pharmacy logo appears only on Online Orders / Customer App
+# settings. That PNG must ship in the package or the header is blank.
 win:
-  icon: DATA/city-pharmacy-icon.png
+  icon: DATA/karobar-app.png
   artifactName: "CityPharmacyKarobar-Setup-${version}.${ext}"
 
 mac:
-  icon: DATA/city-pharmacy-icon.png
+  icon: DATA/karobar-app.png
   artifactName: "CityPharmacyKarobar-${version}-${arch}.${ext}"
 
 linux:
-  icon: DATA/city-pharmacy-icon.png
+  icon: DATA/karobar-app.png
   artifactName: "CityPharmacyKarobar-${version}-${arch}.${ext}"
   # Isolate from the public install on Linux too: distinct binary name
   # and distinct .deb package name (default was karobar-app for both,
@@ -40,3 +41,4 @@ linux:
 
 deb:
   packageName: city-pharmacy-karobar
+

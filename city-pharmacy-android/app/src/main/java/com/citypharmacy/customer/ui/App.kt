@@ -1,9 +1,16 @@
 package com.citypharmacy.customer.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,11 +18,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,7 +40,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -42,6 +56,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +82,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
@@ -74,6 +92,8 @@ import com.citypharmacy.customer.model.CartLine
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.Product
+import com.citypharmacy.customer.model.QuantitySelection
+import com.citypharmacy.customer.model.SellOption
 import com.citypharmacy.customer.model.formatRs
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,15 +109,31 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
     // Register first, then login (Malik): no catalogue/cart until the
     // mobile number is WhatsApp-OTP-verified on a registered account.
     if (!state.authReady) {
-        // Splash/loading: approved flat wordmark on cream.
         Column(
-            Modifier.fillMaxSize().background(CityBackground).padding(32.dp),
+            Modifier.fillMaxSize().background(CityGreen).padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            CityPharmacyLogo(Modifier.fillMaxWidth(0.85f))
-            Spacer(Modifier.height(28.dp))
-            CircularProgressIndicator(color = CityGreen)
+            Surface(color = Color.White, shape = RoundedCornerShape(24.dp), shadowElevation = 6.dp) {
+                CityPharmacyLogo(
+                    Modifier.widthIn(max = CityDimens.logoMaxWidth).fillMaxWidth(0.82f)
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                )
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(
+                "Medicines, ordered simply.",
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Preparing your pharmacy…",
+                color = Color.White.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(color = CityGoldSoft)
         }
         return
     }
@@ -107,24 +143,41 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
     }
 
     Scaffold(
+        containerColor = CityBackground,
         topBar = {
             TopAppBar(
                 title = {
-                    // Approved flat wordmark. White header: the green
-                    // "CITY" half would vanish on the deep-green bar.
-                    Column {
-                        CityPharmacyLogo(
-                            Modifier.height(28.dp),
-                            contentDescription = state.catalogue.profile.name,
-                        )
-                        Text(
-                            "Order medicines",
-                            fontSize = 11.sp,
-                            color = Color.Gray,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
+                            CityPharmacyLogo(
+                                Modifier.height(30.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentDescription = state.catalogue.profile.name,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                when (state.screen) {
+                                    Screen.PRODUCTS -> "Medicines"
+                                    Screen.CART -> "Your cart"
+                                    Screen.CHECKOUT -> "Checkout"
+                                    Screen.STATUS -> "My order"
+                                    Screen.ACCOUNT -> "My account"
+                                },
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                            )
+                            Text(
+                                "City Pharmacy · order medicines",
+                                color = Color.White.copy(alpha = 0.82f),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = CityGreen),
                 navigationIcon = {
                     if (state.screen == Screen.CHECKOUT || state.screen == Screen.CART) {
                         IconButton(onClick = {
@@ -132,46 +185,64 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                                 if (state.screen == Screen.CHECKOUT) Screen.CART else Screen.PRODUCTS
                             )
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = CityGreen)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
                         }
                     }
                 },
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
-                NavigationBarItem(
-                    selected = state.screen == Screen.PRODUCTS,
-                    onClick = { viewModel.go(Screen.PRODUCTS) },
-                    icon = { Icon(Icons.Filled.Medication, contentDescription = null) },
-                    label = { Text("Medicines") },
-                )
-                NavigationBarItem(
-                    selected = state.screen == Screen.CART || state.screen == Screen.CHECKOUT,
-                    onClick = { viewModel.go(Screen.CART) },
-                    icon = {
-                        BadgedBox(badge = {
-                            if (state.cartCount > 0) Badge { Text("${state.cartCount}") }
-                        }) { Icon(Icons.Filled.ShoppingCart, contentDescription = null) }
-                    },
-                    label = { Text("Cart") },
-                )
-                NavigationBarItem(
-                    selected = state.screen == Screen.ACCOUNT,
-                    onClick = { viewModel.go(Screen.ACCOUNT) },
-                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                    label = { Text("Account") },
-                )
-                NavigationBarItem(
-                    selected = state.screen == Screen.STATUS,
-                    onClick = { viewModel.go(Screen.STATUS) },
-                    icon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
-                    label = { Text("My order") },
-                )
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                shadowElevation = 10.dp,
+            ) {
+                NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = CityGreenDark,
+                        selectedTextColor = CityGreenDark,
+                        indicatorColor = CityGoldSoft,
+                        unselectedIconColor = CityMuted,
+                        unselectedTextColor = CityMuted,
+                    )
+                    NavigationBarItem(
+                        selected = state.screen == Screen.PRODUCTS,
+                        onClick = { viewModel.go(Screen.PRODUCTS) },
+                        icon = { Icon(Icons.Filled.Medication, contentDescription = null) },
+                        label = { Text("Medicines") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = state.screen == Screen.CART || state.screen == Screen.CHECKOUT,
+                        onClick = { viewModel.go(Screen.CART) },
+                        icon = {
+                            BadgedBox(badge = {
+                                if (state.cartCount > 0) Badge { Text("${state.cartCount}") }
+                            }) { Icon(Icons.Filled.ShoppingCart, contentDescription = null) }
+                        },
+                        label = { Text("Cart") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = state.screen == Screen.STATUS,
+                        onClick = { viewModel.go(Screen.STATUS) },
+                        icon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null) },
+                        label = { Text("My order") },
+                        colors = navColors,
+                    )
+                    NavigationBarItem(
+                        selected = state.screen == Screen.ACCOUNT,
+                        onClick = { viewModel.go(Screen.ACCOUNT) },
+                        icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                        label = { Text("Account") },
+                        colors = navColors,
+                    )
+                }
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
+          ResponsiveContent {
             when (state.screen) {
                 Screen.PRODUCTS -> ProductsScreen(state, viewModel)
                 Screen.CART -> CartScreen(state, viewModel)
@@ -179,6 +250,7 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                 Screen.STATUS -> StatusScreen(state, viewModel)
                 Screen.ACCOUNT -> AccountScreen(state, viewModel)
             }
+          }
         }
     }
 }
@@ -207,21 +279,41 @@ private fun NotConfiguredScreen() {
 
 @Composable
 private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
-    var optionPickerFor by remember { mutableStateOf<Product?>(null) }
+    var quantityFor by remember { mutableStateOf<Product?>(null) }
 
     Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = state.query,
-            onValueChange = viewModel::setQuery,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            placeholder = { Text("Search medicine, brand…") },
-            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-        )
+        Column(Modifier.padding(horizontal = CityDimens.screenPadding, vertical = 14.dp)) {
+            Text("What do you need today?", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Search by medicine or brand. Prices are per unit unless shown as a pack.",
+                color = CityMuted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 3.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = viewModel::setQuery,
+                    modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                    placeholder = { Text("Search medicine, brand…") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = searchFieldActions(),
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = CityGreen) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                )
+            }
+        }
         if (state.categories.size > 1) {
             Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                Modifier.horizontalScroll(rememberScrollState())
+                    .padding(horizontal = CityDimens.screenPadding),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 state.categories.forEach { category ->
@@ -229,118 +321,356 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
                         selected = state.category == category,
                         onClick = { viewModel.setCategory(category) },
                         label = { Text(category) },
+                        shape = RoundedCornerShape(50),
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
         }
 
         when {
-            state.loading -> Centered { CircularProgressIndicator(color = CityGreen) }
-            state.error != null -> Centered {
+            state.loading -> Centered {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(state.error.orEmpty(), modifier = Modifier.padding(24.dp))
-                    Button(onClick = viewModel::loadCatalogue) { Text("Try again") }
+                    CircularProgressIndicator(color = CityGreen)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Loading medicines…", color = CityMuted)
                 }
             }
-            state.visibleProducts.isEmpty() -> Centered {
-                Text(
-                    if (state.catalogue.products.isEmpty())
-                        "No medicines published yet. Please check again later."
-                    else "No medicine matches your search.",
-                    modifier = Modifier.padding(24.dp),
+            state.error != null -> Centered {
+                EmptyStateCard(
+                    title = "Medicines could not load",
+                    body = state.error.orEmpty(),
+                    action = "Try again",
+                    onAction = viewModel::loadCatalogue,
                 )
             }
-            else -> LazyColumn(
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            state.visibleProducts.isEmpty() -> Centered {
+                EmptyStateCard(
+                    title = if (state.catalogue.products.isEmpty()) "No medicines published yet" else "No match found",
+                    body = if (state.catalogue.products.isEmpty())
+                        "Please check again later. The pharmacy has not published its catalogue yet."
+                    else "Try a shorter medicine or brand name.",
+                    action = if (state.query.isNotBlank()) "Clear search" else null,
+                    onAction = { viewModel.setQuery("") },
+                )
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 320.dp),
+                contentPadding = PaddingValues(
+                    start = CityDimens.screenPadding,
+                    end = CityDimens.screenPadding,
+                    bottom = 24.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
-                items(state.visibleProducts, key = { it.id }) { product ->
-                    ProductCard(product) {
-                        when {
-                            product.sellOptions.size == 1 ->
-                                viewModel.addToCart(product, product.sellOptions.first())
-                            product.sellOptions.size > 1 -> optionPickerFor = product
-                        }
+                gridItems(state.visibleProducts, key = { it.id }) { product ->
+                    val inCart = QuantitySelection.existingLine(state.cart, product)
+                    ProductCard(product, inCartQty = inCart?.qty ?: 0,
+                        inCartKind = inCart?.option?.kind) {
+                        // Add always asks quantity first (unit by default).
+                        if (product.sellOptions.isNotEmpty()) quantityFor = product
                     }
                 }
             }
         }
     }
 
-    optionPickerFor?.let { product ->
-        AlertDialog(
-            onDismissRequest = { optionPickerFor = null },
-            title = { Text(product.name) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    product.sellOptions.forEach { option ->
-                        OutlinedButton(
-                            onClick = {
-                                viewModel.addToCart(product, option)
-                                optionPickerFor = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(option.label)
-                                Text(formatRs(option.price), fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { optionPickerFor = null }) { Text("Cancel") }
+    quantityFor?.let { product ->
+        QuantityPopup(
+            product = product,
+            cart = state.cart,
+            onDismiss = { quantityFor = null },
+            onConfirm = { option, qty, editingKind ->
+                viewModel.setCartQuantity(product, option, qty, editingKind)
+                quantityFor = null
             },
         )
     }
 }
 
 @Composable
-private fun ProductCard(product: Product, onAdd: () -> Unit) {
+private fun EmptyStateCard(
+    title: String,
+    body: String,
+    action: String? = null,
+    onAction: () -> Unit = {},
+) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            ProductImage(product)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(product.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                val sub = listOf(product.formulation, product.packLabel, product.brand)
-                    .filter { it.isNotBlank() }.joinToString(" · ")
-                if (sub.isNotBlank()) {
-                    Text(sub, fontSize = 13.sp, color = Color.Gray)
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(color = CityGreenSoft, shape = RoundedCornerShape(50)) {
+                Icon(
+                    Icons.Filled.Medication,
+                    contentDescription = null,
+                    tint = CityGreen,
+                    modifier = Modifier.padding(14.dp).size(30.dp),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(6.dp))
+            Text(body, color = CityMuted, style = MaterialTheme.typography.bodyMedium)
+            if (action != null) {
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = onAction,
+                    modifier = Modifier.fillMaxWidth().height(CityDimens.buttonHeight),
+                    colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
+                    shape = RoundedCornerShape(16.dp),
+                ) { Text(action) }
+            }
+        }
+    }
+}
+
+/**
+ * Add -> quantity popup. Default is the UNIT quantity (Malik), with a
+ * Unit/Pack toggle when both are sold. +/- quantity, live price
+ * total, confirm adds to cart; reopening on a cart product edits it.
+ */
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun QuantityPopup(
+    product: Product,
+    cart: List<CartLine>,
+    onDismiss: () -> Unit,
+    onConfirm: (SellOption, Int, String?) -> Unit,
+) {
+    val initial = remember(product.id) { QuantitySelection.initial(cart, product) }
+        ?: return
+    val existing = remember(product.id) { QuantitySelection.existingLine(cart, product) }
+    var option by remember(product.id) { mutableStateOf(initial.first) }
+    var qty by remember(product.id) { mutableStateOf(initial.second) }
+    val options = product.sellOptions.sortedBy { if (it.kind == "unit") 0 else 1 }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color.White,
+        shape = RoundedCornerShape(topStart = CityDimens.sheetRadius, topEnd = CityDimens.sheetRadius),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ProductImage(product)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(product.name, style = MaterialTheme.typography.titleLarge)
+                    val sub = listOf(product.formulation, product.packLabel, product.brand)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (sub.isNotBlank()) {
+                        Text(sub, color = CityMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(6.dp))
                     AvailabilityBadge(product.available)
-                    if (product.requiresPrescription) {
-                        Spacer(Modifier.width(6.dp))
-                        Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
-                            Text(
-                                "Prescription required",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                fontSize = 11.sp, color = CityGold, fontWeight = FontWeight.Bold,
+                }
+            }
+            if (existing != null) {
+                Surface(color = CityGreenSoft, shape = RoundedCornerShape(14.dp)) {
+                    Text(
+                        "Already in cart: ${existing.qty} × ${existing.option.label}",
+                        color = CityGreenDark,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Choose quantity type", style = MaterialTheme.typography.titleSmall)
+                options.forEach { opt ->
+                    val selected = option.kind == opt.kind
+                    Surface(
+                        color = if (selected) CityGreenSoft else Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .border(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) CityGreen else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(16.dp),
                             )
+                            .clickable { option = opt },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = { option = opt })
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (opt.kind == "unit") "Unit" else "Pack",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(opt.label, color = CityMuted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(formatRs(opt.price), fontWeight = FontWeight.Bold, color = CityGreen)
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    product.displayPrice?.let { formatRs(it) } ?: "Price at counter",
-                    fontWeight = FontWeight.Bold, color = CityGreen, fontSize = 16.sp,
-                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text("Quantity", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${formatRs(option.price)} × $qty",
+                        color = CityMuted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Surface(color = CityMint, shape = RoundedCornerShape(50)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { qty = QuantitySelection.clampQty(qty - 1) },
+                            enabled = qty > 1,
+                        ) { Icon(Icons.Filled.Remove, contentDescription = "Decrease quantity") }
+                        Text(
+                            "$qty",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            modifier = Modifier.widthIn(min = 40.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        IconButton(
+                            onClick = { qty = QuantitySelection.clampQty(qty + 1) },
+                            enabled = qty < QuantitySelection.MAX_QTY,
+                        ) { Icon(Icons.Filled.Add, contentDescription = "Increase quantity") }
+                    }
+                }
             }
             Button(
-                onClick = onAdd,
-                enabled = product.available && product.sellOptions.isNotEmpty(),
+                onClick = { onConfirm(option, qty, existing?.option?.kind) },
+                enabled = product.available,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("Add") }
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(
+                    if (existing != null)
+                        "Update cart · ${formatRs(QuantitySelection.lineTotal(option, qty))}"
+                    else
+                        "Add to cart · ${formatRs(QuantitySelection.lineTotal(option, qty))}"
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (existing != null) {
+                    TextButton(onClick = { onConfirm(existing.option, 0, existing.option.kind) }) {
+                        Text("Remove from cart", color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    Spacer(Modifier.width(1.dp))
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun ProductCard(
+    product: Product,
+    inCartQty: Int = 0,
+    inCartKind: String? = null,
+    onAdd: () -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(CityDimens.cardRadius),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                ProductImage(product)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        product.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                    )
+                    val sub = listOf(product.formulation, product.packLabel, product.brand)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (sub.isNotBlank()) {
+                        Text(sub, color = CityMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AvailabilityBadge(product.available)
+                        if (product.requiresPrescription) {
+                            Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
+                                Text(
+                                    "Prescription required",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    fontSize = 12.sp, color = CityGold, fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    val unitOpt = product.sellOptions.firstOrNull { it.kind == "unit" }
+                    val packOpt = product.sellOptions.firstOrNull { it.kind == "pack" }
+                    Text(
+                        when {
+                            unitOpt != null -> "${formatRs(unitOpt.price)} / unit"
+                            packOpt != null -> "${formatRs(packOpt.price)} / pack"
+                            else -> product.displayPrice?.let { formatRs(it) } ?: "Price at counter"
+                        },
+                        fontWeight = FontWeight.ExtraBold,
+                        color = CityGreen,
+                        fontSize = 18.sp,
+                    )
+                    if (unitOpt != null && packOpt != null) {
+                        Text(
+                            "${formatRs(packOpt.price)} / pack",
+                            fontSize = 12.sp, color = CityMuted,
+                        )
+                    }
+                }
+                Button(
+                    onClick = onAdd,
+                    enabled = product.available && product.sellOptions.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (inCartQty > 0) CityGold else CityGreen
+                    ),
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    modifier = Modifier.heightIn(min = CityDimens.touchTarget),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (inCartQty > 0) "$inCartQty ${inCartKind ?: ""} · Edit".trim()
+                        else "Add"
+                    )
+                }
+            }
         }
     }
 }
@@ -348,7 +678,7 @@ private fun ProductCard(product: Product, onAdd: () -> Unit) {
 @Composable
 private fun ProductImage(product: Product) {
     Box(
-        Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(CityGreenSoft),
+        Modifier.size(CityDimens.productImage).clip(RoundedCornerShape(18.dp)).background(CityGreenSoft),
         contentAlignment = Alignment.Center,
     ) {
         if (product.imageUrl.isNotBlank()) {
@@ -362,7 +692,7 @@ private fun ProductImage(product: Product) {
             // Name placeholder — never a guessed pack image.
             Text(
                 product.name.trim().firstOrNull()?.uppercase() ?: "?",
-                fontSize = 26.sp, fontWeight = FontWeight.Bold, color = CityGreen,
+                fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = CityGreen,
             )
         }
     }
@@ -376,8 +706,8 @@ private fun AvailabilityBadge(available: Boolean) {
     ) {
         Text(
             if (available) "Available" else "Not Available",
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            fontSize = 12.sp,
             color = if (available) CityGreen else Color(0xFF9B2C2C),
             fontWeight = FontWeight.Bold,
         )
@@ -390,44 +720,58 @@ private fun AvailabilityBadge(available: Boolean) {
 private fun CartScreen(state: UiState, viewModel: AppViewModel) {
     if (state.cart.isEmpty()) {
         Centered {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Filled.ShoppingCart, null, Modifier.size(48.dp), tint = CityGreen)
-                Spacer(Modifier.height(12.dp))
-                Text("Your cart is empty")
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { viewModel.go(Screen.PRODUCTS) }) { Text("Browse medicines") }
-            }
+            EmptyStateCard(
+                title = "Your cart is empty",
+                body = "Add medicines from the catalogue and they will appear here with quantity and total.",
+                action = "Browse medicines",
+                onAction = { viewModel.go(Screen.PRODUCTS) },
+            )
         }
         return
     }
     Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = CityDimens.screenPadding, vertical = 14.dp)) {
+            Text("Review your medicines", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "${state.cartCount} item${if (state.cartCount == 1) "" else "s"} · adjust quantity before checkout",
+                color = CityMuted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         LazyColumn(
             Modifier.weight(1f),
-            contentPadding = PaddingValues(12.dp),
+            contentPadding = PaddingValues(CityDimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(state.cart, key = { it.key }) { line ->
                 CartLineCard(line) { qty -> viewModel.setQty(line, qty) }
             }
         }
-        Surface(color = Color.White, shadowElevation = 6.dp) {
-            Column(Modifier.padding(16.dp)) {
+        Surface(
+            color = CityGreen,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shadowElevation = 10.dp,
+        ) {
+            Column(Modifier.padding(18.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Text(formatRs(state.cartTotal), fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp, color = CityGreen)
+                    Text("Total", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
+                    Text(formatRs(state.cartTotal), fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp, color = Color.White)
                 }
                 Text(
                     "Delivery fee (if any) is confirmed by the pharmacy.",
-                    fontSize = 12.sp, color = Color.Gray,
+                    fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f),
                 )
                 Spacer(Modifier.height(10.dp))
                 Button(
                     onClick = { viewModel.go(Screen.CHECKOUT) },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Checkout", fontSize = 16.sp) }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = CityGreenDark,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                ) { Text("Checkout") }
             }
         }
     }
@@ -437,16 +781,17 @@ private fun CartScreen(state: UiState, viewModel: AppViewModel) {
 private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color.White),
-        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(CityDimens.cardRadius),
     ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             ProductImage(line.product)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(line.product.name, fontWeight = FontWeight.Bold)
                 Text(
                     "${line.option.label} · ${formatRs(line.option.price)}",
-                    fontSize = 13.sp, color = Color.Gray,
+                    fontSize = 13.sp, color = CityMuted,
                 )
                 if (line.product.requiresPrescription) {
                     Text("Prescription required", fontSize = 12.sp,
@@ -454,13 +799,15 @@ private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
                 }
                 Text(formatRs(line.lineTotal), fontWeight = FontWeight.Bold, color = CityGreen)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { onQty(line.qty - 1) }) {
-                    Icon(Icons.Filled.Remove, contentDescription = "Decrease")
-                }
-                Text("${line.qty}", fontWeight = FontWeight.Bold)
-                IconButton(onClick = { onQty(line.qty + 1) }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Increase")
+            Surface(color = CityMint, shape = RoundedCornerShape(50)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { onQty(line.qty - 1) }) {
+                        Icon(Icons.Filled.Remove, contentDescription = "Decrease")
+                    }
+                    Text("${line.qty}", fontWeight = FontWeight.ExtraBold, modifier = Modifier.widthIn(min = 28.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    IconButton(onClick = { onQty(line.qty + 1) }) {
+                        Icon(Icons.Filled.Add, contentDescription = "Increase")
+                    }
                 }
             }
         }
@@ -470,6 +817,7 @@ private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
 // ---------------------------------------------------------------- checkout
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
     var name by remember { mutableStateOf(state.account?.name ?: "") }
     var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
@@ -479,45 +827,123 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
     var fulfilment by remember { mutableStateOf(Fulfilment.DELIVERY) }
     var formError by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Checkout", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+    val placeOrder = {
+        formError = when {
+            name.isBlank() -> "Please enter your name."
+            phone.trim().length < 10 -> "Please enter a valid mobile number."
+            fulfilment == Fulfilment.DELIVERY && address.isBlank() ->
+                "Please enter your delivery address."
+            state.cartHasNarcotic && prescriptionRef.isBlank() ->
+                "A prescription reference is required for the controlled medicine in your cart."
+            state.cartHasNarcotic && state.uploadedPrescriptionFiles.isEmpty() ->
+                "Please attach a photo or PDF of your prescription for the controlled medicine in your cart."
+            state.cartHasNarcotic && state.hasUnfinishedPrescriptionUploads ->
+                "Please wait for the prescription upload to finish — or retry/remove any failed file."
+            else -> null
+        }
+        if (formError == null) {
+            viewModel.submitOrder(
+                customer = CustomerDetails(name, phone, address, area),
+                fulfilment = fulfilment,
+                prescriptionRefs = prescriptionRef
+                    .split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() },
+            )
+        }
+    }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Fulfilment.entries.forEach { option ->
-                FilterChip(
-                    selected = fulfilment == option,
-                    onClick = { fulfilment = option },
-                    label = { Text(option.label) },
-                )
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(CityDimens.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column {
+            Text("Almost done", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Choose delivery or pickup, confirm your details, then place the order.",
+                color = CityMuted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("1  Details", "2  Confirm", "3  Pharmacy calls").forEachIndexed { index, label ->
+                Surface(
+                    color = if (index == 0) CityGreen else CityGreenSoft,
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text(
+                        label,
+                        color = if (index == 0) Color.White else CityGreenDark,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
-        Text(
-            if (fulfilment == Fulfilment.DELIVERY)
-                "Pay cash on delivery (COD)."
-            else "Pay at the counter when you pick up.",
-            fontSize = 13.sp, color = Color.Gray,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Fulfilment.entries.forEach { option ->
+                val selected = fulfilment == option
+                Surface(
+                    color = if (selected) CityGreenSoft else Color.White,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.weight(1f)
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) CityGreen else MaterialTheme.colorScheme.outlineVariant,
+                            shape = RoundedCornerShape(18.dp),
+                        )
+                        .clickable { fulfilment = option },
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            if (option == Fulfilment.DELIVERY) Icons.Filled.LocalShipping
+                            else Icons.Filled.Storefront,
+                            contentDescription = null,
+                            tint = CityGreen,
+                        )
+                        Text(option.label, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (option == Fulfilment.DELIVERY) "Pay cash on delivery"
+                            else "Pay at the counter",
+                            color = CityMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
 
         OutlinedTextField(name, { name = it }, label = { Text("Your name *") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
+            modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = nextFieldActions())
         OutlinedTextField(
             phone, { phone = it }, label = { Text("Mobile number (verified)") },
             supportingText = { Text("Orders are placed from your verified mobile number") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, readOnly = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius), readOnly = true,
+            keyboardOptions = KeyboardOptions(
+                imeAction = imeActionFor(
+                    isLastField = fulfilment == Fulfilment.PICKUP && !state.cartHasNarcotic
+                ),
+                keyboardType = KeyboardType.Phone,
+            ),
+            keyboardActions = if (fulfilment == Fulfilment.PICKUP && !state.cartHasNarcotic)
+                doneFieldActions { placeOrder() } else nextFieldActions(),
         )
         if (fulfilment == Fulfilment.DELIVERY) {
             OutlinedTextField(address, { address = it }, label = { Text("Delivery address *") },
-                modifier = Modifier.fillMaxWidth())
+                modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                keyboardActions = nextFieldActions())
             OutlinedTextField(area, { area = it }, label = { Text("Area / mohalla") },
-                modifier = Modifier.fillMaxWidth(), singleLine = true)
+                modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = imeActionFor(isLastField = !state.cartHasNarcotic)
+                ),
+                keyboardActions = if (state.cartHasNarcotic) nextFieldActions()
+                    else doneFieldActions { placeOrder() })
         }
 
         if (state.cartHasNarcotic) {
-            Surface(color = CityGoldSoft, shape = RoundedCornerShape(14.dp)) {
+            Surface(color = CityGoldSoft, shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Warning, null, tint = CityGold)
@@ -538,7 +964,9 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                         prescriptionRef, { prescriptionRef = it },
                         label = { Text("Prescription reference *") },
                         placeholder = { Text("e.g. Dr. name + date, or prescription no.") },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = doneFieldActions { placeOrder() },
                     )
                     Spacer(Modifier.height(12.dp))
                     PrescriptionUploadSection(
@@ -561,9 +989,13 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
             }
         }
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = RoundedCornerShape(14.dp)) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Order summary", style = MaterialTheme.typography.titleMedium)
                 state.cart.forEach { line ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${line.product.name} (${line.option.label}) × ${line.qty}",
@@ -577,51 +1009,33 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                     Text(formatRs(state.cartTotal), fontWeight = FontWeight.Bold, color = CityGreen)
                 }
                 Text("Final total and any delivery fee are confirmed by the pharmacy.",
-                    fontSize = 12.sp, color = Color.Gray)
+                    fontSize = 12.sp, color = CityMuted)
             }
         }
 
         (formError ?: state.submitError)?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
+            Surface(color = CityErrorSoft, shape = RoundedCornerShape(14.dp)) {
+                Text(it, color = CityErrorText, modifier = Modifier.padding(12.dp))
+            }
         }
 
         Button(
-            onClick = {
-                formError = when {
-                    name.isBlank() -> "Please enter your name."
-                    phone.trim().length < 10 -> "Please enter a valid mobile number."
-                    fulfilment == Fulfilment.DELIVERY && address.isBlank() ->
-                        "Please enter your delivery address."
-                    state.cartHasNarcotic && prescriptionRef.isBlank() ->
-                        "A prescription reference is required for the controlled medicine in your cart."
-                    state.cartHasNarcotic && state.uploadedPrescriptionFiles.isEmpty() ->
-                        "Please attach a photo or PDF of your prescription for the controlled medicine in your cart."
-                    state.cartHasNarcotic && state.hasUnfinishedPrescriptionUploads ->
-                        "Please wait for the prescription upload to finish — or retry/remove any failed file."
-                    else -> null
-                }
-                if (formError == null) {
-                    viewModel.submitOrder(
-                        customer = CustomerDetails(name, phone, address, area),
-                        fulfilment = fulfilment,
-                        prescriptionRefs = prescriptionRef
-                            .split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() },
-                    )
-                }
-            },
+            onClick = { placeOrder() },
             enabled = !state.submitting && state.cart.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().height(54.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             if (state.submitting) {
                 CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
                 Spacer(Modifier.width(10.dp))
                 Text("Sending order…")
             } else {
-                Text("Place order", fontSize = 16.sp)
+                Text("Place order")
             }
         }
+        // Scroll room so the last field can rise above the keyboard.
+        Spacer(Modifier.height(48.dp))
     }
 }
 
@@ -632,44 +1046,103 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
     val status = state.orderStatus
     if (state.lastOrderKey == null || status == null) {
         Centered {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("No order yet", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Spacer(Modifier.height(8.dp))
-                Text("When you place an order, its live status will appear here.",
-                    modifier = Modifier.padding(horizontal = 32.dp))
-                Spacer(Modifier.height(14.dp))
-                Button(onClick = { viewModel.go(Screen.PRODUCTS) }) { Text("Browse medicines") }
-            }
+            EmptyStateCard(
+                title = "No order yet",
+                body = "When you place an order, its live status and pharmacy updates will appear here.",
+                action = "Browse medicines",
+                onAction = { viewModel.go(Screen.PRODUCTS) },
+            )
         }
         return
     }
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.CheckCircle, null, Modifier.size(40.dp), tint = CityGreen)
-                Text(status.friendlyStatus, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                if (status.reference.isNotBlank()) {
-                    Text("Order no: ${status.reference}", color = CityGold,
-                        fontWeight = FontWeight.Bold)
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(CityDimens.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("Order tracking", style = MaterialTheme.typography.headlineSmall)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CityGreen),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Column(
+                Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(color = Color.White.copy(alpha = 0.16f), shape = RoundedCornerShape(50)) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Live pharmacy update", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
-                if (status.message.isNotBlank()) Text(status.message)
+                Text(
+                    status.friendlyStatus,
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (status.reference.isNotBlank()) {
+                    Text(
+                        "Order no: ${status.reference}",
+                        color = CityGoldSoft,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (status.message.isNotBlank()) {
+                    Text(status.message, color = Color.White.copy(alpha = 0.9f))
+                }
+            }
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("What happens next", style = MaterialTheme.typography.titleMedium)
+                listOf(
+                    "Pharmacy confirms your order by phone",
+                    "Medicines are packed and checked",
+                    "Delivery or pickup is completed",
+                ).forEachIndexed { index, label ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = if (index == 0) CityGreen else CityGreenSoft,
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Text(
+                                "${index + 1}",
+                                color = if (index == 0) Color.White else CityGreenDark,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(label, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
                 status.confirmedTotal?.let {
-                    Text("Confirmed total: ${formatRs(it)}", fontWeight = FontWeight.Bold)
+                    Text("Confirmed total: ${formatRs(it)}", fontWeight = FontWeight.Bold, color = CityGreen)
                 }
                 status.deliveryFee?.let {
                     Text("Delivery fee: ${formatRs(it)}")
                 }
                 Text(
-                    "The pharmacy will call your mobile number to confirm. " +
-                        "Keep your phone reachable.",
-                    fontSize = 13.sp, color = Color.Gray,
+                    "Keep your phone reachable so the pharmacy can confirm.",
+                    color = CityMuted,
+                    style = MaterialTheme.typography.bodySmall,
                 )
             }
         }
-        OutlinedButton(
+        Button(
             onClick = { viewModel.go(Screen.PRODUCTS) },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
+            shape = RoundedCornerShape(16.dp),
         ) { Text("Order more medicines") }
     }
 }
@@ -677,30 +1150,108 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
 @Composable
 private fun AccountScreen(state: UiState, viewModel: AppViewModel) {
     val account = state.account
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("My account", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White),
-            shape = RoundedCornerShape(16.dp)) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!account?.name.isNullOrBlank()) {
-                    Text(account!!.name, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(CityDimens.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("My account", style = MaterialTheme.typography.headlineSmall)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CityGreen),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            shape = RoundedCornerShape(24.dp),
+        ) {
+            Row(
+                Modifier.padding(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
+                    Text(
+                        account?.name?.trim()?.firstOrNull()?.uppercase() ?: "C",
+                        color = CityGold,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 24.sp,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    )
                 }
-                Text("Mobile: ${account?.phoneE164 ?: ""}")
-                if (!account?.email.isNullOrBlank()) Text("Email: ${account!!.email}")
-                Text(
-                    if (account?.phoneVerified == true) "Mobile verified ✓" else "Mobile not verified",
-                    color = CityGreen, fontWeight = FontWeight.Bold,
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        account?.name?.ifBlank { "City Pharmacy customer" }
+                            ?: "City Pharmacy customer",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        account?.phoneE164 ?: "",
+                        color = Color.White.copy(alpha = 0.88f),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = if (account?.phoneVerified == true) CityGoldSoft else CityErrorSoft,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.VerifiedUser,
+                                contentDescription = null,
+                                tint = if (account?.phoneVerified == true) CityGold else CityErrorText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (account?.phoneVerified == true) "Mobile verified" else "Mobile not verified",
+                                color = if (account?.phoneVerified == true) CityGold else CityErrorText,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Account details", style = MaterialTheme.typography.titleMedium)
+                AccountDetailRow("Mobile", account?.phoneE164 ?: "—")
+                AccountDetailRow(
+                    "Email",
+                    account?.email?.ifBlank { "Not added" } ?: "Not added",
+                )
+                AccountDetailRow(
+                    "Verification",
+                    if (account?.phoneVerified == true) "WhatsApp verified" else "Not verified",
                 )
             }
         }
         OutlinedButton(
             onClick = { viewModel.logout() },
             modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(16.dp),
         ) { Text("Log out") }
     }
 }
 
 @Composable
+private fun AccountDetailRow(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = CityMuted)
+        Spacer(Modifier.width(16.dp))
+        Text(value, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 fun Centered(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
+    Box(Modifier.fillMaxSize().padding(CityDimens.gapXl), contentAlignment = Alignment.Center) { content() }
 }

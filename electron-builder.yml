@@ -115,6 +115,7 @@ files:
   - electron/**/*
   - public/build/**/*
   - public/logo.png
+  - public/city-pharmacy-logo.png
   - public/favicon.ico
   - public/fonts/**/*
   - DATA/karobar-app.png

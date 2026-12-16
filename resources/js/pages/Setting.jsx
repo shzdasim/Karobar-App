@@ -369,7 +369,6 @@ export default function Setting() {
   const storeNameRef = useRef(null);
   const phoneRef = useRef(null);
   const addressRef = useRef(null);
-  const licenseRef = useRef(null);
   const saveBtnRef = useRef(null);
 
   const { loading: permsLoading, canFor } = usePermissions();
@@ -480,7 +479,7 @@ export default function Setting() {
         phone_number: data.phone_number || "",
         address: data.address || "",
         license_number: data.license_number || "",
-        retail_license_number: data.retail_license_number || "",
+        retail_license_number: data.retail_license_number || data.license_number || "",
         wholesale_license_number: data.wholesale_license_number || "",
         note: rawNote,
         note_en: resolvedNoteEn,
@@ -1137,7 +1136,6 @@ export default function Setting() {
               storeNameRef={storeNameRef}
               phoneRef={phoneRef}
               addressRef={addressRef}
-              licenseRef={licenseRef}
               themeColors={themeColors}
               primaryTextColor={primaryTextColor}
             />

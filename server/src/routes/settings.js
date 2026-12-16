@@ -51,6 +51,9 @@ function normalizeLoyaltyFields(out) {
 
 function maskSecrets(row) {
   const out = normalizeLoyaltyFields(serialize(row));
+  // Settings UI renders the saved logo from logo_url; without it the
+  // upload appeared to vanish on save/reload (logo_path was stored).
+  out.logo_url = out.logo_path ? signedStorageUrl(String(out.logo_path).replace(/^\/+/, '')) : null;
   for (const f of SECRET_FIELDS) {
     out[`has_${f}`] = !!out[f];
     out[f] = null;
@@ -778,6 +781,18 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     // width values are known-reinterpreted from here on.
     if (Object.keys(updates).some((k) => k.startsWith('print_'))) {
       updates.print_geometry_version = 2;
+    }
+    // Logo upload: multipart mirrors the file to req.body.logo
+    // ('uploads/<name>'); the column is logo_path. Map it, honour
+    // remove_logo, and never let a stray text logo_path from the
+    // client point outside uploads/.
+    if (typeof b.logo === 'string' && b.logo.startsWith('uploads/')) {
+      updates.logo_path = b.logo;
+    } else if (b.remove_logo === '1' || b.remove_logo === 1 || b.remove_logo === true) {
+      updates.logo_path = null;
+    } else if (updates.logo_path !== undefined
+      && !(typeof updates.logo_path === 'string' && updates.logo_path.startsWith('uploads/'))) {
+      delete updates.logo_path;
     }
     const filteredEntries = Object.entries(updates).filter(([k]) => existingCols.has(k));
     if (filteredEntries.length) {

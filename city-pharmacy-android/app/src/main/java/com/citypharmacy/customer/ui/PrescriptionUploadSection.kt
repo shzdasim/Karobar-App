@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -164,14 +165,14 @@ fun PrescriptionUploadSection(
             Text("Prescription photo / PDF *", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             Text(
                 "${attachments.size} of ${PrescriptionFileRules.MAX_FILES} attached",
-                fontSize = 12.sp, color = Color.Gray,
+                fontSize = 12.sp, color = CityMuted,
             )
         }
         Text(
             "Attach up to ${PrescriptionFileRules.MAX_FILES} clear files " +
                 "(JPG, PNG, WebP or PDF, max 10 MB each). They upload privately " +
                 "for the pharmacy — no public link is created.",
-            fontSize = 12.sp, color = Color.Gray,
+            fontSize = 12.sp, color = CityMuted,
         )
 
         attachments.forEach { attachment ->
@@ -193,9 +194,9 @@ fun PrescriptionUploadSection(
                 showSourcePicker = true
             },
             enabled = attachments.size < PrescriptionFileRules.MAX_FILES,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = CityDimens.touchTarget),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = CityGreen),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -208,7 +209,7 @@ fun PrescriptionUploadSection(
             Text(
                 "Maximum ${PrescriptionFileRules.MAX_FILES} files attached. " +
                     "Remove one to attach a different file.",
-                fontSize = 12.sp, color = Color.Gray,
+                fontSize = 12.sp, color = CityMuted,
             )
         }
 
@@ -247,7 +248,8 @@ fun PrescriptionUploadSection(
                             showSourcePicker = false
                             launchCamera()
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Icon(Icons.Filled.PhotoCamera, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -265,7 +267,8 @@ fun PrescriptionUploadSection(
                                 galleryMultipleLauncher.launch(request)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Icon(Icons.Filled.PhotoLibrary, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -280,7 +283,8 @@ fun PrescriptionUploadSection(
                                 pdfMultipleLauncher.launch(arrayOf("application/pdf"))
                             }
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
                     ) {
                         Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -307,11 +311,11 @@ private fun PrescriptionAttachmentRow(
     onRetry: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), shadowElevation = 2.dp) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(52.dp).clip(RoundedCornerShape(10.dp))
+                    Modifier.size(60.dp).clip(RoundedCornerShape(14.dp))
                         .background(if (attachment.isPdf) CityGoldSoft else CityGreenSoft),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -323,7 +327,7 @@ private fun PrescriptionAttachmentRow(
                                 tint = CityGold,
                                 modifier = Modifier.size(24.dp),
                             )
-                            Text("PDF", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = CityGold)
+                            Text("PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = CityGold)
                         }
                     } else {
                         AsyncImage(
@@ -344,7 +348,7 @@ private fun PrescriptionAttachmentRow(
                     Text(
                         "${PrescriptionFileRules.formatSize(attachment.sizeBytes)} · " +
                             attachment.contentType.substringAfter('/').uppercase(),
-                        fontSize = 12.sp, color = Color.Gray,
+                        fontSize = 12.sp, color = CityMuted,
                     )
                     when (attachment.state) {
                         PrescriptionUploadState.UPLOADING -> Text(
@@ -381,7 +385,7 @@ private fun PrescriptionAttachmentRow(
                         }
                         PrescriptionUploadState.CANCELLED -> Text(
                             "Upload cancelled", fontSize = 12.sp,
-                            color = Color.Gray, fontWeight = FontWeight.Bold,
+                            color = CityMuted, fontWeight = FontWeight.Bold,
                         )
                     }
                 }

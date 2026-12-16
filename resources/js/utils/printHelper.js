@@ -1,7 +1,5 @@
-// Universal print entry point — Malik's rule (2026-12-13): SILENT
-// PRINTING IS DELETED. Every print opens the global PrintPopup preview;
-// the user presses Print there and the system/Electron dialog opens
-// with silent:false. Lifecycle: idle -> printing -> printed closes the
+// Universal print entry — Malik 2026-12-16: popup preview first;
+// Enter/Print prints directly silent:true, NO native dialog. Lifecycle: idle -> printing -> printed closes the
 // popup (resolve true); cancel returns to the preview, still open and
 // unresolved, so the user can retry or close manually; failure shows
 // an error banner and keeps the preview. Nothing here prints directly.
@@ -31,7 +29,7 @@ export function isElectronPrintEnvironment({ karobarElectron, userAgent } = {}) 
   return Boolean(karobarElectron) || /Electron\//.test(String(userAgent || ""));
 }
 
-// Normalize the Electron dialogPrint result to the lifecycle status.
+// Normalize Electron direct-print result to the lifecycle status.
 // Structured {status:'printed'|'cancelled'|'error', error?} is the
 // contract; a legacy boolean is handled defensively (true = printed,
 // false = error, since cancel is reported structurally now).

@@ -2,9 +2,9 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-// Print: dialogPrint ONLY (silent printing deleted 2026-12-13). Called
-// by the in-app print popup's Print button with { url } or { html };
-// opens the system dialog (silent:false, enforced in main) and resolves
+// Print: dialogPrint ONLY (name kept for compat). Called by popup
+// Enter/Print with { url } or { html }; main prints directly (silent)
+// directly, NO native dialog, and resolves
 // {status:'printed'|'cancelled'|'error', error?}. Only url/html cross
 // the bridge — a payload.silent or similar is stripped here.
 contextBridge.exposeInMainWorld('karobarElectron', {
