@@ -40,7 +40,6 @@ export default function GeneralSetting({
   storeNameRef,
   phoneRef,
   addressRef,
-  licenseRef,
 }) {
   const { isDark, theme } = useTheme();
   const [bottomMascotEnabled, setBottomMascotEnabled] = useBottomMascotEnabledState();
@@ -257,20 +256,6 @@ export default function GeneralSetting({
                 />
               </div>
 
-              <div className="settings-field settings-field-wide">
-                <label className="settings-label" htmlFor="setting-licence">Licence Number</label>
-                <GlassInput
-                  id="setting-licence"
-                  ref={licenseRef}
-                  type="text"
-                  name="license_number"
-                  value={form.license_number}
-                  onChange={handleChange}
-                  disabled={disableInputs}
-                  placeholder="e.g., ABC-12345"
-                  className="w-full"
-                />
-              </div>
             </div>
           </div>
         </div>

@@ -1,8 +1,5 @@
-// Global print popup — the ONLY way anything prints (Malik, 2026-12-13:
-// silent printing deleted). Mounted once at the app root; opened via
-// printHelper.openPrintPopup() / the karobar:open-print-popup event.
-// Live preview at true paper width, template picker (built-ins +
-// customs). Print opens the system/Electron dialog (silent:false).
+// Global print popup — ONLY entry (Malik 2026-12-16: Enter prints
+// directly, NO native dialog). Preview/template picker preserved.
 // Lifecycle state machine: idle -> printing -> printed: close(true);
 // cancelled: back to preview, still open, resolve NOT called (retry or
 // close manually); error: error banner + preview retained. While
@@ -254,7 +251,7 @@ export default function PrintPopup() {
         closeNow(true);
       } else if (result.status === "cancelled") {
         returnToPreview({
-          notice: "Print cancelled. Preview kept — press Print to retry, or Cancel to close.",
+          notice: "Printing stopped. Preview kept — press Print to retry, or Cancel to close.",
         });
       } else {
         returnToPreview({
@@ -317,8 +314,7 @@ export default function PrintPopup() {
       const keys = ["Escape", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
       if (!keys.includes(e.key)) return;
       if (printingRef.current) {
-        // No close / no duplicate print / no template change while
-        // the printer dialog is open; arrows must not scroll behind.
+        // No close/duplicate/template change while printing; arrows must not scroll behind.
         e.preventDefault();
         return;
       }
@@ -567,13 +563,13 @@ export default function PrintPopup() {
 
         <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 18px", borderTop: "1px solid var(--workspace-border, #e2e8f0)" }}>
           <span style={{ fontSize: 12, opacity: 0.7, flex: 1 }}>
-            {printing ? "Printing… wait for the printer dialog" : switching ? "Loading template…" : showPicker ? `↑↓ template · Enter prints${isThermal ? "" : " · ←→ zoom"} · Esc closes` : "Enter prints · Esc closes"}
+            {printing ? "Printing directly…" : switching ? "Loading template…" : showPicker ? `↑↓ template · Enter prints${isThermal ? "" : " · ←→ zoom"} · Esc closes` : "Enter prints · Esc closes"}
           </span>
           <button type="button" onClick={requestClose} disabled={printing}
             className="products-action theme-btn-secondary">Cancel</button>
           <button type="button" onClick={handlePrint} disabled={printing || switching} autoFocus
             className="products-action products-action-primary theme-btn-primary">
-            {printing ? "Opening printer…" : "Print"}
+            {printing ? "Printing…" : "Print"}
           </button>
         </div>
       </div>

@@ -444,7 +444,7 @@ export default function PrinterSetting({
             <span>
               Auto-open print preview after a POS sale
               <span className="settings-hint" style={{ display: "block" }}>
-                Nothing prints until you press Print — silent printing is removed.
+                Nothing prints until Enter/Print in preview — then it prints directly to this printer, no system dialog.
               </span>
             </span>
           </label>
