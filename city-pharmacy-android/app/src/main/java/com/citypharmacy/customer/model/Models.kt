@@ -1,0 +1,112 @@
+package com.citypharmacy.customer.model
+
+/**
+ * Firestore contract with desktop Karobar (same Firebase relay idea as Booker).
+ *
+ * Collections:
+ *  - customer_catalogue_manifest / doc "manifest": { manifest: {...}, profile: {...} }
+ *  - customer_catalogue_chunks   / chunk docs:     { products: [ <row>, ... ], ... }
+ *  - customer_orders             / doc id = idempotency_key:
+ *        { relay_status: "pending", uid: <anon uid>, payload: <order> }
+ *  - customer_order_status       / doc id = idempotency_key (app reads its own)
+ *
+ * Catalogue row:
+ *  { id, name, formulation, pack_label, brand, category,
+ *    sell_options: [{ kind: "unit"|"pack", label, price }],
+ *    availability: "available"|"not_available", image_url,
+ *    requires_prescription: Boolean }   // narcotics only — every other
+ *                                       // medicine is listed and orderable
+ *                                       // without a prescription.
+ *
+ * Order payload:
+ *  { idempotency_key, customer: { name, phone, address, area },
+ *    fulfilment: "delivery"|"pickup",
+ *    payment_method: "cod"|"pay_at_pickup",
+ *    lines: [{ product_id, sell_kind: "unit"|"pack", qty }],
+ *    prescription_refs: [String] }
+ *
+ * Stock quantity is NEVER sent or shown — availability only.
+ */
+
+data class SellOption(
+    val kind: String,          // "unit" | "pack"
+    val label: String,
+    val price: Double,
+)
+
+data class Product(
+    val id: String,
+    val name: String,
+    val formulation: String = "",
+    val packLabel: String = "",
+    val brand: String = "",
+    val category: String = "",
+    val sellOptions: List<SellOption> = emptyList(),
+    val available: Boolean = true,
+    val imageUrl: String = "",
+    val requiresPrescription: Boolean = false, // narcotic only
+) {
+    val displayPrice: Double? get() = sellOptions.minOfOrNull { it.price }
+}
+
+data class ShopProfile(
+    val name: String = "City Pharmacy",
+    val phone: String = "",
+    val address: String = "",
+    val deliveryFee: Double? = null,
+    val freeDeliveryAbove: Double? = null,
+    val minimumOrder: Double? = null,
+)
+
+data class Catalogue(
+    val version: String = "",
+    val profile: ShopProfile = ShopProfile(),
+    val products: List<Product> = emptyList(),
+)
+
+data class CartLine(
+    val product: Product,
+    val option: SellOption,
+    val qty: Int,
+) {
+    val key: String get() = "${product.id}:${option.kind}"
+    val lineTotal: Double get() = option.price * qty
+}
+
+enum class Fulfilment(val wire: String, val paymentMethod: String, val label: String) {
+    DELIVERY("delivery", "cod", "Home delivery"),
+    PICKUP("pickup", "pay_at_pickup", "Pickup from shop"),
+}
+
+data class CustomerDetails(
+    val name: String,
+    val phone: String,
+    val address: String,
+    val area: String,
+)
+
+/** Status written back by desktop Karobar into customer_order_status/<key>. */
+data class OrderStatus(
+    val idempotencyKey: String,
+    val status: String = "pending",      // pending|accepted|packing|dispatched|delivered|cancelled|rejected...
+    val reference: String = "",          // e.g. CP-2026-0001, once the desk accepts
+    val message: String = "",
+    val confirmedTotal: Double? = null,
+    val deliveryFee: Double? = null,
+) {
+    val friendlyStatus: String
+        get() = when (status.lowercase()) {
+            "pending", "received" -> "Order received — waiting for the pharmacy"
+            "accepted", "confirmed" -> "Accepted by City Pharmacy"
+            "packing" -> "Being packed"
+            "dispatched", "on_the_way" -> "On the way"
+            "delivered" -> "Delivered"
+            "ready_for_pickup" -> "Ready for pickup"
+            "cancelled" -> "Cancelled"
+            "rejected" -> "Could not be accepted"
+            else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+}
+
+fun formatRs(amount: Double): String =
+    if (amount % 1.0 == 0.0) "Rs ${amount.toLong()}" else "Rs %.2f".format(amount)

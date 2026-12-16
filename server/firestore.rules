@@ -1,0 +1,78 @@
+// City Pharmacy customer app — Firestore security rules (Phase 2,
+// 2026-12-16). Paste into Firebase console → Firestore Database →
+// Rules, in the SAME Firebase project the shop configured on the
+// Karobar Bookers page (the customer relay shares that project).
+//
+// IMPORTANT: MERGE these match blocks with the existing Booker rules
+// (booker_pairing_claims etc. from the Bookers page guide) — do not
+// replace the whole file, or Booker pairing will break. The shop PC
+// writes through the Admin SDK (service account), which bypasses
+// these rules; they govern only the customer Android app, which signs
+// in with Firebase Anonymous Auth (enable it in the console:
+// Authentication → Sign-in method → Anonymous).
+//
+// Contract:
+// - Catalogue (manifest + chunks): read-only for any signed-in
+//   (anonymous) customer. No client writes, ever.
+// - customer_orders: a customer creates an order doc stamped with
+//   their own uid and relay_status 'pending', and reads back only
+//   their own orders. No client update/delete — the shop PC stamps
+//   relay_status imported/failed via the Admin SDK.
+// - customer_order_status: read-only, own uid only. Only the shop PC
+//   writes status (received/accepted/packing/invoiced/dispatched/
+//   delivered/rejected/cancelled, or failed at import).
+// - Everything else: denied.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // ---- Catalogue: anonymous-auth read, no client writes --------
+    match /customer_catalogue_manifest/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+    match /customer_catalogue_chunks/{docId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // ---- Orders: create-own (pending), read-own ------------------
+    match /customer_orders/{orderId} {
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.relay_status == 'pending'
+        && request.resource.data.idempotency_key is string
+        && request.resource.data.idempotency_key.size() >= 8
+        && request.resource.data.idempotency_key.size() <= 100
+        && request.resource.data.customer is map
+        && request.resource.data.customer.name is string
+        && request.resource.data.customer.phone is string
+        && request.resource.data.fulfilment in ['delivery', 'pickup']
+        && request.resource.data.payment_method in ['cod', 'pay_at_pickup']
+        && request.resource.data.lines is list
+        && request.resource.data.lines.size() <= 50
+        && request.resource.size() < 65536;
+      allow read: if signedIn()
+        && resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // ---- Order status: read-own, shop PC writes only -------------
+    match /customer_order_status/{statusId} {
+      allow read: if signedIn()
+        && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+
+    // ---- Everything else denied ----------------------------------
+    // (Explicit allows above still win when merged with the Booker
+    // rules; this block only closes collections nobody granted.)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

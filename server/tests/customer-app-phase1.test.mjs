@@ -24,6 +24,7 @@ process.env.PORT = String(SERVER_PORT);
 process.env.no_proxy = '127.0.0.1,localhost';
 process.env.NO_PROXY = '127.0.0.1,localhost';
 delete process.env.BOOKER_FIREBASE_KEY_PATH;
+process.env.CUSTOMER_APP_RELAY = 'file'; // pin file relay: auto mode would use a configured shop Firebase
 
 let server; let agent; let adminToken; let plainToken;
 
@@ -148,9 +149,11 @@ test('migration safety: booker rows survive twice-applied migration, channel bac
   assert.equal(s.min_order, 300);
   assert.equal(s.pickup_enabled, 1);
   assert.equal(s.delivery_enabled, 1);
-  assert.equal(s.strict_rx_pickup_only, 1);
   assert.equal(s.safety_buffer, 0);
-  // Controlled-never-listed is not a toggle: no such column exists.
+  // Legacy rx_listed / strict_rx_pickup_only / excluded_category_ids
+  // columns may exist in the schema for migration safety, but (below)
+  // the API never exposes or honours them.
+  // No controlled/narcotic listing toggle column exists.
   const cols = db.prepare('PRAGMA table_info(customer_app_settings)').all().map((c) => c.name);
   assert.ok(!cols.some((c) => /controlled|narcotic/i.test(c)),
     `no controlled toggle column in ${cols.join(',')}`);
@@ -222,10 +225,10 @@ test('settings defaults via API: ordering OFF, 150/2500/300, branding fallback',
   assert.equal(r.json.pickup_enabled, 1);
   assert.equal(r.json.delivery_enabled, 1);
   assert.equal(r.json.accept_orders_24_7, 1);
-  assert.equal(r.json.rx_listed, 1);
-  assert.equal(r.json.strict_rx_pickup_only, 1);
   assert.equal(r.json.safety_buffer, 0);
-  assert.deepEqual(r.json.excluded_category_ids, []);
+  for (const legacy of ['rx_listed', 'strict_rx_pickup_only', 'excluded_category_ids']) {
+    assert.ok(!(legacy in r.json), `${legacy} is no longer a setting`);
+  }
   assert.ok('effective' in r.json, 'effective branding block present');
 });
 
@@ -252,14 +255,18 @@ test('settings update: validation, persistence, audit event', async () => {
   const ok = await api(adminToken, '/api/customer-app/settings', {
     method: 'PUT',
     body: {
-      delivery_fee: 200, shop_open_time: '09:30', excluded_category_ids: [3, 3, 7],
+      delivery_fee: 200, shop_open_time: '09:30',
+      // Legacy exclusion fields are ignored, never stored or echoed.
+      rx_listed: 0, strict_rx_pickup_only: 0, excluded_category_ids: [3, 7],
       display_name: 'City Pharmacy (Test)', last_published_count: 999,
     },
   });
   assert.equal(ok.status, 200, ok.text);
   assert.equal(ok.json.delivery_fee, 200);
   assert.equal(ok.json.shop_open_time, '09:30');
-  assert.deepEqual(ok.json.excluded_category_ids, [3, 7]);
+  for (const legacy of ['rx_listed', 'strict_rx_pickup_only', 'excluded_category_ids']) {
+    assert.ok(!(legacy in ok.json), `${legacy} ignored on update`);
+  }
   assert.equal(ok.json.effective.name, 'City Pharmacy (Test)');
   assert.equal(ok.json.last_published_count, 0, 'read-only publish fields not writable');
   assert.equal(ok.json.ordering_enabled, 0, 'untouched fields keep defaults');
@@ -273,7 +280,7 @@ test('settings update: validation, persistence, audit event', async () => {
 
   // Restore defaults for any later slice sharing this scratch DB shape.
   const back = await api(adminToken, '/api/customer-app/settings', {
-    method: 'PUT', body: { delivery_fee: 150, shop_open_time: '08:00', excluded_category_ids: [], display_name: null },
+    method: 'PUT', body: { delivery_fee: 150, shop_open_time: '08:00', display_name: null },
   });
   assert.equal(back.status, 200, back.text);
   assert.equal(back.json.delivery_fee, 150);

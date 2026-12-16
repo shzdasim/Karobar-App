@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   parseCustomerAppSettings, buildCustomerAppSettingsPayload,
   apiErrorMessages, allowedOrderActions, channelMeta, flagLabel,
-  linePriceWarning, CUSTOMER_APP_DEFAULTS,
+  linePriceWarning, CUSTOMER_APP_DEFAULTS, isPrescriptionHold,
 } from "../../resources/js/utils/customerApp.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -19,15 +19,19 @@ test("settings parse: OFF by default, 0/1 bools, effective branding kept", () =>
   assert.equal(empty.ordering_enabled, false);
   assert.equal(empty.delivery_fee, CUSTOMER_APP_DEFAULTS.delivery_fee);
   const parsed = parseCustomerAppSettings({
-    ordering_enabled: 1, rx_listed: 0, delivery_fee: "200",
-    display_name: null, excluded_category_ids: [3, "4", -1],
+    ordering_enabled: 1, delivery_fee: "200",
+    display_name: null,
+    // Legacy exclusion fields from an old API row are dropped.
+    rx_listed: 0, strict_rx_pickup_only: 1, excluded_category_ids: [3, 4],
     effective: { name: "City Pharmacy" },
   });
   assert.equal(parsed.ordering_enabled, true);
-  assert.equal(parsed.rx_listed, false);
   assert.equal(parsed.delivery_fee, 200);
   assert.equal(parsed.display_name, "");
-  assert.deepEqual(parsed.excluded_category_ids, [3, 4]);
+  for (const legacy of ["rx_listed", "strict_rx_pickup_only", "excluded_category_ids"]) {
+    assert.ok(!(legacy in parsed), `${legacy} no longer a setting`);
+    assert.ok(!(legacy in CUSTOMER_APP_DEFAULTS));
+  }
   assert.equal(parsed.effective.name, "City Pharmacy");
 });
 
@@ -35,14 +39,16 @@ test("settings payload: bools 0/1, blank branding null, blank number stays blank
   const payload = buildCustomerAppSettingsPayload({
     ...parseCustomerAppSettings({ ordering_enabled: 1 }),
     display_name: "  City Pharmacy  ", tagline: "", delivery_fee: "",
-    min_order: "300", excluded_category_ids: [2],
+    min_order: "300",
   });
   assert.equal(payload.ordering_enabled, 1);
   assert.equal(payload.display_name, "City Pharmacy");
   assert.equal(payload.tagline, null);
   assert.equal(payload.delivery_fee, "");
   assert.equal(payload.min_order, 300);
-  assert.deepEqual(payload.excluded_category_ids, [2]);
+  for (const legacy of ["rx_listed", "strict_rx_pickup_only", "excluded_category_ids"]) {
+    assert.ok(!(legacy in payload), `${legacy} never sent`);
+  }
   assert.equal("effective" in payload, false);
 });
 
@@ -60,6 +66,14 @@ test("desk lifecycle mirrors server transitions; pickup never dispatches", () =>
   assert.deepEqual(allowedOrderActions("invoiced", "pickup"), ["delivered"]);
   assert.deepEqual(allowedOrderActions("delivered", "delivery"), []);
   assert.deepEqual(allowedOrderActions("packing", "delivery"), ["cancelled"]);
+  // Narcotic hold: review/reject/cancel only, never accept/pack/deliver.
+  assert.deepEqual(allowedOrderActions("received", "delivery", true),
+    ["under_review", "rejected", "cancelled"]);
+  assert.deepEqual(allowedOrderActions("accepted", "delivery", true), ["cancelled"]);
+  assert.equal(isPrescriptionHold({ prescription_hold: true }), true);
+  assert.equal(isPrescriptionHold({ flags: ["narcotic_prescription_hold"] }), true);
+  assert.equal(isPrescriptionHold({ flags: ["first_order"] }), false);
+  assert.match(flagLabel("narcotic_prescription_hold"), /HELD/);
 });
 
 test("channel meta is unmistakable retail vs wholesale", () => {
@@ -81,12 +95,14 @@ test("settings tab wired with permission gate and search keywords", () => {
   assert.match(setting, /hasPerm\("customer_app\.settings"\)/);
   assert.match(setting, /<CustomerAppSetting \/>/);
   const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
-  assert.match(card, /Controlled medicines are never listed/);
+  assert.match(card, /Only narcotics require a prescription/);
+  assert.match(card, /All medicines are listed/);
+  assert.doesNotMatch(card, /never listed|Excluded categories|Strict Rx pickup|rx_listed|strict_rx_pickup_only|excluded_category_ids/);
   assert.match(card, /\/api\/customer-app\/publish/);
   assert.match(card, /\/api\/customer-app\/blocklist/);
   assert.doesNotMatch(card, /TODO\(blocklist\)/);
-  // No toggle exists for controlled medicines.
-  assert.doesNotMatch(card, /controlled[^<]{0,40}ToggleField|ToggleField[^>]{0,80}controlled/i);
+  // No listing/exclusion toggle exists for any medicine class.
+  assert.doesNotMatch(card, /(controlled|narcotic|prescription \(Rx\))[^<]{0,40}ToggleField|ToggleField[^>]{0,80}(controlled|narcotic)/i);
 });
 
 test("desk page separates channels; no wholesale conversion path", () => {
@@ -99,6 +115,10 @@ test("desk page separates channels; no wholesale conversion path", () => {
   assert.match(detail, /convert-to-invoice/);
   assert.doesNotMatch(detail, /sale-invoices\/create\/wholesale/);
   assert.match(detail, /prescription-view/);
+  assert.match(detail, /Held — narcotic medicine, no prescription/);
+  assert.match(detail, /prescription-refs/);
+  assert.match(detail, /Narcotic — prescription required/);
+  assert.doesNotMatch(detail, /strict_rx|Strict Rx/);
   assert.match(detail, /arrives with the relay \(Phase 2\)/);
 });
 

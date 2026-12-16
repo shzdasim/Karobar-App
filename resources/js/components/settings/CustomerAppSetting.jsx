@@ -99,8 +99,7 @@ export default function CustomerAppSetting() {
   const [saveErrors, setSaveErrors] = useState([]);
   const [form, setForm] = useState(() => parseCustomerAppSettings({}));
   const [publishStatus, setPublishStatus] = useState(null);
-  const [categories, setCategories] = useState([]);
-  const [categoriesError, setCategoriesError] = useState(false);
+  const [connectInfo, setConnectInfo] = useState(null);
   const [blocklist, setBlocklist] = useState([]);
   const [blocklistError, setBlocklistError] = useState(null);
   const [blockPhone, setBlockPhone] = useState("");
@@ -118,6 +117,15 @@ export default function CustomerAppSetting() {
     }
   }, []);
 
+  const loadConnectInfo = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/customer-app/connect-info");
+      setConnectInfo(data || null);
+    } catch {
+      setConnectInfo(null);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -130,7 +138,8 @@ export default function CustomerAppSetting() {
       setLoading(false);
     }
     loadPublishStatus();
-  }, [loadPublishStatus]);
+    loadConnectInfo();
+  }, [loadPublishStatus, loadConnectInfo]);
 
   const loadBlocklist = useCallback(async () => {
     try {
@@ -181,18 +190,6 @@ export default function CustomerAppSetting() {
     }
   };
 
-  useEffect(() => {
-    let cancelled = false;
-    axios.get("/api/categories")
-      .then(({ data }) => {
-        if (cancelled) return;
-        const list = Array.isArray(data) ? data : data?.data || [];
-        setCategories(list.filter((c) => c && c.id !== undefined));
-      })
-      .catch(() => { if (!cancelled) setCategoriesError(true); });
-    return () => { cancelled = true; };
-  }, []);
-
   const save = async () => {
     if (saving) return;
     setSaving(true);
@@ -232,13 +229,6 @@ export default function CustomerAppSetting() {
     } finally {
       setPublishing(false);
     }
-  };
-
-  const toggleCategory = (id) => {
-    const next = form.excluded_category_ids.includes(id)
-      ? form.excluded_category_ids.filter((v) => v !== id)
-      : [...form.excluded_category_ids, id];
-    set("excluded_category_ids", next);
   };
 
   const effective = form.effective || {};
@@ -342,7 +332,7 @@ export default function CustomerAppSetting() {
             {/* Catalogue */}
             <Section
               title="Catalogue"
-              note="What customers can see and order. Stock quantities are never shown — only Available / Not Available."
+              note="All medicines are listed for customers — including prescription (Rx) and controlled medicines, in every category. Stock quantities are never shown — only Available / Not Available."
             >
               <div className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="text-sm text-gray-700 dark:text-slate-300">
@@ -381,12 +371,6 @@ export default function CustomerAppSetting() {
                   onChange={(v) => set("include_not_available", v)}
                 />
                 <ToggleField
-                  label="List prescription (Rx) medicines"
-                  hint="Rx items need a prescription photo with the order."
-                  checked={form.rx_listed}
-                  onChange={(v) => set("rx_listed", v)}
-                />
-                <ToggleField
                   label="Hide items with no price"
                   hint="Items with no retail price set are kept out of the catalogue."
                   checked={form.hide_no_price}
@@ -406,47 +390,70 @@ export default function CustomerAppSetting() {
                 />
               </div>
 
-              <div>
-                <span className={labelClass}>Excluded categories (never listed)</span>
-                {categoriesError ? (
-                  <p className={hintClass}>
-                    Categories could not be loaded — excluded category ids are kept
-                    as saved{form.excluded_category_ids.length ? ` (${form.excluded_category_ids.join(", ")})` : ""}.
-                  </p>
-                ) : categories.length === 0 ? (
-                  <p className={hintClass}>No categories found.</p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {categories.map((c) => {
-                      const id = Number(c.id);
-                      const active = form.excluded_category_ids.includes(id);
-                      return (
-                        <button
-                          key={c.id} type="button" aria-pressed={active}
-                          onClick={() => toggleCategory(id)}
-                          className={`px-3 py-1.5 rounded-full text-sm font-semibold border transition-colors ${
-                            active
-                              ? "bg-red-600 border-red-600 text-white"
-                              : "bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-200 hover:border-red-400"
-                          }`}
-                          title={active ? "Excluded — click to include" : "Click to exclude"}
-                        >
-                          {c.name || `Category #${c.id}`}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                <p className={hintClass}>Selected categories are kept out of the customer catalogue (red = excluded).</p>
-              </div>
-
               <div className="settings-note">
                 <ShieldCheckIcon aria-hidden="true" />
                 <div>
-                  <span className="settings-note-title">Controlled medicines are never listed</span>
-                  This is a fixed safety rule, not a setting — there is no switch
-                  that puts controlled/narcotic medicines in the customer catalogue.
+                  <span className="settings-note-title">Only narcotics require a prescription</span>
+                  Every medicine is listed and orderable. Prescription (Rx) and
+                  controlled medicines need no prescription photo and can be
+                  delivered. A narcotic ordered without a prescription is held
+                  on the Online Orders desk — it cannot be accepted, packed or
+                  invoiced until a prescription is recorded, and is never
+                  dispensed without one. This is a fixed rule, not a setting.
                 </div>
+              </div>
+            </Section>
+
+
+            {/* Firebase relay / Android connect info */}
+            <Section
+              title="Customer app connection (Firebase relay)"
+              note="The Android customer app connects through the same Firebase project as the Order Booker (configured on the Bookers page), using separate customer collections. Publish the catalogue above and orders placed in the app land on the Online Orders desk; status changes are sent back to the customer automatically."
+            >
+              <div className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 text-sm text-gray-700 dark:text-slate-300 space-y-1.5">
+                <p>
+                  <span className="font-bold text-gray-900 dark:text-slate-100">Relay:</span>{" "}
+                  {connectInfo
+                    ? connectInfo.relay_mode === "firebase"
+                      ? `Firebase${connectInfo.project_id ? ` (project ${connectInfo.project_id})` : ""} — order watcher ${connectInfo.watcher_running ? "running" : "not running"}`
+                      : "Local file relay — configure Firebase on the Bookers page to connect the Android app"
+                    : "Loading…"}
+                </p>
+                {connectInfo?.relay_mode === "firebase" && !connectInfo.web_config && (
+                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                    Firebase web config is missing — save it on the Bookers page so the Android app can connect.
+                  </p>
+                )}
+                {connectInfo && (
+                  <p>
+                    <span className="font-bold text-gray-900 dark:text-slate-100">Collections:</span>{" "}
+                    {Object.values(connectInfo.collections || {}).join(", ")}
+                  </p>
+                )}
+                <p>
+                  One-time Firebase console setup: enable Anonymous sign-in
+                  (Authentication), and merge the customer rules from{" "}
+                  <code>server/firestore.rules</code> into Firestore Rules —
+                  merge with the Booker rules, do not replace them.
+                </p>
+                {connectInfo?.web_config && (
+                  <button
+                    type="button"
+                    className="products-action shrink-0"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(
+                          JSON.stringify(connectInfo, null, 2),
+                        );
+                        toast.success("Connect info copied for the Android app.");
+                      } catch {
+                        toast.error("Could not copy connect info.");
+                      }
+                    }}
+                  >
+                    Copy connect info (JSON)
+                  </button>
+                )}
               </div>
             </Section>
 
@@ -464,12 +471,6 @@ export default function CustomerAppSetting() {
                   hint="Customer pays cash on delivery (COD)."
                   checked={form.delivery_enabled}
                   onChange={(v) => set("delivery_enabled", v)}
-                />
-                <ToggleField
-                  label="Strict Rx pickup only"
-                  hint="Strict prescription medicines must be collected in person with the original prescription — never delivered."
-                  checked={form.strict_rx_pickup_only}
-                  onChange={(v) => set("strict_rx_pickup_only", v)}
                 />
                 <NumberField
                   label="Delivery fee (Rs.)"

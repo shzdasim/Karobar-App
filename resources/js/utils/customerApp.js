@@ -7,9 +7,12 @@
 export const CUSTOMER_APP_GREEN = "#064E3B";
 export const CUSTOMER_APP_GOLD = "#B45309";
 
+// Malik policy 2026-12-16: all medicines list, only narcotics require a
+// prescription — rx_listed / strict_rx_pickup_only /
+// excluded_category_ids no longer exist as settings.
 const BOOL_FIELDS = [
   "ordering_enabled", "pickup_enabled", "delivery_enabled",
-  "accept_orders_24_7", "rx_listed", "strict_rx_pickup_only",
+  "accept_orders_24_7",
   "include_not_available", "hide_no_price", "show_license_number",
 ];
 const NUMBER_FIELDS = [
@@ -33,12 +36,9 @@ export const CUSTOMER_APP_DEFAULTS = {
   shop_open_time: "08:00",
   shop_close_time: "23:00",
   accept_orders_24_7: true,
-  rx_listed: true,
-  strict_rx_pickup_only: true,
   safety_buffer: 0,
   include_not_available: true,
   hide_no_price: true,
-  excluded_category_ids: [],
   stale_pause_hours: 12,
   prescription_retention_days: 365,
   per_phone_daily_cap: 5,
@@ -67,9 +67,6 @@ export function parseCustomerAppSettings(data) {
   for (const f of STRING_FIELDS) {
     if (d[f] !== undefined && d[f] !== null) out[f] = String(d[f]);
   }
-  out.excluded_category_ids = Array.isArray(d.excluded_category_ids)
-    ? d.excluded_category_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-    : [];
   out.effective = d.effective && typeof d.effective === "object" ? d.effective : {};
   out.last_published_at = d.last_published_at || null;
   out.last_published_version = d.last_published_version || null;
@@ -98,9 +95,6 @@ export function buildCustomerAppSettingsPayload(form) {
       out[field] = v ? v : null;
     }
   }
-  out.excluded_category_ids = Array.isArray(f.excluded_category_ids)
-    ? f.excluded_category_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
-    : [];
   return out;
 }
 
@@ -140,11 +134,20 @@ export function channelMeta(channel) {
 export const FLAG_LABELS = {
   first_order: "First order",
   high_value: "High value",
-  rx: "Prescription (Rx)",
+  rx: "Prescription-photo order",
+  narcotic_prescription_hold: "HELD — narcotic, no prescription",
+  narcotic_prescription_attached: "Narcotic — prescription attached",
   confirm_call_required: "Confirm call required",
   possible_duplicate: "Possible duplicate",
   refused_cod_history: "Refused COD before",
 };
+
+// A held order (narcotic without a prescription) can be reviewed,
+// rejected or cancelled — never accepted, packed or delivered.
+export function isPrescriptionHold(order) {
+  return Boolean(order?.prescription_hold)
+    || (order?.flags || []).includes("narcotic_prescription_hold");
+}
 
 export function flagLabel(flag) {
   return FLAG_LABELS[flag] || String(flag || "").replace(/_/g, " ");
@@ -165,11 +168,14 @@ export const CUSTOMER_ORDER_ACTIONS = {
   cancelled: [],
 };
 
-export function allowedOrderActions(status, fulfilment) {
+export function allowedOrderActions(status, fulfilment, prescriptionHold = false) {
   const actions = CUSTOMER_ORDER_ACTIONS[status] || [];
-  return fulfilment === "pickup"
-    ? actions.filter((a) => a !== "dispatched")
-    : [...actions];
+  return actions.filter((a) => {
+    if (fulfilment === "pickup" && a === "dispatched") return false;
+    if (prescriptionHold
+      && ["accepted", "packing", "dispatched", "delivered"].includes(a)) return false;
+    return true;
+  });
 }
 
 export const ACTION_LABELS = {

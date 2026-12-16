@@ -25,6 +25,7 @@ const {
 } = require('../auth');
 const bookerFirebase = require('../services/bookerFirebase');
 const bookerWatcher = require('../services/bookerWatcher');
+const customerAppWatcher = require('../services/customerAppWatcher');
 const bookerMailboxApi = require('../services/bookerMailboxApi');
 const bookerOrders = require('../services/bookerOrders');
 const { validateCoordinates, haversineMeters } = require('../services/geo');
@@ -579,6 +580,7 @@ router.post(
       bookerFirebase.parseServiceAccount(body.service_account);
       bookerFirebase.parseWebConfig(body.web_config);
       bookerWatcher.stopBookerWatcher();
+      customerAppWatcher.stopCustomerAppWatcher();
       let status;
       try {
         status = await bookerFirebase.saveUiConfig({
@@ -587,6 +589,7 @@ router.post(
         });
       } finally {
         await bookerWatcher.startBookerWatcher();
+        await customerAppWatcher.startCustomerAppWatcher();
       }
       await audit('firebase.config.save', {
         actorUserId: req.user.id,
@@ -630,11 +633,13 @@ router.post(
   async (req, res, next) => {
     try {
       bookerWatcher.stopBookerWatcher();
+      customerAppWatcher.stopCustomerAppWatcher();
       let status;
       try {
         status = await bookerFirebase.disconnectUiConfig();
       } finally {
         await bookerWatcher.startBookerWatcher();
+        await customerAppWatcher.startCustomerAppWatcher();
       }
       await audit('firebase.config.disconnect', {
         actorUserId: req.user.id,

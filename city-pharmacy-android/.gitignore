@@ -1,0 +1,8 @@
+*.iml
+.gradle/
+.idea/
+build/
+app/build/
+local.properties
+# Real Firebase config: never commit. See README "Firebase setup".
+app/google-services.json

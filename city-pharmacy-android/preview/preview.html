@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>City Pharmacy Android — design preview (not the APK)</title>
+<style>
+  *{box-sizing:border-box;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+  body{margin:0;background:#e8e4da;display:flex;flex-direction:column;align-items:center;padding:18px}
+  .banner{background:#B45309;color:#fff;font-weight:700;padding:8px 18px;border-radius:999px;font-size:14px;margin-bottom:14px;text-align:center}
+  .phone{width:390px;height:905px;background:#FAF8F3;border-radius:38px;border:10px solid #1c2420;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.25)}
+  .topbar{background:#064E3B;color:#fff;padding:18px 18px 14px}
+  .topbar h1{margin:0;font-size:21px;letter-spacing:.4px}
+  .topbar h1 b{color:#f2c879}
+  .topbar p{margin:2px 0 0;font-size:12.5px;opacity:.85}
+  .body{flex:1;overflow:hidden;padding:14px}
+  .search{background:#fff;border:1.5px solid #d8ddd9;border-radius:14px;padding:12px 14px;color:#8a938e;font-size:14px}
+  .chips{display:flex;gap:8px;margin:12px 0}
+  .chip{padding:7px 14px;border-radius:999px;border:1.5px solid #c9d4cd;font-size:13px;background:#fff}
+  .chip.on{background:#064E3B;color:#fff;border-color:#064E3B;font-weight:700}
+  .card{background:#fff;border-radius:14px;padding:12px;display:flex;gap:12px;align-items:center;margin-bottom:10px;box-shadow:0 1px 3px rgba(0,0,0,.07)}
+  .thumb{width:60px;height:60px;border-radius:12px;background:#E3EFE9;color:#064E3B;font-size:25px;font-weight:800;display:flex;align-items:center;justify-content:center;flex:none}
+  .name{font-weight:700;font-size:15.5px}
+  .sub{color:#7a847e;font-size:12.5px;margin-top:1px}
+  .badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;margin-top:6px}
+  .ok{background:#E3EFE9;color:#064E3B}.no{background:#F3E2E2;color:#9B2C2C}.rx{background:#FBF0DC;color:#B45309}
+  .price{color:#064E3B;font-weight:800;margin-top:5px;font-size:15.5px}
+  .add{background:#064E3B;color:#fff;border:0;border-radius:12px;padding:11px 18px;font-weight:700;font-size:14px}
+  .add:disabled{background:#c4ccc7}
+  .nav{display:flex;background:#fff;border-top:1px solid #e3e6e2;padding:10px 0 14px}
+  .nav div{flex:1;text-align:center;font-size:12px;color:#7a847e}
+  .nav .on{color:#064E3B;font-weight:800}
+  .nav span{display:block;font-size:19px;margin-bottom:2px}
+  .field{background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;padding:13px 14px;margin-bottom:11px;font-size:14px;color:#39423d}
+  .field small{display:block;color:#8a938e;font-size:11.5px;margin-bottom:2px}
+  h2{font-size:19px;margin:2px 0 12px}
+  .warn{background:#FBF0DC;border-radius:14px;padding:14px;margin-bottom:11px}
+  .warn b{color:#B45309}
+  .warn p{font-size:13px;margin:6px 0 10px;line-height:1.45}
+  .warn .field{margin:0}
+  .total{background:#fff;border-radius:14px;padding:14px;font-size:14px;margin-bottom:12px}
+  .total .row{display:flex;justify-content:space-between;margin-bottom:5px}
+  .total .grand{font-weight:800;font-size:16px;color:#064E3B;border-top:1px solid #eee;padding-top:8px}
+  .cta{background:#064E3B;color:#fff;text-align:center;border-radius:14px;padding:16px;font-weight:800;font-size:16px}
+  .sample{font-size:11px;color:#9a958a;text-align:center;margin-top:10px}
+</style></head><body>
+<div class="banner">DESIGN PREVIEW — HTML mockup, NOT the Android APK · sample medicines</div>
+<div class="phone" id="phone"></div>
+<script>
+const screen = new URLSearchParams(location.search).get('screen') || 'products';
+const products = `
+  <div class="search">🔍&nbsp; Search medicine, brand…</div>
+  <div class="chips"><div class="chip on">All</div><div class="chip">Tablets</div><div class="chip">Syrups</div><div class="chip">Vitamins</div></div>
+  ${[
+    ['P','Panadol 500mg','Paracetamol · 100 tablets · GSK','Available','ok','Rs 340',''],
+    ['A','Augmentin 625mg','Co-amoxiclav · 6 tablets','Available','ok','Rs 385',''],
+    ['B','Brufen 400mg','Ibuprofen · 30 tablets · Abbott','Not Available','no','Rs 210','disabled'],
+    ['T','Tramadol 50mg','Controlled medicine','Available','ok','Rs 450','','rx'],
+    ['V','Vitamin D3','Cholecalciferol · 30 softgels','Available','ok','Rs 950',''],
+  ].map(([i,n,s,a,c,p,d,rx])=>`
+  <div class="card"><div class="thumb">${i}</div>
+    <div style="flex:1"><div class="name">${n}</div><div class="sub">${s}</div>
+    <span class="badge ${c}">${a}</span>${rx?' <span class="badge rx">Prescription required</span>':''}
+    <div class="price">${p}</div></div>
+    <button class="add" ${d}>Add</button></div>`).join('')}
+  <div class="sample">Sample data for preview only — real list comes from desktop Karobar via Firebase.</div>`;
+const order = `
+  <h2>Checkout</h2>
+  <div class="chips"><div class="chip on">Home delivery</div><div class="chip">Pickup from shop</div></div>
+  <div class="field"><small>Your name *</small>Ahmed Raza</div>
+  <div class="field"><small>Mobile number *</small>0300 1234567</div>
+  <div class="field"><small>Delivery address *</small>House 12, Street 3, Satellite Town</div>
+  <div class="warn"><b>⚠ Prescription required</b>
+    <p>Your cart contains a controlled (narcotic) medicine. It can only be supplied against a valid prescription — write the reference below and keep the original ready for verification.</p>
+    <div class="field"><small>Prescription reference *</small>Dr. Khan — 14 Dec 2026</div></div>
+  <div class="total">
+    <div class="row"><span>Panadol 500mg (Pack) × 1</span><span>Rs 340</span></div>
+    <div class="row"><span>Tramadol 50mg (Pack) × 1</span><span>Rs 450</span></div>
+    <div class="row grand"><span>Total · Cash on delivery</span><span>Rs 790</span></div>
+  </div>
+  <div class="cta">Place order</div>
+  <div class="sample">Sample data for preview only.</div>`;
+document.getElementById('phone').innerHTML = `
+  <div class="topbar"><h1>CITY <b>PHARMACY</b></h1><p>Order medicines</p></div>
+  <div class="body">${screen==='order'?order:products}</div>
+  <div class="nav">
+    <div class="${screen==='products'?'on':''}"><span>💊</span>Medicines</div>
+    <div class="${screen==='order'?'on':''}"><span>🛒</span>Cart</div>
+    <div><span>✅</span>My order</div>
+  </div>`;
+</script></body></html>

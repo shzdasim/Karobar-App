@@ -305,6 +305,14 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   require('./services/bookerWatcher').startBookerWatcher().catch((e) => {
     console.error('[booker] watcher failed to start:', e.message);
   });
+  // City Pharmacy customer app: Firebase relay order watcher. Starts
+  // when the relay mode resolves to Firebase (CUSTOMER_APP_RELAY=
+  // firebase, or unset with the shop Firebase project configured —
+  // like the Booker watcher); file-relay shops boot exactly as
+  // Phase 1. Non-fatal on failure.
+  require('./services/customerAppWatcher').startCustomerAppWatcher().catch((e) => {
+    console.error('[customer-app] relay watcher failed to start:', e.message);
+  });
   // Multi-terminal Phase 1B: TLS listener + mDNS discovery follow the
   // server-mode flag (on => both up, off => standalone, nothing extra
   // listening). Non-fatal on failure; status shows in Server Dashboard.

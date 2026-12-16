@@ -1,4 +1,5 @@
-// City Pharmacy customer app relay adapter (Phase 1 Slice B, 2026-12-15).
+// City Pharmacy customer app relay adapter (Phase 1 Slice B 2026-12-15;
+// Phase 2 Firebase relay 2026-12-16).
 //
 // Relay contract (architecture §2.2): the shop PC publishes a sanitized
 // catalogue snapshot to a relay the customer app reads; the app appends
@@ -9,38 +10,55 @@
 //   readOrderQueue()                         -> [orderDoc, ...]
 //   writeOrderStatus(reference, statusDoc)   -> void
 //
-// FileRelayAdapter is the real, working local relay: JSON files under a
-// configurable directory (default <storage>/customer-app-relay/). It is
-// what Phase 1 tests and desk development run against, and it proves the
-// contract end to end without any live Firebase project.
+// FileRelayAdapter is the local relay: JSON files under a configurable
+// directory (default <storage>/customer-app-relay/). Tests and desk
+// development run against it; it proves the contract without Firebase.
 //
-// FirebaseRelayAdapter is an honest STUB. There is no live customer-app
-// Firebase wiring in Phase 1: this environment has no shop service
-// account, and faking one would be worse than failing loudly. It throws
-// a clear "live relay not configured" error from every method until the
-// live wiring below is done on the shop PC.
+// FirebaseRelayAdapter (Phase 2) reuses the SHOP's existing Booker
+// Firebase project — the same Admin named app / service account / web
+// config configured on the Bookers page (bookerFirebase.js) — with
+// SEPARATE customer collections, never the booker ones:
 //
-// TODO(live relay wiring, Phase 2, on Malik's shop PC / Firebase project):
-//   1. Reuse the booker Firebase project (architecture §2.2) with
-//      SEPARATE collections, never the booker ones:
-//        customer_catalogue_manifest  (single doc: manifest + profile)
-//        customer_catalogue_chunks    (doc per chunk, id = chunk index)
-//        customer_orders              (app creates, PC watcher imports)
-//        customer_order_status        (PC writes, app reads own only)
-//   2. Security rules per architecture §2.3 (catalogue read-only for
-//      anonymous-auth clients; orders create-own/read-own; prescription
-//      images write-only drop, service-account read).
-//   3. Implement writeSnapshot as a batched Firestore write (manifest
-//      last, so clients never see a half-published version), reusing the
-//      bookerFirebase.js service-account handling (key file on disk 0600,
-//      never in DB/browser/logs). Do NOT reuse booker collections or the
-//      booker mailbox request/response path for browsing (§2.1 rejected).
-//   4. Verify Spark/Blaze + Storage billing for prescription images
-//      before enabling (architecture §2.2 cost note).
+//   customer_catalogue_manifest/current  manifest + shop profile
+//   customer_catalogue_chunks/chunk-NNN  one doc per catalogue chunk
+//   customer_orders/<doc>                app creates (relay_status
+//                                        'pending'), PC watcher imports
+//                                        and stamps relay_status
+//   customer_order_status/<idempotency_key>
+//                                        PC writes, app reads its own
+//                                        (uid-scoped, see firestore.rules)
+//
+// The Admin SDK bypasses security rules; the client-facing rules the
+// shop must paste into the Firebase console live in
+// server/firestore.rules (MERGE with the booker rules, never replace).
+// The service-account key is never read here — bookerFirebase owns it.
+//
+// Relay mode (resolveRelayMode): CUSTOMER_APP_RELAY=firebase forces
+// Firebase, =file/off forces the file relay, and UNSET means "like the
+// Booker": Firebase when the shop has configured its Firebase project
+// (Bookers page key file or BOOKER_FIREBASE_KEY_PATH), file relay
+// otherwise. The shop PC is an Electron install where nobody sets env
+// vars, so auto-when-configured is the only mode Malik's shop would
+// ever reach; a shop with no Firebase configured is byte-for-byte the
+// Phase 1 behaviour. Publishing stays a manual, permission-gated desk
+// action and ordering stays default OFF, so auto mode alone never
+// exposes anything new: it only chooses WHERE a publish the desk
+// explicitly requested goes, and lets the watcher see orders the
+// customer app (which needs the shop's web config + rules) placed.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
+
+const COLLECTIONS = {
+  manifest: 'customer_catalogue_manifest',
+  chunks: 'customer_catalogue_chunks',
+  orders: 'customer_orders',
+  status: 'customer_order_status',
+};
+const MANIFEST_DOC_ID = 'current';
+// Firestore caps a batch at 500 writes; stay under it.
+const BATCH_LIMIT = 400;
 
 function defaultRelayDir() {
   if (process.env.CUSTOMER_APP_RELAY_DIR) return process.env.CUSTOMER_APP_RELAY_DIR;
@@ -108,48 +126,180 @@ class FileRelayAdapter {
   }
 }
 
+// Is a shop Firebase project configured (without initializing it)?
+// UI key file (Bookers page) or the env key path — the two sources
+// bookerFirebase.resolveCredentials() knows. Existence only; the key
+// material is never read here.
+function isFirebaseConfigured() {
+  const uiKey = path.join(__dirname, 'storage', 'booker-firebase-service-account.json');
+  if (fs.existsSync(uiKey)) return true;
+  const envKey = process.env.BOOKER_FIREBASE_KEY_PATH;
+  return Boolean(envKey && fs.existsSync(path.resolve(envKey)));
+}
+
+// 'firebase' | 'file' — see the header for the auto rule.
+function resolveRelayMode(env = process.env) {
+  const raw = String(env.CUSTOMER_APP_RELAY || '').trim().toLowerCase();
+  if (raw === 'firebase') return 'firebase';
+  if (raw === 'file' || raw === 'off' || raw === 'none') return 'file';
+  return isFirebaseConfigured() ? 'firebase' : 'file';
+}
+
+function chunkDocId(index) {
+  return `chunk-${String(index).padStart(3, '0')}`;
+}
+
 class FirebaseRelayAdapter {
-  constructor({ keyPath } = {}) {
+  // db / dbProvider are injectable for tests (mock Firestore). In
+  // production neither is passed and the handle comes from
+  // bookerFirebase.ensureDb() — the shop's Booker project, shared.
+  // An explicit keyPath is an existence gate only (Phase 1 stub
+  // semantics, kept): a caller that names a missing key file gets the
+  // loud not-configured error and never silently falls back to
+  // whatever project happens to be configured.
+  constructor({ db = null, dbProvider = null, keyPath = null } = {}) {
     this.kind = 'firebase';
-    this.keyPath = keyPath
-      || process.env.CUSTOMER_APP_FIREBASE_KEY_PATH
-      || process.env.BOOKER_FIREBASE_KEY_PATH
-      || path.join(__dirname, 'storage', 'booker-firebase-service-account.json');
-    // Existence check only — the key material is never read here.
-    this.configured = fs.existsSync(this.keyPath);
+    this.injectedDb = db;
+    this.dbProvider = dbProvider;
+    this.keyPath = keyPath;
+    this.configured = Boolean(db || dbProvider)
+      || (keyPath ? fs.existsSync(keyPath) : isFirebaseConfigured());
   }
 
-  notConfigured() {
-    const err = new Error(this.configured
-      ? 'Customer app live Firebase relay is not wired yet (Phase 2): '
-        + 'a service account is present but the customer_catalogue_*/'
-        + 'customer_orders collections, security rules and batched '
-        + 'publisher are not implemented. Use the file relay meanwhile.'
-      : 'Customer app live relay not configured: no Firebase service '
-        + 'account found for the customer app. Configure it on the shop '
-        + 'PC (Phase 2) or use the file relay.');
+  notConfigured(detail) {
+    const err = new Error(
+      'Customer app live relay not configured: no Firebase service '
+      + 'account found for the customer app. Configure the shop '
+      + 'Firebase project on the Bookers page (service account + web '
+      + 'config), paste server/firestore.rules into the Firebase '
+      + 'console, or set CUSTOMER_APP_RELAY=file to use the file relay.'
+      + (detail ? ` (${detail})` : ''));
     err.code = 'CUSTOMER_APP_RELAY_NOT_CONFIGURED';
     err.status = 503;
     return err;
   }
 
-  async writeSnapshot() { throw this.notConfigured(); }
-  async readOrderQueue() { throw this.notConfigured(); }
-  async writeOrderStatus() { throw this.notConfigured(); }
+  async resolveDb() {
+    if (this.injectedDb) {
+      return typeof this.injectedDb === 'function'
+        ? this.injectedDb() : this.injectedDb;
+    }
+    if (this.dbProvider) return this.dbProvider();
+    if (this.keyPath && !fs.existsSync(this.keyPath)) {
+      throw this.notConfigured(`key file not found: ${this.keyPath}`);
+    }
+    // Lazy require: keeps this module loadable (and unit-testable with
+    // a mock) without firebase-admin / the DB pool, and avoids any
+    // require cycle through bookerFirebase.
+    const bookerFirebase = require('./bookerFirebase');
+    const db = await bookerFirebase.ensureDb();
+    if (!db) throw this.notConfigured(bookerFirebase.getInitError() || undefined);
+    return db;
+  }
+
+  // Batched chunk writes first, manifest LAST (a client that sees the
+  // new manifest can rely on every chunk it names), stale chunk docs
+  // from a larger previous snapshot deleted after the manifest flips
+  // (a client still reading the old manifest keeps its chunks until
+  // the new one is visible).
+  async writeSnapshot(manifest, chunks, profile) {
+    const db = await this.resolveDb();
+    const chunkCol = db.collection(COLLECTIONS.chunks);
+    for (let i = 0; i < chunks.length; i += BATCH_LIMIT) {
+      const batch = db.batch();
+      chunks.slice(i, i + BATCH_LIMIT).forEach((chunk, j) => {
+        batch.set(chunkCol.doc(chunkDocId(i + j)), chunk);
+      });
+      await batch.commit();
+    }
+    await db.collection(COLLECTIONS.manifest).doc(MANIFEST_DOC_ID).set({
+      ...manifest,
+      profile,
+    });
+    const existing = await chunkCol.get();
+    const stale = [];
+    existing.forEach((doc) => {
+      const m = /^chunk-(\d+)$/.exec(doc.id);
+      if (m && Number(m[1]) >= chunks.length) stale.push(doc.ref);
+    });
+    for (let i = 0; i < stale.length; i += BATCH_LIMIT) {
+      const batch = db.batch();
+      stale.slice(i, i + BATCH_LIMIT).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+    return {
+      version: manifest.version, chunk_count: chunks.length, relay: 'firebase',
+    };
+  }
+
+  // Pending order docs the customer app created, oldest first where
+  // the client stamped created_at. Each doc carries its Firestore id
+  // as doc_id so the watcher can stamp relay_status back on it.
+  async readOrderQueue() {
+    const db = await this.resolveDb();
+    const snap = await db.collection(COLLECTIONS.orders)
+      .where('relay_status', '==', 'pending').get();
+    const docs = [];
+    snap.forEach((doc) => docs.push({ doc_id: doc.id, ...(doc.data() || {}) }));
+    docs.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    return docs;
+  }
+
+  // Status doc id is the order's idempotency_key when known (the
+  // customer app knows it from the moment it places the order, long
+  // before the desk assigns a CP- reference, so it can listen on this
+  // doc immediately); reference is the fallback id. Merge-write so a
+  // uid stamped by the watcher survives later desk transitions.
+  async writeOrderStatus(reference, statusDoc) {
+    const db = await this.resolveDb();
+    const docId = safeName(statusDoc?.idempotency_key || reference);
+    await db.collection(COLLECTIONS.status).doc(docId).set({
+      ...statusDoc,
+      reference: reference || statusDoc?.reference || null,
+      updated_at: new Date().toISOString(),
+    }, { merge: true });
+    return { doc_id: docId };
+  }
+
+  // Stamp relay bookkeeping (imported/failed + reference/error) back
+  // onto the customer_orders doc the app created.
+  async updateOrderDoc(docId, patch) {
+    const db = await this.resolveDb();
+    await db.collection(COLLECTIONS.orders).doc(safeName(docId)).set(
+      { ...patch, relay_updated_at: new Date().toISOString() }, { merge: true });
+  }
+
+  // Live pending-order listener (bookerWatcher pattern). handler
+  // receives each added doc snapshot; the caller serializes handling.
+  async watchPendingOrders(handler, onError) {
+    const db = await this.resolveDb();
+    return db.collection(COLLECTIONS.orders)
+      .where('relay_status', '==', 'pending')
+      .onSnapshot((snap) => {
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'added') handler(ch.doc);
+        });
+      }, (err) => {
+        if (onError) onError(err);
+        else console.error('[customer-app] relay listener error:', err.message);
+      });
+  }
 }
 
-// CUSTOMER_APP_RELAY=firebase selects the (stub) live adapter; anything
-// else is the file relay. Default file: Phase 1 must never silently
-// publish to a live project.
 function getRelayAdapter() {
-  return String(process.env.CUSTOMER_APP_RELAY || '').toLowerCase() === 'firebase'
+  return resolveRelayMode() === 'firebase'
     ? new FirebaseRelayAdapter()
     : new FileRelayAdapter();
 }
 
 module.exports = {
+  COLLECTIONS,
+  MANIFEST_DOC_ID,
   FileRelayAdapter,
   FirebaseRelayAdapter,
   getRelayAdapter,
+  resolveRelayMode,
+  isFirebaseConfigured,
   defaultRelayDir,
+  chunkDocId,
 };

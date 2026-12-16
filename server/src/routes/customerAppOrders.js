@@ -28,6 +28,7 @@ const { authMiddleware, requirePerm, can } = require('../auth');
 const { pool } = require('../db');
 const { serialize, paginate, pageParams } = require('../helpers');
 const svc = require('../services/customerAppOrders');
+const { syncOrderStatus } = require('../services/customerAppStatus');
 const { serializeOrder, loadOrder } = require('../services/bookerOrders');
 
 const router = express.Router();
@@ -93,6 +94,8 @@ router.post('/customer-app/orders/import',
     try {
       const result = await svc.importCustomerOrder(
         pool, req.body || {}, actorOf(req, 'system-import'));
+      // Relay status writeback (best-effort; never fails the import).
+      if (result.id) await syncOrderStatus(result.id);
       return res.status(result.already_submitted ? 200 : 201).json(serialize(result));
     } catch (e) {
       try { return sendError(res, e); } catch { return next(e); }
@@ -231,6 +234,82 @@ router.post('/customer-app/orders/:id/prescription-view',
     } catch (e) { return next(e); }
   });
 
+// ---- narcotic prescription hold -------------------------------------------
+// Malik policy 2026-12-16: only narcotics require a prescription. A
+// narcotic order without one is HELD — it can be reviewed, rejected or
+// cancelled, and a prescription can be recorded, but it can never be
+// accepted, packed, invoiced or dispatched (i.e. never dispensed)
+// until then. The hold is computed live from current product
+// classification (svc.prescriptionHoldFor), so legacy orders and
+// re-classified products are guarded too.
+const HOLD_BLOCKED_TARGETS = ['accepted', 'packing', 'dispatched', 'delivered'];
+function sendHoldError(res, order) {
+  return res.status(422).json({
+    message: `Order ${order.reference} is held: it contains a narcotic `
+      + 'medicine ordered without a prescription. Record a prescription '
+      + 'first — a narcotic is never dispensed without one.',
+    code: 'narcotic_prescription_required',
+    errors: { prescription_refs: ['A prescription is required for the narcotic medicine on this order.'] },
+    prescription_hold: true,
+  });
+}
+
+// Record a prescription reference against a held (or any open) order:
+// the customer sends the photo / shows the original, the pharmacist
+// records the reference here and the hold lifts. Audited; refs are
+// desk-only references, never public URLs.
+router.post('/customer-app/orders/:id/prescription-refs',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const order = loaded.order;
+      if (['delivered', 'rejected', 'cancelled', 'invoiced'].includes(order.status)) {
+        return res.status(422).json({
+          message: `A prescription cannot be recorded on a ${order.status} order.`,
+          errors: { status: [`Order is ${order.status}.`] },
+        });
+      }
+      const body = req.body || {};
+      const incoming = (Array.isArray(body.refs) ? body.refs : [body.ref])
+        .map((r) => String(r || '').trim().slice(0, 500)).filter(Boolean);
+      if (!incoming.length) {
+        return res.status(422).json({
+          message: 'A prescription reference is required.',
+          errors: { ref: ['A prescription reference is required.'] },
+        });
+      }
+      const wasHeld = svc.prescriptionHoldFor(order, loaded.items);
+      const refs = [...svc.parseRefs(order.prescription_refs)];
+      for (const ref of incoming) if (!refs.includes(ref)) refs.push(ref);
+      if (refs.length > 10) {
+        return res.status(422).json({
+          message: 'At most 10 prescription references can be recorded on an order.',
+          errors: { ref: ['Too many prescription references.'] },
+        });
+      }
+      const flags = svc.parseFlags(order.desk_flags)
+        .filter((f) => f !== 'narcotic_prescription_hold');
+      const hasNarcotic = loaded.items.some((i) => svc.isNarcotic(i));
+      if (hasNarcotic && !flags.includes('narcotic_prescription_attached')) {
+        flags.push('narcotic_prescription_attached');
+      }
+      await pool.query(
+        'UPDATE order_requests SET prescription_refs = ?, desk_flags = ?, updated_at = NOW() WHERE id = ?',
+        [JSON.stringify(refs), JSON.stringify(flags), order.id]);
+      await svc.auditOrder(actorOf(req), order, 'prescription_recorded',
+        `Prescription recorded for ${order.reference} by ${req.user?.name || req.user?.id}`
+        + (wasHeld ? ' — narcotic hold lifted' : ''),
+        { prescription_refs: svc.parseRefs(order.prescription_refs), prescription_hold: wasHeld },
+        { prescription_refs: refs, prescription_hold: false });
+      const final = await svc.loadCustomerOrder(pool, order.id);
+      // Relay status writeback (best-effort; never fails the desk action).
+      await syncOrderStatus(final);
+      return await respondOrder(res, final);
+    } catch (e) { return next(e); }
+  });
+
 // ---- line confirmation ----------------------------------------------------
 router.patch('/customer-app/orders/:id/lines/:lineId',
   requirePerm('customer_app.orders.manage'),
@@ -287,6 +366,8 @@ router.patch('/customer-app/orders/:id/lines/:lineId',
         { line_state: item.line_state, confirmed_qty: item.confirmed_qty },
         { line_id: lineId, line_state: state, confirmed_qty: confirmedQty, note, ...totals });
       const final = await svc.loadCustomerOrder(pool, loaded.order.id);
+      // Relay status writeback (best-effort; never fails the desk action).
+      await syncOrderStatus(final);
       return await respondOrder(res, final);
     } catch (e) { return next(e); }
   });
@@ -368,6 +449,10 @@ async function transition(req, res, target) {
       errors: { stage: ['Pickup orders cannot be dispatched.'] },
     });
   }
+  if (HOLD_BLOCKED_TARGETS.includes(target)
+    && svc.prescriptionHoldFor(order, loaded.items)) {
+    return sendHoldError(res, order);
+  }
   const allowed = TRANSITIONS[order.status] || [];
   if (!allowed.includes(target)) {
     return res.status(422).json({
@@ -395,6 +480,8 @@ async function transition(req, res, target) {
     `Order ${order.reference} ${order.status} -> ${target}${reason ? `: ${reason}` : ''}`,
     { status: order.status }, { status: target, reason: reason || null });
   const final = await svc.loadCustomerOrder(pool, order.id);
+  // Relay status writeback (best-effort; never fails the desk action).
+  await syncOrderStatus(final);
   return respondOrder(res, final);
 }
 
@@ -533,9 +620,22 @@ async function resolveInvoiceCustomer(order) {
     `SELECT id FROM customers WHERE phone IN (${variants.map(() => '?').join(',')})
       ORDER BY id ASC LIMIT 1`, variants);
   if (rows.length) return Number(rows[0].id);
+  // customers.name is UNIQUE: a second patient with the same name (and a
+  // different phone — the phone match above already ran) must not fail
+  // conversion. Disambiguate with the phone, then a counter.
+  const baseName = (order.customer_name || 'Customer App Customer').slice(0, 200);
+  let candidate = baseName;
+  for (let n = 1; ; n += 1) {
+    const [taken] = await pool.query(
+      'SELECT id FROM customers WHERE name = ? LIMIT 1', [candidate]);
+    if (!taken.length) break;
+    candidate = n === 1 && phone
+      ? `${baseName} (${phone})`.slice(0, 255)
+      : `${baseName} (${phone || 'customer app'}) #${n}`.slice(0, 255);
+  }
   const [ins] = await pool.query(
     'INSERT INTO customers (name, phone, address) VALUES (?, ?, ?)',
-    [order.customer_name || 'Customer App Customer', phone,
+    [candidate, phone,
       (order.customer_address || '').slice(0, 255) || null]);
   return ins.insertId;
 }
@@ -550,6 +650,12 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
       if (order.sale_invoice_id) {
         const final = await svc.loadCustomerOrder(pool, order.id);
         return await respondOrder(res, final, 200, { already_converted: true });
+      }
+      // Dispensing guard: a held narcotic order never converts, even
+      // if it somehow reached accepted/packing (legacy order, product
+      // re-classified after import, direct DB edit).
+      if (svc.prescriptionHoldFor(order, loaded.items)) {
+        return sendHoldError(res, order);
       }
       if (!['accepted', 'packing'].includes(order.status)) {
         return res.status(422).json({
@@ -649,6 +755,8 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
           posted_number: saleJson.posted_number || null,
           confirmed_total: totals.confirmed_total,
           delivery_fee: totals.delivery_fee, customer_id: customerId });
+      // Relay status writeback (best-effort; never fails the desk action).
+      await syncOrderStatus(final);
       return await respondOrder(res, final, already ? 200 : 201,
         { already_converted: already });
     } catch (e) { return next(e); }

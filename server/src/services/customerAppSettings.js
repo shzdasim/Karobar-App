@@ -2,9 +2,12 @@
 // Single row (id = 1) in customer_app_settings, booker_firebase_settings /
 // field_force_settings pattern. Ordering defaults OFF — nothing in this
 // module publishes a catalogue or accepts an order; it only stores the
-// shop's choices for the publisher/desk slices. Controlled/narcotic
-// products are NEVER listed for customers: that is a hard publisher rule,
-// deliberately not a setting here (no toggle exists to turn it off).
+// shop's choices for the publisher/desk slices. Malik policy
+// 2026-12-16: ALL medicines are listed (no controlled/Rx/category
+// exclusion) and only narcotics require a prescription. The legacy
+// rx_listed / strict_rx_pickup_only / excluded_category_ids columns stay
+// in the DB for migration safety but are not exposed, writable or read
+// anywhere — there is no toggle that can re-create an exclusion.
 //
 // Branding display_* fields are NULL = fall back to the main settings row
 // (store_name / phone_number / address / license_number). getSettings()
@@ -25,12 +28,9 @@ const DEFAULTS = {
   shop_open_time: '08:00',
   shop_close_time: '23:00',
   accept_orders_24_7: 1,
-  rx_listed: 1,
-  strict_rx_pickup_only: 1,
   safety_buffer: 0,
   include_not_available: 1,
   hide_no_price: 1,
-  excluded_category_ids: [],
   stale_pause_hours: 12, // 0 = never pause ordering for a stale snapshot
   prescription_retention_days: 365,
   per_phone_daily_cap: 5,
@@ -49,7 +49,7 @@ const DEFAULTS = {
 
 const BOOL_FIELDS = [
   'ordering_enabled', 'pickup_enabled', 'delivery_enabled',
-  'accept_orders_24_7', 'rx_listed', 'strict_rx_pickup_only',
+  'accept_orders_24_7',
   'include_not_available', 'hide_no_price', 'show_license_number',
 ];
 const MONEY_FIELDS = [
@@ -75,29 +75,13 @@ const STRING_FIELDS = {
 };
 const WRITABLE_FIELDS = [
   ...BOOL_FIELDS, ...MONEY_FIELDS, ...Object.keys(INT_FIELDS),
-  ...TIME_FIELDS, ...Object.keys(STRING_FIELDS), 'excluded_category_ids',
+  ...TIME_FIELDS, ...Object.keys(STRING_FIELDS),
 ];
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function parseCategoryIds(value) {
-  if (value === null || value === undefined || value === '') return [];
-  let arr = value;
-  if (typeof value === 'string') {
-    try { arr = JSON.parse(value); } catch { return null; }
-  }
-  if (!Array.isArray(arr)) return null;
-  const ids = [];
-  for (const v of arr) {
-    const n = Number(v);
-    if (!Number.isInteger(n) || n <= 0) return null;
-    if (!ids.includes(n)) ids.push(n);
-  }
-  return ids;
-}
-
-// DB row (either driver) -> one API shape: bools as 0/1, money as numbers,
-// excluded_category_ids always an array.
+// DB row (either driver) -> one API shape: bools as 0/1, money as numbers.
+// Legacy exclusion columns on the row are not copied into the API shape.
 function normalizeSettings(row) {
   const r = row || {};
   const out = {};
@@ -119,7 +103,6 @@ function normalizeSettings(row) {
   for (const f of Object.keys(STRING_FIELDS)) {
     out[f] = r[f] === undefined || r[f] === null || r[f] === '' ? null : String(r[f]);
   }
-  out.excluded_category_ids = parseCategoryIds(r.excluded_category_ids) || [];
   out.last_published_at = r.last_published_at || null;
   out.last_published_version = r.last_published_version || null;
   out.last_published_count = Number(r.last_published_count) || 0;
@@ -162,8 +145,8 @@ async function getSettings() {
   return settings;
 }
 
-// Validate a PUT patch. Returns { patch } with DB-ready values (bools 0/1,
-// excluded_category_ids as a JSON string) or throws a 422 with .errors in
+// Validate a PUT patch. Returns { patch } with DB-ready values (bools 0/1)
+// or throws a 422 with .errors in
 // the codebase's validation shape. Unknown/read-only fields are ignored
 // (allowed-list pattern, routes/settings.js).
 function validatePatch(body) {
@@ -216,16 +199,6 @@ function validatePatch(body) {
     if (v.length > maxLen) fail(f, `The ${f} field must not exceed ${maxLen} characters.`);
     else patch[f] = v === '' ? null : v;
   }
-  if (b.excluded_category_ids !== undefined) {
-    const ids = parseCategoryIds(b.excluded_category_ids);
-    if (ids === null) {
-      fail('excluded_category_ids',
-        'The excluded_category_ids field must be an array of category ids.');
-    } else {
-      patch.excluded_category_ids = JSON.stringify(ids);
-    }
-  }
-
   if (Object.keys(errors).length) {
     const err = new Error('The given data was invalid.');
     err.status = 422;

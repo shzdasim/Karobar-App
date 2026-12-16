@@ -1,0 +1,235 @@
+// City Pharmacy customer app — Firebase order watcher (Phase 2,
+// 2026-12-16). The PC side of the customer relay, bookerWatcher
+// pattern: the Android app creates a customer_orders doc
+// (relay_status 'pending', uid = its anonymous-auth uid); this
+// watcher imports it through the same idempotent
+// importCustomerOrder() the desk import endpoint uses, writes the
+// customer_order_status doc the app listens on, and stamps
+// relay_status imported/failed back onto the order doc. Phone and
+// server never talk directly.
+//
+// Handling is strictly sequential (promise chain): two docs with the
+// same idempotency_key (double-tap, retry) import one at a time and
+// the second replays the first — never two desk orders.
+//
+// Failure policy:
+// - Validation rejection (OrderError 4xx): the order can never import
+//   as-is, so it is stamped relay_status 'failed' with the code +
+//   customer-readable message, and a status doc with status 'failed'
+//   is written so the app can tell the customer why. EXCEPT
+//   ordering_disabled: that is the shop's kill switch, not the
+//   customer's fault — the doc stays pending and is retried, so
+//   orders placed while ordering was off import when it turns on
+//   instead of being lost.
+// - Transient failure (DB/Firebase down): doc stays pending, retried
+//   with capped backoff. Nothing is ever stamped failed on a guess.
+//
+// Start rule: resolveRelayMode() === 'firebase' (CUSTOMER_APP_RELAY
+// =firebase, or unset with the shop Firebase project configured —
+// like the Booker watcher). CUSTOMER_APP_RELAY=file never starts it.
+'use strict';
+
+const { pool } = require('../db');
+const svc = require('./customerAppOrders');
+const customerAppSettings = require('./customerAppSettings');
+const { FirebaseRelayAdapter, resolveRelayMode } = require('./customerAppRelay');
+const { buildStatusDoc } = require('./customerAppStatus');
+
+const RETRY_BASE_MS = 30 * 1000;
+const RETRY_MAX_MS = 5 * 60 * 1000;
+
+let started = false;
+let unsubscribe = null;
+let activeRelay = null;
+const retryTimers = new Map(); // docId -> timer
+const retryAttempts = new Map(); // docId -> count
+
+function isWatcherStarted() {
+  return started;
+}
+
+function scheduleRetry(docId, relay, deps) {
+  if (retryTimers.has(docId)) return;
+  const attempt = (retryAttempts.get(docId) || 0) + 1;
+  retryAttempts.set(docId, attempt);
+  const delay = Math.min(RETRY_BASE_MS * 2 ** (attempt - 1), RETRY_MAX_MS);
+  const timer = setTimeout(() => {
+    retryTimers.delete(docId);
+    // Re-fetch through the queue read: only still-pending docs retry.
+    relay.readOrderQueue()
+      .then((docs) => {
+        const doc = docs.find((d) => d.doc_id === docId);
+        if (doc) return handleOrderData(doc, relay, deps);
+        retryAttempts.delete(docId);
+        return undefined;
+      })
+      .catch((e) => {
+        console.error('[customer-app] order retry failed:', e.message);
+        scheduleRetry(docId, relay, deps);
+      });
+  }, delay);
+  if (timer.unref) timer.unref();
+  retryTimers.set(docId, timer);
+}
+
+function clearRetry(docId) {
+  const timer = retryTimers.get(docId);
+  if (timer) clearTimeout(timer);
+  retryTimers.delete(docId);
+  retryAttempts.delete(docId);
+}
+
+// Import one pending order doc. `data` is the Firestore doc body plus
+// doc_id. deps are injectable for tests; production defaults are the
+// real settings/import. Returns a small outcome object; never throws
+// for order-level failures (the chain must keep moving).
+async function handleOrderData(data, relay, deps = {}) {
+  const docId = data?.doc_id;
+  if (!docId || data.relay_status !== 'pending') {
+    return { outcome: 'skipped' };
+  }
+  const getSettings = deps.getSettings || (() => customerAppSettings.getSettings());
+  const importOrder = deps.importOrder
+    || ((payload, actor) => svc.importCustomerOrder(pool, payload, actor));
+
+  let settings;
+  try {
+    settings = await getSettings();
+  } catch (e) {
+    console.error('[customer-app] settings read failed, order held pending:', e.message);
+    scheduleRetry(docId, relay, deps);
+    return { outcome: 'held', reason: 'settings-unavailable' };
+  }
+  if (!settings.ordering_enabled) {
+    // Kill switch: hold, do not fail. Retried until ordering opens.
+    scheduleRetry(docId, relay, deps);
+    return { outcome: 'held', reason: 'ordering_disabled' };
+  }
+
+  // Relay bookkeeping fields are not part of the order payload.
+  const {
+    doc_id: _docId, relay_status: _rs, relay_updated_at: _ru,
+    uid, created_at: _createdAt, ...payload
+  } = data;
+
+  let result;
+  try {
+    result = await importOrder(payload, {
+      userId: null, terminalId: null, source: 'firebase-relay',
+      relayUid: uid || null,
+    });
+  } catch (e) {
+    if (e instanceof svc.OrderError || (e.status && e.code)) {
+      if (e.code === 'ordering_disabled') {
+        scheduleRetry(docId, relay, deps);
+        return { outcome: 'held', reason: 'ordering_disabled' };
+      }
+      // Permanent validation failure: stamp it and tell the app.
+      try {
+        await relay.writeOrderStatus(null, {
+          v: 1,
+          reference: null,
+          idempotency_key: payload.idempotency_key || null,
+          uid: uid || null,
+          status: 'failed',
+          error_code: e.code,
+          error_message: e.message,
+        });
+        await relay.updateOrderDoc(docId, {
+          relay_status: 'failed',
+          relay_error_code: e.code,
+          relay_error: e.message,
+          failed_at: new Date().toISOString(),
+        });
+      } catch (stampErr) {
+        console.error('[customer-app] could not stamp failed order:',
+          stampErr.message);
+        scheduleRetry(docId, relay, deps);
+        return { outcome: 'held', reason: 'stamp-failed' };
+      }
+      clearRetry(docId);
+      console.log(`[customer-app] order doc ${docId} rejected at import: ${e.code}`);
+      return { outcome: 'failed', code: e.code };
+    }
+    console.error('[customer-app] order import failed (held pending):', e.message);
+    scheduleRetry(docId, relay, deps);
+    return { outcome: 'held', reason: 'transient' };
+  }
+
+  clearRetry(docId);
+  // Status doc first (the app is listening on it), then the stamp.
+  // Either failing leaves the order safely imported on the desk; the
+  // doc stays pending and a retry replays idempotently.
+  try {
+    const loaded = result.id
+      ? await svc.loadCustomerOrder(pool, result.id).catch(() => null) : null;
+    const doc = buildStatusDoc(result, loaded?.order || {
+      idempotency_key: payload.idempotency_key, relay_uid: uid || null,
+    });
+    await relay.writeOrderStatus(result.reference, doc);
+    await relay.updateOrderDoc(docId, {
+      relay_status: 'imported',
+      reference: result.reference,
+      already_submitted: Boolean(result.already_submitted),
+      imported_at: new Date().toISOString(),
+    });
+  } catch (e) {
+    console.error('[customer-app] order imported but relay stamp failed '
+      + '(will replay):', e.message);
+    scheduleRetry(docId, relay, deps);
+    return { outcome: 'imported-unstamped', reference: result.reference };
+  }
+  console.log(`[customer-app] order ${result.reference} imported from relay`
+    + (result.already_submitted ? ' (idempotent replay)' : ''));
+  return {
+    outcome: 'imported', reference: result.reference,
+    already_submitted: Boolean(result.already_submitted),
+  };
+}
+
+async function startCustomerAppWatcher({ relay = null, deps = {} } = {}) {
+  if (started) return true;
+  if (!relay && resolveRelayMode() !== 'firebase') {
+    console.log('[customer-app] relay watcher not started — file relay mode '
+      + '(configure Firebase on the Bookers page or set CUSTOMER_APP_RELAY=firebase)');
+    return false;
+  }
+  const adapter = relay || new FirebaseRelayAdapter();
+  let chain = Promise.resolve();
+  try {
+    unsubscribe = await adapter.watchPendingOrders((docSnap) => {
+      const data = { doc_id: docSnap.id, ...(docSnap.data() || {}) };
+      chain = chain
+        .then(() => handleOrderData(data, adapter, deps))
+        .catch((e) => console.error('[customer-app] order handler error:', e.message));
+    }, (err) => {
+      console.error('[customer-app] relay listener error:', err.message);
+    });
+  } catch (e) {
+    console.error('[customer-app] relay watcher failed to start:', e.message);
+    return false;
+  }
+  activeRelay = adapter;
+  started = true;
+  console.log('[customer-app] relay watcher started (collection customer_orders)');
+  return true;
+}
+
+function stopCustomerAppWatcher() {
+  if (unsubscribe) {
+    try { unsubscribe(); } catch { /* already gone */ }
+    unsubscribe = null;
+  }
+  for (const timer of retryTimers.values()) clearTimeout(timer);
+  retryTimers.clear();
+  retryAttempts.clear();
+  activeRelay = null;
+  started = false;
+}
+
+module.exports = {
+  startCustomerAppWatcher,
+  stopCustomerAppWatcher,
+  isWatcherStarted,
+  handleOrderData,
+};

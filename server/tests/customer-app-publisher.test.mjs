@@ -28,7 +28,7 @@ process.env.no_proxy = '127.0.0.1,localhost';
 process.env.NO_PROXY = '127.0.0.1,localhost';
 delete process.env.BOOKER_FIREBASE_KEY_PATH;
 delete process.env.CUSTOMER_APP_FIREBASE_KEY_PATH;
-delete process.env.CUSTOMER_APP_RELAY;
+process.env.CUSTOMER_APP_RELAY = 'file'; // pin file relay: auto mode would use a configured shop Firebase
 
 let server; let agent; let adminToken; let plainToken;
 let publisher; let relayMod; let settingsSvc; let pool;
@@ -67,7 +67,7 @@ before(async () => {
 
   // Seed catalogue fixtures (explicit ids; see test expectations).
   dbq(`
-    INSERT INTO categories (id, name) VALUES (1, 'General'), (2, 'ExcludedCat');
+    INSERT INTO categories (id, name) VALUES (1, 'General'), (2, 'SensitiveCat');
     INSERT INTO brands (id, name) VALUES (1, 'BrandA');
     INSERT INTO products
       (id, product_code, name, image, formulation, pack_size, quantity,
@@ -84,14 +84,17 @@ before(async () => {
       (7,'P7','Narcotic Flag',NULL,NULL,1,20,80,NULL,40,NULL,'yes','otc',1,1,NULL,'A7','BC7'),
       (8,'P8','Schedule Narcotic',NULL,NULL,1,20,80,NULL,40,NULL,'no','narcotic',1,1,NULL,'A8','BC8'),
       (9,'P9','No Price',NULL,NULL,1,20,NULL,NULL,40,NULL,'no','otc',1,1,NULL,'A9','BC9'),
-      (10,'P10','Excluded Category',NULL,NULL,1,20,30,NULL,10,NULL,'no','otc',2,1,NULL,'B1','BC10'),
+      (10,'P10','Sensitive Category Item',NULL,NULL,1,20,30,NULL,10,NULL,'no','otc',2,1,NULL,'B1','BC10'),
       (11,'P11','Low Stock Relative Image','products/p11.jpg',NULL,1,3,15,NULL,5,NULL,'no','otc',1,1,NULL,'B2','BC11'),
-      (12,'P12','Partly Expired',NULL,NULL,1,10,15,NULL,5,NULL,'no','otc',1,1,NULL,'B3','BC12');
+      (12,'P12','Partly Expired',NULL,NULL,1,10,15,NULL,5,NULL,'no','otc',1,1,NULL,'B3','BC12'),
+      (13,'P13','Controlled Schedule B',NULL,NULL,1,20,70,NULL,35,NULL,'no','schedule_b',1,1,NULL,'B4','BC13'),
+      (14,'P14','Controlled Schedule X',NULL,NULL,1,20,70,NULL,35,NULL,'no','schedule_x',2,1,NULL,'B5','BC14');
     INSERT INTO batches (product_id, batch_number, expiry_date, quantity) VALUES
       (3, 'EXP1', '2020-01-01', 10),
       (12, 'EXP2', '2020-06-01', 8),
       (1, 'OK1', '2099-01-01', 50);
-    UPDATE customer_app_settings SET excluded_category_ids = '[2]' WHERE id = 1;
+    UPDATE customer_app_settings SET excluded_category_ids = '[2]',
+      rx_listed = 0, strict_rx_pickup_only = 1 WHERE id = 1;
     UPDATE settings SET store_name = 'City Pharmacy', phone_number = '0300-1234567',
       address = 'Main Road', license_number = 'LIC-123' WHERE id = 1;
   `);
@@ -133,23 +136,30 @@ after(async () => {
   try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
-test('classification: controlled / rx (incl. unknown fail-safe) / otc, strict Rx', () => {
+test('classification: narcotic / controlled / rx / otc; Rx gate is narcotics only', () => {
   const c = publisher.classifyProduct;
-  assert.equal(c({ narcotic: 'yes', drug_schedule: 'otc' }), 'controlled');
-  assert.equal(c({ narcotic: 'no', drug_schedule: 'narcotic' }), 'controlled');
+  assert.equal(c({ narcotic: 'yes', drug_schedule: 'otc' }), 'narcotic');
+  assert.equal(c({ narcotic: 'no', drug_schedule: 'narcotic' }), 'narcotic');
+  assert.equal(c({ narcotic: 'yes', drug_schedule: 'schedule_h' }), 'narcotic');
   assert.equal(c({ narcotic: 'no', drug_schedule: 'controlled' }), 'controlled');
   assert.equal(c({ narcotic: 'no', drug_schedule: 'schedule_x' }), 'controlled');
+  assert.equal(c({ narcotic: 'no', drug_schedule: 'schedule_b' }), 'controlled');
+  assert.equal(c({ narcotic: 'no', drug_schedule: 'schedule_d' }), 'controlled');
   assert.equal(c({ narcotic: 'no', drug_schedule: 'Schedule H' }), 'rx');
   assert.equal(c({ narcotic: 'no', drug_schedule: 'schedule_g' }), 'rx');
-  assert.equal(c({ narcotic: 'no', drug_schedule: 'something_new' }), 'rx',
-    'unknown schedule fails safe to Rx, never silently OTC');
+  assert.equal(c({ narcotic: 'no', drug_schedule: 'something_new' }), 'rx');
   assert.equal(c({ narcotic: 'no', drug_schedule: 'otc' }), 'otc');
   assert.equal(c({ narcotic: 'no', drug_schedule: '' }), 'otc');
   assert.equal(c({ narcotic: null, drug_schedule: null }), 'otc');
-  assert.equal(publisher.isStrictRx({ narcotic: 'no', drug_schedule: 'schedule_h' }), true);
-  assert.equal(publisher.isStrictRx({ narcotic: 'no', drug_schedule: 'schedule_g' }), false);
-  assert.equal(publisher.isStrictRx({ narcotic: 'yes', drug_schedule: 'schedule_h' }), false,
-    'controlled is not strict-Rx, it is excluded');
+  // requires_prescription ONLY for narcotics.
+  assert.equal(publisher.requiresPrescription({ narcotic: 'yes', drug_schedule: 'otc' }), true);
+  assert.equal(publisher.requiresPrescription({ narcotic: 'no', drug_schedule: 'narcotic' }), true);
+  for (const sched of ['controlled', 'schedule_x', 'schedule_b', 'schedule_d',
+    'schedule_h', 'schedule_g', 'something_new', 'otc', '']) {
+    assert.equal(publisher.requiresPrescription({ narcotic: 'no', drug_schedule: sched }),
+      false, `${sched} must not require a prescription`);
+    assert.equal(publisher.isNarcotic({ narcotic: 'no', drug_schedule: sched }), false);
+  }
 });
 
 test('snapshot scope, availability, image and whitelist shape', async () => {
@@ -157,8 +167,11 @@ test('snapshot scope, availability, image and whitelist shape', async () => {
   const snapshot = await publisher.buildSnapshot(pool, settings);
   const rows = snapshotRows(snapshot);
   const ids = rows.map((r) => r.id);
-  // In: 1,2,3,4,5,6,11,12. Out: 7,8 controlled; 9 no price; 10 excluded cat.
-  assert.deepEqual(ids, [1, 2, 3, 4, 5, 6, 11, 12]);
+  // ALL medicines list (Malik policy 2026-12-16): narcotics 7,8, Rx
+  // 4,5,6, controlled 13,14 and sensitive-category 10,14 are IN even
+  // though the DB row still carries legacy rx_listed=0 /
+  // excluded_category_ids=[2]. Only 9 (no price, hide_no_price) is out.
+  assert.deepEqual(ids, [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14]);
   const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
   assert.equal(byId[1].availability, 'available');
   assert.equal(byId[2].availability, 'not_available', 'zero stock');
@@ -166,10 +179,12 @@ test('snapshot scope, availability, image and whitelist shape', async () => {
     'stock is entirely in an expired batch');
   assert.equal(byId[12].availability, 'available',
     'sellable = 10 - 8 expired = 2 > buffer 0');
-  assert.equal(byId[4].requires_prescription, true);
-  assert.equal(byId[5].requires_prescription, true);
-  assert.equal(byId[6].requires_prescription, true, 'unknown schedule = Rx');
-  assert.equal(byId[1].requires_prescription, false);
+  assert.equal(byId[7].requires_prescription, true, 'narcotic flag');
+  assert.equal(byId[8].requires_prescription, true, 'schedule narcotic');
+  for (const id of [1, 4, 5, 6, 10, 13, 14]) {
+    assert.equal(byId[id].requires_prescription, false,
+      `product ${id} (non-narcotic) must not require a prescription`);
+  }
   assert.equal(byId[1].image_url, 'https://cdn.example.com/p1.jpg');
   assert.equal(byId[2].image_url, null, 'no image -> null placeholder');
   assert.equal(byId[11].image_url, null,
@@ -196,9 +211,9 @@ test('snapshot scope, availability, image and whitelist shape', async () => {
     'ordering defaults OFF and the profile says so');
   assert.deepEqual(snapshot.profile.payment_methods, ['cod', 'pay_at_pickup']);
   assert.equal(snapshot.profile.delivery_fee, 150);
-  assert.equal(snapshot.manifest.product_count, 8);
+  assert.equal(snapshot.manifest.product_count, 13);
   assert.equal(snapshot.manifest.chunk_count, 1);
-  assert.deepEqual(snapshot.categories, ['General']);
+  assert.deepEqual(snapshot.categories, ['General', 'SensitiveCat']);
   assert.deepEqual(snapshot.brands, ['BrandA']);
 });
 
@@ -221,7 +236,7 @@ test('banned-field scan: 0 hits on the real snapshot, catches poison', async () 
   ]);
 });
 
-test('safety buffer and include_not_available / rx_listed scope', async () => {
+test('safety buffer, include_not_available; legacy exclusion settings ignored', async () => {
   const base = await settingsSvc.getSettings();
   const buffered = await publisher.buildSnapshot(
     pool, { ...base, safety_buffer: 3 });
@@ -233,11 +248,16 @@ test('safety buffer and include_not_available / rx_listed scope', async () => {
   const availOnly = await publisher.buildSnapshot(
     pool, { ...base, include_not_available: 0 });
   assert.deepEqual(snapshotRows(availOnly).map((r) => r.id),
-    [1, 4, 5, 6, 11, 12]);
+    [1, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14]);
 
-  const noRx = await publisher.buildSnapshot(pool, { ...base, rx_listed: 0 });
-  assert.deepEqual(snapshotRows(noRx).map((r) => r.id), [1, 2, 3, 11, 12],
-    'rx_listed off hides schedule_h, schedule_g and unknown-schedule Rx');
+  // Legacy exclusion values passed by a stale caller change nothing.
+  const legacy = await publisher.buildSnapshot(pool, {
+    ...base, rx_listed: 0, strict_rx_pickup_only: 1,
+    excluded_category_ids: [1, 2],
+  });
+  assert.deepEqual(snapshotRows(legacy).map((r) => r.id),
+    [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14],
+    'rx_listed / excluded categories can no longer hide any medicine');
 
   const showNoPrice = await publisher.buildSnapshot(
     pool, { ...base, hide_no_price: 0 });
@@ -257,10 +277,10 @@ test('chunking: 200 per chunk, manifest counts, chunk byte cap', async () => {
        VALUES ${values.join(',')};`);
   const settings = await settingsSvc.getSettings();
   const snapshot = await publisher.buildSnapshot(pool, settings);
-  assert.equal(snapshot.manifest.product_count, 258);
+  assert.equal(snapshot.manifest.product_count, 263);
   assert.equal(snapshot.manifest.chunk_count, 2);
   assert.equal(snapshot.chunks[0].products.length, 200);
-  assert.equal(snapshot.chunks[1].products.length, 58);
+  assert.equal(snapshot.chunks[1].products.length, 63);
   for (const chunk of snapshot.chunks) {
     assert.ok(Buffer.byteLength(JSON.stringify(chunk), 'utf8')
       < publisher.MAX_CHUNK_BYTES, 'chunk well under 1 MiB');
@@ -272,13 +292,13 @@ test('chunking: 200 per chunk, manifest counts, chunk byte cap', async () => {
 test('publish: file relay written, log + settings + audit updated', async () => {
   const relay = new relayMod.FileRelayAdapter({ dir: RELAY_DIR });
   const { manifest } = await publisher.publishCatalogue(pool, relay, { userId: 1 });
-  assert.equal(manifest.product_count, 8);
+  assert.equal(manifest.product_count, 13);
   const onDiskManifest = JSON.parse(
     fs.readFileSync(path.join(RELAY_DIR, 'manifest.json'), 'utf8'));
   assert.equal(onDiskManifest.version, manifest.version);
   const chunk0 = JSON.parse(
     fs.readFileSync(path.join(RELAY_DIR, 'chunk-000.json'), 'utf8'));
-  assert.equal(chunk0.products.length, 8);
+  assert.equal(chunk0.products.length, 13);
   assert.deepEqual(publisher.scanSnapshot(chunk0), []);
   const profile = JSON.parse(
     fs.readFileSync(path.join(RELAY_DIR, 'profile.json'), 'utf8'));
@@ -286,10 +306,10 @@ test('publish: file relay written, log + settings + audit updated', async () => 
 
   const log = dbq(`SELECT result || '|' || product_count || '|' || chunk_count
                      FROM customer_app_publish_log ORDER BY id DESC LIMIT 1;`);
-  assert.equal(log, 'success|8|1');
+  assert.equal(log, 'success|13|1');
   const settings = await settingsSvc.getSettings();
   assert.equal(settings.last_published_version, manifest.version);
-  assert.equal(settings.last_published_count, 8);
+  assert.equal(settings.last_published_count, 13);
   assert.ok(settings.last_published_at);
   const audit = dbq(`SELECT COUNT(*) FROM document_histories
                       WHERE entity_type = 'customer_app_publish';`);
@@ -323,7 +343,7 @@ test('endpoints: publish + publish-status gated by customer_app.settings', async
 
   const pub = await api(adminToken, '/api/customer-app/publish', { method: 'POST' });
   assert.equal(pub.status, 200, pub.text);
-  assert.equal(pub.json.product_count, 8);
+  assert.equal(pub.json.product_count, 13);
   assert.equal(pub.json.chunk_count, 1);
   assert.equal(pub.json.relay, 'file');
   assert.ok(pub.json.version);
@@ -332,6 +352,6 @@ test('endpoints: publish + publish-status gated by customer_app.settings', async
   assert.equal(status.status, 200, status.text);
   assert.equal(status.json.last_publish.result, 'success');
   assert.equal(status.json.last_published_version, pub.json.version);
-  assert.equal(status.json.last_published_count, 8);
+  assert.equal(status.json.last_published_count, 13);
   assert.equal(status.json.ordering_enabled, 0);
 });

@@ -11,8 +11,15 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { validationError } = require('../helpers');
 const { pool } = require('../db');
 const customerAppSettings = require('../services/customerAppSettings');
+const fs = require('fs');
+const path = require('path');
 const customerAppPublisher = require('../services/customerAppPublisher');
-const { getRelayAdapter } = require('../services/customerAppRelay');
+const {
+  getRelayAdapter, resolveRelayMode, isFirebaseConfigured,
+  COLLECTIONS, MANIFEST_DOC_ID,
+} = require('../services/customerAppRelay');
+const bookerFirebase = require('../services/bookerFirebase');
+const customerAppWatcher = require('../services/customerAppWatcher');
 const { normalizePhone } = require('../services/customerAppOrders');
 const { recordHistory } = require('../services/documentHistory');
 
@@ -71,6 +78,48 @@ router.get('/customer-app/publish-status', requirePerm('customer_app.settings'),
   async (req, res, next) => {
     try {
       return res.json(await customerAppPublisher.getPublishStatus(pool));
+    } catch (e) { return next(e); }
+  });
+
+// Connect info for the customer Android app + relay status for the
+// Settings tab (Phase 2). Permission-gated like every customer-app
+// setting. Contains ONLY public client identifiers: the Firebase web
+// config is the same public config the Booker pairing QR embeds
+// (apiKey etc. identify the project, they are not secrets); the
+// service-account key, client_email and every other credential stay
+// on the shop PC and are never returned here.
+router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const settings = await customerAppSettings.getSettings();
+      const firebaseStatus = await bookerFirebase.getStatus().catch(() => null);
+      let firestoreRules = null;
+      try {
+        firestoreRules = fs.readFileSync(
+          path.join(__dirname, '..', '..', 'firestore.rules'), 'utf8');
+      } catch { /* rules file missing: report null, UI says so */ }
+      return res.json({
+        relay_mode: resolveRelayMode(),
+        firebase_configured: isFirebaseConfigured(),
+        watcher_running: customerAppWatcher.isWatcherStarted(),
+        ordering_enabled: settings.ordering_enabled,
+        project_id: firebaseStatus?.project_id
+          || firebaseStatus?.web_config?.projectId || null,
+        web_config: firebaseStatus?.web_config || null,
+        shop: {
+          name: settings.effective?.name || null,
+          phone: settings.effective?.phone || null,
+          whatsapp_phone: settings.effective?.whatsapp_phone || null,
+          address: settings.effective?.address || null,
+        },
+        collections: { ...COLLECTIONS },
+        manifest_doc_id: MANIFEST_DOC_ID,
+        auth: 'anonymous',
+        last_published_at: settings.last_published_at,
+        last_published_version: settings.last_published_version,
+        last_published_count: settings.last_published_count,
+        firestore_rules: firestoreRules,
+      });
     } catch (e) { return next(e); }
   });
 

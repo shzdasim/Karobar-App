@@ -1,0 +1,36 @@
+rules_version = '2';
+// SUGGESTED rules for the customer app — review/merge with the existing
+// Booker rules in the same Firebase project before deploying. Desktop
+// Karobar writes catalogue/status with the Admin SDK (bypasses rules).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Published catalogue: any signed-in (anonymous) customer may read.
+    match /customer_catalogue_manifest/{doc} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+    match /customer_catalogue_chunks/{doc} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+
+    // Customer creates exactly one doc per order, id = idempotency_key,
+    // stamped with their own anonymous uid. No edits/deletes from app.
+    match /customer_orders/{orderId} {
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.relay_status == 'pending'
+        && request.resource.data.payload.idempotency_key == orderId;
+      allow read, update, delete: if false;
+    }
+
+    // Status is written by desktop; app reads only its own order.
+    // Desktop must include uid in the status doc for this rule.
+    match /customer_order_status/{orderId} {
+      allow read: if request.auth != null
+        && resource.data.uid == request.auth.uid;
+      allow write: if false;
+    }
+  }
+}

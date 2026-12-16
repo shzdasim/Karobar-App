@@ -1,0 +1,455 @@
+// City Pharmacy customer app Phase 2 Firebase relay (2026-12-16):
+// real FirebaseRelayAdapter + watcher + status writeback against a
+// MOCK Firestore (no live Firebase, no shop credentials), scratch
+// SQLite for order import, connect-info endpoint gating, and the
+// firestore.rules contract. CUSTOMER_APP_RELAY=file pins the spawned
+// server to the file relay so auto mode can never touch a configured
+// shop project from a test run.
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const SERVER_PORT = 3951;
+const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), `customer-app-relay-${process.pid}-`));
+const SQLITE_PATH = path.join(scratchDir, 'karobar.sqlite');
+process.env.KAROBAR_STORAGE_DIR = path.join(scratchDir, 'storage');
+process.env.CUSTOMER_APP_RELAY_DIR = path.join(scratchDir, 'relay');
+process.env.CUSTOMER_APP_RELAY = 'file';
+process.env.DB_DRIVER = 'sqlite';
+process.env.SQLITE_PATH = SQLITE_PATH;
+process.env.PORT = String(SERVER_PORT);
+process.env.no_proxy = '127.0.0.1,localhost';
+process.env.NO_PROXY = '127.0.0.1,localhost';
+delete process.env.BOOKER_FIREBASE_KEY_PATH;
+delete process.env.CUSTOMER_APP_FIREBASE_KEY_PATH;
+
+let server; let agent; let adminToken; let plainToken;
+let relayMod; let watcher; let statusSvc; let publisher; let ordersSvc; let pool;
+
+function dbq(sql) {
+  return execFileSync('sqlite3', [SQLITE_PATH, sql], { encoding: 'utf8' }).trim();
+}
+async function waitFor(fn, label) {
+  const start = Date.now();
+  for (;;) {
+    try { const v = await fn(); if (v) return v; } catch { /* retry */ }
+    if (Date.now() - start > 20000) throw new Error(`Timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+async function api(token, pathname, { method = 'GET', body = null } = {}) {
+  const h = {};
+  if (token) h.Authorization = `Bearer ${token}`;
+  let payload;
+  if (body !== null) { h['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
+  const resp = await fetch(`http://127.0.0.1:${SERVER_PORT}${pathname}`,
+    { method, headers: h, body: payload });
+  const text = await resp.text();
+  let json = {};
+  try { json = JSON.parse(text); } catch { /* ignore */ }
+  return { status: resp.status, json, text };
+}
+
+// ---- Mock Firestore -------------------------------------------------------
+// Just the surface the adapter uses: collection().doc().set/get,
+// collection().where().get()/onSnapshot(), collection().get(), batch().
+// `ops` records commit/set order so tests can prove manifest-last.
+class MockFirestore {
+  constructor() {
+    this.store = new Map(); // collection -> Map(id -> data)
+    this.ops = [];
+    this.listeners = [];
+  }
+  col(name) {
+    if (!this.store.has(name)) this.store.set(name, new Map());
+    return this.store.get(name);
+  }
+  docData(collection, id) {
+    return this.col(collection).get(id) || null;
+  }
+  seed(collection, id, data) {
+    this.col(collection).set(id, structuredClone(data));
+  }
+  collection(name) {
+    const self = this;
+    const snapOf = (entries) => ({
+      forEach: (fn) => entries.forEach(([id, data]) => fn({
+        id, exists: true, data: () => structuredClone(data),
+        ref: self.collection(name).doc(id),
+      })),
+      docs: entries.map(([id, data]) => ({
+        id, exists: true, data: () => structuredClone(data),
+        ref: self.collection(name).doc(id),
+      })),
+    });
+    return {
+      doc(id) {
+        return {
+          id,
+          async set(data, opts = {}) {
+            self.ops.push(`set:${name}/${id}`);
+            const prev = opts.merge ? (self.col(name).get(id) || {}) : {};
+            self.col(name).set(id, { ...prev, ...structuredClone(data) });
+          },
+          async get() {
+            const data = self.col(name).get(id);
+            return {
+              id, exists: data !== undefined,
+              data: () => (data === undefined ? undefined : structuredClone(data)),
+              ref: self.collection(name).doc(id),
+            };
+          },
+        };
+      },
+      async get() {
+        return snapOf([...self.col(name).entries()]);
+      },
+      where(field, op, value) {
+        assert.equal(op, '==');
+        const matching = () => [...self.col(name).entries()]
+          .filter(([, d]) => d[field] === value);
+        return {
+          async get() { return snapOf(matching()); },
+          onSnapshot(onNext, onError) {
+            const listener = { collection: name, field, value, onNext, onError };
+            self.listeners.push(listener);
+            // Initial snapshot: existing matches arrive as 'added'.
+            const changes = matching().map(([id, data]) => ({
+              type: 'added',
+              doc: {
+                id, exists: true, data: () => structuredClone(data),
+                ref: self.collection(name).doc(id),
+              },
+            }));
+            queueMicrotask(() => onNext({ docChanges: () => changes }));
+            return () => {
+              self.listeners = self.listeners.filter((l) => l !== listener);
+            };
+          },
+        };
+      },
+    };
+  }
+  batch() {
+    const self = this;
+    const pending = [];
+    return {
+      set(ref, data) { pending.push(['set', ref, data]); },
+      delete(ref) { pending.push(['delete', ref]); },
+      async commit() {
+        for (const [kind, ref, data] of pending) {
+          // ref.id only: recover collection from the op label we stored.
+          self.ops.push(`batch-${kind}:${ref.id}`);
+          for (const [, docs] of self.store) {
+            if (kind === 'delete' && docs.has(ref.id)) docs.delete(ref.id);
+          }
+          if (kind === 'set') {
+            // Chunk docs are the only batched sets in the adapter.
+            self.col('customer_catalogue_chunks')
+              .set(ref.id, structuredClone(data));
+          }
+        }
+      },
+    };
+  }
+}
+
+function orderDoc(overrides = {}) {
+  return {
+    doc_id: 'doc-1',
+    v: 1,
+    uid: 'anon-uid-1',
+    relay_status: 'pending',
+    idempotency_key: 'uuid-relay-0001',
+    customer: { name: 'Relay Patient', phone: '0300 1234567', address: 'House 1, Street 2', area: 'Johar Town' },
+    fulfilment: 'delivery',
+    payment_method: 'cod',
+    lines: [{ product_id: 1, sell_kind: 'unit', qty: 1, price_seen: 500 }],
+    prescription_refs: [],
+    note: null,
+    catalogue_version_seen: 'cat-test',
+    created_at: '2026-12-16T07:00:00.000Z',
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const env = { ...process.env };
+  execFileSync('node', ['server/src/migrate.js'], { cwd: REPO_ROOT, env, stdio: 'pipe' });
+  execFileSync('node', ['server/src/seed.js'], { cwd: REPO_ROOT, env, stdio: 'pipe' });
+
+  // All medicines list (Malik policy): OTC + controlled + Rx + narcotic.
+  dbq(`
+    INSERT INTO categories (id, name) VALUES (1, 'General');
+    INSERT INTO brands (id, name) VALUES (1, 'BrandA');
+    INSERT INTO products
+      (id, product_code, name, image, formulation, pack_size, quantity,
+       unit_sale_price, pack_sale_price, unit_purchase_price,
+       whole_sale_pack_price, narcotic, drug_schedule, category_id,
+       brand_id, supplier_id, rack, barcode)
+    VALUES
+      (1,'R1','OTC Relay Med',NULL,NULL,1,50,500,NULL,300,400,'no','otc',1,1,NULL,'A1','RB1'),
+      (2,'R2','Controlled Relay Med',NULL,NULL,1,50,600,NULL,300,400,'no','schedule_b',1,1,NULL,'A2','RB2'),
+      (3,'R3','Rx Relay Med',NULL,NULL,1,50,700,NULL,300,400,'no','schedule_h',1,1,NULL,'A3','RB3'),
+      (4,'R4','Narcotic Relay Med',NULL,NULL,1,50,800,NULL,300,400,'yes','narcotic',1,1,NULL,'A4','RB4');
+    UPDATE customer_app_settings SET ordering_enabled = 1 WHERE id = 1;
+  `);
+  // relay_uid column arrived with the Phase 2 migration.
+  assert.match(dbq("SELECT sql FROM sqlite_master WHERE name='order_requests';"),
+    /relay_uid/);
+
+  relayMod = require('../src/services/customerAppRelay.js');
+  watcher = require('../src/services/customerAppWatcher.js');
+  statusSvc = require('../src/services/customerAppStatus.js');
+  publisher = require('../src/services/customerAppPublisher.js');
+  ordersSvc = require('../src/services/customerAppOrders.js');
+  pool = require('../src/db.js').pool;
+
+  const mod = await import('../src/index.js');
+  server = mod.default?.server || mod.server;
+  agent = (await import('../src/services/whatsappAgent.js')).default;
+  await waitFor(async () => (await fetch(`http://127.0.0.1:${SERVER_PORT}/api/system/version`)).ok, 'server boot');
+  const login = await api(null, '/api/login', {
+    method: 'POST', body: { email: 'admin@example.com', password: 'password' },
+  });
+  assert.equal(login.status, 200, JSON.stringify(login.json));
+  adminToken = login.json.token;
+  const bcrypt = (await import('bcryptjs')).default;
+  dbq(`INSERT INTO users (name, email, password, status)
+       VALUES ('Plain User', 'plain@example.com', '${bcrypt.hashSync('password', 10)}', 'active');`);
+  const plain = await api(null, '/api/login', {
+    method: 'POST', body: { email: 'plain@example.com', password: 'password' },
+  });
+  plainToken = plain.json.token;
+});
+
+after(async () => {
+  try { watcher?.stopCustomerAppWatcher(); } catch { /* ignore */ }
+  try { agent?.stopSupervisor(); } catch { /* ignore */ }
+  try { const { stopBookerWatcher } = await import('../src/services/bookerWatcher.js'); stopBookerWatcher(); } catch { /* ignore */ }
+  try { server?.closeAllConnections?.(); } catch { /* ignore */ }
+  try { await new Promise((r) => server?.close(r)); } catch { /* ignore */ }
+  try { fs.rmSync(scratchDir, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
+test('relay mode: explicit env wins, file is the safe fallback', () => {
+  assert.equal(relayMod.resolveRelayMode({ CUSTOMER_APP_RELAY: 'firebase' }), 'firebase');
+  assert.equal(relayMod.resolveRelayMode({ CUSTOMER_APP_RELAY: 'file' }), 'file');
+  assert.equal(relayMod.resolveRelayMode({ CUSTOMER_APP_RELAY: 'off' }), 'file');
+  // Unset = auto (firebase iff shop Firebase configured); either is
+  // valid here depending on the machine, but never anything else.
+  assert.ok(['firebase', 'file'].includes(relayMod.resolveRelayMode({})));
+  // Explicit missing key file refuses loudly, never falls back.
+  const adapter = new relayMod.FirebaseRelayAdapter({
+    keyPath: path.join(scratchDir, 'no-such-key.json'),
+  });
+  assert.equal(adapter.configured, false);
+  return assert.rejects(adapter.readOrderQueue(), /live relay not configured/);
+});
+
+test('publish: batched chunks, manifest last, stale chunks cleaned, all medicines listed', async () => {
+  const mock = new MockFirestore();
+  mock.seed('customer_catalogue_chunks', 'chunk-000', { stale: true });
+  mock.seed('customer_catalogue_chunks', 'chunk-005', { stale: true });
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+
+  const { manifest } = await publisher.publishCatalogue(pool, relay, {});
+  assert.equal(manifest.product_count, 4);
+  assert.equal(manifest.chunk_count, 1);
+
+  // Order proof: chunk batch commits before the manifest set, stale
+  // delete after it.
+  const chunkIdx = mock.ops.indexOf('batch-set:chunk-000');
+  const manifestIdx = mock.ops.indexOf('set:customer_catalogue_manifest/current');
+  const deleteIdx = mock.ops.indexOf('batch-delete:chunk-005');
+  assert.ok(chunkIdx >= 0 && manifestIdx > chunkIdx, mock.ops.join(','));
+  assert.ok(deleteIdx > manifestIdx, mock.ops.join(','));
+  assert.equal(mock.docData('customer_catalogue_chunks', 'chunk-005'), null);
+
+  const manifestDoc = mock.docData('customer_catalogue_manifest', 'current');
+  assert.equal(manifestDoc.version, manifest.version);
+  assert.equal(manifestDoc.profile.catalogue_version, manifest.version);
+  assert.equal(manifestDoc.profile.ordering_enabled, true);
+
+  const chunk = mock.docData('customer_catalogue_chunks', 'chunk-000');
+  assert.equal(chunk.products.length, 4, 'OTC+controlled+Rx+narcotic all listed');
+  const byName = Object.fromEntries(chunk.products.map((p) => [p.name, p]));
+  assert.equal(byName['Narcotic Relay Med'].requires_prescription, true,
+    'only narcotic requires prescription');
+  assert.equal(byName['Controlled Relay Med'].requires_prescription, false);
+  assert.equal(byName['Rx Relay Med'].requires_prescription, false);
+  assert.equal(byName['OTC Relay Med'].requires_prescription, false);
+  assert.deepEqual(publisher.scanSnapshot(chunk), [], 'no banned fields reach Firebase');
+});
+
+test('watcher import: pending order lands on desk, status + stamp written, replay idempotent', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const data = orderDoc();
+  const { doc_id, ...body } = data;
+  mock.seed('customer_orders', doc_id, body);
+
+  const outcome = await watcher.handleOrderData(data, relay);
+  assert.equal(outcome.outcome, 'imported');
+  assert.match(outcome.reference, /^CP-\d{4}-\d{4}$/);
+
+  const stamped = mock.docData('customer_orders', 'doc-1');
+  assert.equal(stamped.relay_status, 'imported');
+  assert.equal(stamped.reference, outcome.reference);
+
+  const status = mock.docData('customer_order_status', 'uuid-relay-0001');
+  assert.equal(status.uid, 'anon-uid-1');
+  assert.equal(status.status, 'received');
+  assert.equal(status.reference, outcome.reference);
+  assert.equal(status.confirmed_total, 650); // 500 + 150 delivery
+  assert.equal(status.lines[0].product_name, 'OTC Relay Med');
+
+  const row = dbq(`SELECT reference || '|' || relay_uid || '|' || status
+                   FROM order_requests WHERE idempotency_key = 'uuid-relay-0001';`);
+  assert.equal(row, `${outcome.reference}|anon-uid-1|received`);
+
+  // Replay (doc redelivered as pending): same order, no duplicate.
+  const replay = await watcher.handleOrderData(data, relay);
+  assert.equal(replay.outcome, 'imported');
+  assert.equal(replay.already_submitted, true);
+  assert.equal(replay.reference, outcome.reference);
+  assert.equal(dbq(`SELECT COUNT(*) FROM order_requests
+                    WHERE idempotency_key = 'uuid-relay-0001';`), '1');
+
+  // Queue read only returns pending docs.
+  mock.seed('customer_orders', 'doc-2', { ...body, relay_status: 'pending', idempotency_key: 'uuid-relay-0002' });
+  const queue = await relay.readOrderQueue();
+  assert.deepEqual(queue.map((d) => d.doc_id), ['doc-2']);
+});
+
+test('watcher: narcotic without prescription imports HELD, status says so', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const data = orderDoc({
+    doc_id: 'doc-narc',
+    idempotency_key: 'uuid-relay-narc',
+    lines: [{ product_id: 4, sell_kind: 'unit', qty: 1, price_seen: 800 }],
+  });
+  const { doc_id, ...body } = data;
+  mock.seed('customer_orders', doc_id, body);
+  const outcome = await watcher.handleOrderData(data, relay);
+  assert.equal(outcome.outcome, 'imported');
+  const status = mock.docData('customer_order_status', 'uuid-relay-narc');
+  assert.equal(status.prescription_hold, true);
+  assert.match(status.prescription_hold_reason, /narcotic/i);
+  assert.equal(status.lines[0].requires_prescription, true);
+});
+
+test('watcher: invalid order stamped failed with customer-readable error; ordering-off holds pending', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const bad = orderDoc({
+    doc_id: 'doc-bad',
+    idempotency_key: 'uuid-relay-bad1',
+    customer: { name: 'Bad Phone', phone: '123', address: 'x', area: null },
+  });
+  const { doc_id, ...body } = bad;
+  mock.seed('customer_orders', doc_id, body);
+  const outcome = await watcher.handleOrderData(bad, relay);
+  assert.equal(outcome.outcome, 'failed');
+  assert.equal(outcome.code, 'phone_invalid');
+  assert.equal(mock.docData('customer_orders', 'doc-bad').relay_status, 'failed');
+  const status = mock.docData('customer_order_status', 'uuid-relay-bad1');
+  assert.equal(status.status, 'failed');
+  assert.equal(status.error_code, 'phone_invalid');
+  assert.equal(status.uid, 'anon-uid-1');
+
+  // Kill switch: held pending, never failed, no status doc.
+  const held = orderDoc({ doc_id: 'doc-held', idempotency_key: 'uuid-relay-held' });
+  const heldOutcome = await watcher.handleOrderData(held, relay, {
+    getSettings: async () => ({ ordering_enabled: 0 }),
+  });
+  assert.deepEqual(heldOutcome, { outcome: 'held', reason: 'ordering_disabled' });
+  assert.equal(mock.docData('customer_order_status', 'uuid-relay-held'), null);
+  watcher.stopCustomerAppWatcher(); // clears the retry timer
+});
+
+test('status writeback: desk transition updates doc, relay failure never throws', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const id = Number(dbq(`SELECT id FROM order_requests
+                         WHERE idempotency_key = 'uuid-relay-0001';`));
+  dbq(`UPDATE order_requests SET status = 'accepted', accepted_at = CURRENT_TIMESTAMP WHERE id = ${id};`);
+  const loaded = await ordersSvc.loadCustomerOrder(pool, id);
+  const res = await statusSvc.syncOrderStatus(loaded, { relay });
+  assert.equal(res.ok, true);
+  const status = mock.docData('customer_order_status', 'uuid-relay-0001');
+  assert.equal(status.status, 'accepted');
+  assert.equal(status.uid, 'anon-uid-1', 'uid preserved for read-own rules');
+  assert.ok(status.accepted_at);
+
+  const broken = { writeOrderStatus: async () => { throw new Error('firebase down'); } };
+  const failed = await statusSvc.syncOrderStatus(loaded, { relay: broken });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /firebase down/);
+
+  // File-relay mode without injection is a no-op (Phase 1 behaviour).
+  const skipped = await statusSvc.syncOrderStatus(loaded);
+  assert.deepEqual(skipped, { ok: false, skipped: 'file-relay' });
+});
+
+test('watcher start: onSnapshot pending docs import sequentially', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const data = orderDoc({
+    doc_id: 'doc-live', idempotency_key: 'uuid-relay-live',
+    customer: { name: 'Live Patient', phone: '0321 7654321', address: 'House 9', area: null },
+  });
+  const { doc_id, ...body } = data;
+  mock.seed('customer_orders', doc_id, body);
+  assert.equal(await watcher.startCustomerAppWatcher({ relay }), true);
+  assert.equal(watcher.isWatcherStarted(), true);
+  await waitFor(
+    () => mock.docData('customer_orders', 'doc-live')?.relay_status === 'imported',
+    'live watcher import');
+  assert.equal(
+    mock.docData('customer_order_status', 'uuid-relay-live').status, 'received');
+  watcher.stopCustomerAppWatcher();
+  assert.equal(watcher.isWatcherStarted(), false);
+});
+
+test('connect-info: permission-gated, public config only, no secrets', async () => {
+  assert.equal((await api(null, '/api/customer-app/connect-info')).status, 401);
+  assert.equal((await api(plainToken, '/api/customer-app/connect-info')).status, 403);
+  const r = await api(adminToken, '/api/customer-app/connect-info');
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.relay_mode, 'file'); // pinned for the test server
+  assert.deepEqual(r.json.collections, {
+    manifest: 'customer_catalogue_manifest',
+    chunks: 'customer_catalogue_chunks',
+    orders: 'customer_orders',
+    status: 'customer_order_status',
+  });
+  assert.equal(r.json.manifest_doc_id, 'current');
+  assert.equal(r.json.auth, 'anonymous');
+  assert.ok('web_config' in r.json && 'shop' in r.json);
+  assert.doesNotMatch(r.text, /private_key|client_email|service_account/i);
+  assert.match(r.json.firestore_rules, /customer_orders/);
+});
+
+test('firestore.rules: anon catalogue read, orders create/read-own, status read-own, rest denied', () => {
+  const rules = fs.readFileSync(path.join(REPO_ROOT, 'server', 'firestore.rules'), 'utf8');
+  assert.match(rules, /rules_version = '2'/);
+  assert.match(rules, /MERGE/); // never replace the Booker rules
+  assert.match(rules, /match \/customer_catalogue_manifest\/\{docId\} \{\s+allow read: if signedIn\(\);\s+allow write: if false;/);
+  assert.match(rules, /match \/customer_catalogue_chunks\/\{docId\} \{\s+allow read: if signedIn\(\);\s+allow write: if false;/);
+  assert.match(rules, /match \/customer_orders\/\{orderId\}/);
+  assert.match(rules, /request\.resource\.data\.uid == request\.auth\.uid/);
+  assert.match(rules, /request\.resource\.data\.relay_status == 'pending'/);
+  assert.match(rules, /allow update, delete: if false;/);
+  assert.match(rules, /match \/customer_order_status\/\{statusId\} \{\s+allow read: if signedIn\(\)\s+&& resource\.data\.uid == request\.auth\.uid;\s+allow write: if false;/);
+  assert.match(rules, /match \/\{document=\*\*\} \{\s+allow read, write: if false;/);
+});

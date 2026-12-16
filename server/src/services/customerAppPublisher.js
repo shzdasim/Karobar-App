@@ -11,23 +11,25 @@
 //   3. The snapshot is built here, on the PC, so banned data never
 //      reaches the relay at all.
 //
-// Classification mapping (architecture §3.7, recon 2026-12-15 — canonical
-// drug_schedule values are otc / schedule_g / schedule_h / narcotic, but
-// the column is free text so arbitrary values can exist):
-//   controlled — narcotic flag truthy (yes/1/true) OR drug_schedule in
-//     (narcotic, controlled, schedule_x, schedule_b, schedule_d).
-//     EXCLUDED from the catalogue always; no setting can list them.
-//     (schedule_b/d added to the task list: architecture §3.7 names
-//     Schedule B/D as the controlled class, so listing them as Rx would
-//     be the unsafe direction.)
-//   rx — drug_schedule schedule_h or schedule_g, OR any other unknown
-//     non-empty non-'otc' value (fail-safe: unknown = Rx, never silently
-//     OTC). Listed only when settings.rx_listed is on, always with
+// Classification mapping (Malik policy, 2026-12-16 — supersedes the
+// Phase 1 §3.7 exclusion rules; canonical drug_schedule values are
+// otc / schedule_g / schedule_h / narcotic, but the column is free text
+// so arbitrary values can exist):
+//   narcotic   — narcotic flag truthy (yes/1/true) OR drug_schedule
+//     'narcotic'. LISTED like everything else, and the ONLY class with
 //     requires_prescription=true.
+//   controlled — drug_schedule in (controlled, schedule_x, schedule_b,
+//     schedule_d) and not narcotic. LISTED, requires_prescription=false,
+//     orderable with no prescription gate and no pickup-only rule.
+//   rx — drug_schedule schedule_h or schedule_g, OR any other unknown
+//     non-empty non-'otc' value. LISTED, requires_prescription=false,
+//     orderable with no prescription gate and no pickup-only rule.
 //   otc — drug_schedule 'otc', empty or NULL (and narcotic not truthy).
-// isStrictRx() = the strictest LISTED class, schedule_h (and not
-// controlled): strict_rx_pickup_only applies to these (Slice C order
-// validation reuses both helpers).
+// There is NO controlled/Rx/category exclusion and no setting can create
+// one: the legacy rx_listed / strict_rx_pickup_only /
+// excluded_category_ids columns are ignored even if a stale DB row or a
+// caller still passes them. (hide_no_price / include_not_available /
+// safety_buffer remain ordinary display settings.)
 //
 // Availability (architecture §3.3, same stock rule as the booker):
 //   sellable = max(0, products.quantity - expired-batch qty)
@@ -63,22 +65,26 @@ function isNarcoticFlag(value) {
 }
 
 const CONTROLLED_SCHEDULES = new Set([
-  'narcotic', 'controlled', 'schedule_x', 'schedule_b', 'schedule_d',
+  'controlled', 'schedule_x', 'schedule_b', 'schedule_d',
 ]);
 
+// The single prescription gate in the customer channel: narcotics only.
+function isNarcotic(product) {
+  return isNarcoticFlag(product?.narcotic)
+    || normalizeSchedule(product?.drug_schedule) === 'narcotic';
+}
+
 function classifyProduct(product) {
+  if (isNarcotic(product)) return 'narcotic';
   const schedule = normalizeSchedule(product?.drug_schedule);
-  if (isNarcoticFlag(product?.narcotic) || CONTROLLED_SCHEDULES.has(schedule)) {
-    return 'controlled';
-  }
+  if (CONTROLLED_SCHEDULES.has(schedule)) return 'controlled';
   if (schedule === '' || schedule === 'otc') return 'otc';
-  // schedule_h, schedule_g and every unknown value: fail-safe Rx.
+  // schedule_h, schedule_g and every unknown value: Rx (listed, no gate).
   return 'rx';
 }
 
-function isStrictRx(product) {
-  return classifyProduct(product) === 'rx'
-    && normalizeSchedule(product?.drug_schedule) === 'schedule_h';
+function requiresPrescription(product) {
+  return isNarcotic(product);
 }
 
 // ---- Whitelist serializer --------------------------------------------------
@@ -109,8 +115,9 @@ function sellableUnits(product) {
 
 // Whitelist row (architecture §3.2 — complete allowed list). `product` is
 // a products row joined with category_name / brand_name / expired_qty.
-// Scope filtering (controlled, no-price, excluded categories, Rx listing,
-// not-available) happens in buildSnapshot; this only serializes.
+// Scope filtering (no-price / not-available display settings only —
+// never class or category) happens in buildSnapshot; this only
+// serializes.
 function customerCatalogueRow(product, settings) {
   const packSize = Math.max(1, Math.trunc(Number(product.pack_size) || 1));
   const unitPrice = positiveMoney(product.unit_sale_price);
@@ -138,7 +145,7 @@ function customerCatalogueRow(product, settings) {
     // mrp omitted: no genuine MRP column exists in the products schema.
     availability: sellableUnits(product) > buffer
       ? 'available' : 'not_available',
-    requires_prescription: classifyProduct(product) === 'rx',
+    requires_prescription: requiresPrescription(product),
     sell_options: sellOptions,
   };
 }
@@ -288,14 +295,11 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
     logoPath = rows[0]?.logo_path || null;
   } catch { /* logo is display-only; publish without it */ }
 
-  const excludedCategories = new Set(
-    (settings.excluded_category_ids || []).map(Number));
+  // Malik policy 2026-12-16: ALL medicines list — no controlled, Rx or
+  // category exclusion. Legacy rx_listed / excluded_category_ids values
+  // in `settings` are deliberately not read here.
   const rows = [];
   for (const product of products) {
-    const cls = classifyProduct(product);
-    if (cls === 'controlled') continue; // always, no toggle
-    if (cls === 'rx' && !settings.rx_listed) continue;
-    if (excludedCategories.has(Number(product.category_id))) continue;
     const row = customerCatalogueRow(product, settings);
     if (settings.hide_no_price && row.price === null) continue;
     if (!settings.include_not_available
@@ -424,7 +428,8 @@ module.exports = {
   CHUNK_SIZE,
   MAX_CHUNK_BYTES,
   classifyProduct,
-  isStrictRx,
+  isNarcotic,
+  requiresPrescription,
   customerCatalogueRow,
   scanSnapshot,
   isBannedKey,

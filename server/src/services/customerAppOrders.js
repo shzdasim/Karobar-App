@@ -8,15 +8,21 @@
 // in routes/customerAppOrders.js.
 //
 // Classification is imported from Slice B's publisher
-// (customerAppPublisher.js classifyProduct/isStrictRx) so catalogue
-// listing and order validation can never drift:
-//   controlled = narcotic flag OR schedule in
-//                narcotic/controlled/schedule_x/schedule_b/schedule_d
-//   rx         = schedule_h/schedule_g/unknown non-otc (fail-safe)
-//   strict Rx  = schedule_h (and not controlled)
-// (schedule_g/unknown = Rx is conservative for a public ordering
-// channel; the sale-path classifier treats schedule_g as neither.
-// Open question for Malik/pharmacist.)
+// (customerAppPublisher.js classifyProduct/isNarcotic) so catalogue
+// listing and order validation can never drift. Malik policy
+// 2026-12-16:
+//   narcotic   = narcotic flag OR schedule 'narcotic' — the ONLY class
+//                that requires a prescription.
+//   controlled = schedule controlled/schedule_x/schedule_b/schedule_d
+//                (non-narcotic): orderable, no prescription gate, no
+//                pickup-only rule.
+//   rx         = schedule_h/schedule_g/unknown non-otc (non-narcotic):
+//                orderable, no prescription gate, no pickup-only rule.
+// A narcotic line ordered WITHOUT a prescription is not rejected and
+// never dispensed: the order imports HELD (prescription_hold) and the
+// desk cannot accept/pack/convert/dispatch it until a prescription is
+// recorded (routes/customerAppOrders.js guards every one of those
+// paths, convert included).
 'use strict';
 
 const crypto = require('crypto');
@@ -50,13 +56,14 @@ const publisher = require('./customerAppPublisher');
 function classifyProduct(product) {
   const cls = publisher.classifyProduct(product);
   return {
+    narcotic: cls === 'narcotic',
     controlled: cls === 'controlled',
-    rx: cls === 'rx' || cls === 'controlled',
-    strictRx: publisher.isStrictRx(product),
+    rx: cls === 'rx',
+    requires_prescription: publisher.requiresPrescription(product),
     schedule: String(product?.drug_schedule || '').trim().toLowerCase() || null,
   };
 }
-const isStrictRx = (product) => publisher.isStrictRx(product);
+const isNarcotic = (product) => publisher.isNarcotic(product);
 
 // ---- phone ---------------------------------------------------------------
 // Pakistani mobile: normalize +92 / 0092 / 0 prefixes to +923XXXXXXXXX.
@@ -188,6 +195,16 @@ async function importCustomerOrder(db, payload, actor = {}) {
       throw new OrderError(409, 'idempotency_conflict',
         `Idempotency key already used for a different order (${existing[0].reference}) — start a new order instead of retrying this one.`);
     }
+    // Relay replay may be the first time we learn the customer app's
+    // anonymous-auth uid (e.g. first import came via the desk import
+    // endpoint): backfill it so status writeback can scope the
+    // customer_order_status doc to that uid. Best-effort — a replay
+    // must never fail on bookkeeping.
+    if (actor.relayUid && !existing[0].relay_uid) {
+      await conn0.query(
+        'UPDATE order_requests SET relay_uid = ? WHERE id = ? AND relay_uid IS NULL',
+        [String(actor.relayUid).slice(0, 128), existing[0].id]).catch(() => {});
+    }
     const loaded = await loadCustomerOrder(conn0, existing[0].id);
     return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
       already_submitted: true };
@@ -286,8 +303,7 @@ async function importCustomerOrder(db, payload, actor = {}) {
 
   const lines = [];
   let subtotal = 0;
-  let hasRx = false;
-  let hasStrictRx = false;
+  let hasNarcotic = false;
   for (let idx = 0; idx < rawLines.length; idx++) {
     const raw = rawLines[idx] || {};
     const productId = Number(raw.product_id) || 0;
@@ -312,14 +328,10 @@ async function importCustomerOrder(db, payload, actor = {}) {
         `lines.${idx}.qty`);
     }
     const cls = classifyProduct(product);
-    if (cls.controlled) {
-      // Controlled products are never listed and never orderable online.
-      throw reject('controlled_not_orderable',
-        `'${product.name}' cannot be ordered online. Please visit the shop with your prescription.`,
-        `lines.${idx}.product_id`);
-    }
-    if (cls.rx) hasRx = true;
-    if (cls.strictRx) hasStrictRx = true;
+    // No class is rejected at import (Malik policy 2026-12-16):
+    // non-narcotic Rx/controlled order freely; a narcotic line without
+    // a prescription imports HELD below, never dispensed.
+    if (cls.narcotic) hasNarcotic = true;
     const price = retailPrice(product, sellKind);
     if (price === null) {
       throw reject('product_no_price', `Product '${product.name}' has no retail price set.`,
@@ -347,21 +359,18 @@ async function importCustomerOrder(db, payload, actor = {}) {
         ? null : r2(Number(raw.price_seen)),
       line_total: lineTotal,
       needs_stock_confirmation: avail ? totalUnits > avail.available_units : false,
+      narcotic: cls.narcotic,
+      controlled: cls.controlled,
       rx: cls.rx,
-      strict_rx: cls.strictRx,
+      requires_prescription: cls.requires_prescription,
     });
   }
 
-  if (hasRx && prescriptionRefs.length === 0) {
-    throw reject('prescription_required',
-      'This order contains prescription medicines — please attach a prescription photo.',
-      'prescription_refs');
-  }
-  if (hasStrictRx && fulfilment === 'delivery' && settings.strict_rx_pickup_only) {
-    throw reject('strict_rx_pickup_only',
-      'This order contains a medicine that must be collected from the shop with the original prescription. Please choose pickup.',
-      'fulfilment');
-  }
+  // Narcotic without a prescription: HELD, not rejected. The desk sees
+  // prescription_hold + the flag, and accept/pack/convert/dispatch are
+  // all guarded until a prescription is recorded. Non-narcotic Rx and
+  // controlled lines have no gate and no pickup-only rule at all.
+  const prescriptionHold = hasNarcotic && prescriptionRefs.length === 0;
   // Prescription-photo-only orders have no priced lines yet: the
   // pharmacist builds the order at the desk, so min-order does not apply.
   const prescriptionOnly = lines.length === 0;
@@ -380,7 +389,7 @@ async function importCustomerOrder(db, payload, actor = {}) {
   const note = String(p.note || '').trim().slice(0, 1000) || null;
 
   // Desk flags (architecture §3.9): duplicate cart, first order, high
-  // value, Rx, refused-COD history -> confirm-by-call before packing.
+  // value, narcotic hold/attached, refused-COD history.
   const flags = [];
   const [[prior]] = await conn0.query(
     `SELECT COUNT(*) AS n, COALESCE(SUM(refused_cod), 0) AS refused
@@ -388,7 +397,9 @@ async function importCustomerOrder(db, payload, actor = {}) {
     [phone]);
   if (Number(prior.n) === 0) flags.push('first_order');
   if (Number(prior.refused) > 0) flags.push('refused_cod_history');
-  if (hasRx || prescriptionOnly) flags.push('rx');
+  if (prescriptionHold) flags.push('narcotic_prescription_hold');
+  else if (hasNarcotic) flags.push('narcotic_prescription_attached');
+  if (prescriptionOnly) flags.push('rx');
   if (confirmedTotal >= Number(settings.high_value_confirm_threshold)
     && Number(settings.high_value_confirm_threshold) > 0) flags.push('high_value');
   let duplicateFlag = 0;
@@ -417,7 +428,9 @@ async function importCustomerOrder(db, payload, actor = {}) {
       }
     }
   }
-  if (flags.some((f) => ['first_order', 'high_value', 'rx', 'refused_cod_history'].includes(f))) {
+  if (flags.some((f) => ['first_order', 'high_value', 'rx',
+    'narcotic_prescription_hold', 'narcotic_prescription_attached',
+    'refused_cod_history'].includes(f))) {
     flags.push('confirm_call_required');
   }
 
@@ -429,14 +442,15 @@ async function importCustomerOrder(db, payload, actor = {}) {
           estimated_total, confirmed_total, delivery_fee, idempotency_key, payload_hash,
           customer_name, customer_phone, customer_address, customer_area,
           fulfilment, payment_method, prescription_refs, source_catalogue_version,
-          duplicate_flag, desk_flags, received_at)
+          duplicate_flag, desk_flags, relay_uid, received_at)
        VALUES (?, 'customer_app', NULL, NULL, 'received', ?, ?, ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [reference, note, subtotal, confirmedTotal, deliveryFee, idemKey, payloadHash,
         name, phone, address, area, fulfilment, paymentMethod,
         JSON.stringify(prescriptionRefs),
         p.catalogue_version_seen ? String(p.catalogue_version_seen).slice(0, 64) : null,
-        duplicateFlag, JSON.stringify(flags)]);
+        duplicateFlag, JSON.stringify(flags),
+        actor.relayUid ? String(actor.relayUid).slice(0, 128) : null]);
     const orderId = ins.insertId;
     for (const l of lines) {
       await conn.query(
@@ -495,6 +509,7 @@ async function importCustomerOrder(db, payload, actor = {}) {
       customer_phone: phone, fulfilment, payment_method: paymentMethod,
       subtotal, delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
       lines: lines.length, prescription_refs: prescriptionRefs.length,
+      has_narcotic: hasNarcotic, prescription_hold: prescriptionHold,
       flags, source: actor.source || 'system-import',
     });
   return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
@@ -553,6 +568,17 @@ function confirmedSubtotal(items) {
     (sum, it) => sum + r2(lineEffectiveQty(it) * lineSnapshotPrice(it)), 0));
 }
 
+// The dispensing hold, computed from CURRENT product classification and
+// effective line quantities (a narcotic line marked unavailable, or a
+// product re-classified after import, is reflected immediately — the
+// stored desk flag is never the authority). True only while a narcotic
+// line would actually be dispensed and no prescription is recorded.
+function prescriptionHoldFor(order, items) {
+  if (parseRefs(order?.prescription_refs).length > 0) return false;
+  return (items || []).some((it) => lineEffectiveQty(it) > 0
+    && it.line_state !== 'unavailable' && isNarcotic(it));
+}
+
 function serializeCustomerOrder(order, items, invoice) {
   const lines = (items || []).map((it) => {
     const qty = lineQty(it);
@@ -581,12 +607,20 @@ function serializeCustomerOrder(order, items, invoice) {
       confirmed_line_total: r2(lineEffectiveQty(it) * snapshot),
       line_note: it.line_note || null,
       needs_stock_confirmation: Number(it.needs_stock_confirmation) === 1,
+      narcotic: cls.narcotic,
+      controlled: cls.controlled,
       rx: cls.rx,
-      strict_rx: cls.strictRx,
+      requires_prescription: cls.requires_prescription,
     };
   });
   const subtotal = r2(lines.reduce((s, l) => s + l.line_total, 0));
   const confSubtotal = confirmedSubtotal(items);
+  const prescriptionHold = prescriptionHoldFor(order, items);
+  // Stored flags reconciled with the live hold (legacy orders and
+  // desk-recorded prescriptions included).
+  const flags = parseFlags(order.desk_flags)
+    .filter((f) => f !== 'narcotic_prescription_hold');
+  if (prescriptionHold) flags.push('narcotic_prescription_hold');
   return {
     id: order.id,
     reference: order.reference,
@@ -611,7 +645,13 @@ function serializeCustomerOrder(order, items, invoice) {
       ? r2(confSubtotal + (Number(order.delivery_fee) || 0))
       : Number(order.confirmed_total),
     duplicate_flag: Number(order.duplicate_flag) === 1,
-    flags: parseFlags(order.desk_flags),
+    flags,
+    prescription_hold: prescriptionHold,
+    prescription_hold_reason: prescriptionHold
+      ? 'Narcotic medicine ordered without a prescription — held. '
+        + 'Record a prescription before accepting, packing or invoicing; '
+        + 'never dispense without one.'
+      : null,
     confirm_call_at: order.confirm_call_at || null,
     confirm_call_by: order.confirm_call_by || null,
     confirm_call_note: order.confirm_call_note || null,
@@ -663,7 +703,8 @@ module.exports = {
   MAX_LINES,
   MAX_QTY_PER_LINE,
   classifyProduct,
-  isStrictRx,
+  isNarcotic,
+  prescriptionHoldFor,
   normalizePhone,
   customerOrderPayloadHash,
   nextCustomerReference,

@@ -16,7 +16,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import {
   apiErrorMessages, flagLabel, allowedOrderActions, ACTION_LABELS,
   ACTION_ENDPOINTS, fulfilmentLabel, paymentLabel, linePriceWarning,
-  channelMeta,
+  channelMeta, isPrescriptionHold,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 
@@ -46,6 +46,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
   const [refuseReason, setRefuseReason] = useState("");
   const [refuseBlocklist, setRefuseBlocklist] = useState(false);
   const [rxView, setRxView] = useState(null); // {ref, message, available}
+  const [rxRefDraft, setRxRefDraft] = useState("");
   const [lineDraft, setLineDraft] = useState({}); // lineId -> {qty, note}
 
   const load = useCallback(async () => {
@@ -82,9 +83,11 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
 
   const linesEditable = order
     && ["received", "under_review", "accepted"].includes(order.status);
-  const actions = order ? allowedOrderActions(order.status, order.fulfilment) : [];
+  const prescriptionHold = order ? isPrescriptionHold(order) : false;
+  const actions = order
+    ? allowedOrderActions(order.status, order.fulfilment, prescriptionHold) : [];
   const canConvert = order && ["accepted", "packing"].includes(order.status)
-    && !order.sale_invoice_id;
+    && !order.sale_invoice_id && !prescriptionHold;
 
   const transition = (target) => {
     if (target === "rejected") { setRejectOpen(true); return; }
@@ -121,6 +124,15 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
       () => axios.post(`/api/customer-app/orders/${order.id}/prescription-view`, { ref }),
       null)
       .then((d) => { if (d) setRxView(d); });
+  };
+
+  const recordPrescription = () => {
+    const ref = rxRefDraft.trim();
+    if (!ref) { toast.error("Enter the prescription reference first."); return; }
+    run("record-rx",
+      () => axios.post(`/api/customer-app/orders/${order.id}/prescription-refs`, { ref }),
+      () => `Prescription recorded for ${order.reference} — hold lifted.`)
+      .then((d) => { if (d) setRxRefDraft(""); });
   };
 
   const convert = () => {
@@ -213,6 +225,34 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
               </button>
             </div>
 
+            {/* Narcotic prescription hold */}
+            {prescriptionHold && (
+              <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-3.5 space-y-2" role="alert">
+                <h4 className="text-sm font-bold text-rose-800 dark:text-rose-200">
+                  Held — narcotic medicine, no prescription
+                </h4>
+                <p className="text-sm text-rose-800 dark:text-rose-200">
+                  {order.prescription_hold_reason
+                    || "This order contains a narcotic ordered without a prescription. It cannot be accepted, packed or invoiced until a prescription is recorded — never dispense a narcotic without one."}
+                </p>
+                {canManage && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GlassInput
+                      value={rxRefDraft}
+                      onChange={(e) => setRxRefDraft(e.target.value)}
+                      placeholder="Prescription reference (photo ref / original seen)…"
+                      className="flex-1 min-w-[220px] text-sm"
+                      aria-label="Prescription reference"
+                    />
+                    <GlassBtn disabled={busy !== null} onClick={recordPrescription}>
+                      <DocumentTextIcon className="w-4 h-4" />
+                      {busy === "record-rx" ? "Recording…" : "Record prescription"}
+                    </GlassBtn>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Prescriptions */}
             {(order.prescription_refs || []).length > 0 && (
               <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-3.5 space-y-2">
@@ -265,11 +305,19 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                         <td className="px-4 py-3 align-top">
                           <div className="font-semibold text-gray-900 dark:text-white">
                             {l.product_name || `Product #${l.product_id}`}
-                            {l.rx && (
-                              <span className="ml-2 px-2 py-0.5 rounded-full text-[11px] font-bold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/30">
-                                {l.strict_rx ? "Strict Rx" : "Rx"}
+                            {l.narcotic ? (
+                              <span className="ml-2 inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                                Narcotic — prescription required
                               </span>
-                            )}
+                            ) : l.controlled ? (
+                              <span className="ml-2 inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                                Controlled
+                              </span>
+                            ) : l.rx ? (
+                              <span className="ml-2 inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/30">
+                                Rx
+                              </span>
+                            ) : null}
                           </div>
                           <div className="text-xs text-gray-600 dark:text-slate-400">
                             {l.sell_kind === "pack" ? `Pack of ${l.pack_size}` : "Per unit"}
@@ -504,6 +552,11 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                       <DocumentTextIcon className="w-4 h-4" />
                       {busy === "convert" ? "Creating invoice…" : "Convert to Retail Invoice"}
                     </GlassBtn>
+                  )}
+                  {prescriptionHold && (
+                    <span className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                      Held — record a prescription to accept, pack or invoice this order.
+                    </span>
                   )}
                   {order.status === "invoiced" && order.fulfilment === "pickup" && (
                     <span className="text-sm text-gray-600 dark:text-slate-400">

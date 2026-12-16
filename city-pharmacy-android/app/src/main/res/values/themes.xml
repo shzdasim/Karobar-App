@@ -1,0 +1,8 @@
+<resources>
+    <!-- Deep green #064E3B / gold #B45309: locked City Pharmacy colours. -->
+    <style name="Theme.CityPharmacy" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#064E3B</item>
+        <item name="android:navigationBarColor">#064E3B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

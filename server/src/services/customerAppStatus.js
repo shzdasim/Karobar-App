@@ -1,0 +1,90 @@
+// City Pharmacy customer app — order status writeback to the relay
+// (Phase 2, 2026-12-16). The customer app listens on
+// customer_order_status/<idempotency_key> (uid-scoped by
+// firestore.rules); this module builds that doc from the desk's
+// serialized order and writes it through the relay adapter.
+//
+// Rules of the road:
+// - Customer-safe whitelist only: status, totals the customer agreed,
+//   line states. No stock counts, costs, supplier/batch data, desk
+//   flags or prescription refs ever leave the shop PC here.
+// - Best-effort, always: a relay failure must NEVER fail the desk
+//   action that triggered it (accept/pack/convert on a busy counter
+//   cannot wait on Firebase). syncOrderStatus catches everything,
+//   logs, and reports { ok:false } — the next transition re-writes
+//   the full doc, so a missed write self-heals.
+// - File-relay mode is a no-op (Phase 1 behaviour): status docs are
+//   only written when the relay mode resolves to Firebase, unless a
+//   relay adapter is injected (tests).
+'use strict';
+
+const { pool } = require('../db');
+const svc = require('./customerAppOrders');
+const { getRelayAdapter, resolveRelayMode } = require('./customerAppRelay');
+
+// serialized: svc.serializeCustomerOrder() output.
+// orderRow: the raw order_requests row (idempotency_key / relay_uid).
+function buildStatusDoc(serialized, orderRow = {}) {
+  const s = serialized || {};
+  return {
+    v: 1,
+    reference: s.reference || null,
+    idempotency_key: orderRow.idempotency_key || s.idempotency_key || null,
+    uid: orderRow.relay_uid || s.relay_uid || null,
+    status: s.status || null,
+    fulfilment: s.fulfilment || null,
+    payment_method: s.payment_method || null,
+    subtotal: s.confirmed_subtotal ?? s.subtotal ?? null,
+    delivery_fee: s.delivery_fee ?? null,
+    confirmed_total: s.confirmed_total ?? null,
+    rejected_reason: s.rejected_reason || null,
+    prescription_hold: Boolean(s.prescription_hold),
+    prescription_hold_reason: s.prescription_hold_reason || null,
+    lines: (s.lines || []).map((l) => ({
+      product_id: l.product_id,
+      product_name: l.product_name || null,
+      sell_kind: l.sell_kind || 'unit',
+      qty: l.qty,
+      confirmed_qty: l.confirmed_qty ?? null,
+      line_state: l.line_state || 'pending',
+      price: l.price ?? null,
+      line_total: l.confirmed_line_total ?? l.line_total ?? null,
+      requires_prescription: Boolean(l.requires_prescription),
+    })),
+    received_at: s.received_at || null,
+    accepted_at: s.accepted_at || null,
+    packing_at: s.packing_at || null,
+    invoiced_at: s.invoiced_at || null,
+    dispatched_at: s.dispatched_at || null,
+    delivered_at: s.delivered_at || null,
+    rejected_at: s.rejected_at || null,
+    cancelled_at: s.cancelled_at || null,
+  };
+}
+
+// Write the current status of one order to the relay. Accepts either
+// a loaded { order, items } pair or an order id. Never throws.
+async function syncOrderStatus(loadedOrId, { relay = null } = {}) {
+  try {
+    const adapter = relay || (resolveRelayMode() === 'firebase'
+      ? getRelayAdapter() : null);
+    if (!adapter) return { ok: false, skipped: 'file-relay' };
+    let loaded = loadedOrId;
+    if (!loaded || typeof loaded !== 'object' || !loaded.order) {
+      loaded = await svc.loadCustomerOrder(pool, Number(loadedOrId));
+    }
+    if (!loaded || !loaded.order || loaded.order.channel !== 'customer_app') {
+      return { ok: false, skipped: 'not-customer-order' };
+    }
+    const serialized = svc.serializeCustomerOrder(loaded.order, loaded.items, null);
+    const doc = buildStatusDoc(serialized, loaded.order);
+    await adapter.writeOrderStatus(loaded.order.reference, doc);
+    return { ok: true, reference: loaded.order.reference, status: doc.status };
+  } catch (e) {
+    console.error('[customer-app] status writeback failed (desk action unaffected):',
+      e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
+module.exports = { buildStatusDoc, syncOrderStatus };

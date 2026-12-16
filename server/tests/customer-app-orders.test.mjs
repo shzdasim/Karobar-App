@@ -22,6 +22,7 @@ process.env.PORT = String(SERVER_PORT);
 process.env.no_proxy = '127.0.0.1,localhost';
 process.env.NO_PROXY = '127.0.0.1,localhost';
 delete process.env.BOOKER_FIREBASE_KEY_PATH;
+process.env.CUSTOMER_APP_RELAY = 'file'; // pin file relay: auto mode would use a configured shop Firebase
 
 let server; let agent; let adminToken; let plainToken;
 let P = {}; // product ids by key
@@ -94,9 +95,10 @@ before(async () => {
   P = {
     otc: mk('CP-OTC', 'OTC Strip', 200, 1800, 1000, 'no', 'otc'),
     pricey: mk('CP-PRICEY', 'Pricey OTC', 1300, 12000, 100, 'no', 'otc'),
-    controlled: mk('CP-CTRL', 'Controlled Med', 500, 4500, 100, 'yes', 'narcotic'),
+    narcotic: mk('CP-NARC', 'Narcotic Med', 500, 4500, 100, 'yes', 'narcotic'),
+    controlled: mk('CP-CTRL', 'Controlled Med', 500, 4500, 100, 'no', 'schedule_b'),
     rx: mk('CP-RX', 'Rx Med', 400, 3600, 100, 'no', 'schedule_g'),
-    strict: mk('CP-STRICT', 'Strict Rx Med', 600, 5400, 100, 'no', 'schedule_h'),
+    strict: mk('CP-STRICT', 'Schedule H Med', 600, 5400, 100, 'no', 'schedule_h'),
     cheap: mk('CP-CHEAP', 'Cheap OTC', 100, 900, 100, 'no', 'otc'),
   };
 
@@ -216,46 +218,167 @@ test('idempotent replay returns original; same key different payload conflicts',
   assert.equal(conflict.json.code, 'idempotency_conflict');
 });
 
-test('controlled line rejects outright', async () => {
+test('non-narcotic controlled line orders freely: delivery, no prescription', async () => {
   const r = await importOrder(orderPayload({
     lines: [{ product_id: P.controlled, sell_kind: 'unit', qty: 1, price_seen: 500 }],
-    prescription_refs: ['rx/test/1.jpg'],
+    prescription_refs: [],
   }));
-  assert.equal(r.status, 422, r.text);
-  assert.equal(r.json.code, 'controlled_not_orderable');
+  assert.equal(r.status, 201, r.text);
+  assert.equal(r.json.prescription_hold, false);
+  assert.equal(r.json.lines[0].controlled, true);
+  assert.equal(r.json.lines[0].narcotic, false);
+  assert.equal(r.json.lines[0].requires_prescription, false);
+  assert.ok(!r.json.flags.includes('narcotic_prescription_hold'));
+  assert.ok(!r.json.flags.includes('rx'), 'no Rx flag/gate for controlled');
+  // And it converts like any other order (no dispensing gate).
+  const id = r.json.id;
+  assert.equal((await api(adminToken, `/api/customer-app/orders/${id}/accept`,
+    { method: 'POST', body: {} })).status, 200);
+  const conv = await api(adminToken,
+    `/api/customer-app/orders/${id}/convert-to-invoice`, { method: 'POST', body: {} });
+  assert.equal(conv.status, 201, conv.text);
+  assert.equal(conv.json.status, 'invoiced');
 });
 
-test('Rx line needs prescription photo; with photo accepts', async () => {
-  const noPhoto = await importOrder(orderPayload({
-    lines: [{ product_id: P.rx, sell_kind: 'unit', qty: 1, price_seen: 400 }],
-  }));
-  assert.equal(noPhoto.status, 422, noPhoto.text);
-  assert.equal(noPhoto.json.code, 'prescription_required');
-
+test('non-narcotic Rx (schedule_g and schedule_h) orders freely: delivery, no photo, no pickup-only', async () => {
+  for (const [key, price] of [['rx', 400], ['strict', 600]]) {
+    const r = await importOrder(orderPayload({
+      // delivery + COD, no prescription photo — previously rejected
+      // (prescription_required / strict_rx_pickup_only).
+      lines: [{ product_id: P[key], sell_kind: 'unit', qty: 1, price_seen: price }],
+      prescription_refs: [],
+    }));
+    assert.equal(r.status, 201, `${key}: ${r.text}`);
+    assert.equal(r.json.fulfilment, 'delivery');
+    assert.equal(r.json.prescription_hold, false);
+    assert.equal(r.json.lines[0].rx, true);
+    assert.equal(r.json.lines[0].requires_prescription, false);
+    assert.ok(!r.json.flags.includes('rx'));
+  }
+  // With a photo it also accepts and keeps the ref.
   const withPhoto = await importOrder(orderPayload({
     lines: [{ product_id: P.rx, sell_kind: 'unit', qty: 1, price_seen: 400 }],
     prescription_refs: ['rx/test/abc.jpg'],
   }));
   assert.equal(withPhoto.status, 201, withPhoto.text);
   assert.deepEqual(withPhoto.json.prescription_refs, ['rx/test/abc.jpg']);
-  assert.ok(withPhoto.json.flags.includes('rx'));
 });
 
-test('strict Rx: delivery rejects pickup-only, pickup accepts', async () => {
-  const delivery = await importOrder(orderPayload({
-    lines: [{ product_id: P.strict, sell_kind: 'unit', qty: 1, price_seen: 600 }],
-    prescription_refs: ['rx/test/strict.jpg'],
+test('narcotic with prescription accepts, no hold', async () => {
+  const r = await importOrder(orderPayload({
+    lines: [{ product_id: P.narcotic, sell_kind: 'unit', qty: 1, price_seen: 500 }],
+    prescription_refs: ['rx/test/narcotic.jpg'],
   }));
-  assert.equal(delivery.status, 422, delivery.text);
-  assert.equal(delivery.json.code, 'strict_rx_pickup_only');
+  assert.equal(r.status, 201, r.text);
+  assert.equal(r.json.prescription_hold, false);
+  assert.equal(r.json.lines[0].narcotic, true);
+  assert.equal(r.json.lines[0].requires_prescription, true);
+  assert.ok(r.json.flags.includes('narcotic_prescription_attached'));
+});
 
-  const pickup = await importOrder(orderPayload({
-    fulfilment: 'pickup', payment_method: 'pay_at_pickup',
-    lines: [{ product_id: P.strict, sell_kind: 'unit', qty: 1, price_seen: 600 }],
-    prescription_refs: ['rx/test/strict.jpg'],
+test('narcotic without prescription imports HELD: never accepted/packed/converted until recorded', async () => {
+  const r = await importOrder(orderPayload({
+    lines: [{ product_id: P.narcotic, sell_kind: 'unit', qty: 1, price_seen: 500 }],
+    prescription_refs: [],
   }));
-  assert.equal(pickup.status, 201, pickup.text);
-  assert.equal(pickup.json.delivery_fee, 0);
+  assert.equal(r.status, 201, r.text);
+  assert.equal(r.json.status, 'received');
+  assert.equal(r.json.prescription_hold, true);
+  assert.match(r.json.prescription_hold_reason, /never dispense/i);
+  assert.ok(r.json.flags.includes('narcotic_prescription_hold'));
+  assert.ok(r.json.flags.includes('confirm_call_required'));
+  const id = r.json.id;
+  const invBefore = Number(dbq('SELECT COUNT(*) FROM sale_invoices;'));
+  const qtyBefore = Number(dbq(`SELECT quantity FROM products WHERE id=${P.narcotic};`));
+
+  for (const pathName of ['accept', 'packing', 'convert-to-invoice']) {
+    const blocked = await api(adminToken,
+      `/api/customer-app/orders/${id}/${pathName}`, { method: 'POST', body: {} });
+    assert.equal(blocked.status, 422, `${pathName}: ${blocked.text}`);
+    assert.equal(blocked.json.code, 'narcotic_prescription_required', pathName);
+    assert.equal(blocked.json.prescription_hold, true, pathName);
+  }
+  // Review is allowed while held; accept still blocked from under_review.
+  const review = await api(adminToken, `/api/customer-app/orders/${id}/under-review`,
+    { method: 'POST', body: {} });
+  assert.equal(review.status, 200, review.text);
+  assert.equal(review.json.prescription_hold, true);
+  const stillBlocked = await api(adminToken, `/api/customer-app/orders/${id}/accept`,
+    { method: 'POST', body: {} });
+  assert.equal(stillBlocked.json.code, 'narcotic_prescription_required');
+  assert.equal(Number(dbq('SELECT COUNT(*) FROM sale_invoices;')), invBefore,
+    'held order created no invoice');
+  assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${P.narcotic};`)),
+    qtyBefore, 'held order moved no stock');
+
+  // Empty ref rejected; recording a real one lifts the hold (audited).
+  const empty = await api(adminToken, `/api/customer-app/orders/${id}/prescription-refs`,
+    { method: 'POST', body: { ref: '  ' } });
+  assert.equal(empty.status, 422);
+  const recorded = await api(adminToken, `/api/customer-app/orders/${id}/prescription-refs`,
+    { method: 'POST', body: { ref: 'rx/test/recorded-at-desk.jpg' } });
+  assert.equal(recorded.status, 200, recorded.text);
+  assert.equal(recorded.json.prescription_hold, false);
+  assert.deepEqual(recorded.json.prescription_refs, ['rx/test/recorded-at-desk.jpg']);
+  assert.ok(!recorded.json.flags.includes('narcotic_prescription_hold'));
+  assert.ok(recorded.json.flags.includes('narcotic_prescription_attached'));
+  const audit = dbq(`SELECT COUNT(*) FROM document_histories
+    WHERE entity_type='customer_app_order' AND entity_id=${id}
+      AND action='prescription_recorded';`);
+  assert.equal(Number(audit), 1, 'prescription recording audited');
+
+  const accepted = await api(adminToken, `/api/customer-app/orders/${id}/accept`,
+    { method: 'POST', body: {} });
+  assert.equal(accepted.status, 200, accepted.text);
+  const conv = await api(adminToken,
+    `/api/customer-app/orders/${id}/convert-to-invoice`, { method: 'POST', body: {} });
+  assert.equal(conv.status, 201, conv.text);
+  assert.equal(conv.json.status, 'invoiced');
+});
+
+test('held narcotic line marked unavailable lifts the hold; re-classification re-imposes convert guard', async () => {
+  const held = await importOrder(orderPayload({
+    lines: [
+      { product_id: P.narcotic, sell_kind: 'unit', qty: 1, price_seen: 500 },
+      { product_id: P.otc, sell_kind: 'unit', qty: 2, price_seen: 200 },
+    ],
+    prescription_refs: [],
+  }));
+  assert.equal(held.json.prescription_hold, true);
+  const narcLine = held.json.lines.find((l) => l.product_id === P.narcotic);
+  const unavail = await api(adminToken,
+    `/api/customer-app/orders/${held.json.id}/lines/${narcLine.id}`,
+    { method: 'PATCH', body: { line_state: 'unavailable' } });
+  assert.equal(unavail.status, 200, unavail.text);
+  assert.equal(unavail.json.prescription_hold, false,
+    'nothing narcotic will be dispensed, so no hold');
+  assert.ok(!unavail.json.flags.includes('narcotic_prescription_hold'));
+
+  // Desk convert guard is live, not import-time: an accepted Rx order
+  // whose product becomes narcotic (no prescription) cannot convert.
+  const rxOrder = await importOrder(orderPayload({
+    lines: [{ product_id: P.rx, sell_kind: 'unit', qty: 1, price_seen: 400 }],
+    prescription_refs: [],
+  }));
+  assert.equal(rxOrder.status, 201, rxOrder.text);
+  await api(adminToken, `/api/customer-app/orders/${rxOrder.json.id}/accept`,
+    { method: 'POST', body: {} });
+  dbq(`UPDATE products SET drug_schedule='narcotic' WHERE id=${P.rx};`);
+  try {
+    const detail = await api(adminToken, `/api/customer-app/orders/${rxOrder.json.id}`);
+    assert.equal(detail.json.prescription_hold, true,
+      'hold computed from current classification');
+    const blocked = await api(adminToken,
+      `/api/customer-app/orders/${rxOrder.json.id}/convert-to-invoice`,
+      { method: 'POST', body: {} });
+    assert.equal(blocked.status, 422, blocked.text);
+    assert.equal(blocked.json.code, 'narcotic_prescription_required');
+    const packing = await api(adminToken,
+      `/api/customer-app/orders/${rxOrder.json.id}/packing`, { method: 'POST', body: {} });
+    assert.equal(packing.json.code, 'narcotic_prescription_required');
+  } finally {
+    dbq(`UPDATE products SET drug_schedule='schedule_g' WHERE id=${P.rx};`);
+  }
 });
 
 test('prescription-photo-only order accepts with no lines', async () => {
