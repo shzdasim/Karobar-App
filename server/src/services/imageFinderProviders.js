@@ -76,7 +76,13 @@ async function paceHost(host) {
   const now = Date.now();
   const next = Math.max(now, (lastRequestAt.get(host) || 0) + paceMs);
   lastRequestAt.set(host, next);
-  if (next > now) await sleep(next - now);
+  // Sleep until the reserved slot actually arrives: a single timer can
+  // fire early under load, which would break the per-host pace.
+  let remaining = next - Date.now();
+  while (remaining > 0) {
+    await sleep(remaining);
+    remaining = next - Date.now();
+  }
 }
 
 async function fetchWithTimeout(url, opts = {}, timeoutMs = SEARCH_TIMEOUT_MS) {

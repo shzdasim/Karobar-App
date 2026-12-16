@@ -253,7 +253,7 @@ test('sample: purchase, payments, retail/loyalty, wholesale/advance-tax, insuran
     assert.equal(tr.status, 200, JSON.stringify(tr.json));
   }
   const claimPay = await api(adminToken, `/api/insurance/claims/${claimId}/payments`, {
-    method: 'POST', body: { amount: 300, payment_method: 'cash', idempotency_key: 'audit-claim-1' },
+    method: 'POST', body: { amount: 300, payment_method: 'cash', payment_date: DATE, idempotency_key: 'audit-claim-1' },
   });
   assert.equal(claimPay.status, 201, JSON.stringify(claimPay.json));
   assert.equal(cash(), 100270);

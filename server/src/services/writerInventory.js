@@ -118,6 +118,7 @@ const EXCLUDED = [
   [null, rx('^/api/zakat(/.*)?$'), 'admin', 'zakat snapshot/payment recording; no account movement'],
   [null, rx(`^/api/home-issues/categories(/${ID})?$`), 'master-data', 'home-use category definitions; issue/reverse/migration covered'],
   [null, rx(`^/api/clinical/interaction-rules(/${ID})?$`), 'master-data', 'interaction rule definitions; checked at sale time'],
+  [null, rx('^/api/image-finder(/.*)?$'), 'metadata', 'product/brand image finder: human-approved image metadata, no money/stock change'],
   // Notifications / preferences / demands.
   [null, rx('^/api/(notifications|preferences|user-demands)(/.*)?$'), 'metadata', 'UI state/demands'],
 ];
