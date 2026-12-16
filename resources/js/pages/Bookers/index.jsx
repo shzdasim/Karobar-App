@@ -549,7 +549,8 @@ export default function BookersIndex({ initialTab = null } = {}) {
       setFbStatus(res.data || null);
       setSaText("");
       setSaFileName("");
-      toast.success(`Firebase connected — project ${res.data?.project_id || ""}.`);
+      if (res.data?.warning) toast.error(res.data.warning, { duration: 12000 });
+      else toast.success(`Firebase connected — project ${res.data?.project_id || ""}.`);
       fetchStatus();
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to save Firebase settings");

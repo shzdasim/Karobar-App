@@ -6,9 +6,11 @@
 //
 // Per-shop credentials (Stage 2 Firebase): the software runs in MANY shops,
 // so each shop configures ITS OWN Firebase project on the Bookers page.
-// - The service-account JSON is saved as a file on disk:
-//   server/src/storage/booker-firebase-service-account.json (0600,
-//   gitignored). It is NEVER stored in the database and NEVER returned to
+// - The service-account JSON is saved as a file on disk under the
+//   Electron storage dir (KAROBAR_STORAGE_DIR/.private/, 0600) — NEVER
+//   inside the app bundle: packaged Electron runs from app.asar (a
+//   file), so mkdir under __dirname dies ENOTDIR on the shop PC. It is
+//   NEVER stored in the database and NEVER returned to
 //   the browser, logged, or included in an error message.
 // - The database (booker_firebase_settings, single row id=1) holds ONLY
 //   metadata the desk may display: project_id, client_email, the PUBLIC
@@ -33,8 +35,37 @@ const UI_KEY_FILENAME = 'booker-firebase-service-account.json';
 const TEST_DOC_COLLECTION = 'booker_mailbox_meta';
 const TEST_DOC_ID = 'connection_test';
 
+// Packaged Electron: __dirname is inside app.asar, so the key MUST live
+// in the writable storage dir Electron passes (KAROBAR_STORAGE_DIR, same
+// root as uploads/backups/WhatsApp auth). .private/ keeps it out of the
+// authenticated /storage route (dotfile segments are refused there).
+// Dev fallback keeps the historical in-tree location; a key saved there
+// by an older build is still read (legacyUiKeyPath) and removed on
+// disconnect, but new saves always go to uiKeyPath().
 function uiKeyPath() {
+  if (process.env.BOOKER_FIREBASE_UI_KEY_PATH) return process.env.BOOKER_FIREBASE_UI_KEY_PATH;
+  if (process.env.KAROBAR_STORAGE_DIR) {
+    return path.join(process.env.KAROBAR_STORAGE_DIR, '.private', UI_KEY_FILENAME);
+  }
   return path.join(__dirname, 'storage', UI_KEY_FILENAME);
+}
+
+function legacyUiKeyPath() {
+  return path.join(__dirname, 'storage', UI_KEY_FILENAME);
+}
+
+// City Pharmacy Android app is built against ONE Firebase project
+// (google-services.json in the APK). A desktop configured with a
+// different project saves fine for Booker, but customer orders/OTP
+// would land in the other project and never reach this PC — warn
+// loudly instead of failing silently. Env overrides for a rebuilt APK.
+const CUSTOMER_APP_PROJECT_ID = process.env.CITY_PHARMACY_FIREBASE_PROJECT_ID || 'karobar-app-399ae';
+
+function projectMismatchWarning(projectId) {
+  if (!projectId || projectId === CUSTOMER_APP_PROJECT_ID) return null;
+  return `This Firebase project is "${projectId}" but the City Pharmacy Android app uses "${CUSTOMER_APP_PROJECT_ID}". `
+    + 'Customer orders and WhatsApp OTP will NOT reach this computer. '
+    + `Paste the service-account JSON and web config from the "${CUSTOMER_APP_PROJECT_ID}" project instead.`;
 }
 
 // Format a Date as UTC 'YYYY-MM-DD HH:MM:SS' (driver-neutral storage).
@@ -148,7 +179,7 @@ function parseWebConfig(input) {
 // error (reported, not silently masked by falling back to the env key).
 
 function readUiKeyFile() {
-  const p = uiKeyPath();
+  const p = fs.existsSync(uiKeyPath()) ? uiKeyPath() : legacyUiKeyPath();
   if (!fs.existsSync(p)) return null;
   let raw;
   try {
@@ -410,6 +441,7 @@ async function getStatus() {
     project_id: active ? active.projectId : (row ? row.project_id : null),
     client_email: active ? active.clientEmail : (row ? row.client_email : null),
     web_config: webConfig,
+    warning: projectMismatchWarning(active ? active.projectId : (row ? row.project_id : null)),
     error: initError,
     last_test: row
       ? { at: row.last_tested_at || null, ok: row.last_test_ok === null ? null : row.last_test_ok === 1, error: row.last_test_error || null }
@@ -428,8 +460,17 @@ async function saveUiConfig({ serviceAccount, webConfig }) {
     throw err;
   }
   const dir = path.dirname(uiKeyPath());
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(uiKeyPath(), JSON.stringify(sa.serviceAccount, null, 2), { mode: 0o600 });
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(uiKeyPath(), JSON.stringify(sa.serviceAccount, null, 2), { mode: 0o600 });
+  } catch (e) {
+    const err = new Error(
+      `Could not save the service-account key file (${e.code || e.message}). `
+      + 'The app storage folder is not writable — restart the app and try again; '
+      + 'if it persists, check antivirus/folder permissions on the shop PC.');
+    err.status = 500;
+    throw err;
+  }
   try {
     fs.chmodSync(uiKeyPath(), 0o600);
   } catch (_) {}
@@ -442,9 +483,11 @@ async function saveUiConfig({ serviceAccount, webConfig }) {
 }
 
 async function disconnectUiConfig() {
-  try {
-    if (fs.existsSync(uiKeyPath())) fs.unlinkSync(uiKeyPath());
-  } catch (_) {}
+  for (const p of [uiKeyPath(), legacyUiKeyPath()]) {
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch (_) {}
+  }
   await deleteSettingsRow();
   // Re-init: falls back to BOOKER_FIREBASE_KEY_PATH when one is set.
   await reconnect();
@@ -500,4 +543,7 @@ module.exports = {
   parseServiceAccount,
   parseWebConfig,
   uiKeyPath,
+  legacyUiKeyPath,
+  projectMismatchWarning,
+  CUSTOMER_APP_PROJECT_ID,
 };

@@ -533,6 +533,7 @@ function firebaseStatusResponse(status) {
     project_id: status.project_id,
     client_email: status.client_email,
     web_config: status.web_config,
+    warning: status.warning || null,
     watcher: {
       enabled: bookerFirebase.isEnabled(),
       started: bookerWatcher.isWatcherStarted(),

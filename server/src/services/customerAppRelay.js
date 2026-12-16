@@ -65,7 +65,7 @@ function defaultRelayDir() {
   if (process.env.KAROBAR_STORAGE_DIR) {
     return path.join(process.env.KAROBAR_STORAGE_DIR, 'customer-app-relay');
   }
-  return path.join(__dirname, 'storage', 'customer-app-relay');
+  return path.join(__dirname, '..', '..', '..', 'public', 'storage', 'customer-app-relay');
 }
 
 function writeJsonAtomic(file, value) {
@@ -131,8 +131,8 @@ class FileRelayAdapter {
 // bookerFirebase.resolveCredentials() knows. Existence only; the key
 // material is never read here.
 function isFirebaseConfigured() {
-  const uiKey = path.join(__dirname, 'storage', 'booker-firebase-service-account.json');
-  if (fs.existsSync(uiKey)) return true;
+  const { uiKeyPath, legacyUiKeyPath } = require('./bookerFirebase');
+  if (fs.existsSync(uiKeyPath()) || fs.existsSync(legacyUiKeyPath())) return true;
   const envKey = process.env.BOOKER_FIREBASE_KEY_PATH;
   return Boolean(envKey && fs.existsSync(path.resolve(envKey)));
 }
