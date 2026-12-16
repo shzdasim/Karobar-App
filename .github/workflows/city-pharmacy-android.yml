@@ -118,11 +118,15 @@ jobs:
           if [ "${{ steps.meta.outputs.signed }}" = "true" ]; then
             cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
               "dist-android/CityPharmacy-Android-${VER}.apk"
+            cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
+              "dist-android/CityPharmacy-Android.apk"
             cp city-pharmacy-android/app/build/outputs/bundle/release/app-release.aab \
               "dist-android/CityPharmacy-Android-${VER}.aab"
           else
             cp city-pharmacy-android/app/build/outputs/apk/debug/app-debug.apk \
               "dist-android/CityPharmacy-Android-${VER}-debug.apk"
+            cp city-pharmacy-android/app/build/outputs/apk/debug/app-debug.apk \
+              "dist-android/CityPharmacy-Android.apk"
           fi
           ls -la dist-android
 
@@ -156,7 +160,7 @@ jobs:
         run: |
           gh api "repos/${{ github.repository }}/releases/tags/city-pharmacy-android-latest" \
             --jq '.assets[] | [.id, .name] | @tsv' | while IFS="$(printf '\t')" read -r id name; do
-            case "$name" in *"$VERSION"*) continue ;; esac
+            case "$name" in *"$VERSION"*|CityPharmacy-Android.apk) continue ;; esac
             echo "Deleting stale asset: $name"
             gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
           done

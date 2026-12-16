@@ -142,6 +142,7 @@ jobs:
           tar -czf release/karobar-patch.tar.gz \
             public/build \
             public/logo.png \
+            public/city-pharmacy-logo.png \
             public/favicon.ico \
             public/fonts \
             server/src \
