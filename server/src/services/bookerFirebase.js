@@ -281,6 +281,24 @@ async function ensureStorageBucket() {
   return getStorage(app).bucket(bucketName);
 }
 
+// Firebase Admin Auth of the same shop project (customer-app WhatsApp
+// OTP: custom claims + reset custom tokens). Throws a coded 503 when
+// Firebase is not configured — never a guessed/default app.
+async function ensureAuth() {
+  const live = await ensureDb();
+  if (!live || !app) {
+    const err = new Error(
+      'Firebase Auth is not configured: configure the shop Firebase '
+      + 'project on the Bookers page first.'
+      + (initError ? ` (${initError})` : ''));
+    err.code = 'CUSTOMER_APP_AUTH_NOT_CONFIGURED';
+    err.status = 503;
+    throw err;
+  }
+  const { getAuth } = require('firebase-admin/auth');
+  return getAuth(app);
+}
+
 // Current Firestore handle (null when the mailbox is disabled). No lazy
 // init — init is explicit (boot, save, test, disconnect) so a sync caller
 // can never block on credential I/O.
@@ -467,6 +485,7 @@ module.exports = {
   reconnect,
   ensureDb,
   ensureStorageBucket,
+  ensureAuth,
   getDb,
   isEnabled,
   getInitError,

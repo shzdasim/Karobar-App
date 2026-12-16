@@ -20,6 +20,7 @@ const {
 } = require('../services/customerAppRelay');
 const bookerFirebase = require('../services/bookerFirebase');
 const customerAppWatcher = require('../services/customerAppWatcher');
+const customerAppOtp = require('../services/customerAppOtp');
 const { normalizePhone } = require('../services/customerAppOrders');
 const { recordHistory } = require('../services/documentHistory');
 
@@ -107,6 +108,7 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         relay_mode: resolveRelayMode(),
         firebase_configured: isFirebaseConfigured(),
         watcher_running: customerAppWatcher.isWatcherStarted(),
+        otp_watcher_running: customerAppOtp.isCustomerOtpWatcherStarted(),
         ordering_enabled: settings.ordering_enabled,
         project_id: firebaseStatus?.project_id
           || firebaseStatus?.web_config?.projectId || null,

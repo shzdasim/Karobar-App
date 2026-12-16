@@ -7,9 +7,10 @@ package com.citypharmacy.customer.model
  * needs an email, so the login credential uses a synthetic internal
  * email derived from the number (never shown, never mailed); the
  * customer's real email, when given, is stored on their profile as a
- * contact email. Phone ownership is proven with an OTP (Firebase
- * Phone Auth) linked to the same uid, so orders placed anonymously
- * before registering stay attached to the account.
+ * contact email. Phone ownership is proven with a WhatsApp OTP sent
+ * by the shop PC (see WhatsAppOtp; no Firebase Phone Auth / SMS),
+ * landing as wa_phone_verified/wa_phone claims on the same uid, so
+ * orders placed anonymously before registering stay attached.
  */
 object AuthValidation {
 

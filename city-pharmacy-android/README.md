@@ -1,8 +1,9 @@
 # City Pharmacy — Android customer app (source only)
 
 Native Kotlin + Jetpack Compose, single module. Customers **register
-first, then log in** (mobile number + password, email optional, OTP
-sent to the mobile to verify it), browse **all** medicines published
+first, then log in** (mobile number + password, email optional, a
+6-digit code sent on WhatsApp by the shop PC to verify the mobile),
+browse **all** medicines published
 by desktop Karobar, order for delivery (COD) or pickup (pay at
 counter), and watch live order status. A prescription reference
 **and at least one uploaded prescription photo/PDF** are asked **only**
@@ -26,6 +27,7 @@ Firestore contract:
 | `customer_orders` | id = `idempotency_key` | app → desktop | `{ relay_status: "pending", uid, payload: order }` |
 | `customer_order_status` | id = `idempotency_key` | desktop → app | `{ uid, status, reference, message, confirmed_total, delivery_fee }` (app reads its own) |
 | `customer_profiles` | id = uid | app → app | `{ uid, name, phone_e164, email, updated_at }` (own doc only) |
+| `customer_otp_requests` | id = requestId | app ⇄ desktop | app creates `{ uid, phone_e164, purpose: "register"\|"reset", status: "pending", created_at }`, listens to its own doc, submits `{ attempt_hash, attempt_at }`; desktop stamps `status` (`sent`/`wrong`/`failed`/`verified`/`expired`/`locked`), `customer_message`, `attempts_left`, and `reset_token` (reset only) |
 | Cloud Storage `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` | object | app → desktop | prescription JPG/PNG/WebP/PDF; `orderDraftId` **is** the `idempotency_key` |
 
 Catalogue row:
@@ -97,41 +99,59 @@ Suggested security rules: `firestore.rules.example` (merge with the Booker
 rules; desktop writes via Admin SDK). Note the status doc must carry `uid`
 for the read-own rule.
 
-## Accounts & OTP
+## Accounts & OTP (WhatsApp — no SMS)
 
-- **Register:** name, mobile number, optional email, password
-  (≥8 chars, letter + number). An OTP SMS verifies the mobile;
-  ordering is blocked until verification completes.
-- **Login:** mobile number + password. Session persists; logout is
-  on the Account tab. **Forgot password:** OTP to the registered
-  mobile, then set a new password.
+- **Register:** name, mobile number (must be on WhatsApp), optional
+  email, password (≥8 chars, letter + number). After the password
+  account is created the app requests a WhatsApp code; ordering is
+  blocked until verification completes.
+- **Login:** mobile number + password; the ID token is
+  force-refreshed so `wa_phone_verified`/`wa_phone` claims are
+  current. Session persists; logout is on the Account tab.
+  **Forgot password:** WhatsApp code to the registered mobile, then
+  set a new password.
 - Identity: the login credential is Firebase email/password with a
   synthetic internal email derived from the number
   (`92300…@phone.citypharmacy.app`, never shown/mailed); the real
-  email, when given, is a contact email on the profile. The OTP
-  phone credential is **linked to the same uid** — including onto a
-  pre-existing anonymous uid, so earlier orders/uploads stay
-  attached. Firestore rules require the order's phone to equal the
-  OTP-verified `phone_number` claim; anonymous ordering is closed.
-- **OTP channel/cost (researched 2026-12-16):** Firebase Phone Auth
-  SMS. First **10 SMS/day are not billed** — effectively free at
-  launch volume — then **US$0.20/SMS to Pakistan** (~Rs 56). The
-  project must be on the **Blaze** plan (card on file) with the SMS
-  region policy restricted to PK only, plus a budget alert
-  (SMS-pumping fraud is the main cost risk). At sustained
-  >10–15 OTPs/day, move OTP delivery to a local PK short-code
-  gateway (~**Rs 4.8/SMS**, e.g. SendPK Rs 10,000/2,083 OTPs, NTN +
-  authorization paperwork) and mint Firebase custom tokens
-  server-side. **Never send OTPs from the shop's WhatsApp number**
-  via unofficial automation — a ban would kill the shop inbox.
-  Email/Google sign-in is the free fallback if OTP is ever down.
+  email, when given, is a contact email on the profile. Registration
+  links onto a pre-existing anonymous uid, so earlier orders/uploads
+  stay attached. Firestore rules require the order's phone to equal
+  the verified phone claim (`wa_phone`, legacy `phone_number`
+  fallback); anonymous ordering is closed.
+- **OTP contract (`customer_otp_requests`, shop PC is the
+  authority):** the app creates
+  `{uid, phone_e164, purpose: "register"|"reset", status: "pending",
+  created_at: serverTimestamp}` and listens to its own doc. The shop
+  PC sends the 6-digit code on WhatsApp and stamps `sent`, or
+  `failed` with a customer-readable `customer_message` (e.g. shop
+  WhatsApp disconnected / shop computer offline — shown verbatim).
+  While a request stays `pending` >20s the app shows "Waiting for
+  City Pharmacy… the shop computer may be offline." The customer
+  types the code; the app updates only
+  `attempt_hash = sha256hex(requestId + ":" + code)` and
+  `attempt_at` — the plain code never leaves the phone. The shop
+  answers `verified`, `wrong` (+ `customer_message`,
+  `attempts_left`), `expired` or `locked`. Resend creates a new
+  request after a 60s cooldown. **Register:** on `verified` the shop
+  has set custom claims `wa_phone_verified`/`wa_phone`; the app
+  force-refreshes its ID token and reads `phoneVerified` from the
+  claims (legacy SMS `phone_number` claim still honoured).
+  **Reset:** the app bootstraps an anonymous session, requests a
+  `reset` code; on `verified` the doc carries `reset_token` (custom
+  token for the real account) — the app signs in with it, sets the
+  new password, then best-effort clears `reset_token` (rules may
+  refuse after the uid changes; the shop expires it server-side).
+- **No Firebase Phone Auth / SMS anywhere** — no Blaze plan or SMS
+  region policy needed for OTP. The trade-off is availability: codes
+  only go out while the shop PC + shop WhatsApp are online, which is
+  why the waiting/offline states above exist.
 
 ## Firebase setup (config needed from Malik)
 
 1. In the **same Firebase project** the desktop relay/Booker uses, enable
-   **Authentication → Anonymous**, **Email/Password**, and **Phone**
-   sign-in. Phone OTP needs the **Blaze** plan; set the SMS region
-   policy to **Pakistan only** and add a budget alert.
+   **Authentication → Anonymous** and **Email/Password** sign-in.
+   Phone sign-in is **not** needed: OTP codes are sent on WhatsApp by
+   the shop PC (`customer_otp_requests`), so no Blaze/SMS setup.
 2. Register an Android app in that project. **Package name decision
    needed:** source currently uses placeholder `com.citypharmacy.customer`
    (`app/build.gradle.kts` → `applicationId`/`namespace`). Confirm or change
@@ -181,9 +201,13 @@ committed yet, CI provides Gradle 8.9 directly.
 app/src/main/java/com/citypharmacy/customer/
   MainActivity.kt                  Firebase init guard + Compose entry
   model/Models.kt                  contract types + order/status models
+  model/AuthValidation.kt          PK mobile/password/OTP validation (unit-tested)
+  model/WhatsAppOtp.kt             WhatsApp OTP contract: attempt hash, claims, cooldown (unit-tested)
+  data/AuthRepository.kt           accounts + WhatsApp OTP requests (no Phone Auth/SMS)
   data/CityPharmacyRepository.kt   anon auth, catalogue, Storage upload, order submit, status
   data/PrescriptionFiles.kt        type/size/count validation + file-name sanitising
-  ui/AppViewModel.kt               cart/checkout + prescription upload state (progress/retry/cancel)
+  ui/AppViewModel.kt               account/OTP state machine + cart/checkout + prescription uploads
+  ui/AuthScreens.kt                register / login / WhatsApp code / reset screens
   ui/PrescriptionUploadSection.kt  camera/gallery/PDF launchers, thumbnails, file rows
   ui/App.kt                        Products / Cart / Checkout / My order screens
   ui/Theme.kt                      deep green #064E3B / gold #B45309 (locked logo colours)

@@ -22,6 +22,8 @@
   .otp{display:flex;gap:8px;margin-bottom:6px}
   .otp div{flex:1;background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;text-align:center;padding:16px 0;font-size:22px;font-weight:800;color:#064E3B}
   .notice{color:#064E3B;font-weight:700;font-size:13.5px;margin-top:14px}
+  .error{color:#B3261E;font-weight:700;font-size:13.5px;margin-top:14px;line-height:1.45}
+  .waiting{background:#FFF7E8;border:1.5px solid #B45309;color:#7A3E06;border-radius:12px;padding:12px 14px;font-size:13.5px;line-height:1.45;margin-bottom:14px}
   .sample{font-size:11px;color:#9a958a;text-align:center;margin-top:auto}
 </style></head><body>
 <div class="banner">DESIGN PREVIEW — HTML mockup, NOT the Android APK</div>
@@ -33,13 +35,13 @@ const brand = `<div class="brand"><div class="icon">💊</div><div>
 const screens = {
 register: `${brand}
   <h2>Create your account</h2>
-  <p class="sub">We will send an OTP code to your mobile number to verify it.</p>
+  <p class="sub">We will send a 6-digit code on WhatsApp to your mobile number to verify it.</p>
   <div class="field"><small>Your name *</small>Malik Asim</div>
-  <div class="field"><small>Mobile number *</small>0300 1234567</div>
+  <div class="field"><small>Mobile number *</small>0300 1234567<div class="hint">Use a number that is on WhatsApp</div></div>
   <div class="field"><small>Email (optional)</small>malik@example.com</div>
   <div class="field"><small>Password *</small>••••••••<div class="hint">At least 8 characters, with a letter and a number</div></div>
   <div class="field"><small>Confirm password *</small>••••••••</div>
-  <div class="cta">Register &amp; send OTP</div>
+  <div class="cta">Register &amp; send WhatsApp code</div>
   <div class="switch">Already registered? <b>Log in</b></div>
   <div class="sample">Sample details — design preview only</div>`,
 login: `${brand}
@@ -51,14 +53,31 @@ login: `${brand}
   <div class="switch">New to City Pharmacy? <b>Register</b></div>
   <div class="sample">Sample details — design preview only</div>`,
 otp: `${brand}
-  <h2>Enter OTP code</h2>
-  <p class="sub">We sent a 6-digit code by SMS to +923001234567. It may take a minute to arrive.</p>
+  <h2>Enter WhatsApp code</h2>
+  <p class="sub">We sent a 6-digit code on WhatsApp to +923001234567. It may take a minute to arrive.</p>
   <div class="otp"><div>4</div><div>8</div><div>2</div><div>9</div><div>1</div><div>7</div></div>
   <div class="cta">Verify &amp; continue</div>
-  <div class="ghost">Resend OTP in 42s</div>
+  <div class="ghost">Resend code in 42s</div>
   <div class="switch"><b>Use a different number</b></div>
-  <div class="notice">OTP sent to +923001234567</div>
+  <div class="notice">We sent a 6-digit code on WhatsApp to +923001234567.</div>
   <div class="sample">Sample code — design preview only</div>`,
+waiting: `${brand}
+  <h2>Enter WhatsApp code</h2>
+  <div class="waiting">Waiting for City Pharmacy… the shop computer may be offline. Your code will arrive on WhatsApp to +923001234567 once it is back.</div>
+  <div class="otp"><div>–</div><div>–</div><div>–</div><div>–</div><div>–</div><div>–</div></div>
+  <div class="cta" style="opacity:.45">Verify &amp; continue</div>
+  <div class="ghost">Resend code in 38s</div>
+  <div class="switch"><b>Use a different number</b></div>
+  <div class="sample">Request pending &gt;20s — design preview only</div>`,
+offline: `${brand}
+  <h2>Enter WhatsApp code</h2>
+  <p class="sub">Request a new code on WhatsApp to +923001234567.</p>
+  <div class="otp"><div>–</div><div>–</div><div>–</div><div>–</div><div>–</div><div>–</div></div>
+  <div class="cta" style="opacity:.45">Verify &amp; continue</div>
+  <div class="ghost">Resend code on WhatsApp</div>
+  <div class="switch"><b>Use a different number</b></div>
+  <div class="error">We could not send the code because the shop WhatsApp is disconnected or the shop computer is offline. Please try again in a few minutes, or call City Pharmacy.</div>
+  <div class="sample">Shop customer_message shown verbatim — design preview only</div>`,
 };
 document.getElementById('phone').innerHTML = screens[screen] || screens.register;
 </script></body></html>

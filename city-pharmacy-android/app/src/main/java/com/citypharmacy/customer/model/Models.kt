@@ -9,6 +9,9 @@ package com.citypharmacy.customer.model
  *  - customer_orders             / doc id = idempotency_key:
  *        { relay_status: "pending", uid: <anon uid>, payload: <order> }
  *  - customer_order_status       / doc id = idempotency_key (app reads its own)
+ *  - customer_otp_requests       / doc id = requestId (app creates + listens
+ *        to its own; shop sends the WhatsApp code and answers on the doc —
+ *        see WhatsAppOtp.kt for the exact contract)
  *
  * Catalogue row:
  *  { id, name, formulation, pack_label, brand, category,

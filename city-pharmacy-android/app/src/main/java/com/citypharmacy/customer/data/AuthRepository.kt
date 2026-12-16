@@ -1,60 +1,92 @@
 package com.citypharmacy.customer.data
 
-import android.app.Activity
 import com.citypharmacy.customer.model.AuthValidation
 import com.citypharmacy.customer.model.CustomerAccount
-import com.google.firebase.FirebaseException
+import com.citypharmacy.customer.model.OtpPurpose
+import com.citypharmacy.customer.model.OtpRequestUpdate
+import com.citypharmacy.customer.model.OtpStatus
+import com.citypharmacy.customer.model.WhatsAppOtp
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthOptions
-import com.google.firebase.auth.PhoneAuthProvider
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 
 /**
- * Customer accounts: mobile number + password, email optional, OTP
- * proves the mobile.
+ * Customer accounts: mobile number + password, email optional, a
+ * WhatsApp OTP proves the mobile.
  *
  * Identity model (see AuthValidation): login credential is
  * email/password with a synthetic internal email derived from the
- * number; Firebase Phone Auth OTP credential is LINKED to the same
- * uid. Registration links both credentials onto the existing
+ * number. Registration links that credential onto the existing
  * anonymous user when one exists, so orders/prescriptions placed
  * before registering stay attached to the account (same uid).
  *
- * OTP channel: Firebase Phone Auth SMS. First 10 SMS/day are not
- * billed (effectively free at launch volume); Pakistan rate after
- * that is US$0.20/SMS and the project must be on Blaze with the SMS
- * region policy restricted to PK. At sustained volume move OTP
- * delivery to a local PK short-code gateway (~Rs 4.8/SMS) — see
- * README "OTP costs". OTPs are NEVER sent from the shop WhatsApp
- * number (unofficial automation risks a ban on the shop inbox).
+ * OTP channel: WhatsApp from the shop PC — Firebase Phone Auth / SMS
+ * is NOT used anywhere. The app creates a `customer_otp_requests`
+ * doc (see WhatsAppOtp for the exact contract), the shop sends the
+ * 6-digit code on WhatsApp and answers on the same doc. Register
+ * verification lands as custom claims (`wa_phone_verified` /
+ * `wa_phone`; legacy SMS `phone_number` claim still honoured), so
+ * [currentAccount] reads the ID token, force-refreshing it after
+ * verify and on login. Password reset verification returns a
+ * `reset_token` custom token in the doc; signing in with it lands
+ * on the real account uid, where [setNewPassword] runs.
  */
 class AuthRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
 ) {
 
-    /** Current registered account, or null (signed out / anonymous only). */
-    fun currentAccount(): CustomerAccount? {
+    /**
+     * Current registered account, or null (signed out / anonymous
+     * only). phoneVerified/phone come from the ID-token claims
+     * (wa_phone_verified/wa_phone, legacy phone_number fallback).
+     * [refreshClaims] force-refreshes the token first — required
+     * after OTP verify and on login, when the shop may have just set
+     * the claims; a failed refresh (offline) falls back to the
+     * cached token instead of signing the customer out.
+     */
+    suspend fun currentAccount(refreshClaims: Boolean = false): CustomerAccount? {
         val user = auth.currentUser ?: return null
         if (user.isAnonymous) return null
+        val claims: Map<String, Any?> = runCatching {
+            user.getIdToken(refreshClaims).await().claims
+        }.getOrElse {
+            if (!refreshClaims) emptyMap()
+            else runCatching { user.getIdToken(false).await().claims }
+                .getOrDefault(emptyMap())
+        }
+        val verifiedPhone = WhatsAppOtp.verifiedPhoneFromClaims(claims)
         return CustomerAccount(
             uid = user.uid,
             name = user.displayName ?: "",
-            phoneE164 = user.phoneNumber ?: "",
+            // Verified claim phone first; before verification the
+            // number is still known from the synthetic login email,
+            // so the OTP step can resume for the right number.
+            phoneE164 = verifiedPhone ?: user.phoneNumber
+                ?: phoneFromSyntheticEmail(user.email) ?: "",
             email = user.email?.takeUnless { it.endsWith("@phone.citypharmacy.app") } ?: "",
-            phoneVerified = !user.phoneNumber.isNullOrBlank(),
+            phoneVerified = WhatsAppOtp.isPhoneVerified(claims) ||
+                !user.phoneNumber.isNullOrBlank(),
         )
     }
 
-    /** Anonymous bootstrap so registration can link onto the same uid. */
+    private fun phoneFromSyntheticEmail(email: String?): String? {
+        val local = email?.substringBefore("@") ?: return null
+        if (!email.endsWith("@phone.citypharmacy.app")) return null
+        if (local.length != 12 || !local.startsWith("92") || !local.all { it.isDigit() }) {
+            return null
+        }
+        return "+$local"
+    }
+
+    /** Anonymous bootstrap so registration/reset can run signed-in. */
     suspend fun ensureAnonymous() {
         if (auth.currentUser == null) auth.signInAnonymously().await()
     }
@@ -62,7 +94,8 @@ class AuthRepository(
     /**
      * Register step 1: create/link the mobile+password credential.
      * Returns the uid. Throws AuthProblem with a customer-readable
-     * message. OTP verification (step 2) must follow before ordering.
+     * message. WhatsApp OTP verification (step 2) must follow before
+     * ordering.
      */
     suspend fun registerWithPassword(phoneE164: String, password: String): String {
         val credential = EmailAuthProvider.getCredential(
@@ -87,7 +120,7 @@ class AuthRepository(
         }
     }
 
-    /** Login with mobile + password. */
+    /** Login with mobile + password; claims are force-refreshed. */
     suspend fun loginWithPassword(phoneE164: String, password: String): CustomerAccount {
         try {
             auth.signInWithEmailAndPassword(
@@ -98,89 +131,132 @@ class AuthRepository(
         } catch (e: Exception) {
             throw AuthProblem(friendly(e, "Login failed. Please try again."))
         }
-        return currentAccount() ?: throw AuthProblem("Login failed. Please try again.")
+        return currentAccount(refreshClaims = true)
+            ?: throw AuthProblem("Login failed. Please try again.")
     }
 
-    /**
-     * Sends the OTP SMS. [onCodeSent] receives (verificationId,
-     * resendToken); [onAutoVerified] fires when Android auto-retrieves
-     * the SMS (credential ready to link/sign in); [onError] is
-     * customer-readable.
-     */
-    fun sendOtp(
-        activity: Activity,
-        phoneE164: String,
-        resendToken: PhoneAuthProvider.ForceResendingToken? = null,
-        onCodeSent: (String, PhoneAuthProvider.ForceResendingToken) -> Unit,
-        onAutoVerified: (PhoneAuthCredential) -> Unit,
-        onError: (String) -> Unit,
-    ) {
-        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
-            override fun onVerificationCompleted(credential: PhoneAuthCredential) =
-                onAutoVerified(credential)
-
-            override fun onVerificationFailed(e: FirebaseException) =
-                onError(friendly(e, "Could not send the OTP. Please try again."))
-
-            override fun onCodeSent(
-                verificationId: String,
-                token: PhoneAuthProvider.ForceResendingToken,
-            ) = onCodeSent(verificationId, token)
-        }
-        val builder = PhoneAuthOptions.newBuilder(auth)
-            .setPhoneNumber(phoneE164)
-            .setTimeout(60L, TimeUnit.SECONDS)
-            .setActivity(activity)
-            .setCallbacks(callbacks)
-        if (resendToken != null) builder.setForceResendingToken(resendToken)
-        PhoneAuthProvider.verifyPhoneNumber(builder.build())
-    }
-
-    fun credentialFor(verificationId: String, code: String): PhoneAuthCredential =
-        PhoneAuthProvider.getCredential(verificationId, code)
+    // ------------------------------------------------------ WhatsApp OTP
 
     /**
-     * Links a verified phone credential to the signed-in account
-     * (registration / finish-verification). Same uid is preserved.
+     * Creates the OTP request doc the shop PC watches:
+     * {uid, phone_e164, purpose, status: "pending",
+     *  created_at: serverTimestamp}. Returns the request id.
+     * For [OtpPurpose.RESET] the caller must have bootstrapped an
+     * anonymous session first (rules require a signed-in uid).
      */
-    suspend fun linkPhone(credential: PhoneAuthCredential): CustomerAccount {
-        val user = auth.currentUser
-            ?: throw AuthProblem("Please log in first, then verify your mobile.")
+    suspend fun requestOtp(phoneE164: String, purpose: OtpPurpose): String {
+        val uid = auth.currentUser?.uid
+            ?: throw AuthProblem("Please try again in a moment.")
+        val doc = db.collection(COL_OTP_REQUESTS).document()
         try {
-            user.linkWithCredential(credential).await()
-        } catch (e: FirebaseAuthUserCollisionException) {
+            doc.set(
+                mapOf(
+                    "uid" to uid,
+                    "phone_e164" to phoneE164,
+                    "purpose" to purpose.wire,
+                    "status" to OtpStatus.PENDING.wire,
+                    "created_at" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        } catch (e: Exception) {
             throw AuthProblem(
-                "This mobile number is already verified on another account. " +
-                    "Please log in with that number."
+                friendly(e, "Could not request the WhatsApp code. Please try again.")
             )
-        } catch (e: FirebaseAuthInvalidCredentialsException) {
-            throw AuthProblem("Wrong or expired OTP. Please check the code and try again.")
-        } catch (e: Exception) {
-            throw AuthProblem(friendly(e, "OTP verification failed. Please try again."))
         }
-        return currentAccount() ?: throw AuthProblem("Verification failed. Please try again.")
+        return doc.id
+    }
+
+    /** Listens to the customer's own OTP request doc. */
+    fun listenOtpRequest(
+        requestId: String,
+        onUpdate: (OtpRequestUpdate) -> Unit,
+        onError: (String) -> Unit,
+    ): ListenerRegistration =
+        db.collection(COL_OTP_REQUESTS).document(requestId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    onError(
+                        friendly(error, "Lost connection while waiting for the code.")
+                    )
+                    return@addSnapshotListener
+                }
+                val data = snapshot?.data ?: return@addSnapshotListener
+                onUpdate(
+                    OtpRequestUpdate(
+                        requestId = requestId,
+                        status = OtpStatus.fromWire(data["status"] as? String),
+                        customerMessage =
+                            (data["customer_message"] as? String)
+                                ?.takeIf { it.isNotBlank() },
+                        attemptsLeft = (data["attempts_left"] as? Number)?.toInt(),
+                        resetToken = (data["reset_token"] as? String)
+                            ?.takeIf { it.isNotBlank() },
+                    )
+                )
+            }
+
+    /**
+     * Submits a typed code as attempt_hash =
+     * sha256hex(requestId + ":" + code) with attempt_at (server
+     * timestamp). Those are the only fields written (rules allow
+     * exactly them while status is sent/wrong); the shop answers on
+     * the same doc (verified / wrong + customer_message +
+     * attempts_left / expired / locked).
+     */
+    suspend fun submitOtpAttempt(requestId: String, code: String) {
+        try {
+            db.collection(COL_OTP_REQUESTS).document(requestId).update(
+                mapOf(
+                    "attempt_hash" to WhatsAppOtp.attemptHash(requestId, code),
+                    "attempt_at" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        } catch (e: Exception) {
+            throw AuthProblem(
+                friendly(e, "Could not check the code. Please try again.")
+            )
+        }
     }
 
     /**
-     * Forgot-password: sign in with the OTP-verified phone credential
-     * (same uid, because the phone was linked at registration), then
-     * [setNewPassword]. Only works for numbers that completed OTP
-     * verification at registration.
+     * Forgot-password: sign in with the reset_token custom token the
+     * shop put in the verified reset request doc. Lands on the real
+     * account uid; [setNewPassword] follows immediately.
      */
-    suspend fun signInWithPhoneCredential(credential: PhoneAuthCredential): CustomerAccount {
+    suspend fun signInWithResetToken(resetToken: String): CustomerAccount {
         try {
-            auth.signInWithCredential(credential).await()
-        } catch (e: FirebaseAuthInvalidCredentialsException) {
-            throw AuthProblem("Wrong or expired OTP. Please check the code and try again.")
+            auth.signInWithCustomToken(resetToken).await()
         } catch (e: Exception) {
-            throw AuthProblem(friendly(e, "OTP verification failed. Please try again."))
+            throw AuthProblem(
+                friendly(
+                    e,
+                    "This reset code has expired. Please request a new code on WhatsApp."
+                )
+            )
         }
-        return currentAccount() ?: throw AuthProblem("Verification failed. Please try again.")
+        return currentAccount(refreshClaims = true)
+            ?: throw AuthProblem("Verification failed. Please try again.")
     }
 
-    /** Sets a new password after OTP sign-in (recent-login satisfied). */
+    /**
+     * Best-effort cleanup after a successful reset: clear reset_token
+     * (set it null — the only post-verified client write the rules
+     * allow). After signInWithCustomToken the uid no longer matches
+     * the anonymous uid that created the doc, so the rules may refuse
+     * this — that is fine, the shop expires and cleans up verified
+     * reset requests itself. Never throws.
+     */
+    suspend fun consumeResetRequest(requestId: String) {
+        runCatching {
+            db.collection(COL_OTP_REQUESTS).document(requestId)
+                .update(mapOf<String, Any?>("reset_token" to null))
+                .await()
+        }
+    }
+
+    /** Sets a new password after reset-token sign-in (recent login). */
     suspend fun setNewPassword(phoneE164: String, newPassword: String) {
-        val user = auth.currentUser ?: throw AuthProblem("Please verify the OTP first.")
+        val user = auth.currentUser ?: throw AuthProblem("Please verify the code first.")
         try {
             val hasPassword = user.providerData.any { it.providerId == "password" }
             if (hasPassword) {
@@ -241,6 +317,7 @@ class AuthRepository(
 
     companion object {
         const val COL_PROFILES = "customer_profiles"
+        const val COL_OTP_REQUESTS = "customer_otp_requests"
     }
 }
 

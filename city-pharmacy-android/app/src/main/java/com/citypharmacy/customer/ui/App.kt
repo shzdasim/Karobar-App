@@ -87,7 +87,7 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
     }
 
     // Register first, then login (Malik): no catalogue/cart until the
-    // mobile number is OTP-verified on a registered account.
+    // mobile number is WhatsApp-OTP-verified on a registered account.
     if (!state.authReady) {
         // Splash/loading: approved flat wordmark on cream.
         Column(

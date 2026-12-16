@@ -35,6 +35,7 @@ const customerAppSettings = require('./customerAppSettings');
 const { FirebaseRelayAdapter, resolveRelayMode } = require('./customerAppRelay');
 const { buildStatusDoc } = require('./customerAppStatus');
 const rxFiles = require('./customerAppPrescriptions');
+const otpService = require('./customerAppOtp');
 
 const RETRY_BASE_MS = 30 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
@@ -265,10 +266,24 @@ async function startCustomerAppWatcher({ relay = null, deps = {} } = {}) {
   activeRelay = adapter;
   started = true;
   console.log('[customer-app] relay watcher started (collection customer_orders)');
+  // WhatsApp OTP watcher rides the same firebase-mode start/stop
+  // (boot, Bookers-page save/disconnect restarts). Its failure never
+  // takes the order watcher down: OTP requests then sit pending and
+  // expire as desktop-offline instead of sending.
+  if (!relay || deps.otp) {
+    try {
+      const otpDeps = { ...(deps.otp || {}) };
+      if (!otpDeps.db && relay) otpDeps.db = await adapter.resolveDb();
+      await otpService.startCustomerOtpWatcher(otpDeps);
+    } catch (e) {
+      console.error('[customer-otp] watcher failed to start:', e.message);
+    }
+  }
   return true;
 }
 
 function stopCustomerAppWatcher() {
+  otpService.stopCustomerOtpWatcher();
   if (unsubscribe) {
     try { unsubscribe(); } catch { /* already gone */ }
     unsubscribe = null;

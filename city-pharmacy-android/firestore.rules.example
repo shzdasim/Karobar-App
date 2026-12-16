@@ -1,5 +1,5 @@
 // City Pharmacy customer app — Firestore security rules (updated
-// 2026-12-16 for registered accounts). Paste into Firebase console →
+// 2026-12-16 for WhatsApp OTP). Paste into Firebase console →
 // Firestore Database → Rules, in the SAME Firebase project the shop
 // configured on the Karobar Bookers page (the customer relay shares
 // that project).
@@ -11,22 +11,46 @@
 // these rules; they govern only the customer Android app.
 //
 // Console prerequisites (Authentication → Sign-in method):
-// - Anonymous: ON (bootstrap; registration links onto the same uid)
-// - Email/Password: ON (mobile+password login credential)
-// - Phone: ON (OTP verification; Blaze plan, SMS region = PK only)
+// - Anonymous: ON (bootstrap; registration links onto the same uid,
+//   and password-reset OTP requests are made from an anonymous uid)
+// - Email/Password: ON (mobile+password login credential, synthetic
+//   email digits@phone.citypharmacy.app)
+// - Phone: NOT required any more. OTP codes are sent by the shop PC
+//   on WhatsApp (customer_otp_requests below). Accounts verified
+//   earlier via Firebase Phone Auth keep working through the legacy
+//   phone_number claim.
 //
 // Contract:
 // - Catalogue (manifest + chunks): read-only for any signed-in
 //   customer. No client writes, ever.
-// - customer_profiles/{uid}: own doc only. phone_e164 must match the
-//   OTP-verified phone_number claim when present — a client cannot
-//   claim someone else's number.
+// - customer_profiles/{uid}: own doc only, client-writable fields
+//   only (uid/name/email/phone_e164/created_at/updated_at — never
+//   phone_verified_at, which only the shop PC stamps). phone_e164
+//   must match the verified phone (wa_phone or legacy phone_number
+//   claim) when the account is verified.
+// - Phone verification, either claim counts:
+//     wa_phone_verified == true + wa_phone  (WhatsApp OTP, set by the
+//       shop PC as Admin custom claims after a correct code; the app
+//       must force-refresh its ID token to see them)
+//     phone_number                          (legacy Phone Auth)
 // - customer_orders: REGISTERED + phone-verified customers only
 //   (anonymous ordering is closed). Doc shape written by Android:
 //   { relay_status: 'pending', uid, payload: { idempotency_key,
 //     customer: {name, phone, ...}, fulfilment, payment_method,
 //     lines, prescription_refs, prescription_files } }
-//   payload.customer.phone must equal the verified phone_number.
+//   payload.customer.phone must equal the verified phone
+//   (wa_phone or phone_number).
+// - customer_otp_requests/{requestId}: the WhatsApp OTP mailbox.
+//   Client creates { uid, phone_e164, purpose: 'register'|'reset',
+//   status: 'pending', created_at } (exactly those fields), reads its
+//   own doc, and may update ONLY attempt_hash + attempt_at while
+//   status is 'sent' or 'wrong', where attempt_hash =
+//   sha256hex(requestId + ':' + code). After a verified reset the
+//   client may clear reset_token (set it null) once consumed. Every
+//   other field/transition is shop-PC (Admin SDK) only: status,
+//   customer_message, attempts_left, reset_token, ...
+// - customer_otp_secrets/{requestId}: expected code hash + attempts.
+//   Admin SDK only — every client read/write is denied.
 // - customer_order_status: read-only, own uid only.
 // - Everything else: denied.
 rules_version = '2';
@@ -36,11 +60,28 @@ service cloud.firestore {
     function signedIn() {
       return request.auth != null;
     }
+    // WhatsApp OTP verification (Admin custom claims from the shop PC).
+    function waPhoneVerified() {
+      return signedIn()
+        && 'wa_phone_verified' in request.auth.token
+        && request.auth.token.wa_phone_verified == true
+        && 'wa_phone' in request.auth.token
+        && request.auth.token.wa_phone is string
+        && request.auth.token.wa_phone.size() > 0;
+    }
+    // Legacy Firebase Phone Auth verification.
     function phoneVerified() {
       return signedIn()
         && 'phone_number' in request.auth.token
         && request.auth.token.phone_number is string
         && request.auth.token.phone_number.size() > 0;
+    }
+    function anyPhoneVerified() {
+      return waPhoneVerified() || phoneVerified();
+    }
+    function verifiedPhoneIs(phone) {
+      return (waPhoneVerified() && phone == request.auth.token.wa_phone)
+        || (phoneVerified() && phone == request.auth.token.phone_number);
     }
 
     // ---- Catalogue: signed-in read, no client writes -------------
@@ -53,11 +94,17 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // ---- Customer profile: own doc only --------------------------
+    // ---- Customer profile: own doc, client fields only -----------
+    // phone_verified_at is stamped by the shop PC (Admin SDK) after a
+    // correct WhatsApp OTP; a client can never write it (create keys
+    // and update affected-keys are restricted to the client fields).
     match /customer_profiles/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn()
+      allow create: if signedIn()
         && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'name', 'email', 'phone_e164',
+              'created_at', 'updated_at'])
         && request.resource.data.uid == uid
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 100
@@ -65,23 +112,89 @@ service cloud.firestore {
             || (request.resource.data.email is string
                 && request.resource.data.email.size() <= 200))
         && (!('phone_e164' in request.resource.data)
-            || !phoneVerified()
-            || request.resource.data.phone_e164 == request.auth.token.phone_number)
+            || (request.resource.data.phone_e164 is string
+                && (!anyPhoneVerified()
+                    || verifiedPhoneIs(request.resource.data.phone_e164))))
+        && request.resource.size() < 8192;
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['uid', 'name', 'email', 'phone_e164',
+                       'created_at', 'updated_at'])
+        && request.resource.data.uid == uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 100
+        && (!('email' in request.resource.data)
+            || (request.resource.data.email is string
+                && request.resource.data.email.size() <= 200))
+        && (!('phone_e164' in request.resource.data)
+            || (request.resource.data.phone_e164 is string
+                && (!anyPhoneVerified()
+                    || verifiedPhoneIs(request.resource.data.phone_e164))))
         && request.resource.size() < 8192;
       allow delete: if false;
     }
 
+    // ---- WhatsApp OTP requests: create/read own, attempt only ----
+    match /customer_otp_requests/{requestId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'phone_e164', 'purpose', 'status', 'created_at'])
+        && request.resource.data.keys().hasAll(
+             ['uid', 'phone_e164', 'purpose', 'status', 'created_at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.phone_e164 is string
+        && request.resource.data.phone_e164.matches('^\\+923[0-9]{9}$')
+        && request.resource.data.purpose in ['register', 'reset']
+        && request.resource.data.status == 'pending'
+        && (request.resource.data.created_at is string
+            || request.resource.data.created_at is timestamp)
+        && request.resource.size() < 2048;
+      allow read: if signedIn()
+        && resource.data.uid == request.auth.uid;
+      // The only client transitions: submit a code attempt while the
+      // code is live (sent/wrong), or clear a consumed reset_token.
+      // Status and every desktop-stamped field stay untouched.
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.phone_e164 == resource.data.phone_e164
+        && request.resource.data.purpose == resource.data.purpose
+        && request.resource.data.created_at == resource.data.created_at
+        && request.resource.data.status == resource.data.status
+        && (
+          (resource.data.status in ['sent', 'wrong']
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['attempt_hash', 'attempt_at'])
+            && request.resource.data.attempt_hash is string
+            && request.resource.data.attempt_hash
+                 .matches('^[0-9a-f]{64}$')
+            && (request.resource.data.attempt_at is string
+                || request.resource.data.attempt_at is timestamp))
+          || (resource.data.status == 'verified'
+            && resource.data.purpose == 'reset'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['reset_token'])
+            && request.resource.data.reset_token == null)
+        );
+      allow delete: if false;
+    }
+
+    // ---- OTP secrets: shop PC (Admin SDK) only, never the client --
+    match /customer_otp_secrets/{requestId} {
+      allow read, write: if false;
+    }
+
     // ---- Orders: registered + phone-verified, create-own ---------
     match /customer_orders/{orderId} {
-      allow create: if phoneVerified()
+      allow create: if anyPhoneVerified()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.relay_status == 'pending'
         && request.resource.data.payload is map
         && request.resource.data.payload.idempotency_key == orderId
         && request.resource.data.payload.customer is map
         && request.resource.data.payload.customer.name is string
-        && request.resource.data.payload.customer.phone
-             == request.auth.token.phone_number
+        && verifiedPhoneIs(request.resource.data.payload.customer.phone)
         && request.resource.data.payload.fulfilment in ['delivery', 'pickup']
         && request.resource.data.payload.payment_method in ['cod', 'pay_at_pickup']
         && request.resource.data.payload.lines is list

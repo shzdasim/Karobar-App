@@ -465,9 +465,12 @@ test('firestore.rules: catalogue read, registered phone-verified orders, profile
   assert.match(rules, /request\.resource\.data\.uid == request\.auth\.uid/);
   assert.match(rules, /request\.resource\.data\.relay_status == 'pending'/);
   assert.match(rules, /allow update, delete: if false;/);
-  // Registered accounts: orders need OTP-verified phone matching payload.
-  assert.match(rules, /allow create: if phoneVerified\(\)/);
-  assert.match(rules, /payload\.customer\.phone\s+== request\.auth\.token\.phone_number/);
+  // Registered accounts: orders need a verified phone matching the
+  // payload — WhatsApp OTP wa_phone claim OR legacy phone_number.
+  assert.match(rules, /allow create: if anyPhoneVerified\(\)/);
+  assert.match(rules, /verifiedPhoneIs\(request\.resource\.data\.payload\.customer\.phone\)/);
+  assert.match(rules, /match \/customer_otp_requests\/\{requestId\}/);
+  assert.match(rules, /match \/customer_otp_secrets\/\{requestId\} \{\s+allow read, write: if false;/);
   assert.match(rules, /payload\.idempotency_key == orderId/);
   assert.match(rules, /match \/customer_profiles\/\{uid\}/);
   assert.match(rules, /match \/customer_order_status\/\{statusId\} \{\s+allow read: if signedIn\(\)\s+&& resource\.data\.uid == request\.auth\.uid;\s+allow write: if false;/);

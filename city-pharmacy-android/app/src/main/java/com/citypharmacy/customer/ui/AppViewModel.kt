@@ -5,7 +5,6 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import android.app.Activity
 import com.citypharmacy.customer.data.AuthProblem
 import com.citypharmacy.customer.data.AuthRepository
 import com.citypharmacy.customer.data.CityPharmacyRepository
@@ -22,15 +21,18 @@ import com.citypharmacy.customer.model.OrderStatus
 import com.citypharmacy.customer.model.PrescriptionAttachment
 import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.PrescriptionUploadState
+import com.citypharmacy.customer.model.OtpPurpose
+import com.citypharmacy.customer.model.OtpRequestUpdate
+import com.citypharmacy.customer.model.OtpStatus
 import com.citypharmacy.customer.model.Product
+import com.citypharmacy.customer.model.WhatsAppOtp
 import com.citypharmacy.customer.model.SellOption
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.storage.UploadTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +60,7 @@ data class UiState(
     val orderStatus: OrderStatus? = null,
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
-    // ---- account (register first, then login; OTP-verified mobile) ----
+    // ---- account (register first, then login; WhatsApp-OTP-verified) ----
     val authReady: Boolean = false,
     val account: CustomerAccount? = null,
     val authStep: AuthStep = AuthStep.REGISTER,
@@ -66,7 +68,13 @@ data class UiState(
     val authError: String? = null,
     val authNotice: String? = null,
     val pendingPhone: String = "",
-    val otpSentAt: Long = 0L,
+    /** When the current WhatsApp OTP request was created (cooldown/waiting). */
+    val otpRequestedAt: Long = 0L,
+    /** Latest status of the own customer_otp_requests doc; null = none yet. */
+    val otpStatus: OtpStatus? = null,
+    /** customer_message from the shop PC (offline failure, wrong code…). */
+    val otpCustomerMessage: String? = null,
+    val otpAttemptsLeft: Int? = null,
 ) {
     val isRegistered: Boolean get() = account != null && account.phoneVerified
     val cartCount: Int get() = cart.sumOf { it.qty }
@@ -99,8 +107,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("city_pharmacy", Context.MODE_PRIVATE)
     private var repo: CityPharmacyRepository? = null
     private var authRepo: AuthRepository? = null
-    private var otpVerificationId: String? = null
-    private var otpResendToken: PhoneAuthProvider.ForceResendingToken? = null
+    private var otpRequestId: String? = null
+    private var otpListener: ListenerRegistration? = null
+    private var otpPurpose: OtpPurpose = OtpPurpose.REGISTER
+    private var otpAttemptInFlight: Boolean = false
+    private var otpVerifiedHandledFor: String? = null
+    private var otpAttemptTimeoutJob: Job? = null
+    private var pendingResetPassword: String = ""
+    private var pendingResetToken: String? = null
     private var pendingName: String = ""
     private var pendingEmail: String = ""
     private var statusListener: ListenerRegistration? = null
@@ -121,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Anonymous bootstrap first: registration links credentials
             // onto this uid, preserving any earlier orders/uploads.
             runCatching { authRepo?.ensureAnonymous() }
-            val account = authRepo?.currentAccount()
+            val account = authRepo?.currentAccount(refreshClaims = true)
             _state.update {
                 it.copy(
                     authReady = true,
@@ -144,28 +158,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------ account
 
-    fun showRegister() = _state.update {
-        it.copy(authStep = AuthStep.REGISTER, authError = null, authNotice = null)
-    }
-
-    fun showLogin() = _state.update {
-        it.copy(authStep = AuthStep.LOGIN, authError = null, authNotice = null, pendingPhone = "")
-    }
-
-    fun showReset() = _state.update {
-        it.copy(authStep = AuthStep.RESET_OTP, authError = null, authNotice = null, pendingPhone = "")
-    }
-
-    fun cancelOtp() {
-        otpVerificationId = null
-        otpResendToken = null
+    fun showRegister() {
+        clearOtpRequest()
         _state.update {
-            it.copy(authStep = AuthStep.REGISTER, authError = null, pendingPhone = "")
+            it.copy(authStep = AuthStep.REGISTER, authError = null, authNotice = null,
+                pendingPhone = "", otpRequestedAt = 0L, otpStatus = null,
+                otpCustomerMessage = null, otpAttemptsLeft = null)
         }
     }
 
+    fun showLogin() {
+        clearOtpRequest()
+        _state.update {
+            it.copy(authStep = AuthStep.LOGIN, authError = null, authNotice = null,
+                pendingPhone = "", otpRequestedAt = 0L, otpStatus = null,
+                otpCustomerMessage = null, otpAttemptsLeft = null)
+        }
+    }
+
+    fun showReset() {
+        clearOtpRequest()
+        otpPurpose = OtpPurpose.RESET
+        _state.update {
+            it.copy(authStep = AuthStep.RESET_OTP, authError = null, authNotice = null,
+                pendingPhone = "", otpRequestedAt = 0L, otpStatus = null,
+                otpCustomerMessage = null, otpAttemptsLeft = null)
+        }
+    }
+
+    fun cancelOtp() = showRegister()
+
+    /** Drops the OTP doc listener and per-request secrets (memory only). */
+    private fun clearOtpRequest() {
+        otpListener?.remove()
+        otpListener = null
+        otpRequestId = null
+        otpAttemptInFlight = false
+        otpVerifiedHandledFor = null
+        otpAttemptTimeoutJob?.cancel()
+        otpAttemptTimeoutJob = null
+        pendingResetPassword = ""
+        pendingResetToken = null
+    }
+
     fun register(
-        activity: Activity,
         name: String,
         phoneRaw: String,
         email: String,
@@ -194,7 +230,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update { s ->
                         s.copy(authBusy = false, pendingPhone = phone, authStep = AuthStep.OTP)
                     }
-                    sendOtpInternal(activity, phone)
+                    // Password account exists; now request the WhatsApp code.
+                    requestOtpInternal(phone, OtpPurpose.REGISTER)
                 }
                 .onFailure { e -> authFailed(e) }
         }
@@ -220,7 +257,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (account.phoneVerified) {
                         onSignedIn(account)
                     } else {
-                        // Registered but OTP never finished: verify now.
+                        // Registered but WhatsApp OTP never finished: verify now.
+                        otpPurpose = OtpPurpose.REGISTER
                         _state.update { s ->
                             s.copy(
                                 authBusy = false,
@@ -228,6 +266,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 pendingPhone = phone,
                                 authStep = AuthStep.OTP,
                                 authNotice = "Please verify your mobile number to continue.",
+                                otpRequestedAt = 0L,
+                                otpStatus = null,
+                                otpCustomerMessage = null,
+                                otpAttemptsLeft = null,
                             )
                         }
                     }
@@ -236,30 +278,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resendOtp(activity: Activity) {
+    /**
+     * Sends (or re-sends) the WhatsApp code for the pending number.
+     * Each send is a NEW customer_otp_requests doc; resend is blocked
+     * for 60s after the previous request (UI shows the countdown).
+     */
+    fun resendOtp() {
         val phone = _state.value.pendingPhone
-        if (phone.isBlank()) return
-        sendOtpInternal(activity, phone, resend = true)
+        if (phone.isBlank() || _state.value.authBusy) return
+        if (WhatsAppOtp.resendCooldownSeconds(
+                _state.value.otpRequestedAt, System.currentTimeMillis()
+            ) > 0
+        ) return
+        requestOtpInternal(phone, otpPurpose)
     }
 
+    /** Register verification: submit the typed code as attempt_hash. */
     fun verifyOtp(code: String) {
-        val auth = authRepo ?: return
-        val verificationId = otpVerificationId
-        if (!AuthValidation.isValidOtp(code) || verificationId == null) {
+        if (!AuthValidation.isValidOtp(code)) {
             _state.update {
-                it.copy(authError = "Please enter the 6-digit OTP code sent to your mobile.")
+                it.copy(authError = "Please enter the 6-digit code sent on WhatsApp.")
             }
             return
         }
-        _state.update { it.copy(authBusy = true, authError = null) }
-        viewModelScope.launch {
-            runCatching { auth.linkPhone(auth.credentialFor(verificationId, code)) }
-                .onSuccess { account -> finishVerification(account) }
-                .onFailure { e -> authFailed(e) }
-        }
+        submitOtpAttemptInternal(code)
     }
 
-    fun sendResetOtp(activity: Activity, phoneRaw: String) {
+    fun sendResetOtp(phoneRaw: String) {
         val phone = AuthValidation.normalizePkMobile(phoneRaw)
         if (phone == null) {
             _state.update {
@@ -267,50 +312,41 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        _state.update {
-            it.copy(authBusy = false, authError = null, authNotice = null, pendingPhone = phone)
-        }
-        sendOtpInternal(activity, phone)
+        requestOtpInternal(phone, OtpPurpose.RESET)
     }
 
+    /**
+     * Reset: the new password is held in memory only while the code
+     * is checked on the request doc. When the shop marks it verified
+     * with a reset_token, we sign in with that custom token, set the
+     * password, then best-effort clear the token / mark consumed.
+     */
     fun resetPassword(code: String, newPassword: String, confirm: String) {
-        val auth = authRepo ?: return
-        val verificationId = otpVerificationId
-        val phone = _state.value.pendingPhone
         val problem = when {
-            !AuthValidation.isValidOtp(code) || verificationId == null ->
-                "Please enter the 6-digit OTP code sent to your mobile."
+            pendingResetToken == null && !AuthValidation.isValidOtp(code) ->
+                "Please enter the 6-digit code sent on WhatsApp."
             newPassword != confirm -> "Passwords do not match."
             else -> AuthValidation.passwordProblem(newPassword)
         }
-        if (problem != null || verificationId == null) {
+        if (problem != null) {
             _state.update { it.copy(authError = problem) }
             return
         }
-        _state.update { it.copy(authBusy = true, authError = null) }
-        viewModelScope.launch {
-            runCatching {
-                auth.signInWithPhoneCredential(auth.credentialFor(verificationId, code))
-                auth.setNewPassword(phone, newPassword)
-                auth.currentAccount()
-            }.onSuccess { account ->
-                if (account != null) {
-                    _state.update {
-                        it.copy(authNotice = "Password changed. You are logged in.")
-                    }
-                    finishVerification(account)
-                } else {
-                    _state.update {
-                        it.copy(authBusy = false, authStep = AuthStep.LOGIN,
-                            authNotice = "Password changed. Please log in.")
-                    }
-                }
-            }.onFailure { e -> authFailed(e) }
+        pendingResetPassword = newPassword
+        val token = pendingResetToken
+        if (token != null) {
+            // Code already verified earlier; finish without resubmitting.
+            val requestId = otpRequestId
+            _state.update { it.copy(authBusy = true, authError = null) }
+            viewModelScope.launch { completeReset(token, requestId) }
+        } else {
+            submitOtpAttemptInternal(code)
         }
     }
 
     fun logout() {
         val auth = authRepo ?: return
+        clearOtpRequest()
         viewModelScope.launch {
             runCatching { auth.signOut() }
             statusListener?.remove()
@@ -322,6 +358,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     authStep = AuthStep.LOGIN,
                     authError = null,
                     authNotice = "Logged out.",
+                    pendingPhone = "",
+                    otpRequestedAt = 0L,
+                    otpStatus = null,
+                    otpCustomerMessage = null,
+                    otpAttemptsLeft = null,
                     cart = emptyList(),
                     prescriptionAttachments = emptyList(),
                     lastOrderKey = null,
@@ -332,61 +373,340 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun sendOtpInternal(activity: Activity, phone: String, resend: Boolean = false) {
+    // ---------------------------------------------------- WhatsApp OTP
+
+    /**
+     * Creates a customer_otp_requests doc {uid, phone_e164, purpose,
+     * status: pending, created_at: serverTimestamp} and listens to
+     * it. Reset first bootstraps an anonymous session (the customer
+     * is logged out; rules need a signed-in uid to own the doc).
+     */
+    private fun requestOtpInternal(phone: String, purpose: OtpPurpose) {
         val auth = authRepo ?: return
-        _state.update { it.copy(authBusy = true, authError = null) }
-        auth.sendOtp(
-            activity = activity,
-            phoneE164 = phone,
-            resendToken = if (resend) otpResendToken else null,
-            onCodeSent = { verificationId, token ->
-                otpVerificationId = verificationId
-                otpResendToken = token
+        clearOtpRequest()
+        otpPurpose = purpose
+        _state.update {
+            it.copy(
+                authBusy = true,
+                authError = null,
+                authNotice = null,
+                pendingPhone = phone,
+                otpRequestedAt = System.currentTimeMillis(),
+                otpStatus = OtpStatus.PENDING,
+                otpCustomerMessage = null,
+                otpAttemptsLeft = null,
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                if (purpose == OtpPurpose.RESET) auth.ensureAnonymous()
+                auth.requestOtp(phone, purpose)
+            }.onSuccess { requestId ->
+                // Customer may have navigated away while creating.
+                if (otpPurpose != purpose || _state.value.pendingPhone != phone) {
+                    return@onSuccess
+                }
+                otpRequestId = requestId
+                otpListener = auth.listenOtpRequest(
+                    requestId = requestId,
+                    onUpdate = { update -> onOtpRequestUpdate(update) },
+                    onError = { message ->
+                        if (otpRequestId == requestId) {
+                            otpAttemptInFlight = false
+                            _state.update {
+                                it.copy(authBusy = false, authError = message)
+                            }
+                        }
+                    },
+                )
+                _state.update { it.copy(authBusy = false) }
+            }.onFailure { e ->
+                // Doc never created: allow an immediate retry (no cooldown).
+                _state.update {
+                    it.copy(otpStatus = OtpStatus.FAILED, otpRequestedAt = 0L)
+                }
+                authFailed(e)
+            }
+        }
+    }
+
+    /** Shop PC answered on the request doc. */
+    private fun onOtpRequestUpdate(update: OtpRequestUpdate) {
+        if (update.requestId != otpRequestId) return
+        val message = update.customerMessage
+        when (update.status) {
+            OtpStatus.PENDING -> _state.update {
+                it.copy(
+                    otpStatus = update.status,
+                    otpCustomerMessage = message,
+                    otpAttemptsLeft = update.attemptsLeft,
+                )
+            }
+            OtpStatus.SENT, OtpStatus.WRONG -> {
+                // Desktop stamps "wrong" (+ message/attempts_left) for
+                // a bad code; a "sent" update carrying them while an
+                // attempt is in flight is treated the same way.
+                val attemptAnswered = otpAttemptInFlight &&
+                    (update.status == OtpStatus.WRONG ||
+                        update.attemptsLeft != null || message != null)
+                if (attemptAnswered) {
+                    // Wrong code: show the shop's message exactly;
+                    // attempts left render under the status line.
+                    otpAttemptInFlight = false
+                    otpAttemptTimeoutJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            authBusy = false,
+                            otpStatus = update.status,
+                            otpCustomerMessage = message,
+                            otpAttemptsLeft = update.attemptsLeft,
+                            authError = message ?: wrongCodeMessage(update.attemptsLeft),
+                            authNotice = null,
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            authBusy = if (otpAttemptInFlight) it.authBusy else false,
+                            otpStatus = update.status,
+                            otpCustomerMessage = message,
+                            otpAttemptsLeft = update.attemptsLeft,
+                            authError = null,
+                            authNotice = if (otpAttemptInFlight) it.authNotice else
+                                "We sent a 6-digit code on WhatsApp to " +
+                                    "${_state.value.pendingPhone}.",
+                        )
+                    }
+                }
+            }
+            OtpStatus.FAILED, OtpStatus.EXPIRED, OtpStatus.LOCKED -> {
+                otpAttemptInFlight = false
+                otpAttemptTimeoutJob?.cancel()
                 _state.update {
                     it.copy(
                         authBusy = false,
-                        otpSentAt = System.currentTimeMillis(),
-                        authNotice = "OTP sent to $phone",
+                        otpStatus = update.status,
+                        otpCustomerMessage = message,
+                        otpAttemptsLeft = update.attemptsLeft,
+                        // Offline failure etc.: the shop's own words first.
+                        authError = message ?: when (update.status) {
+                            OtpStatus.FAILED ->
+                                "City Pharmacy could not send the WhatsApp code. " +
+                                    "The shop computer may be offline — " +
+                                    "please try again in a while."
+                            OtpStatus.EXPIRED ->
+                                "This code has expired. " +
+                                    "Please request a new code on WhatsApp."
+                            else ->
+                                "Too many wrong attempts. " +
+                                    "Please request a new code on WhatsApp."
+                        },
+                        authNotice = null,
                     )
                 }
-            },
-            onAutoVerified = { credential: PhoneAuthCredential ->
-                // SMS auto-retrieved: link/sign in without typing.
-                viewModelScope.launch {
-                    val step = _state.value.authStep
-                    runCatching {
-                        if (step == AuthStep.RESET_OTP) {
-                            auth.signInWithPhoneCredential(credential)
-                        } else {
-                            auth.linkPhone(credential)
-                        }
-                    }.onSuccess { account ->
-                        if (step == AuthStep.RESET_OTP) {
-                            _state.update {
-                                it.copy(authBusy = false,
-                                    authNotice = "Mobile verified. Set your new password.")
-                            }
-                        } else {
-                            finishVerification(account)
-                        }
-                    }.onFailure { e -> authFailed(e) }
+            }
+            OtpStatus.VERIFIED -> {
+                otpAttemptInFlight = false
+                otpAttemptTimeoutJob?.cancel()
+                _state.update {
+                    it.copy(
+                        authBusy = true,
+                        otpStatus = update.status,
+                        otpCustomerMessage = message,
+                        otpAttemptsLeft = update.attemptsLeft,
+                        authError = null,
+                        authNotice = "Code verified. One moment…",
+                    )
                 }
-            },
-            onError = { message ->
-                _state.update { it.copy(authBusy = false, authError = message) }
-            },
-        )
+                handleOtpVerified(update)
+            }
+            OtpStatus.CONSUMED, OtpStatus.UNKNOWN -> _state.update {
+                it.copy(
+                    otpStatus = update.status,
+                    otpCustomerMessage = message,
+                    otpAttemptsLeft = update.attemptsLeft,
+                )
+            }
+        }
+    }
+
+    private fun wrongCodeMessage(attemptsLeft: Int?): String = when {
+        attemptsLeft == null -> "Wrong code. Please check the WhatsApp code and try again."
+        attemptsLeft == 1 -> "Wrong code. 1 attempt left."
+        attemptsLeft <= 0 -> "Wrong code. No attempts left — please request a new code."
+        else -> "Wrong code. $attemptsLeft attempts left."
+    }
+
+    /** Submits attempt_hash = sha256hex(requestId + ":" + code) + attempt_at. */
+    private fun submitOtpAttemptInternal(code: String) {
+        val auth = authRepo ?: return
+        val requestId = otpRequestId
+        val status = _state.value.otpStatus
+        val problem = when {
+            requestId == null -> "Please request a code on WhatsApp first."
+            status == OtpStatus.PENDING ->
+                "Waiting for City Pharmacy to send the code on WhatsApp…"
+            status != OtpStatus.SENT && status != OtpStatus.WRONG ->
+                "Please request a new code on WhatsApp."
+            else -> null
+        }
+        if (problem != null || requestId == null) {
+            _state.update { it.copy(authError = problem) }
+            return
+        }
+        otpAttemptInFlight = true
+        _state.update { it.copy(authBusy = true, authError = null, authNotice = null) }
+        viewModelScope.launch {
+            runCatching { auth.submitOtpAttempt(requestId, code) }
+                .onSuccess {
+                    // If the shop never answers the attempt (went
+                    // offline mid-check), stop spinning after 20s.
+                    otpAttemptTimeoutJob?.cancel()
+                    otpAttemptTimeoutJob = viewModelScope.launch {
+                        delay(WhatsAppOtp.WAITING_FOR_SHOP_AFTER_MS)
+                        if (otpAttemptInFlight && otpRequestId == requestId) {
+                            otpAttemptInFlight = false
+                            _state.update {
+                                it.copy(
+                                    authBusy = false,
+                                    authError = "Still waiting for City Pharmacy to " +
+                                        "check the code — the shop computer may be " +
+                                        "offline. Please try again.",
+                                )
+                            }
+                        }
+                    }
+                }
+                .onFailure { e ->
+                    otpAttemptInFlight = false
+                    authFailed(e)
+                }
+        }
+    }
+
+    private fun handleOtpVerified(update: OtpRequestUpdate) {
+        if (otpVerifiedHandledFor == update.requestId) return
+        val auth = authRepo ?: return
+        when (otpPurpose) {
+            OtpPurpose.REGISTER -> {
+                otpVerifiedHandledFor = update.requestId
+                viewModelScope.launch {
+                    // Shop set wa_phone_verified/wa_phone claims before
+                    // marking verified; force-refresh the ID token to
+                    // pick them up (retry briefly for claim lag).
+                    var account: CustomerAccount? = null
+                    for (attempt in 0 until 3) {
+                        account = auth.currentAccount(refreshClaims = true)
+                        if (account?.phoneVerified == true) break
+                        if (attempt < 2) delay(1000)
+                    }
+                    val verified = account
+                    if (verified != null && verified.phoneVerified) {
+                        finishVerification(verified)
+                    } else {
+                        _state.update {
+                            it.copy(
+                                authBusy = false,
+                                authError = update.customerMessage
+                                    ?: "Your number is verified, but your account " +
+                                        "has not updated yet. Please log in again " +
+                                        "in a minute.",
+                                authNotice = null,
+                            )
+                        }
+                    }
+                }
+            }
+            OtpPurpose.RESET -> {
+                val token = update.resetToken
+                if (token == null) {
+                    // Verified, reset_token not in the doc yet — the
+                    // next snapshot carries it.
+                    _state.update {
+                        it.copy(authNotice =
+                            "Code verified. Waiting for City Pharmacy to finish…")
+                    }
+                    return
+                }
+                otpVerifiedHandledFor = update.requestId
+                pendingResetToken = token
+                if (pendingResetPassword.isBlank()) {
+                    _state.update {
+                        it.copy(
+                            authBusy = false,
+                            authNotice = "Mobile verified. Set your new password.",
+                        )
+                    }
+                } else {
+                    viewModelScope.launch {
+                        completeReset(token, update.requestId)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * reset_token -> signInWithCustomToken -> setNewPassword ->
+     * clear reset_token (best effort; rules may refuse after the
+     * uid changes — the shop expires it server-side).
+     */
+    private suspend fun completeReset(resetToken: String, requestId: String?) {
+        val auth = authRepo ?: return
+        val phone = _state.value.pendingPhone
+        val newPassword = pendingResetPassword
+        // Stop listening before the uid changes under us.
+        otpListener?.remove()
+        otpListener = null
+        runCatching {
+            auth.signInWithResetToken(resetToken)
+            auth.setNewPassword(phone, newPassword)
+            if (requestId != null) auth.consumeResetRequest(requestId)
+            auth.currentAccount(refreshClaims = true)
+        }.onSuccess { account ->
+            pendingResetPassword = ""
+            pendingResetToken = null
+            if (account != null) {
+                _state.update {
+                    it.copy(authNotice = "Password changed. You are logged in.")
+                }
+                finishVerification(account)
+            } else {
+                clearOtpRequest()
+                _state.update {
+                    it.copy(
+                        authBusy = false,
+                        authStep = AuthStep.LOGIN,
+                        pendingPhone = "",
+                        otpRequestedAt = 0L,
+                        otpStatus = null,
+                        otpCustomerMessage = null,
+                        otpAttemptsLeft = null,
+                        authNotice = "Password changed. Please log in.",
+                    )
+                }
+            }
+        }.onFailure { e ->
+            // Keep the token so tapping "Set new password" can retry
+            // (e.g. password set failed after sign-in).
+            authFailed(e)
+        }
     }
 
     private suspend fun finishVerification(account: CustomerAccount) {
         val auth = authRepo
+        val phone = account.phoneE164.ifBlank { _state.value.pendingPhone }
         if (auth != null && pendingName.isNotBlank()) {
             runCatching {
-                auth.saveProfile(pendingName, account.phoneE164, pendingEmail)
+                auth.saveProfile(pendingName, phone, pendingEmail)
             }
         }
-        onSignedIn(account.copy(name = pendingName.ifBlank { account.name },
-            email = pendingEmail.ifBlank { account.email }))
+        clearOtpRequest()
+        onSignedIn(account.copy(
+            name = pendingName.ifBlank { account.name },
+            email = pendingEmail.ifBlank { account.email },
+            phoneE164 = phone,
+        ))
     }
 
     private fun onSignedIn(account: CustomerAccount) {
@@ -396,6 +716,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 authError = null,
                 account = account,
                 authStep = AuthStep.DONE,
+                pendingPhone = "",
+                otpRequestedAt = 0L,
+                otpStatus = null,
+                otpCustomerMessage = null,
+                otpAttemptsLeft = null,
                 screen = Screen.PRODUCTS,
             )
         }
@@ -842,6 +1167,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        otpListener?.remove()
+        otpAttemptTimeoutJob?.cancel()
         statusListener?.remove()
         uploadTasks.values.forEach { it.cancel() }
         uploadTasks.clear()
