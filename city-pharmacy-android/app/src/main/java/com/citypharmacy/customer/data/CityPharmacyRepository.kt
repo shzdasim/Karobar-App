@@ -111,7 +111,7 @@ class CityPharmacyRepository(
                 "Unsupported prescription file type: ${file.contentType}"
             }
             require(file.sizeBytes in 1..PrescriptionFileRules.MAX_SIZE_BYTES) {
-                "Prescription file "${file.fileName}" must be 10 MB or smaller."
+                "Prescription file \"${file.fileName}\" must be 10 MB or smaller."
             }
         }
         val payload = mapOf(
