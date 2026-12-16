@@ -496,7 +496,8 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                     Text(
                         "Your cart contains a controlled (narcotic) medicine. " +
                             "It can only be supplied against a valid prescription. " +
-                            "Write the prescription reference below and keep the original " +
+                            "Attach a clear photo or PDF of the prescription, write " +
+                            "the prescription reference, and keep the original " +
                             "prescription ready — the pharmacy will verify it before supplying.",
                         fontSize = 13.sp,
                     )
@@ -506,6 +507,23 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                         label = { Text("Prescription reference *") },
                         placeholder = { Text("e.g. Dr. name + date, or prescription no.") },
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    PrescriptionUploadSection(
+                        attachments = state.prescriptionAttachments,
+                        error = state.prescriptionError,
+                        onAddFiles = { uris, localPath, fallbackContentType ->
+                            viewModel.addPrescriptionFiles(uris, localPath, fallbackContentType)
+                        },
+                        onReplaceFile = { attachmentId, uri, localPath, fallbackContentType ->
+                            viewModel.replacePrescriptionFile(
+                                attachmentId, uri, localPath, fallbackContentType
+                            )
+                        },
+                        onRemoveFile = viewModel::removePrescriptionFile,
+                        onRetryUpload = viewModel::retryPrescriptionUpload,
+                        onCancelUpload = viewModel::cancelPrescriptionUpload,
+                        onClearError = viewModel::clearPrescriptionError,
                     )
                 }
             }
@@ -544,6 +562,10 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                         "Please enter your delivery address."
                     state.cartHasNarcotic && prescriptionRef.isBlank() ->
                         "A prescription reference is required for the controlled medicine in your cart."
+                    state.cartHasNarcotic && state.uploadedPrescriptionFiles.isEmpty() ->
+                        "Please attach a photo or PDF of your prescription for the controlled medicine in your cart."
+                    state.cartHasNarcotic && state.hasUnfinishedPrescriptionUploads ->
+                        "Please wait for the prescription upload to finish — or retry/remove any failed file."
                     else -> null
                 }
                 if (formError == null) {

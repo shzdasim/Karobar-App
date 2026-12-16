@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Pharmacy Android — prescription upload preview (not the APK)</title>
+<style>
+  *{box-sizing:border-box;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+  body{margin:0;background:#e8e4da;display:flex;flex-direction:column;align-items:center;padding:18px}
+  .banner{background:#B45309;color:#fff;font-weight:700;padding:8px 18px;border-radius:999px;font-size:14px;margin-bottom:14px;text-align:center}
+  .phone{width:390px;height:1360px;background:#FAF8F3;border-radius:38px;border:10px solid #1c2420;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 18px 40px rgba(0,0,0,.25)}
+  .topbar{background:#064E3B;color:#fff;padding:18px 18px 14px;display:flex;gap:12px;align-items:center}
+  .back{font-size:20px}
+  .topbar h1{margin:0;font-size:21px;letter-spacing:.4px}
+  .topbar h1 b{color:#f2c879}
+  .topbar p{margin:2px 0 0;font-size:12.5px;opacity:.85}
+  .body{flex:1;overflow:hidden;padding:14px 16px}
+  h2{font-size:19px;margin:2px 0 12px}
+  .chips{display:flex;gap:8px;margin:0 0 12px}
+  .chip{padding:7px 14px;border-radius:999px;border:1.5px solid #c9d4cd;font-size:13px;background:#fff}
+  .chip.on{background:#064E3B;color:#fff;border-color:#064E3B;font-weight:700}
+  .field{background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;padding:11px 14px;margin-bottom:11px;font-size:14px;color:#39423d}
+  .field small{display:block;color:#8a938e;font-size:11.5px;margin-bottom:2px}
+  .warn{background:#FBF0DC;border-radius:14px;padding:14px;margin-bottom:11px}
+  .warn .head{color:#B45309;font-weight:800}
+  .warn p{font-size:13px;margin:6px 0 10px;line-height:1.45}
+  .warn .field{margin:0 0 12px}
+  .rxhead{display:flex;justify-content:space-between;align-items:center}
+  .rxhead b{font-size:14px}
+  .count{font-size:12px;color:#7a847e}
+  .rules{font-size:12px;color:#7a847e;margin:5px 0 10px;line-height:1.45}
+  .file{background:#fff;border-radius:12px;padding:10px;margin-bottom:8px}
+  .frow{display:flex;gap:10px;align-items:center}
+  .thumb{width:52px;height:52px;border-radius:10px;background:#E3EFE9;flex:none;overflow:hidden;position:relative}
+  /* CSS-drawn prescription paper thumbnail (sample, no real document) */
+  .paper{position:absolute;inset:7px 10px;background:#fff;border:1px solid #c9d4cd;border-radius:3px;padding:6px 5px}
+  .paper i{display:block;height:3px;background:#b9c6be;border-radius:2px;margin-bottom:4px}
+  .paper i.short{width:55%}
+  .paper .cross{position:absolute;top:3px;right:4px;color:#064E3B;font-weight:900;font-size:11px;line-height:1}
+  .pdfthumb{background:#FBF0DC;color:#B45309;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;font-size:10px;gap:1px}
+  .pdfthumb span{font-size:19px;line-height:1}
+  .fname{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .fmeta{font-size:12px;color:#7a847e;margin-top:1px}
+  .status{font-size:12px;font-weight:700;margin-top:2px}
+  .up{color:#064E3B}.done{color:#064E3B}.fail{color:#B3261E}
+  .bar{height:6px;background:#E3EFE9;border-radius:999px;margin-top:8px;overflow:hidden}
+  .bar i{display:block;height:100%;width:62%;background:#064E3B;border-radius:999px}
+  .ferr{font-size:12px;color:#B3261E;margin-top:6px}
+  .actions{display:flex;justify-content:flex-end;gap:2px;margin-top:4px}
+  .actions button{border:0;background:none;color:#064E3B;font-weight:700;font-size:13px;padding:6px 8px;cursor:pointer}
+  .actions .del{color:#B3261E}
+  .add{width:100%;border:1.5px solid #064E3B;background:#fff;color:#064E3B;border-radius:12px;padding:12px;font-weight:700;font-size:14px}
+  .sources{display:flex;gap:8px;margin-top:8px}
+  .sources div{flex:1;background:#fff;border:1.5px solid #d8ddd9;border-radius:12px;text-align:center;padding:9px 2px;font-size:11.5px;font-weight:700;color:#39423d}
+  .sources span{display:block;font-size:17px;margin-bottom:2px}
+  .total{background:#fff;border-radius:14px;padding:14px;font-size:14px;margin-bottom:12px}
+  .total .row{display:flex;justify-content:space-between;margin-bottom:5px}
+  .total .grand{font-weight:800;font-size:16px;color:#064E3B;border-top:1px solid #eee;padding-top:8px}
+  .cta{background:#064E3B;color:#fff;text-align:center;border-radius:14px;padding:16px;font-weight:800;font-size:16px}
+  .sample{font-size:11px;color:#9a958a;text-align:center;margin-top:10px}
+  .nav{display:flex;background:#fff;border-top:1px solid #e3e6e2;padding:10px 0 14px}
+  .nav div{flex:1;text-align:center;font-size:12px;color:#7a847e}
+  .nav .on{color:#064E3B;font-weight:800}
+  .nav span{display:block;font-size:19px;margin-bottom:2px}
+</style></head><body>
+<div class="banner">DESIGN PREVIEW — HTML mockup, NOT the Android APK · sample prescription files</div>
+<div class="phone">
+  <div class="topbar"><div class="back">←</div><div><h1>CITY <b>PHARMACY</b></h1><p>Order medicines</p></div></div>
+  <div class="body">
+    <h2>Checkout</h2>
+    <div class="chips"><div class="chip on">Home delivery</div><div class="chip">Pickup from shop</div></div>
+    <div class="warn">
+      <div class="head">⚠ Prescription required</div>
+      <p>Your cart contains a controlled (narcotic) medicine. It can only be supplied against a valid prescription. Attach a clear photo or PDF of the prescription, write the prescription reference, and keep the original ready — the pharmacy will verify it before supplying.</p>
+      <div class="field"><small>Prescription reference *</small>Dr. Khan — 14 Dec 2026</div>
+      <div class="rxhead"><b>Prescription photo / PDF *</b><span class="count">3 of 5 attached</span></div>
+      <div class="rules">Attach up to 5 clear files (JPG, PNG, WebP or PDF, max 10 MB each). They upload privately for the pharmacy — no public link is created.</div>
+
+      <div class="file">
+        <div class="frow">
+          <div class="thumb"><div class="paper"><span class="cross">✚</span><i></i><i></i><i class="short"></i><i></i><i class="short"></i></div></div>
+          <div style="flex:1;min-width:0">
+            <div class="fname">prescription_20261216_0751.jpg</div>
+            <div class="fmeta">2.4 MB · JPEG</div>
+            <div class="status up">Uploading… 62%</div>
+          </div>
+        </div>
+        <div class="bar"><i></i></div>
+        <div class="actions"><button>✕ Cancel upload</button><button>Replace</button><button class="del">🗑 Remove</button></div>
+      </div>
+
+      <div class="file">
+        <div class="frow">
+          <div class="thumb pdfthumb"><span>📄</span>PDF</div>
+          <div style="flex:1;min-width:0">
+            <div class="fname">dr-khan-prescription.pdf</div>
+            <div class="fmeta">318 KB · PDF</div>
+            <div class="status done">✓ Uploaded</div>
+          </div>
+        </div>
+        <div class="actions"><button>Replace</button><button class="del">🗑 Remove</button></div>
+      </div>
+
+      <div class="file">
+        <div class="frow">
+          <div class="thumb"><div class="paper"><span class="cross">✚</span><i></i><i class="short"></i><i></i><i class="short"></i></div></div>
+          <div style="flex:1;min-width:0">
+            <div class="fname">IMG_2041.png</div>
+            <div class="fmeta">4.1 MB · PNG</div>
+            <div class="status fail">⚠ Upload failed</div>
+          </div>
+        </div>
+        <div class="ferr">Upload failed. Check your internet and tap Retry.</div>
+        <div class="actions"><button>↻ Retry</button><button>Replace</button><button class="del">🗑 Remove</button></div>
+      </div>
+
+      <button class="add">+ Add another prescription file</button>
+      <div class="sources">
+        <div><span>📷</span>Take photo</div>
+        <div><span>🖼</span>Choose from gallery</div>
+        <div><span>📄</span>Attach PDF</div>
+      </div>
+    </div>
+    <div class="total">
+      <div class="row"><span>Tramadol 50mg (Pack) × 1</span><span>Rs 450</span></div>
+      <div class="row grand"><span>Total · Cash on delivery</span><span>Rs 450</span></div>
+    </div>
+    <div class="cta">Place order</div>
+    <div class="sample">Sample data for preview only — order waits until every prescription file shows “Uploaded”.</div>
+  </div>
+  <div class="nav">
+    <div><span>💊</span>Medicines</div>
+    <div class="on"><span>🛒</span>Cart</div>
+    <div><span>✅</span>My order</div>
+  </div>
+</div>
+</body></html>

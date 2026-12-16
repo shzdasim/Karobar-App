@@ -6,3 +6,8 @@ app/build/
 local.properties
 # Real Firebase config: never commit. See README "Firebase setup".
 app/google-services.json
+
+# Release signing: never commit keystores (CI secret only).
+*.keystore
+*.jks
+keystore.properties

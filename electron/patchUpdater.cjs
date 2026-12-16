@@ -7,7 +7,23 @@ const crypto = require('crypto');
 const https = require('https');
 const http = require('http');
 
+// Update channel isolation: the public nodejs build has no
+// electron/build-channel.json and keeps the electron-latest manifest.
+// The city-pharmacy branch ships build-channel.json pointing at its own
+// rolling release, so a City Pharmacy install can never patch itself
+// into the public build (which has no customer-app features), and vice
+// versa.
+function readBuildChannel() {
+  try {
+    const p = path.join(__dirname, 'build-channel.json');
+    if (fs.existsSync(p)) return JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch (_) {}
+  return null;
+}
+
+const BUILD_CHANNEL = readBuildChannel();
 const PATCH_MANIFEST_URL =
+  (BUILD_CHANNEL && BUILD_CHANNEL.patchManifestUrl) ||
   'https://github.com/shzdasim/Karobar-App/releases/download/electron-latest/patch-manifest.json';
 
 function compareSemver(a, b) {
@@ -196,6 +212,8 @@ async function downloadAndApplyPatch(manifest, userDataDir, onProgress) {
 }
 
 module.exports = {
+  BUILD_CHANNEL,
+  PATCH_MANIFEST_URL,
   compareSemver,
   resolveAppPaths,
   getEffectiveVersion,

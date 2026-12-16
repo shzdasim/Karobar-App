@@ -29,6 +29,7 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const { recordHistory } = require('./documentHistory');
 const customerAppSettings = require('./customerAppSettings');
+const rxFiles = require('./customerAppPrescriptions');
 const {
   ORDER_STATUSES, STAGE_AT_COLUMN, availableStockForProducts, loadSaleInvoiceLink,
 } = require('./bookerOrders');
@@ -100,6 +101,15 @@ function customerOrderPayloadHash(p) {
       || String(a.sell_kind).localeCompare(String(b.sell_kind))),
     prescription_refs: (Array.isArray(p.prescription_refs) ? p.prescription_refs : [])
       .map(String).sort(),
+    prescription_files: (Array.isArray(p.prescription_files) ? p.prescription_files : [])
+      .map((f) => ({
+        storage_path: String(f?.storage_path || ''),
+        file_name: String(f?.file_name || ''),
+        content_type: String(f?.content_type || ''),
+        size_bytes: Number(f?.size_bytes) || 0,
+        uploaded_at: String(f?.uploaded_at || ''),
+      }))
+      .sort((a, b) => a.storage_path.localeCompare(b.storage_path)),
     note: String(p.note || ''),
     catalogue_version_seen: p.catalogue_version_seen || null,
   };
@@ -255,11 +265,21 @@ async function importCustomerOrder(db, payload, actor = {}) {
 
   const prescriptionRefs = (Array.isArray(p.prescription_refs) ? p.prescription_refs : [])
     .map((r) => String(r).trim()).filter(Boolean).slice(0, 10);
+  // Uploaded prescription files (metadata only, no URLs): validated
+  // against the placing customer's uid — the watcher's relay uid, or
+  // payload uid on the desk import endpoint. Throws 422 on any
+  // path/type/size violation (customerAppPrescriptions.js).
+  const prescriptionFiles = rxFiles.validatePrescriptionFiles(
+    p.prescription_files, { uid: actor.relayUid || p.uid || null });
+  const prescriptionStatus = prescriptionFiles.length
+    ? 'pending_review'
+    : (prescriptionRefs.length ? 'reference_only' : 'none');
   const rawLines = Array.isArray(p.lines) ? p.lines : null;
   if (rawLines === null) {
     throw reject('lines_invalid', 'lines must be an array.', 'lines');
   }
-  if (rawLines.length === 0 && prescriptionRefs.length === 0) {
+  if (rawLines.length === 0 && prescriptionRefs.length === 0
+    && prescriptionFiles.length === 0) {
     throw reject('empty_order',
       'An order needs at least one line, or a prescription photo to order from.', 'lines');
   }
@@ -370,7 +390,13 @@ async function importCustomerOrder(db, payload, actor = {}) {
   // prescription_hold + the flag, and accept/pack/convert/dispatch are
   // all guarded until a prescription is recorded. Non-narcotic Rx and
   // controlled lines have no gate and no pickup-only rule at all.
-  const prescriptionHold = hasNarcotic && prescriptionRefs.length === 0;
+  // Uploaded files do NOT lift the hold by themselves: a pharmacist
+  // must view + explicitly accept them at the desk (audited). The
+  // legacy reference-only path (text ref, no file) still lifts it,
+  // marked prescription_reference_only so nobody mistakes it for a
+  // reviewed upload.
+  const prescriptionHold = hasNarcotic
+    && (prescriptionFiles.length > 0 || prescriptionRefs.length === 0);
   // Prescription-photo-only orders have no priced lines yet: the
   // pharmacist builds the order at the desk, so min-order does not apply.
   const prescriptionOnly = lines.length === 0;
@@ -398,7 +424,13 @@ async function importCustomerOrder(db, payload, actor = {}) {
   if (Number(prior.n) === 0) flags.push('first_order');
   if (Number(prior.refused) > 0) flags.push('refused_cod_history');
   if (prescriptionHold) flags.push('narcotic_prescription_hold');
-  else if (hasNarcotic) flags.push('narcotic_prescription_attached');
+  if (hasNarcotic && (prescriptionRefs.length || prescriptionFiles.length)) {
+    flags.push('narcotic_prescription_attached');
+  }
+  if (prescriptionFiles.length) flags.push('prescription_pending_review');
+  if (prescriptionRefs.length && !prescriptionFiles.length) {
+    flags.push('prescription_reference_only');
+  }
   if (prescriptionOnly) flags.push('rx');
   if (confirmedTotal >= Number(settings.high_value_confirm_threshold)
     && Number(settings.high_value_confirm_threshold) > 0) flags.push('high_value');
@@ -430,6 +462,7 @@ async function importCustomerOrder(db, payload, actor = {}) {
   }
   if (flags.some((f) => ['first_order', 'high_value', 'rx',
     'narcotic_prescription_hold', 'narcotic_prescription_attached',
+    'prescription_pending_review',
     'refused_cod_history'].includes(f))) {
     flags.push('confirm_call_required');
   }
@@ -442,15 +475,18 @@ async function importCustomerOrder(db, payload, actor = {}) {
           estimated_total, confirmed_total, delivery_fee, idempotency_key, payload_hash,
           customer_name, customer_phone, customer_address, customer_area,
           fulfilment, payment_method, prescription_refs, source_catalogue_version,
-          duplicate_flag, desk_flags, relay_uid, received_at)
+          duplicate_flag, desk_flags, relay_uid, prescription_files,
+          prescription_status, received_at)
        VALUES (?, 'customer_app', NULL, NULL, 'received', ?, ?, ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [reference, note, subtotal, confirmedTotal, deliveryFee, idemKey, payloadHash,
         name, phone, address, area, fulfilment, paymentMethod,
         JSON.stringify(prescriptionRefs),
         p.catalogue_version_seen ? String(p.catalogue_version_seen).slice(0, 64) : null,
         duplicateFlag, JSON.stringify(flags),
-        actor.relayUid ? String(actor.relayUid).slice(0, 128) : null]);
+        actor.relayUid ? String(actor.relayUid).slice(0, 128) : null,
+        prescriptionFiles.length ? JSON.stringify(prescriptionFiles) : null,
+        prescriptionStatus]);
     const orderId = ins.insertId;
     for (const l of lines) {
       await conn.query(
@@ -509,6 +545,8 @@ async function importCustomerOrder(db, payload, actor = {}) {
       customer_phone: phone, fulfilment, payment_method: paymentMethod,
       subtotal, delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
       lines: lines.length, prescription_refs: prescriptionRefs.length,
+      prescription_files: prescriptionFiles.length,
+      prescription_status: prescriptionStatus,
       has_narcotic: hasNarcotic, prescription_hold: prescriptionHold,
       flags, source: actor.source || 'system-import',
     });
@@ -573,10 +611,59 @@ function confirmedSubtotal(items) {
 // product re-classified after import, is reflected immediately — the
 // stored desk flag is never the authority). True only while a narcotic
 // line would actually be dispensed and no prescription is recorded.
+// Effective prescription review state, deriving the legacy cases a
+// pre-upload row can be in: files present but never stamped =
+// pending_review; refs only = reference_only (legacy text path).
+function prescriptionStatusFor(order) {
+  const stored = String(order?.prescription_status || '').trim();
+  const files = rxFiles.parsePrescriptionFiles(order?.prescription_files);
+  if (files.length) {
+    return ['pending_review', 'accepted', 'rejected'].includes(stored)
+      ? stored : 'pending_review';
+  }
+  if (parseRefs(order?.prescription_refs).length > 0) return 'reference_only';
+  return 'none';
+}
+function prescriptionEvidenceFor(order) {
+  if (rxFiles.parsePrescriptionFiles(order?.prescription_files).length) return 'files';
+  if (parseRefs(order?.prescription_refs).length > 0) return 'reference_only';
+  return 'none';
+}
+
 function prescriptionHoldFor(order, items) {
-  if (parseRefs(order?.prescription_refs).length > 0) return false;
-  return (items || []).some((it) => lineEffectiveQty(it) > 0
+  const dispensingNarcotic = (items || []).some((it) => lineEffectiveQty(it) > 0
     && it.line_state !== 'unavailable' && isNarcotic(it));
+  if (!dispensingNarcotic) return false;
+  // Uploaded files: only a pharmacist's explicit accept (after
+  // viewing, audited) releases the hold. A text reference recorded
+  // alongside uploaded files does NOT bypass review.
+  if (prescriptionEvidenceFor(order) === 'files') {
+    return prescriptionStatusFor(order) !== 'accepted';
+  }
+  // Legacy reference-only path: a recorded reference releases the
+  // hold (marked reference_only in the serialization).
+  if (prescriptionEvidenceFor(order) === 'reference_only') return false;
+  return true;
+}
+
+function prescriptionHoldReasonFor(order, items) {
+  if (!prescriptionHoldFor(order, items)) return null;
+  const status = prescriptionStatusFor(order);
+  if (status === 'rejected') {
+    return 'Narcotic medicine held: the uploaded prescription was '
+      + 'rejected by the pharmacist'
+      + (order?.prescription_reject_reason
+        ? ` (${order.prescription_reject_reason})` : '')
+      + '. Never dispense without an accepted prescription.';
+  }
+  if (status === 'pending_review') {
+    return 'Narcotic medicine held: prescription uploaded and awaiting '
+      + 'pharmacist review. View the prescription and accept it before '
+      + 'accepting, packing or invoicing — never dispense without one.';
+  }
+  return 'Narcotic medicine ordered without a prescription — held. '
+    + 'Record a prescription before accepting, packing or invoicing; '
+    + 'never dispense without one.';
 }
 
 function serializeCustomerOrder(order, items, invoice) {
@@ -616,11 +703,19 @@ function serializeCustomerOrder(order, items, invoice) {
   const subtotal = r2(lines.reduce((s, l) => s + l.line_total, 0));
   const confSubtotal = confirmedSubtotal(items);
   const prescriptionHold = prescriptionHoldFor(order, items);
-  // Stored flags reconciled with the live hold (legacy orders and
-  // desk-recorded prescriptions included).
+  const prescriptionStatus = prescriptionStatusFor(order);
+  const prescriptionEvidence = prescriptionEvidenceFor(order);
+  const prescriptionFiles = rxFiles.parsePrescriptionFiles(order.prescription_files);
+  // Stored flags reconciled with the live hold/review state (legacy
+  // orders and desk-recorded prescriptions included).
   const flags = parseFlags(order.desk_flags)
-    .filter((f) => f !== 'narcotic_prescription_hold');
+    .filter((f) => !['narcotic_prescription_hold',
+      'prescription_pending_review', 'prescription_rejected',
+      'prescription_reference_only'].includes(f));
   if (prescriptionHold) flags.push('narcotic_prescription_hold');
+  if (prescriptionStatus === 'pending_review') flags.push('prescription_pending_review');
+  if (prescriptionStatus === 'rejected') flags.push('prescription_rejected');
+  if (prescriptionEvidence === 'reference_only') flags.push('prescription_reference_only');
   return {
     id: order.id,
     reference: order.reference,
@@ -636,6 +731,18 @@ function serializeCustomerOrder(order, items, invoice) {
     payment_method: order.payment_method || null,
     note: order.delivery_note || null,
     prescription_refs: parseRefs(order.prescription_refs),
+    // Uploaded files, desk-safe: index-addressed metadata only, no
+    // storage/local paths. Bytes come from the audited endpoint
+    // GET /customer-app/orders/:id/prescription-files/:index.
+    prescription_files: prescriptionFiles.map(
+      (f, i) => rxFiles.serializePrescriptionFile(f, i)),
+    prescription_status: prescriptionStatus,
+    prescription_evidence: prescriptionEvidence,
+    prescription_viewed_by: order.prescription_viewed_by ?? null,
+    prescription_viewed_at: order.prescription_viewed_at || null,
+    prescription_reviewed_by: order.prescription_reviewed_by ?? null,
+    prescription_reviewed_at: order.prescription_reviewed_at || null,
+    prescription_reject_reason: order.prescription_reject_reason || null,
     source_catalogue_version: order.source_catalogue_version || null,
     subtotal,
     estimated_total: Number(order.estimated_total),
@@ -647,11 +754,7 @@ function serializeCustomerOrder(order, items, invoice) {
     duplicate_flag: Number(order.duplicate_flag) === 1,
     flags,
     prescription_hold: prescriptionHold,
-    prescription_hold_reason: prescriptionHold
-      ? 'Narcotic medicine ordered without a prescription — held. '
-        + 'Record a prescription before accepting, packing or invoicing; '
-        + 'never dispense without one.'
-      : null,
+    prescription_hold_reason: prescriptionHoldReasonFor(order, items),
     confirm_call_at: order.confirm_call_at || null,
     confirm_call_by: order.confirm_call_by || null,
     confirm_call_note: order.confirm_call_note || null,
@@ -705,6 +808,9 @@ module.exports = {
   classifyProduct,
   isNarcotic,
   prescriptionHoldFor,
+  prescriptionStatusFor,
+  prescriptionEvidenceFor,
+  prescriptionHoldReasonFor,
   normalizePhone,
   customerOrderPayloadHash,
   nextCustomerReference,

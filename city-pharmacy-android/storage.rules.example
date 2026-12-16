@@ -1,0 +1,30 @@
+rules_version = '2';
+// SUGGESTED Cloud Storage rules for prescription uploads — review/merge
+// with any existing rules in the same Firebase project before deploying.
+// Desktop Karobar reads the files with the Admin SDK (bypasses rules);
+// the customer app can only write/delete under its own anonymous uid and
+// can never read/list, so no download URL is ever created or needed.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}
+    // orderDraftId is the order's idempotency_key / customer_orders doc id.
+    match /prescriptions/{uid}/{orderDraftId}/{fileName} {
+      allow create, update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType in [
+             'image/jpeg', 'image/png', 'image/webp', 'application/pdf'
+           ];
+      // Remove/replace before the order is placed.
+      allow delete: if request.auth != null
+        && request.auth.uid == uid;
+      allow read, list: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

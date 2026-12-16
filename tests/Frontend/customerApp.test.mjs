@@ -119,7 +119,7 @@ test("desk page separates channels; no wholesale conversion path", () => {
   assert.match(detail, /prescription-refs/);
   assert.match(detail, /Narcotic — prescription required/);
   assert.doesNotMatch(detail, /strict_rx|Strict Rx/);
-  assert.match(detail, /arrives with the relay \(Phase 2\)/);
+  assert.match(detail, /prescription-accept/);
 });
 
 test("nav entry hidden while ordering OFF; badge from hook", () => {

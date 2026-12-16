@@ -34,6 +34,7 @@ const svc = require('./customerAppOrders');
 const customerAppSettings = require('./customerAppSettings');
 const { FirebaseRelayAdapter, resolveRelayMode } = require('./customerAppRelay');
 const { buildStatusDoc } = require('./customerAppStatus');
+const rxFiles = require('./customerAppPrescriptions');
 
 const RETRY_BASE_MS = 30 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
@@ -156,6 +157,48 @@ async function handleOrderData(data, relay, deps = {}) {
     return { outcome: 'held', reason: 'transient' };
   }
 
+  // Prescription files: pull the bytes from Firebase Storage (Admin
+  // SDK, deps.storage mockable in tests) into local storage now, so
+  // the desk can view them without waiting on Firebase later. The
+  // order is already imported and HELD until a pharmacist accepts,
+  // so a download failure never loses or dispenses anything: the
+  // doc stays pending and the retry replays the import idempotently
+  // and re-attempts only the missing files.
+  let prescriptionDownload = null;
+  if ((result.prescription_files || []).length && result.id) {
+    try {
+      const loadedForRx = await svc.loadCustomerOrder(pool, result.id);
+      const download = deps.downloadPrescriptions
+        || ((order) => rxFiles.ensureLocalPrescriptionFiles(
+          order, { storage: deps.storage }));
+      prescriptionDownload = await download(loadedForRx.order);
+    } catch (e) {
+      prescriptionDownload = { downloaded: 0, failed: result.prescription_files.length };
+      console.error('[customer-app] prescription download failed '
+        + '(order held, will retry):', e.message);
+    }
+    if (prescriptionDownload.failed > 0) {
+      try {
+        const loaded = await svc.loadCustomerOrder(pool, result.id).catch(() => null);
+        const doc = buildStatusDoc(
+          loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, null) : result,
+          loaded?.order || {
+            idempotency_key: payload.idempotency_key, relay_uid: uid || null,
+          });
+        await relay.writeOrderStatus(result.reference, doc);
+      } catch (e) {
+        console.error('[customer-app] status write failed:', e.message);
+      }
+      scheduleRetry(docId, relay, deps);
+      return {
+        outcome: 'imported-prescription-pending',
+        reference: result.reference,
+        already_submitted: Boolean(result.already_submitted),
+        prescription_download: prescriptionDownload,
+      };
+    }
+  }
+
   clearRetry(docId);
   // Status doc first (the app is listening on it), then the stamp.
   // Either failing leaves the order safely imported on the desk; the
@@ -163,9 +206,11 @@ async function handleOrderData(data, relay, deps = {}) {
   try {
     const loaded = result.id
       ? await svc.loadCustomerOrder(pool, result.id).catch(() => null) : null;
-    const doc = buildStatusDoc(result, loaded?.order || {
-      idempotency_key: payload.idempotency_key, relay_uid: uid || null,
-    });
+    const doc = buildStatusDoc(
+      loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, null) : result,
+      loaded?.order || {
+        idempotency_key: payload.idempotency_key, relay_uid: uid || null,
+      });
     await relay.writeOrderStatus(result.reference, doc);
     await relay.updateOrderDoc(docId, {
       relay_status: 'imported',
@@ -184,6 +229,8 @@ async function handleOrderData(data, relay, deps = {}) {
   return {
     outcome: 'imported', reference: result.reference,
     already_submitted: Boolean(result.already_submitted),
+    ...(prescriptionDownload
+      ? { prescription_download: prescriptionDownload } : {}),
   };
 }
 

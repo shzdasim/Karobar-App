@@ -246,6 +246,41 @@ async function ensureDb() {
   return db || init();
 }
 
+// Firebase Admin Storage bucket of the same shop project (customer-app
+// prescription downloads). The bucket name comes from the shop's saved
+// web config (storageBucket — a public client identifier) or
+// CUSTOMER_APP_STORAGE_BUCKET; the Admin app itself is initialized
+// with credentials only, so getStorage(app).bucket(name) needs the
+// explicit name. Throws a coded 503 when Firebase or the bucket is
+// not configured — never guesses a bucket name from the project id
+// (the default bucket suffix differs across project generations).
+async function ensureStorageBucket() {
+  const live = await ensureDb();
+  if (!live || !app) {
+    const err = new Error(
+      'Firebase Storage is not configured: configure the shop Firebase '
+      + 'project on the Bookers page first.'
+      + (initError ? ` (${initError})` : ''));
+    err.code = 'CUSTOMER_APP_STORAGE_NOT_CONFIGURED';
+    err.status = 503;
+    throw err;
+  }
+  const bucketName = String(process.env.CUSTOMER_APP_STORAGE_BUCKET || '').trim()
+    || (await getWebConfig())?.storageBucket
+    || '';
+  if (!bucketName) {
+    const err = new Error(
+      'Firebase Storage bucket is not configured: save the shop web '
+      + 'config (with storageBucket) on the Bookers page, or set '
+      + 'CUSTOMER_APP_STORAGE_BUCKET.');
+    err.code = 'CUSTOMER_APP_STORAGE_NOT_CONFIGURED';
+    err.status = 503;
+    throw err;
+  }
+  const { getStorage } = require('firebase-admin/storage');
+  return getStorage(app).bucket(bucketName);
+}
+
 // Current Firestore handle (null when the mailbox is disabled). No lazy
 // init — init is explicit (boot, save, test, disconnect) so a sync caller
 // can never block on credential I/O.
@@ -431,6 +466,7 @@ module.exports = {
   init,
   reconnect,
   ensureDb,
+  ensureStorageBucket,
   getDb,
   isEnabled,
   getInitError,

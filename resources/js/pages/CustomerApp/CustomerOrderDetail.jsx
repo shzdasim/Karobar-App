@@ -3,7 +3,7 @@
 // shown plainly. Retail only — there is deliberately no wholesale
 // conversion path here; convert-to-invoice creates the retail invoice
 // server-side and shows its SI number.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
@@ -47,6 +47,13 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
   const [refuseBlocklist, setRefuseBlocklist] = useState(false);
   const [rxView, setRxView] = useState(null); // {ref, message, available}
   const [rxRefDraft, setRxRefDraft] = useState("");
+  const [rxBlobs, setRxBlobs] = useState({}); // file index -> object URL (audited view)
+  const [rxRejectOpen, setRxRejectOpen] = useState(false);
+  const [rxRejectReason, setRxRejectReason] = useState("");
+  const rxBlobUrls = useRef([]);
+  useEffect(() => () => {
+    rxBlobUrls.current.forEach((u) => URL.revokeObjectURL(u));
+  }, []);
   const [lineDraft, setLineDraft] = useState({}); // lineId -> {qty, note}
 
   const load = useCallback(async () => {
@@ -124,6 +131,55 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
       () => axios.post(`/api/customer-app/orders/${order.id}/prescription-view`, { ref }),
       null)
       .then((d) => { if (d) setRxView(d); });
+  };
+
+  // Fetching a file IS the audited view (server logs viewer + order
+  // before serving bytes) — deliberately click-to-view, never
+  // auto-loaded when the modal opens.
+  const viewPrescriptionFile = async (file, download = false) => {
+    if (busy) return;
+    setBusy(`rx-file-${file.index}`);
+    try {
+      const { data } = await axios.get(
+        `/api/customer-app/orders/${order.id}/prescription-files/${file.index}`,
+        { params: download ? { download: 1 } : {}, responseType: "blob" });
+      const url = URL.createObjectURL(data);
+      rxBlobUrls.current.push(url);
+      if (download) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = file.file_name || "prescription";
+        a.click();
+      } else {
+        setRxBlobs((m) => ({ ...m, [file.index]: url }));
+      }
+      // Viewing stamps prescription_viewed_by server-side; reload so
+      // Accept enables for the pharmacist who just viewed.
+      await load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not load prescription file")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const acceptPrescription = () => {
+    run("rx-accept",
+      () => axios.post(`/api/customer-app/orders/${order.id}/prescription-accept`, {}),
+      () => `Prescription accepted for ${order.reference} — hold lifted.`);
+  };
+
+  const rejectPrescription = () => {
+    if (!rxRejectReason.trim()) {
+      toast.error("A reason is required to reject a prescription.");
+      return;
+    }
+    run("rx-reject",
+      () => axios.post(`/api/customer-app/orders/${order.id}/prescription-reject`,
+        { reason: rxRejectReason.trim() }),
+      () => `Prescription rejected for ${order.reference} — order held.`)
+      .then((d) => { if (d) { setRxRejectOpen(false); setRxRejectReason(""); } });
   };
 
   const recordPrescription = () => {
@@ -229,13 +285,20 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
             {prescriptionHold && (
               <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-3.5 space-y-2" role="alert">
                 <h4 className="text-sm font-bold text-rose-800 dark:text-rose-200">
-                  Held — narcotic medicine, no prescription
+                  Held — narcotic medicine, no prescription accepted
                 </h4>
                 <p className="text-sm text-rose-800 dark:text-rose-200">
                   {order.prescription_hold_reason
                     || "This order contains a narcotic ordered without a prescription. It cannot be accepted, packed or invoiced until a prescription is recorded — never dispense a narcotic without one."}
                 </p>
-                {canManage && (
+                {canManage && (order.prescription_files || []).length > 0 && (
+                  <p className="text-sm font-semibold text-rose-800 dark:text-rose-200">
+                    View the uploaded prescription below, then Accept it to lift
+                    the hold (or Reject it with a reason). A text reference alone
+                    cannot lift this hold.
+                  </p>
+                )}
+                {canManage && !(order.prescription_files || []).length && (
                   <div className="flex flex-wrap items-center gap-2">
                     <GlassInput
                       value={rxRefDraft}
@@ -253,15 +316,134 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
               </div>
             )}
 
-            {/* Prescriptions */}
-            {(order.prescription_refs || []).length > 0 && (
-              <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-3.5 space-y-2">
-                <h4 className="text-sm font-bold text-gray-900 dark:text-white">
-                  Prescription photos ({order.prescription_refs.length})
-                </h4>
-                {order.prescription_refs.map((ref) => (
+            {/* Prescriptions: uploaded files + legacy references */}
+            {((order.prescription_files || []).length > 0
+              || (order.prescription_refs || []).length > 0) && (
+              <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-sm font-bold text-gray-900 dark:text-white">
+                    Prescription
+                    {(order.prescription_files || []).length > 0
+                      ? ` files (${order.prescription_files.length})` : ""}
+                  </h4>
+                  {order.prescription_status === "pending_review" && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                      Awaiting pharmacist review
+                    </span>
+                  )}
+                  {order.prescription_status === "accepted" && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                      Accepted{order.prescription_reviewed_at
+                        ? ` · ${formatDateTime(order.prescription_reviewed_at)}` : ""}
+                    </span>
+                  )}
+                  {order.prescription_status === "rejected" && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                      Rejected{order.prescription_reject_reason
+                        ? ` — ${order.prescription_reject_reason}` : ""}
+                    </span>
+                  )}
+                  {order.prescription_evidence === "reference_only" && (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-500/10 text-slate-700 dark:text-slate-300 border border-slate-500/30">
+                      Reference only — no uploaded file
+                    </span>
+                  )}
+                </div>
+
+                {(order.prescription_files || []).map((file) => (
+                  <div key={file.index} className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className="font-semibold text-gray-800 dark:text-slate-200">
+                        {file.file_name}
+                      </span>
+                      <span className="text-xs text-gray-500 dark:text-slate-400">
+                        {file.is_pdf ? "PDF" : "Image"}
+                        {file.size_bytes ? ` · ${Math.max(1, Math.round(file.size_bytes / 1024))} KB` : ""}
+                        {file.uploaded_at ? ` · uploaded ${formatDateTime(file.uploaded_at)}` : ""}
+                        {!file.available ? " · downloading from storage…" : ""}
+                      </span>
+                      <GlassBtn
+                        disabled={busy !== null}
+                        onClick={() => viewPrescriptionFile(file)}
+                      >
+                        <EyeIcon className="w-4 h-4" />
+                        {busy === `rx-file-${file.index}` ? "Opening…" : "View"}
+                      </GlassBtn>
+                      <GlassBtn
+                        disabled={busy !== null}
+                        onClick={() => viewPrescriptionFile(file, true)}
+                      >
+                        Download
+                      </GlassBtn>
+                    </div>
+                    {rxBlobs[file.index] && file.is_image && (
+                      <img
+                        src={rxBlobs[file.index]}
+                        alt={`Prescription ${file.file_name}`}
+                        className="max-h-96 w-auto rounded-lg border border-gray-200 dark:border-slate-700"
+                      />
+                    )}
+                    {rxBlobs[file.index] && file.is_pdf && (
+                      <iframe
+                        src={rxBlobs[file.index]}
+                        title={`Prescription ${file.file_name}`}
+                        className="w-full h-96 rounded-lg border border-gray-200 dark:border-slate-700 bg-white"
+                      />
+                    )}
+                  </div>
+                ))}
+
+                {canManage && (order.prescription_files || []).length > 0
+                  && ["pending_review", "rejected"].includes(order.prescription_status)
+                  && !["delivered", "rejected", "cancelled", "invoiced"].includes(order.status) && (
+                  <div className="space-y-2 pt-1 border-t border-gray-200/80 dark:border-slate-700/80">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GlassBtn
+                        variant="primary"
+                        disabled={busy !== null}
+                        onClick={acceptPrescription}
+                      >
+                        <CheckCircleIcon className="w-4 h-4" />
+                        {busy === "rx-accept" ? "Accepting…" : "Accept Prescription"}
+                      </GlassBtn>
+                      <GlassBtn
+                        disabled={busy !== null}
+                        onClick={() => setRxRejectOpen((v) => !v)}
+                        className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                      >
+                        Reject Prescription
+                      </GlassBtn>
+                      <span className="text-xs text-gray-500 dark:text-slate-400">
+                        View the prescription first — accept is audited to you.
+                      </span>
+                    </div>
+                    {rxRejectOpen && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <GlassInput
+                          value={rxRejectReason}
+                          onChange={(e) => setRxRejectReason(e.target.value)}
+                          placeholder="Reason — e.g. photo unreadable, prescription expired, wrong medicine"
+                          className="flex-1 min-w-[240px] text-sm"
+                          aria-label="Prescription rejection reason"
+                        />
+                        <GlassBtn
+                          disabled={busy !== null}
+                          onClick={rejectPrescription}
+                          className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                        >
+                          {busy === "rx-reject" ? "Rejecting…" : "Confirm Reject"}
+                        </GlassBtn>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(order.prescription_refs || []).map((ref) => (
                   <div key={ref} className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="font-mono text-gray-700 dark:text-slate-300 break-all">{ref}</span>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                      reference only
+                    </span>
                     <GlassBtn disabled={busy !== null} onClick={() => viewPrescription(ref)}>
                       <EyeIcon className="w-4 h-4" />
                       {busy === `rx-${ref}` ? "Opening…" : "View"}
@@ -270,9 +452,9 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                 ))}
                 {rxView && (
                   <p className="text-sm rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-amber-900 dark:text-amber-100" role="status">
-                    {rxView.available
-                      ? "Prescription file is available."
-                      : "The prescription file itself arrives with the relay (Phase 2) — for now the reference above is recorded and this view has been audited. Ask the customer to show the original prescription at pickup, or send the photo on WhatsApp."}
+                    Reference-only prescription — no uploaded file behind this
+                    reference. This view has been audited. Ask the customer to
+                    show the original prescription at pickup, or upload it in the app.
                   </p>
                 )}
                 {!(order.lines || []).length && (
@@ -555,7 +737,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                   )}
                   {prescriptionHold && (
                     <span className="text-sm font-semibold text-rose-700 dark:text-rose-300">
-                      Held — record a prescription to accept, pack or invoice this order.
+                      Held — an accepted prescription is required to accept, pack or invoice this order.
                     </span>
                   )}
                   {order.status === "invoiced" && order.fulfilment === "pickup" && (

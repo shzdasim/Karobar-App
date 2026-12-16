@@ -1,17 +1,24 @@
 package com.citypharmacy.customer.data
 
+import android.net.Uri
 import com.citypharmacy.customer.model.CartLine
 import com.citypharmacy.customer.model.Catalogue
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.OrderStatus
+import com.citypharmacy.customer.model.PrescriptionAttachment
+import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.SellOption
 import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
+import com.google.firebase.storage.UploadTask
 import kotlinx.coroutines.tasks.await
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -22,6 +29,7 @@ import java.util.UUID
 class CityPharmacyRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val storage: FirebaseStorage = FirebaseStorage.getInstance(),
 ) {
 
     /** Signs in anonymously (reuses the existing anonymous user if present). */
@@ -84,9 +92,28 @@ class CityPharmacyRepository(
         fulfilment: Fulfilment,
         lines: List<CartLine>,
         prescriptionRefs: List<String>,
+        prescriptionFiles: List<PrescriptionFileMetadata> = emptyList(),
         idempotencyKey: String = UUID.randomUUID().toString(),
     ): String {
         val uid = ensureSignedIn()
+        // Defence in depth (UI + storage rules already enforce this): the
+        // order may only reference this customer's own uploads for THIS
+        // draft, at most 5, allowed types, 10 MB each. No download URL
+        // is ever written — desktop fetches by storage_path via Admin SDK.
+        require(prescriptionFiles.size <= PrescriptionFileRules.MAX_FILES) {
+            "At most ${PrescriptionFileRules.MAX_FILES} prescription files per order."
+        }
+        prescriptionFiles.forEach { file ->
+            require(file.storagePath.startsWith("prescriptions/$uid/$idempotencyKey/")) {
+                "Prescription file does not belong to this order draft. Please attach it again."
+            }
+            require(file.contentType in PrescriptionFileRules.ALLOWED_CONTENT_TYPES) {
+                "Unsupported prescription file type: ${file.contentType}"
+            }
+            require(file.sizeBytes in 1..PrescriptionFileRules.MAX_SIZE_BYTES) {
+                "Prescription file "${file.fileName}" must be 10 MB or smaller."
+            }
+        }
         val payload = mapOf(
             "idempotency_key" to idempotencyKey,
             "customer" to mapOf(
@@ -105,6 +132,15 @@ class CityPharmacyRepository(
                 )
             },
             "prescription_refs" to prescriptionRefs.map { it.trim() }.filter { it.isNotEmpty() },
+            "prescription_files" to prescriptionFiles.map { file ->
+                mapOf(
+                    "storage_path" to file.storagePath,
+                    "file_name" to file.fileName,
+                    "content_type" to file.contentType,
+                    "size_bytes" to file.sizeBytes,
+                    "uploaded_at" to file.uploadedAt,
+                )
+            },
         )
         val doc = mapOf(
             "relay_status" to "pending",
@@ -113,6 +149,69 @@ class CityPharmacyRepository(
         )
         db.collection(COL_ORDERS).document(idempotencyKey).set(doc).await()
         return idempotencyKey
+    }
+
+    /**
+     * Uploads one prescription file to
+     * prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}, where
+     * orderDraftId is the order's idempotency key. Progress is reported
+     * as 0..100; success yields the metadata that goes into the order
+     * document. No download URL is requested or returned. The caller
+     * owns the returned task and may cancel() it; a cancelled upload
+     * also arrives at [onFailure] (StorageException, cancelled), so the
+     * caller should ignore failures for attachments it already marked
+     * cancelled/removed. Retrying the same attachment overwrites the
+     * same storage path.
+     */
+    suspend fun uploadPrescriptionFile(
+        orderDraftId: String,
+        attachment: PrescriptionAttachment,
+        onProgress: (Int) -> Unit,
+        onSuccess: (PrescriptionFileMetadata) -> Unit,
+        onFailure: (Exception) -> Unit,
+    ): UploadTask {
+        val uid = ensureSignedIn()
+        val storagePath =
+            "prescriptions/$uid/$orderDraftId/${attachment.id}-${attachment.fileName}"
+        val metadata = StorageMetadata.Builder()
+            .setContentType(attachment.contentType)
+            .setCustomMetadata("order_draft_id", orderDraftId)
+            .setCustomMetadata("file_id", attachment.id)
+            .build()
+        val task = storage.reference.child(storagePath)
+            .putFile(Uri.parse(attachment.uri), metadata)
+        task.addOnProgressListener { snapshot ->
+            if (snapshot.totalByteCount > 0) {
+                onProgress(
+                    (100L * snapshot.bytesTransferred / snapshot.totalByteCount)
+                        .toInt().coerceIn(0, 100)
+                )
+            }
+        }
+        task.addOnSuccessListener { snapshot ->
+            onSuccess(
+                PrescriptionFileMetadata(
+                    storagePath = storagePath,
+                    fileName = attachment.fileName,
+                    contentType = attachment.contentType,
+                    sizeBytes = snapshot.metadata?.sizeBytes
+                        ?.takeIf { it > 0 } ?: attachment.sizeBytes,
+                    uploadedAt = Instant.now().toString(),
+                )
+            )
+        }
+        task.addOnFailureListener { error -> onFailure(error) }
+        return task
+    }
+
+    /**
+     * Best-effort delete of an uploaded prescription object (remove /
+     * replace before the order is placed). Storage rules only allow
+     * deleting under the customer's own uid.
+     */
+    suspend fun deletePrescriptionFile(storagePath: String) {
+        ensureSignedIn()
+        storage.reference.child(storagePath).delete().await()
     }
 
     /**

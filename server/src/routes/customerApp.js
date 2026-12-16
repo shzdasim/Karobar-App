@@ -98,6 +98,11 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         firestoreRules = fs.readFileSync(
           path.join(__dirname, '..', '..', 'firestore.rules'), 'utf8');
       } catch { /* rules file missing: report null, UI says so */ }
+      let storageRules = null;
+      try {
+        storageRules = fs.readFileSync(
+          path.join(__dirname, '..', '..', 'storage.rules'), 'utf8');
+      } catch { /* rules file missing: report null, UI says so */ }
       return res.json({
         relay_mode: resolveRelayMode(),
         firebase_configured: isFirebaseConfigured(),
@@ -119,6 +124,18 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         last_published_version: settings.last_published_version,
         last_published_count: settings.last_published_count,
         firestore_rules: firestoreRules,
+        storage_rules: storageRules,
+        // Prescription upload contract for the Android app: files go
+        // to Firebase Storage under prescriptions/{uid}/, the order
+        // doc carries metadata only (never a URL).
+        prescription_upload: {
+          storage_path_prefix: 'prescriptions/{uid}/',
+          max_files: 5,
+          max_bytes_per_file: 10 * 1024 * 1024,
+          content_types: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
+          metadata_fields: ['storage_path', 'file_name', 'content_type',
+            'size_bytes', 'uploaded_at'],
+        },
       });
     } catch (e) { return next(e); }
   });

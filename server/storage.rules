@@ -1,0 +1,57 @@
+// City Pharmacy customer app — Firebase Storage security rules
+// (2026-12-16). Paste into Firebase console → Storage → Rules, in the
+// SAME Firebase project the shop configured on the Karobar Bookers
+// page (the customer relay shares that project). Enable Storage in
+// the console first if the shop has not yet.
+//
+// IMPORTANT: if the shop already has Storage rules for anything else,
+// MERGE this match block with them — do not replace rules other
+// features rely on. The shop PC reads through the Admin SDK (service
+// account), which bypasses these rules; they govern only the customer
+// Android app, signed in with Firebase Anonymous Auth.
+//
+// Contract:
+// - prescriptions/{uid}/{orderDraftId}/<file>: a customer writes ONLY
+//   inside their own uid folder. Nothing is public; there is no
+//   list access across customers and no anonymous (unauthenticated)
+//   access at all.
+// - Uploads are capped at 10 MB and image/PDF content types only
+//   (jpg/png/webp/pdf) — the same limits the shop PC enforces again
+//   when it downloads (declared metadata is never trusted).
+// - No client update of an existing object in place is needed by the
+//   app (each upload is a new object name); delete-own is allowed so
+//   a customer can remove a photo they uploaded by mistake before
+//   ordering. The shop PC's local copy is unaffected once imported.
+// - Everything else: denied.
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function ownFolder(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+    function validPrescriptionUpload() {
+      return request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType in [
+          'image/jpeg', 'image/png', 'image/webp', 'application/pdf'
+        ];
+    }
+
+    // ---- Prescriptions: uid-scoped write/read own, never public ---
+    match /prescriptions/{uid}/{orderDraftId}/{fileName} {
+      allow read: if false; // app never reads back; desk uses Admin SDK
+      allow create: if ownFolder(uid) && validPrescriptionUpload();
+      allow update: if ownFolder(uid) && validPrescriptionUpload();
+      allow delete: if ownFolder(uid);
+    }
+
+    // ---- Everything else denied ----------------------------------
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

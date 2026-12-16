@@ -23,7 +23,15 @@ package com.citypharmacy.customer.model
  *    fulfilment: "delivery"|"pickup",
  *    payment_method: "cod"|"pay_at_pickup",
  *    lines: [{ product_id, sell_kind: "unit"|"pack", qty }],
- *    prescription_refs: [String] }
+ *    prescription_refs: [String],
+ *    prescription_files: [{ storage_path, file_name, content_type,
+ *                           size_bytes, uploaded_at }] }
+ *
+ * Prescription files (controlled/narcotic lines only) are uploaded to
+ * Cloud Storage at prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}
+ * where orderDraftId IS the idempotency_key. The order doc carries the
+ * metadata above only — never a public/download URL. Desktop Karobar
+ * fetches the object by storage_path with the Admin SDK.
  *
  * Stock quantity is NEVER sent or shown — availability only.
  */
@@ -76,6 +84,38 @@ data class CartLine(
 enum class Fulfilment(val wire: String, val paymentMethod: String, val label: String) {
     DELIVERY("delivery", "cod", "Home delivery"),
     PICKUP("pickup", "pay_at_pickup", "Pickup from shop"),
+}
+
+/** One uploaded prescription file, as carried in the order payload. */
+data class PrescriptionFileMetadata(
+    val storagePath: String,   // prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}
+    val fileName: String,      // sanitised name, canonical extension (.jpg/.png/.webp/.pdf)
+    val contentType: String,   // image/jpeg | image/png | image/webp | application/pdf
+    val sizeBytes: Long,
+    val uploadedAt: String,    // ISO-8601 UTC instant, e.g. 2026-12-16T07:51:28Z
+)
+
+enum class PrescriptionUploadState { UPLOADING, UPLOADED, FAILED, CANCELLED }
+
+/**
+ * A prescription file attached at checkout. [uri] is the local
+ * content:// (gallery/PDF picker) or FileProvider uri (camera capture)
+ * used for the preview thumbnail and for retry — it is never sent to
+ * Firestore; only [metadata] (once uploaded) goes into the order.
+ */
+data class PrescriptionAttachment(
+    val id: String,                    // fileId (UUID), part of the storage path
+    val uri: String,
+    val fileName: String,
+    val contentType: String,
+    val sizeBytes: Long,
+    val state: PrescriptionUploadState = PrescriptionUploadState.UPLOADING,
+    val progressPercent: Int = 0,      // 0..100 while UPLOADING
+    val error: String? = null,         // user-readable, when FAILED
+    val metadata: PrescriptionFileMetadata? = null, // set when UPLOADED
+    val localPath: String? = null,     // camera capture file to clean up, if any
+) {
+    val isPdf: Boolean get() = contentType == "application/pdf"
 }
 
 data class CustomerDetails(

@@ -40,6 +40,11 @@ function buildStatusDoc(serialized, orderRow = {}) {
     rejected_reason: s.rejected_reason || null,
     prescription_hold: Boolean(s.prescription_hold),
     prescription_hold_reason: s.prescription_hold_reason || null,
+    // Review state of the customer's own uploaded prescription
+    // (pending_review/accepted/rejected/reference_only/none) — never
+    // file paths or refs.
+    prescription_status: s.prescription_status || 'none',
+    prescription_reject_reason: s.prescription_reject_reason || null,
     lines: (s.lines || []).map((l) => ({
       product_id: l.product_id,
       product_name: l.product_name || null,

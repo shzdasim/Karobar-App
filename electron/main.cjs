@@ -899,6 +899,29 @@ async function triggerUpdateCheck(manual = false) {
     console.warn('[patch-updater] falling back to full autoUpdater:', err?.message || err);
   }
 
+  // Channel isolation: builds with electron/build-channel.json
+  // fullAutoUpdate=false (city-pharmacy) must never fall through to
+  // electron-updater, which resolves the public electron-latest release
+  // and would replace this install with the public nodejs build. Patch
+  // updates above already use this channel's own manifest; a full-shell
+  // update is a manual download from this channel's release page.
+  if (patchUpdater.BUILD_CHANNEL && patchUpdater.BUILD_CHANNEL.fullAutoUpdate === false) {
+    pendingPatchManifest = null;
+    sendUpdateStatus({ status: 'idle' });
+    showUpdatePopup(false);
+    if (manual && mainWindow) {
+      manualUpdateCheck = false;
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'City Pharmacy Channel',
+        message:
+          'No patch update can be applied automatically. Full City Pharmacy desktop installers are published on the city-pharmacy-desktop-latest release page.',
+        detail: patchUpdater.BUILD_CHANNEL.manualDownloadUrl || '',
+      });
+    }
+    return;
+  }
+
   pendingPatchManifest = null;
   autoUpdater.checkForUpdates().catch((err) => {
     if (manual) {

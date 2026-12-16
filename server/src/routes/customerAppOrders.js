@@ -24,10 +24,12 @@
 'use strict';
 
 const express = require('express');
+const fs = require('fs');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { pool } = require('../db');
 const { serialize, paginate, pageParams } = require('../helpers');
 const svc = require('../services/customerAppOrders');
+const rxFiles = require('../services/customerAppPrescriptions');
 const { syncOrderStatus } = require('../services/customerAppStatus');
 const { serializeOrder, loadOrder } = require('../services/bookerOrders');
 
@@ -92,8 +94,24 @@ router.post('/customer-app/orders/import',
   requirePerm('customer_app.orders.manage'),
   async (req, res, next) => {
     try {
-      const result = await svc.importCustomerOrder(
+      let result = await svc.importCustomerOrder(
         pool, req.body || {}, actorOf(req, 'system-import'));
+      // Pull uploaded prescription bytes into local storage now
+      // (Admin SDK). Best-effort here: the order imports HELD either
+      // way, per-file download_status records the outcome, and the
+      // desk file endpoint retries on view.
+      if ((result.prescription_files || []).length && result.id) {
+        const loadedRx = await svc.loadCustomerOrder(pool, result.id).catch(() => null);
+        if (loadedRx) {
+          await rxFiles.ensureLocalPrescriptionFiles(loadedRx.order)
+            .catch(() => null);
+          const reloaded = await svc.loadCustomerOrder(pool, result.id);
+          result = {
+            ...svc.serializeCustomerOrder(reloaded.order, reloaded.items, null),
+            already_submitted: result.already_submitted,
+          };
+        }
+      }
       // Relay status writeback (best-effort; never fails the import).
       if (result.id) await syncOrderStatus(result.id);
       return res.status(result.already_submitted ? 200 : 201).json(serialize(result));
@@ -225,12 +243,196 @@ router.post('/customer-app/orders/:id/prescription-view',
         order_id: loaded.order.id,
         reference: loaded.order.reference,
         ref,
-        // Phase 1 stores refs desk-only; the file itself arrives via the
-        // relay in Phase 2/3. No public/guessable URL is ever minted.
+        // Legacy reference-only evidence: a text reference, no
+        // uploaded file behind it. Marked as such everywhere so it
+        // is never mistaken for a pharmacist-reviewed upload. No
+        // public/guessable URL is ever minted.
+        evidence: 'reference_only',
+        prescription_status: svc.prescriptionStatusFor(loaded.order),
         path: null,
         available: false,
-        message: 'Prescription file arrives via relay in Phase 2/3; reference recorded and view audited.',
+        message: 'Reference-only prescription (no uploaded file); reference recorded and view audited.',
       });
+    } catch (e) { return next(e); }
+  });
+
+// ---- uploaded prescription files: view/download, accept, reject --------
+// Bytes are served ONLY here: authenticated, permission-gated,
+// audit-before-reveal, private/no-store. The Firebase storage_path
+// and the local path never leave the server; the desk addresses a
+// file by its index on the order.
+router.get('/customer-app/orders/:id/prescription-files/:index',
+  requirePerm('customer_app.orders.view', 'customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const index = Number(req.params.index);
+      let files = rxFiles.parsePrescriptionFiles(loaded.order.prescription_files);
+      if (!Number.isInteger(index) || index < 0 || index >= files.length) {
+        return res.status(404).json({ message: 'Prescription file not found on this order.' });
+      }
+      // Download on demand if the watcher has not (or could not) yet.
+      if (files[index].download_status !== 'downloaded' || !rxFiles.localFilePath(files[index])) {
+        const ensured = await rxFiles.ensureLocalPrescriptionFiles(loaded.order);
+        files = ensured.files;
+      }
+      const file = files[index];
+      const localPath = rxFiles.localFilePath(file);
+      if (!localPath) {
+        return res.status(502).json({
+          message: 'Prescription file could not be downloaded from storage yet. '
+            + 'It stays held — try again, or ask the customer to re-upload.',
+          code: 'prescription_download_failed',
+          download_status: file.download_status || 'pending',
+        });
+      }
+      const download = ['1', 'true'].includes(String(req.query.download || '').toLowerCase());
+      // Audit BEFORE revealing bytes: if the audit write fails, the
+      // prescription is not served (no exceptions). Viewing also
+      // stamps prescription_viewed_by/at — accept requires it.
+      await svc.auditOrder(actorOf(req), loaded.order,
+        download ? 'prescription_file_downloaded' : 'prescription_file_viewed',
+        `Prescription file ${index + 1} (${file.file_name}) ${download ? 'downloaded' : 'viewed'} `
+        + `by ${req.user?.name || req.user?.id} for order ${loaded.order.reference}`,
+        null, {
+          reference: loaded.order.reference, file_index: index,
+          file_name: file.file_name, content_type: file.content_type,
+          viewer_user_id: req.user?.id ?? null,
+          viewer_name: req.user?.name || null,
+        });
+      await pool.query(
+        'UPDATE order_requests SET prescription_viewed_by = ?, prescription_viewed_at = NOW(), updated_at = NOW() WHERE id = ?',
+        [req.user.id, loaded.order.id]);
+      const safeName = String(file.file_name || 'prescription')
+        .replace(/[^A-Za-z0-9._-]/g, '_');
+      res.set('Content-Type', file.content_type);
+      res.set('Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${safeName}"`);
+      res.set('Cache-Control', 'private, no-store');
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Content-Security-Policy', "sandbox");
+      return res.send(fs.readFileSync(localPath));
+    } catch (e) { return next(e); }
+  });
+
+// Pharmacist accept: the ONLY way uploaded files release a narcotic
+// hold. The acceptor must have viewed a file themselves (viewed stamp
+// + audit), and every attached file must be downloaded — nobody
+// accepts a prescription they could not see.
+router.post('/customer-app/orders/:id/prescription-accept',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const order = loaded.order;
+      const files = rxFiles.parsePrescriptionFiles(order.prescription_files);
+      if (!files.length) {
+        return res.status(422).json({
+          message: 'This order has no uploaded prescription files to accept.',
+          errors: { prescription_files: ['No uploaded prescription files.'] },
+        });
+      }
+      if (['delivered', 'rejected', 'cancelled', 'invoiced'].includes(order.status)) {
+        return res.status(422).json({
+          message: `A prescription cannot be accepted on a ${order.status} order.`,
+          errors: { status: [`Order is ${order.status}.`] },
+        });
+      }
+      const status = svc.prescriptionStatusFor(order);
+      if (status === 'accepted') {
+        return await respondOrder(res, loaded, 200, { already_accepted: true });
+      }
+      if (Number(order.prescription_viewed_by) !== Number(req.user.id)
+        || !order.prescription_viewed_at) {
+        return res.status(422).json({
+          message: 'View the prescription first — the pharmacist who accepts it must have seen it.',
+          code: 'prescription_not_viewed',
+          errors: { prescription_files: ['Prescription not viewed by you yet.'] },
+        });
+      }
+      if (files.some((f) => f.download_status !== 'downloaded' || !f.local_path)) {
+        return res.status(422).json({
+          message: 'Not every prescription file has downloaded yet — view each file before accepting.',
+          code: 'prescription_files_unavailable',
+          errors: { prescription_files: ['A prescription file is not available yet.'] },
+        });
+      }
+      const wasHeld = svc.prescriptionHoldFor(order, loaded.items);
+      const flags = svc.parseFlags(order.desk_flags)
+        .filter((f) => !['narcotic_prescription_hold',
+          'prescription_pending_review', 'prescription_rejected'].includes(f));
+      if (!flags.includes('narcotic_prescription_attached')
+        && loaded.items.some((i) => svc.isNarcotic(i))) {
+        flags.push('narcotic_prescription_attached');
+      }
+      await pool.query(
+        `UPDATE order_requests SET prescription_status = 'accepted',
+           prescription_reviewed_by = ?, prescription_reviewed_at = NOW(),
+           prescription_reject_reason = NULL, desk_flags = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [req.user.id, JSON.stringify(flags), order.id]);
+      await svc.auditOrder(actorOf(req), order, 'prescription_accepted',
+        `Prescription accepted for ${order.reference} by ${req.user?.name || req.user?.id}`
+        + (wasHeld ? ' — narcotic hold lifted' : ''),
+        { prescription_status: status, prescription_hold: wasHeld },
+        { prescription_status: 'accepted', prescription_hold: false,
+          files: files.length, viewed_by: order.prescription_viewed_by,
+          viewed_at: order.prescription_viewed_at });
+      const final = await svc.loadCustomerOrder(pool, order.id);
+      await syncOrderStatus(final);
+      return await respondOrder(res, final);
+    } catch (e) { return next(e); }
+  });
+
+// Pharmacist reject: reason required, order returns to (or stays on)
+// narcotic hold with the reason visible to desk + customer status.
+router.post('/customer-app/orders/:id/prescription-reject',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const order = loaded.order;
+      const files = rxFiles.parsePrescriptionFiles(order.prescription_files);
+      if (!files.length) {
+        return res.status(422).json({
+          message: 'This order has no uploaded prescription files to reject.',
+          errors: { prescription_files: ['No uploaded prescription files.'] },
+        });
+      }
+      if (['delivered', 'rejected', 'cancelled', 'invoiced'].includes(order.status)) {
+        return res.status(422).json({
+          message: `A prescription cannot be rejected on a ${order.status} order.`,
+          errors: { status: [`Order is ${order.status}.`] },
+        });
+      }
+      const reason = String((req.body || {}).reason || '').trim().slice(0, 1000);
+      if (!reason) {
+        return res.status(422).json({
+          message: 'A reason is required to reject a prescription (the customer is told plainly).',
+          errors: { reason: ['A rejection reason is required.'] },
+        });
+      }
+      const status = svc.prescriptionStatusFor(order);
+      const flags = svc.parseFlags(order.desk_flags)
+        .filter((f) => f !== 'prescription_pending_review');
+      if (!flags.includes('prescription_rejected')) flags.push('prescription_rejected');
+      await pool.query(
+        `UPDATE order_requests SET prescription_status = 'rejected',
+           prescription_reviewed_by = ?, prescription_reviewed_at = NOW(),
+           prescription_reject_reason = ?, desk_flags = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [req.user.id, reason, JSON.stringify(flags), order.id]);
+      const final = await svc.loadCustomerOrder(pool, order.id);
+      await svc.auditOrder(actorOf(req), order, 'prescription_rejected',
+        `Prescription rejected for ${order.reference} by ${req.user?.name || req.user?.id}: ${reason}`,
+        { prescription_status: status },
+        { prescription_status: 'rejected', reason,
+          prescription_hold: svc.prescriptionHoldFor(final.order, final.items) });
+      await syncOrderStatus(final);
+      return await respondOrder(res, final);
     } catch (e) { return next(e); }
   });
 
@@ -243,14 +445,15 @@ router.post('/customer-app/orders/:id/prescription-view',
 // classification (svc.prescriptionHoldFor), so legacy orders and
 // re-classified products are guarded too.
 const HOLD_BLOCKED_TARGETS = ['accepted', 'packing', 'dispatched', 'delivered'];
-function sendHoldError(res, order) {
+function sendHoldError(res, order, items) {
   return res.status(422).json({
-    message: `Order ${order.reference} is held: it contains a narcotic `
-      + 'medicine ordered without a prescription. Record a prescription '
-      + 'first — a narcotic is never dispensed without one.',
+    message: `Order ${order.reference} is held: `
+      + (svc.prescriptionHoldReasonFor(order, items)
+        || 'a narcotic is never dispensed without an accepted prescription.'),
     code: 'narcotic_prescription_required',
-    errors: { prescription_refs: ['A prescription is required for the narcotic medicine on this order.'] },
+    errors: { prescription_refs: ['An accepted prescription is required for the narcotic medicine on this order.'] },
     prescription_hold: true,
+    prescription_status: svc.prescriptionStatusFor(order),
   });
 }
 
@@ -289,20 +492,36 @@ router.post('/customer-app/orders/:id/prescription-refs',
           errors: { ref: ['Too many prescription references.'] },
         });
       }
+      const hasFiles = rxFiles.parsePrescriptionFiles(order.prescription_files).length > 0;
       const flags = svc.parseFlags(order.desk_flags)
         .filter((f) => f !== 'narcotic_prescription_hold');
       const hasNarcotic = loaded.items.some((i) => svc.isNarcotic(i));
       if (hasNarcotic && !flags.includes('narcotic_prescription_attached')) {
         flags.push('narcotic_prescription_attached');
       }
+      // Reference-only legacy path, marked. With uploaded files
+      // present a text reference is recorded as evidence but does
+      // NOT lift the hold — only pharmacist accept does.
+      if (!hasFiles && !flags.includes('prescription_reference_only')) {
+        flags.push('prescription_reference_only');
+      }
       await pool.query(
-        'UPDATE order_requests SET prescription_refs = ?, desk_flags = ?, updated_at = NOW() WHERE id = ?',
-        [JSON.stringify(refs), JSON.stringify(flags), order.id]);
+        `UPDATE order_requests SET prescription_refs = ?, desk_flags = ?,
+           prescription_status = ?, updated_at = NOW() WHERE id = ?`,
+        [JSON.stringify(refs), JSON.stringify(flags),
+          hasFiles ? svc.prescriptionStatusFor(order) : 'reference_only',
+          order.id]);
+      const afterRefs = await svc.loadCustomerOrder(pool, order.id);
+      const stillHeld = svc.prescriptionHoldFor(afterRefs.order, afterRefs.items);
       await svc.auditOrder(actorOf(req), order, 'prescription_recorded',
-        `Prescription recorded for ${order.reference} by ${req.user?.name || req.user?.id}`
-        + (wasHeld ? ' — narcotic hold lifted' : ''),
+        `Prescription reference recorded for ${order.reference} by ${req.user?.name || req.user?.id}`
+        + (hasFiles
+          ? ' (uploaded files present — hold lifts only on pharmacist accept)'
+          : ' (reference-only)')
+        + (wasHeld && !stillHeld ? ' — narcotic hold lifted' : ''),
         { prescription_refs: svc.parseRefs(order.prescription_refs), prescription_hold: wasHeld },
-        { prescription_refs: refs, prescription_hold: false });
+        { prescription_refs: refs, prescription_hold: stillHeld,
+          evidence: hasFiles ? 'files' : 'reference_only' });
       const final = await svc.loadCustomerOrder(pool, order.id);
       // Relay status writeback (best-effort; never fails the desk action).
       await syncOrderStatus(final);
@@ -451,7 +670,7 @@ async function transition(req, res, target) {
   }
   if (HOLD_BLOCKED_TARGETS.includes(target)
     && svc.prescriptionHoldFor(order, loaded.items)) {
-    return sendHoldError(res, order);
+    return sendHoldError(res, order, loaded.items);
   }
   const allowed = TRANSITIONS[order.status] || [];
   if (!allowed.includes(target)) {
@@ -648,14 +867,20 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
       if (!loaded) return undefined;
       const order = loaded.order;
       if (order.sale_invoice_id) {
+        // Replay: make sure prescription files are attached to the
+        // invoice (idempotent) even if the first convert's attach
+        // step was interrupted.
+        const attached = await rxFiles.attachPrescriptionFilesToInvoice(
+          order, order.sale_invoice_id).catch(() => 0);
         const final = await svc.loadCustomerOrder(pool, order.id);
-        return await respondOrder(res, final, 200, { already_converted: true });
+        return await respondOrder(res, final, 200,
+          { already_converted: true, prescription_files_attached: attached });
       }
       // Dispensing guard: a held narcotic order never converts, even
       // if it somehow reached accepted/packing (legacy order, product
       // re-classified after import, direct DB edit).
       if (svc.prescriptionHoldFor(order, loaded.items)) {
-        return sendHoldError(res, order);
+        return sendHoldError(res, order, loaded.items);
       }
       if (!['accepted', 'packing'].includes(order.status)) {
         return res.status(422).json({
@@ -745,6 +970,21 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
            status = 'invoiced', invoiced_at = NOW(), updated_at = NOW()
           WHERE id = ? AND status IN ('accepted', 'packing')`,
         [invoiceId, customerId, order.id]);
+      // Attach uploaded prescription files to the invoice through
+      // the existing sale_invoice_prescriptions mechanism. The
+      // order-level link (sale_invoice_id + prescription_files) is
+      // recorded regardless; an attach failure is reported, never
+      // silently swallowed, and a convert replay re-attaches.
+      let prescriptionFilesAttached = 0;
+      let prescriptionAttachError = null;
+      try {
+        const withFiles = await svc.loadCustomerOrder(pool, order.id);
+        prescriptionFilesAttached = await rxFiles.attachPrescriptionFilesToInvoice(
+          withFiles.order, invoiceId);
+      } catch (e) {
+        prescriptionAttachError = e.message;
+        console.error('[customer-app] prescription attach to invoice failed:', e.message);
+      }
       const final = await svc.loadCustomerOrder(pool, order.id);
       const already = upd.affectedRows === 0
         && Number(final.order.sale_invoice_id) !== invoiceId;
@@ -754,11 +994,16 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
         { status: 'invoiced', sale_invoice_id: invoiceId,
           posted_number: saleJson.posted_number || null,
           confirmed_total: totals.confirmed_total,
-          delivery_fee: totals.delivery_fee, customer_id: customerId });
+          delivery_fee: totals.delivery_fee, customer_id: customerId,
+          prescription_files_attached: prescriptionFilesAttached,
+          prescription_attach_error: prescriptionAttachError });
       // Relay status writeback (best-effort; never fails the desk action).
       await syncOrderStatus(final);
       return await respondOrder(res, final, already ? 200 : 201,
-        { already_converted: already });
+        { already_converted: already,
+          prescription_files_attached: prescriptionFilesAttached,
+          ...(prescriptionAttachError
+            ? { prescription_attach_error: prescriptionAttachError } : {}) });
     } catch (e) { return next(e); }
   });
 

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths. Only the private camera-capture folder is exposed,
+     and only to the system camera app for the one capture Uri we hand it
+     (ActivityResultContracts.TakePicture). Nothing else in app storage is
+     shareable through this provider. -->
+<paths>
+    <files-path
+        name="prescription_captures"
+        path="prescription_captures/" />
+</paths>
