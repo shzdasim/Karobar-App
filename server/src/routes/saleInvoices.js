@@ -633,7 +633,7 @@ async function prepareAdvanceTaxSale(data, body, calc, existing = null) {
   const charge = adv && adv.mode === 'charge' ? adv.amount : 0;
   data._advance_tax_charge = charge;
   if (charge > 0) {
-    calc.total = Math.round(base + calc.tax_amount + charge);
+    calc.total = Math.round(base + calc.tax_amount + charge + Number(calc.delivery_fee || 0));
     data.total = calc.total;
   }
   return adv;
@@ -1326,6 +1326,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     data.discount_amount = calc.discount_amount;
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
+    data.delivery_fee = calc.delivery_fee || 0;
     data.total = calc.total;
     data.items = calc.items;
     await prepareAdvanceTaxSale(data, body, calc);
@@ -1548,7 +1549,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no')`
+             'advance_tax_mode', 'advance_tax_cpr_no', 'delivery_fee')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       const insCols = ['user_id', 'customer_id', 'invoice_type', 'sale_type', 'wholesale_type', 'posted_number',
@@ -1590,6 +1591,10 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           'advance_tax_mode', 'advance_tax_cpr_no');
         insVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
+      }
+      if (hasDoc.has('delivery_fee')) {
+        insCols.push('delivery_fee');
+        insVals.push(data.delivery_fee || 0);
       }
       const [ins] = await conn.query(
         `INSERT INTO sale_invoices (${insCols.join(', ')}) VALUES (${insCols.map(() => '?').join(', ')})`,
@@ -1894,6 +1899,12 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       patient_cnic: data.patient_cnic, patient_address: data.patient_address,
       pharmacist_name: data.pharmacist_name,
     })) return;
+    // Delivery fee (customer app): an omitted delivery_fee preserves the
+    // fee already on the invoice (legacy edit forms send none); an
+    // explicit value (including 0) replaces it.
+    if (data.delivery_fee === undefined || data.delivery_fee === null || data.delivery_fee === '') {
+      data.delivery_fee = Number(invoice.delivery_fee || 0);
+    }
     const calc = await calculateAndValidateSale(data, req.user, body.discount_override === true);
     data.gross_amount = calc.gross_amount;
     data.item_discount = calc.item_discount;
@@ -1901,6 +1912,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data.discount_amount = calc.discount_amount;
     data.tax_percentage = calc.tax_percentage;
     data.tax_amount = calc.tax_amount;
+    data.delivery_fee = calc.delivery_fee || 0;
     data.total = calc.total;
     data.items = calc.items;
     await prepareAdvanceTaxSale(data, body, calc, invoice);
@@ -2040,7 +2052,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
              'insurance_insurer_amount', 'insurance_copay_percent', 'insurance_payer_name',
              'insurance_member_no', 'insurance_pre_auth_no', 'insurance_claim_no',
              'advance_tax_rate', 'advance_tax_amount', 'advance_tax_section',
-             'advance_tax_mode', 'advance_tax_cpr_no')`
+             'advance_tax_mode', 'advance_tax_cpr_no', 'delivery_fee')`
       );
       const hasDoc = new Set(docCols.map((r) => r.c));
       // Sale money moves with the edit (dedicated non-cash-sales fix run,
@@ -2153,6 +2165,10 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           'advance_tax_section = ?', 'advance_tax_mode = ?', 'advance_tax_cpr_no = ?');
         updVals.push(data.advance_tax_rate, data.advance_tax_amount || 0,
           data.advance_tax_section, data.advance_tax_mode, data.advance_tax_cpr_no);
+      }
+      if (hasDoc.has('delivery_fee')) {
+        updSets.push('delivery_fee = ?');
+        updVals.push(data.delivery_fee || 0);
       }
       updVals.push(id);
       await conn.query(`UPDATE sale_invoices SET ${updSets.join(', ')} WHERE id = ?`, updVals);

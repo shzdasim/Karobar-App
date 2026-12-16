@@ -1,0 +1,657 @@
+// City Pharmacy customer app — order desk API (Phase 1 Slice C,
+// 2026-12-15). Mounted at /api (paths carry /customer-app/...), sibling
+// of routes/customerApp.js (settings, Slice A). Slice B's publisher
+// routes live elsewhere and are not touched here.
+//
+// Permission model (architecture §4.2):
+// - customer channel: customer_app.orders.view (read) /
+//   customer_app.orders.manage (mutate, import, convert).
+// - booker channel in the shared list: booker.orders.view/manage, the
+//   existing desk permissions. The existing booker desk endpoints
+//   (/api/booker/desk/order-requests) are unchanged; this list is the
+//   channel-aware unified queue for the new desk UI (Slice E).
+// - A customer order can never convert through the wholesale path and
+//   vice versa: convert here rejects channel != 'customer_app', and the
+//   booker convert only ever sees orders it loads by id (desk UI must
+//   route by channel; convert below is the retail path).
+//
+// Import endpoint auth: POST /customer-app/orders/import requires a desk
+// login with customer_app.orders.manage. The booker watcher has no
+// system-token pattern (it replays phone requests with device tokens);
+// the future Firebase watcher runs on the shop PC and will call this
+// with a desk/service login token, or importCustomerOrder() in-process.
+// Documented choice — no new shared secret is invented in Phase 1.
+'use strict';
+
+const express = require('express');
+const { authMiddleware, requirePerm, can } = require('../auth');
+const { pool } = require('../db');
+const { serialize, paginate, pageParams } = require('../helpers');
+const svc = require('../services/customerAppOrders');
+const { serializeOrder, loadOrder } = require('../services/bookerOrders');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+const actorOf = (req, source) => ({
+  userId: req.user?.id ?? null,
+  terminalId: req.terminal?.id ?? null,
+  source: source || 'desk',
+});
+
+function sendError(res, e) {
+  if (e instanceof svc.OrderError || (e.status && e.code)) {
+    return res.status(e.status).json({
+      message: e.message, code: e.code, errors: e.errors || {},
+    });
+  }
+  if (e.status === 422 && e.errors) {
+    return res.status(422).json({ message: e.message, errors: e.errors });
+  }
+  throw e;
+}
+
+function parseId(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(404).json({ message: 'Order not found' });
+    return null;
+  }
+  return id;
+}
+
+async function loadCustomerOr404(req, res) {
+  const id = parseId(req, res);
+  if (id === null) return null;
+  const loaded = await svc.loadCustomerOrder(pool, id);
+  if (!loaded || loaded.order.channel !== 'customer_app') {
+    res.status(404).json({ message: 'Customer app order not found' });
+    return null;
+  }
+  return loaded;
+}
+
+async function respondOrder(res, loaded, status = 200, extra = {}) {
+  const invoice = await svc.loadSaleInvoiceLink(pool, loaded.order.sale_invoice_id);
+  let invoiceFull = invoice;
+  if (invoice) {
+    const [rows] = await pool.query(
+      'SELECT id, posted_number, total, delivery_fee, sale_type, invoice_type, total_receive FROM sale_invoices WHERE id = ? LIMIT 1',
+      [invoice.id]).catch(() => [[]]);
+    invoiceFull = rows[0] || invoice;
+  }
+  return res.status(status).json(serialize({
+    ...svc.serializeCustomerOrder(loaded.order, loaded.items, invoiceFull),
+    ...extra,
+  }));
+}
+
+// ---- import (relay watcher entry point) ---------------------------------
+router.post('/customer-app/orders/import',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const result = await svc.importCustomerOrder(
+        pool, req.body || {}, actorOf(req, 'system-import'));
+      return res.status(result.already_submitted ? 200 : 201).json(serialize(result));
+    } catch (e) {
+      try { return sendError(res, e); } catch { return next(e); }
+    }
+  });
+
+// ---- unified desk list with channel filter + counts ----------------------
+router.get('/customer-app/orders', async (req, res, next) => {
+  try {
+    const channel = String(req.query.channel || 'customer_app').trim().toLowerCase();
+    if (!['customer_app', 'booker', 'all'].includes(channel)) {
+      return res.status(422).json({
+        message: 'channel must be customer_app, booker or all.',
+        errors: { channel: ['channel must be customer_app, booker or all.'] },
+      });
+    }
+    const canCustomer = can(req.user, 'customer_app.orders.view', 'customer_app.orders.manage');
+    const canBooker = can(req.user, 'booker.orders.view', 'booker.orders.manage');
+    if (channel === 'customer_app' && !canCustomer) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    if (channel === 'booker' && !canBooker) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    if (channel === 'all' && !canCustomer && !canBooker) {
+      return res.status(403).json({ message: 'This action is unauthorized.' });
+    }
+    // 'all' only ever shows channels the caller may see.
+    const visibleChannels = channel === 'all'
+      ? [canCustomer ? 'customer_app' : null, canBooker ? 'booker' : null].filter(Boolean)
+      : [channel];
+
+    const { perPage, page, offset } = pageParams(req, 25, 100);
+    const where = [`o.channel IN (${visibleChannels.map(() => '?').join(',')})`];
+    const params = [...visibleChannels];
+    const statuses = String(req.query.status || '').split(',')
+      .map((s) => s.trim()).filter(Boolean);
+    if (statuses.length === 1) { where.push('o.status = ?'); params.push(statuses[0]); }
+    else if (statuses.length > 1) {
+      where.push(`o.status IN (${statuses.map(() => '?').join(',')})`);
+      params.push(...statuses);
+    }
+    const [[cnt]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM order_requests o WHERE ${where.join(' AND ')}`, params);
+    const [rows] = await pool.query(
+      `SELECT o.* FROM order_requests o WHERE ${where.join(' AND ')}
+        ORDER BY CASE o.status
+          WHEN 'received' THEN 0 WHEN 'under_review' THEN 1 WHEN 'accepted' THEN 2
+          WHEN 'packing' THEN 3 WHEN 'invoiced' THEN 4 WHEN 'dispatched' THEN 5
+          WHEN 'delivered' THEN 6 WHEN 'rejected' THEN 7 ELSE 8 END, o.id DESC
+        LIMIT ? OFFSET ?`,
+      [...params, perPage, offset]);
+
+    const out = [];
+    for (const row of rows) {
+      if (row.channel === 'customer_app') {
+        const loaded = await svc.loadCustomerOrder(pool, row.id);
+        const invoice = await svc.loadSaleInvoiceLink(pool, row.sale_invoice_id);
+        out.push(svc.serializeCustomerOrder(loaded.order, loaded.items, invoice));
+      } else {
+        const loaded = await loadOrder(pool, row.id);
+        const invoice = await svc.loadSaleInvoiceLink(pool, row.sale_invoice_id);
+        out.push({ ...serializeOrder(loaded.order, loaded.items, invoice),
+          channel: 'booker' });
+      }
+    }
+
+    // Badge counts per channel (open = awaiting desk action), only for
+    // channels the caller may see.
+    const counts = {};
+    for (const ch of visibleChannels) {
+      const [cRows] = await pool.query(
+        `SELECT status, COUNT(*) AS n FROM order_requests
+          WHERE channel = ? GROUP BY status`, [ch]);
+      const byStatus = {};
+      let open = 0;
+      for (const r of cRows) {
+        byStatus[r.status] = Number(r.n);
+        if (['received', 'under_review'].includes(r.status)) open += Number(r.n);
+      }
+      counts[ch] = { open, by_status: byStatus };
+    }
+
+    const body = paginate(req, Number(cnt.n), out, perPage, page);
+    body.counts = counts;
+    body.channel = channel;
+    return res.json(serialize(body));
+  } catch (e) { return next(e); }
+});
+
+// ---- detail ---------------------------------------------------------------
+router.get('/customer-app/orders/:id',
+  requirePerm('customer_app.orders.view', 'customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      return await respondOrder(res, loaded);
+    } catch (e) { return next(e); }
+  });
+
+// ---- prescription view (every view audited, no exceptions) ---------------
+router.post('/customer-app/orders/:id/prescription-view',
+  requirePerm('customer_app.orders.view', 'customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const refs = svc.parseRefs(loaded.order.prescription_refs);
+      const ref = String((req.body || {}).ref || refs[0] || '').trim();
+      if (!ref || !refs.includes(ref)) {
+        return res.status(422).json({
+          message: 'Prescription reference not found on this order.',
+          errors: { ref: ['Prescription reference not found on this order.'] },
+        });
+      }
+      // Audit BEFORE returning the ref: if the audit write fails, the
+      // prescription is not revealed (architecture §5.3, no exceptions).
+      await svc.auditOrder(actorOf(req), loaded.order, 'prescription_viewed',
+        `Prescription viewed by ${req.user?.name || req.user?.id} for order ${loaded.order.reference}`,
+        null, {
+          reference: loaded.order.reference, ref,
+          viewer_user_id: req.user?.id ?? null,
+          viewer_name: req.user?.name || null,
+        });
+      return res.json({
+        order_id: loaded.order.id,
+        reference: loaded.order.reference,
+        ref,
+        // Phase 1 stores refs desk-only; the file itself arrives via the
+        // relay in Phase 2/3. No public/guessable URL is ever minted.
+        path: null,
+        available: false,
+        message: 'Prescription file arrives via relay in Phase 2/3; reference recorded and view audited.',
+      });
+    } catch (e) { return next(e); }
+  });
+
+// ---- line confirmation ----------------------------------------------------
+router.patch('/customer-app/orders/:id/lines/:lineId',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      if (!['received', 'under_review', 'accepted'].includes(loaded.order.status)) {
+        return res.status(422).json({
+          message: `Lines can only be confirmed while received/under review/accepted (current: ${loaded.order.status}).`,
+        });
+      }
+      const lineId = Number(req.params.lineId);
+      const item = loaded.items.find((i) => Number(i.id) === lineId);
+      if (!item) return res.status(404).json({ message: 'Order line not found' });
+      const body = req.body || {};
+      const state = String(body.line_state || '').trim().toLowerCase();
+      if (!['pending', 'confirmed', 'reduced', 'unavailable', 'substitute'].includes(state)) {
+        return res.status(422).json({
+          message: 'line_state must be pending, confirmed, reduced, unavailable or substitute.',
+          errors: { line_state: ['Invalid line_state.'] },
+        });
+      }
+      let confirmedQty = null;
+      if (state === 'reduced') {
+        confirmedQty = Number(body.confirmed_qty);
+        const ordered = svc.lineQty(item);
+        if (!Number.isInteger(confirmedQty) || confirmedQty < 0 || confirmedQty >= ordered) {
+          return res.status(422).json({
+            message: `confirmed_qty for a reduced line must be a whole number below the ordered quantity (${ordered}).`,
+            errors: { confirmed_qty: ['Invalid confirmed_qty for a reduced line.'] },
+          });
+        }
+      } else if (state === 'confirmed' || state === 'substitute') {
+        confirmedQty = svc.lineQty(item);
+      } else if (state === 'unavailable') {
+        confirmedQty = 0;
+      }
+      const note = body.note === undefined ? (item.line_note || null)
+        : (String(body.note || '').trim().slice(0, 1000) || null);
+      if (state === 'substitute' && !note) {
+        return res.status(422).json({
+          message: 'A substitute line needs a note naming the substitute agreed with the customer. No silent substitution.',
+          errors: { note: ['Substitute note is required.'] },
+        });
+      }
+      await pool.query(
+        'UPDATE order_request_items SET line_state = ?, confirmed_qty = ?, line_note = ?, updated_at = NOW() WHERE id = ?',
+        [state, confirmedQty, note, lineId]);
+      const reloaded = await svc.loadCustomerOrder(pool, loaded.order.id);
+      const totals = await svc.recomputeConfirmedTotal(pool, reloaded.order, reloaded.items);
+      await svc.auditOrder(actorOf(req), loaded.order, 'line_confirmed',
+        `Line ${lineId} (${item.product_name || item.product_id}) marked ${state} on ${loaded.order.reference}`,
+        { line_state: item.line_state, confirmed_qty: item.confirmed_qty },
+        { line_id: lineId, line_state: state, confirmed_qty: confirmedQty, note, ...totals });
+      const final = await svc.loadCustomerOrder(pool, loaded.order.id);
+      return await respondOrder(res, final);
+    } catch (e) { return next(e); }
+  });
+
+// ---- confirm-call log -------------------------------------------------------
+router.post('/customer-app/orders/:id/confirm-call',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const note = String((req.body || {}).note || '').trim().slice(0, 1000) || null;
+      await pool.query(
+        'UPDATE order_requests SET confirm_call_at = NOW(), confirm_call_by = ?, confirm_call_note = ?, updated_at = NOW() WHERE id = ?',
+        [req.user.id, note, loaded.order.id]);
+      await svc.auditOrder(actorOf(req), loaded.order, 'confirm_call',
+        `Confirmation call logged for ${loaded.order.reference} by ${req.user?.name || req.user.id}`,
+        null, { note, confirm_call_by: req.user.id });
+      const final = await svc.loadCustomerOrder(pool, loaded.order.id);
+      return await respondOrder(res, final);
+    } catch (e) { return next(e); }
+  });
+
+// ---- refuse COD -------------------------------------------------------------
+router.post('/customer-app/orders/:id/refuse-cod',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const body = req.body || {};
+      const addToBlocklist = body.blocklist === true || body.blocklist === 1;
+      const reason = String(body.reason || '').trim().slice(0, 1000) || null;
+      await pool.query(
+        'UPDATE order_requests SET refused_cod = 1, updated_at = NOW() WHERE id = ?',
+        [loaded.order.id]);
+      if (addToBlocklist && loaded.order.customer_phone) {
+        await pool.query(
+          `INSERT IGNORE INTO customer_app_blocklist (phone, reason, created_by)
+           VALUES (?, ?, ?)`,
+          [loaded.order.customer_phone, reason || 'Refused COD', req.user.id]);
+      }
+      await svc.auditOrder(actorOf(req), loaded.order, 'refused_cod',
+        `COD refusal recorded for ${loaded.order.reference}${addToBlocklist ? ' and phone blocklisted' : ''}`,
+        null, { reason, blocklisted: addToBlocklist, phone: loaded.order.customer_phone });
+      const final = await svc.loadCustomerOrder(pool, loaded.order.id);
+      return await respondOrder(res, final);
+    } catch (e) { return next(e); }
+  });
+
+// ---- status transitions (booker lifecycle) ---------------------------------
+const TRANSITIONS = {
+  received: ['under_review', 'accepted', 'rejected', 'cancelled'],
+  under_review: ['accepted', 'rejected', 'cancelled'],
+  accepted: ['packing', 'cancelled'],
+  packing: ['cancelled'], // -> invoiced only via convert-to-invoice
+  invoiced: ['dispatched', 'delivered'], // pickup: invoiced -> delivered at counter
+  dispatched: ['delivered'],
+  delivered: [],
+  rejected: [],
+  cancelled: [],
+};
+
+async function transition(req, res, target) {
+  const loaded = await loadCustomerOr404(req, res);
+  if (!loaded) return undefined;
+  const order = loaded.order;
+  const reason = String((req.body || {}).reason
+    || (req.body || {}).rejected_reason || '').trim();
+  if (target === 'rejected' && !reason) {
+    return res.status(422).json({
+      message: 'A rejection reason is required.',
+      errors: { rejected_reason: ['A rejection reason is required.'] },
+    });
+  }
+  if (target === 'dispatched' && order.fulfilment === 'pickup') {
+    return res.status(422).json({
+      message: 'Pickup orders are not dispatched; mark delivered at collection.',
+      errors: { stage: ['Pickup orders cannot be dispatched.'] },
+    });
+  }
+  const allowed = TRANSITIONS[order.status] || [];
+  if (!allowed.includes(target)) {
+    return res.status(422).json({
+      message: `Cannot move an order from ${order.status} to ${target}. Allowed from ${order.status}: ${allowed.join(', ') || 'none'}.`,
+      errors: { stage: [`Cannot move an order from ${order.status} to ${target}.`] },
+    });
+  }
+  // Pickup orders skip dispatched: invoiced -> delivered at the counter.
+  const atColumn = svc.STAGE_AT_COLUMN[target];
+  if (target === 'rejected') {
+    await pool.query(
+      `UPDATE order_requests SET status = 'rejected', rejected_reason = ?,
+         rejected_at = NOW(), updated_at = NOW() WHERE id = ?`,
+      [reason, order.id]);
+  } else if (atColumn) {
+    await pool.query(
+      `UPDATE order_requests SET status = ?, ${atColumn} = NOW(), updated_at = NOW() WHERE id = ?`,
+      [target, order.id]);
+  } else {
+    await pool.query(
+      'UPDATE order_requests SET status = ?, updated_at = NOW() WHERE id = ?',
+      [target, order.id]);
+  }
+  await svc.auditOrder(actorOf(req), order, `status_${target}`,
+    `Order ${order.reference} ${order.status} -> ${target}${reason ? `: ${reason}` : ''}`,
+    { status: order.status }, { status: target, reason: reason || null });
+  const final = await svc.loadCustomerOrder(pool, order.id);
+  return respondOrder(res, final);
+}
+
+for (const [pathName, target] of [
+  ['under-review', 'under_review'],
+  ['accept', 'accepted'],
+  ['reject', 'rejected'],
+  ['packing', 'packing'],
+  ['dispatched', 'dispatched'],
+  ['delivered', 'delivered'],
+  ['cancel', 'cancelled'],
+]) {
+  router.post(`/customer-app/orders/:id/${pathName}`,
+    requirePerm('customer_app.orders.manage'),
+    async (req, res, next) => {
+      try { return await transition(req, res, target); }
+      catch (e) { return next(e); }
+    });
+}
+// Generic stage endpoint mirroring the booker desk shape.
+router.post('/customer-app/orders/:id/stage',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const stage = String((req.body || {}).stage || '').trim();
+      if (!svc.ORDER_STATUSES.includes(stage) || stage === 'invoiced') {
+        return res.status(422).json({
+          message: 'stage must be a lifecycle stage other than invoiced (use convert-to-invoice).',
+          errors: { stage: ['Invalid stage.'] },
+        });
+      }
+      // Pickup: ready-for-pickup is 'invoiced'; delivered straight after.
+      return await transition(req, res, stage);
+    } catch (e) { return next(e); }
+  });
+
+// ---- convert to retail invoice ---------------------------------------------
+// Allocate confirmed units across unbatched stock, then non-expired
+// batches FEFO — same allocation contract as the booker convert, but
+// retail prices/sell_kind from the customer lines. Returns invoice
+// items or { shortfall }.
+async function allocateRetailItems(orderItems) {
+  const productIds = [...new Set(orderItems.map((i) => Number(i.product_id)))];
+  const [products] = await pool.query(
+    `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds);
+  const productById = new Map(products.map((p) => [Number(p.id), p]));
+  const [batchRows] = await pool.query(
+    `SELECT * FROM batches WHERE product_id IN (${productIds.map(() => '?').join(',')})
+      ORDER BY expiry_date ASC, id ASC`, productIds).catch(() => [[]]);
+  const batchesByProduct = new Map();
+  for (const b of batchRows) {
+    if (!batchesByProduct.has(Number(b.product_id))) batchesByProduct.set(Number(b.product_id), []);
+    batchesByProduct.get(Number(b.product_id)).push(b);
+  }
+  const stock = await svc.availableStockForProducts(pool, productIds);
+  const today = new Date().toISOString().slice(0, 10);
+
+  const shortfall = [];
+  const invoiceItems = [];
+  for (const item of orderItems) {
+    const product = productById.get(Number(item.product_id));
+    const qty = svc.lineEffectiveQty(item);
+    if (qty <= 0) continue;
+    const packSize = Math.max(1, Number(item.pack_size) || Number(product?.pack_size) || 1);
+    const totalUnits = item.sell_kind === 'pack' ? qty * packSize : qty;
+    const avail = stock.get(Number(item.product_id));
+    if (!product || totalUnits > (avail ? avail.available_units : 0)) {
+      shortfall.push({
+        product_id: item.product_id,
+        product_name: item.product_name || product?.name || null,
+        requested_units: totalUnits,
+        available_units: avail ? avail.available_units : 0,
+      });
+      continue;
+    }
+    const snapshot = svc.lineSnapshotPrice(item);
+    const unitPrice = item.sell_kind === 'pack'
+      ? svc.r4(snapshot / packSize) : snapshot;
+    const packPrice = item.sell_kind === 'pack'
+      ? snapshot : svc.r2(snapshot * packSize);
+    const batches = (batchesByProduct.get(Number(item.product_id)) || [])
+      .filter((b) => String(b.expiry_date || '').slice(0, 10) >= today
+        && Number(b.quantity) > 0);
+    const totalBatched = (batchesByProduct.get(Number(item.product_id)) || [])
+      .reduce((s, b) => s + (Number(b.quantity) || 0), 0);
+    let remaining = totalUnits;
+    const pushItem = (units, batchNumber, expiry) => {
+      if (units <= 0) return;
+      invoiceItems.push({
+        product_id: Number(item.product_id),
+        pack_size: packSize,
+        pack_quantity: svc.r2(units / packSize),
+        unit_quantity: units,
+        quantity: units,
+        pack_price: packPrice,
+        price: unitPrice,
+        sale_type: 'retail',
+        is_custom_price: false,
+        batch_number: batchNumber || null,
+        expiry: expiry || null,
+      });
+    };
+    const unbatchedAvailable = Math.max(0, (Number(product.quantity) || 0) - totalBatched);
+    const unbatchedTake = Math.min(remaining, unbatchedAvailable);
+    pushItem(unbatchedTake, null, null);
+    remaining -= unbatchedTake;
+    for (const b of batches) {
+      if (remaining <= 0) break;
+      const take = Math.min(remaining, Number(b.quantity));
+      pushItem(take, b.batch_number, String(b.expiry_date).slice(0, 10));
+      remaining -= take;
+    }
+    if (remaining > 0) {
+      shortfall.push({
+        product_id: item.product_id, product_name: product.name,
+        requested_units: totalUnits, available_units: avail.available_units,
+      });
+    }
+  }
+  if (shortfall.length) return { shortfall };
+  return { invoiceItems };
+}
+
+// Match an existing customers row by normalized phone, else create one
+// from the order identity. sale_invoices.customer_id is NOT NULL and
+// walk-in credit is (rightly) blocked, so a COD order invoiced before
+// payment needs a named customer. This never merges two identities: an
+// exact phone match reuses that row; anything else is a new row.
+// (Open question for Malik: auto-create vs desk-confirmed link, §5.1.)
+async function resolveInvoiceCustomer(order) {
+  if (order.customer_id) return Number(order.customer_id);
+  const phone = order.customer_phone;
+  const variants = [phone];
+  if (phone && phone.startsWith('+92')) variants.push(`0${phone.slice(3)}`, phone.slice(1));
+  const [rows] = await pool.query(
+    `SELECT id FROM customers WHERE phone IN (${variants.map(() => '?').join(',')})
+      ORDER BY id ASC LIMIT 1`, variants);
+  if (rows.length) return Number(rows[0].id);
+  const [ins] = await pool.query(
+    'INSERT INTO customers (name, phone, address) VALUES (?, ?, ?)',
+    [order.customer_name || 'Customer App Customer', phone,
+      (order.customer_address || '').slice(0, 255) || null]);
+  return ins.insertId;
+}
+
+router.post('/customer-app/orders/:id/convert-to-invoice',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const order = loaded.order;
+      if (order.sale_invoice_id) {
+        const final = await svc.loadCustomerOrder(pool, order.id);
+        return await respondOrder(res, final, 200, { already_converted: true });
+      }
+      if (!['accepted', 'packing'].includes(order.status)) {
+        return res.status(422).json({
+          message: `Only an accepted or packing order can be converted to an invoice (current: ${order.status}).`,
+        });
+      }
+      const confirmedItems = loaded.items.filter(
+        (i) => svc.lineEffectiveQty(i) > 0
+          && i.line_state !== 'unavailable');
+      if (!confirmedItems.length) {
+        return res.status(422).json({
+          message: 'No confirmed lines to invoice. Confirm lines (or build the prescription order) first.',
+          errors: { lines: ['No confirmed lines to invoice.'] },
+        });
+      }
+      const allocated = await allocateRetailItems(confirmedItems);
+      if (allocated.shortfall) {
+        return res.status(422).json({
+          message: 'Not enough stock to convert this order. Confirm stock availability first.',
+          errors: { stock: ['Not enough stock to convert this order.'] },
+          shortfall: allocated.shortfall,
+        });
+      }
+      // Recompute totals from confirmed lines so the invoice and the
+      // order agree to the paisa (delivery fee included in total).
+      const totals = await svc.recomputeConfirmedTotal(pool, order, loaded.items);
+      const customerId = await resolveInvoiceCustomer(order);
+      const body = req.body || {};
+      const paymentReceived = body.payment_received === true || body.payment_received === 1;
+      const saleBody = {
+        customer_id: customerId,
+        date: new Date().toISOString().slice(0, 10),
+        sale_type: 'retail',
+        wholesale_type: 'unit',
+        // COD / pay-at-pickup money is collected at delivery/pickup, not
+        // at invoice time: credit with 0 received keeps the drawer true
+        // (architecture §4.2). Desk may pass payment_received when the
+        // customer has already paid at the counter.
+        invoice_type: paymentReceived ? 'debit' : 'credit',
+        total_receive: paymentReceived ? totals.confirmed_total : 0,
+        payment_method: 'cash',
+        remarks: `Order ${order.reference} (customer app, ${order.fulfilment})`.slice(0, 255),
+        patient_name: (order.customer_name || '').slice(0, 255) || null,
+        patient_address: (order.customer_address || '').slice(0, 500) || null,
+        doctor_name: body.doctor_name ? String(body.doctor_name).slice(0, 255) : null,
+        prescription_no: body.prescription_no
+          ? String(body.prescription_no).slice(0, 255) : null,
+        delivery_fee: totals.delivery_fee,
+        idempotency_key: order.idempotency_key,
+        items: allocated.invoiceItems,
+      };
+      const port = Number(process.env.PORT || 3001);
+      let saleRes;
+      try {
+        saleRes = await fetch(`http://127.0.0.1:${port}/api/sale-invoices`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: req.headers.authorization || '',
+            ...(req.headers['x-terminal-credential']
+              ? { 'X-Terminal-Credential': req.headers['x-terminal-credential'] }
+              : {}),
+          },
+          body: JSON.stringify(saleBody),
+          signal: AbortSignal.timeout(60000),
+        });
+      } catch (e) {
+        return res.status(502).json({
+          message: `Could not reach the sale-invoice service: ${e.message}`,
+        });
+      }
+      const saleJson = await saleRes.json().catch(() => ({}));
+      if (!saleRes.ok) {
+        return res.status(saleRes.status).json(saleJson.message
+          ? saleJson
+          : { message: 'Sale invoice creation failed.', errors: saleJson.errors || {} });
+      }
+      const invoiceId = Number(saleJson.id);
+      if (!invoiceId) {
+        return res.status(502).json({ message: 'Sale invoice creation returned no invoice id.' });
+      }
+      await pool.query(
+        'UPDATE sale_invoices SET order_request_id = ? WHERE id = ? AND (order_request_id IS NULL OR order_request_id = ?)',
+        [order.id, invoiceId, order.id]).catch(() => {});
+      const [upd] = await pool.query(
+        `UPDATE order_requests SET sale_invoice_id = ?, customer_id = ?,
+           status = 'invoiced', invoiced_at = NOW(), updated_at = NOW()
+          WHERE id = ? AND status IN ('accepted', 'packing')`,
+        [invoiceId, customerId, order.id]);
+      const final = await svc.loadCustomerOrder(pool, order.id);
+      const already = upd.affectedRows === 0
+        && Number(final.order.sale_invoice_id) !== invoiceId;
+      await svc.auditOrder(actorOf(req), order, 'converted',
+        `Order ${order.reference} converted to retail invoice ${saleJson.posted_number || invoiceId}`,
+        { status: order.status },
+        { status: 'invoiced', sale_invoice_id: invoiceId,
+          posted_number: saleJson.posted_number || null,
+          confirmed_total: totals.confirmed_total,
+          delivery_fee: totals.delivery_fee, customer_id: customerId });
+      return await respondOrder(res, final, already ? 200 : 201,
+        { already_converted: already });
+    } catch (e) { return next(e); }
+  });
+
+module.exports = router;

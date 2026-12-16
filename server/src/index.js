@@ -196,6 +196,10 @@ app.use('/api', require('./routes/imageFinder'));
 app.use('/api/home-issues', require('./routes/homeIssues'));
 // Clinical checks (gap #6): /api/clinical/interaction-rules CRUD.
 app.use('/api', require('./routes/clinical'));
+// City Pharmacy customer app (/api/customer-app/*): settings (Slice A);
+// publisher/desk routes join this router in later Phase 1 slices.
+app.use('/api', require('./routes/customerApp'));
+app.use('/api', require('./routes/customerAppOrders'));
 app.use('/api', require('./routes/settings'));
 app.use('/api', require('./routes/users'));
 app.use('/api', require('./routes/support'));

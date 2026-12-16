@@ -395,8 +395,21 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     taxAmt = r2((taxableBase * taxPct) / 100);
   }
 
+  // Delivery fee (customer app Slice C, 2026-12-15): a dedicated charge
+  // on the invoice header (sale_invoices.delivery_fee), never a product
+  // line. Default 0 = every pre-existing sale path is unchanged. It is
+  // added after discounts/tax (not discounted, not taxed).
+  let deliveryFee = 0;
+  if (data.delivery_fee !== undefined && data.delivery_fee !== null && data.delivery_fee !== '') {
+    deliveryFee = Number(data.delivery_fee);
+    if (!Number.isFinite(deliveryFee) || deliveryFee < 0) {
+      vfail({ delivery_fee: ['Delivery fee cannot be negative.'] });
+    }
+    deliveryFee = r2(deliveryFee);
+  }
+
   // Final total is integer-rounded, matching the POS UI.
-  const total = Math.round(taxableBase + taxAmt);
+  const total = Math.round(taxableBase + taxAmt + deliveryFee);
 
   return {
     items: calculatedItems,
@@ -406,6 +419,7 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     discount_amount: billDiscAmt,
     tax_percentage: taxPct,
     tax_amount: taxAmt,
+    delivery_fee: deliveryFee,
     total,
   };
 }

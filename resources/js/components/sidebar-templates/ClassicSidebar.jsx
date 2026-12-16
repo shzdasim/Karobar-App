@@ -53,9 +53,11 @@ import {
   BookOpenIcon,
   PrinterIcon,
   ArrowUpTrayIcon,
+  ShoppingBagIcon,
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarSolidIcon } from "@heroicons/react/24/solid";
 import { usePermissions } from "@/api/usePermissions";
+import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
@@ -100,6 +102,11 @@ export default function ClassicSidebar({
   const { theme } = useTheme();
   const { hasWholesale } = useSaleSystem();
   const { loading: permsLoading, has } = usePermissions();
+  // Customer App desk: nav entry + open-order badge + new-order alert.
+  // Hidden entirely while ordering is OFF (zero desk noise); the hook
+  // owns the one 30s poll, like Topbar owns the WhatsApp poll.
+  const { showNav: showOnlineOrders, openCount: onlineOrdersOpen } =
+    useCustomerAppOrders();
   const [expiryAlertCount, setExpiryAlertCount] = useState(
     () => Number(window.__karobarExpiryAlertCount || 0)
   );
@@ -259,6 +266,16 @@ export default function ClassicSidebar({
             icon: <QrCodeIcon className="w-5 h-5" />,
             permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"],
           },
+          // Customer App retail desk — only while ordering is enabled
+          // (showOnlineOrders), never for a shop that has it OFF.
+          ...(showOnlineOrders
+            ? [{
+                name: "Online Orders",
+                path: "/online-orders",
+                icon: <ShoppingBagIcon className="w-5 h-5" />,
+                permAny: ["customer_app.orders.view", "customer_app.orders.manage"],
+              }]
+            : []),
         ],
       },
       {
@@ -467,7 +484,7 @@ export default function ClassicSidebar({
         ],
       },
     ],
-    [hasWholesale]
+    [hasWholesale, showOnlineOrders]
   );
 
   const isItemActive = useCallback(
@@ -1041,6 +1058,11 @@ export default function ClassicSidebar({
                                   expiryAlertCount > 0 && (
                                     <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-800" />
                                   )}
+                                {effectiveCollapsed &&
+                                  item.path === "/online-orders" &&
+                                  onlineOrdersOpen > 0 && (
+                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ring-2 ring-white dark:ring-slate-800" style={{ backgroundColor: "#B45309" }} />
+                                  )}
                               </span>
 
                               {!effectiveCollapsed && (
@@ -1052,6 +1074,16 @@ export default function ClassicSidebar({
                                     expiryAlertCount > 0 && (
                                       <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500 text-white shadow-xs shrink-0">
                                         {expiryAlertCount}
+                                      </span>
+                                    )}
+                                  {item.path === "/online-orders" &&
+                                    onlineOrdersOpen > 0 && (
+                                      <span
+                                        className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white shadow-xs shrink-0"
+                                        style={{ backgroundColor: "#064E3B" }}
+                                        title={`${onlineOrdersOpen} customer order(s) awaiting action`}
+                                      >
+                                        {onlineOrdersOpen > 99 ? "99+" : onlineOrdersOpen}
                                       </span>
                                     )}
                                 </span>

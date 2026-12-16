@@ -1,0 +1,220 @@
+// City Pharmacy customer app — shared frontend helpers (Phase 1 Slice D).
+// Pure functions only (no DOM/axios) so tests/Frontend can cover them.
+// API shapes: server/src/services/customerAppSettings.js (settings +
+// effective branding), server/src/routes/customerAppOrders.js +
+// services/customerAppOrders.js serializeCustomerOrder (desk orders).
+
+export const CUSTOMER_APP_GREEN = "#064E3B";
+export const CUSTOMER_APP_GOLD = "#B45309";
+
+const BOOL_FIELDS = [
+  "ordering_enabled", "pickup_enabled", "delivery_enabled",
+  "accept_orders_24_7", "rx_listed", "strict_rx_pickup_only",
+  "include_not_available", "hide_no_price", "show_license_number",
+];
+const NUMBER_FIELDS = [
+  "delivery_fee", "free_delivery_above", "min_order",
+  "high_value_confirm_threshold", "safety_buffer",
+  "stale_pause_hours", "prescription_retention_days", "per_phone_daily_cap",
+];
+const STRING_FIELDS = [
+  "shop_open_time", "shop_close_time", "delivery_areas_note",
+  "display_name", "tagline", "display_phone", "display_whatsapp",
+  "display_address",
+];
+
+export const CUSTOMER_APP_DEFAULTS = {
+  ordering_enabled: false,
+  delivery_fee: 150,
+  free_delivery_above: 2500,
+  min_order: 300,
+  pickup_enabled: true,
+  delivery_enabled: true,
+  shop_open_time: "08:00",
+  shop_close_time: "23:00",
+  accept_orders_24_7: true,
+  rx_listed: true,
+  strict_rx_pickup_only: true,
+  safety_buffer: 0,
+  include_not_available: true,
+  hide_no_price: true,
+  excluded_category_ids: [],
+  stale_pause_hours: 12,
+  prescription_retention_days: 365,
+  per_phone_daily_cap: 5,
+  high_value_confirm_threshold: 10000,
+  delivery_areas_note: "",
+  display_name: "",
+  tagline: "",
+  display_phone: "",
+  display_whatsapp: "",
+  display_address: "",
+  show_license_number: true,
+};
+
+// API settings (bools 0/1, nullable strings) -> form state.
+export function parseCustomerAppSettings(data) {
+  const d = data && typeof data === "object" ? data : {};
+  const out = { ...CUSTOMER_APP_DEFAULTS };
+  for (const f of BOOL_FIELDS) {
+    if (d[f] !== undefined && d[f] !== null) out[f] = Boolean(Number(d[f]));
+  }
+  for (const f of NUMBER_FIELDS) {
+    if (d[f] !== undefined && d[f] !== null && Number.isFinite(Number(d[f]))) {
+      out[f] = Number(d[f]);
+    }
+  }
+  for (const f of STRING_FIELDS) {
+    if (d[f] !== undefined && d[f] !== null) out[f] = String(d[f]);
+  }
+  out.excluded_category_ids = Array.isArray(d.excluded_category_ids)
+    ? d.excluded_category_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  out.effective = d.effective && typeof d.effective === "object" ? d.effective : {};
+  out.last_published_at = d.last_published_at || null;
+  out.last_published_version = d.last_published_version || null;
+  out.last_published_count = Number(d.last_published_count) || 0;
+  return out;
+}
+
+// Form state -> PUT /api/customer-app/settings body. Numbers stay numbers
+// (empty string passes through so the API 422 is shown plainly instead of
+// silently coercing to 0); blank branding strings become null = fall back
+// to the Business Profile values.
+export function buildCustomerAppSettingsPayload(form) {
+  const f = form || {};
+  const out = {};
+  for (const field of BOOL_FIELDS) out[field] = f[field] ? 1 : 0;
+  for (const field of NUMBER_FIELDS) {
+    out[field] = f[field] === "" || f[field] === null || f[field] === undefined
+      ? ""
+      : Number(f[field]);
+  }
+  for (const field of STRING_FIELDS) {
+    const v = typeof f[field] === "string" ? f[field].trim() : f[field];
+    if (field === "shop_open_time" || field === "shop_close_time") {
+      out[field] = v || "";
+    } else {
+      out[field] = v ? v : null;
+    }
+  }
+  out.excluded_category_ids = Array.isArray(f.excluded_category_ids)
+    ? f.excluded_category_ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  return out;
+}
+
+// Flatten an axios error into plain messages: 422 field errors first,
+// then the API message. Never returns an empty list.
+export function apiErrorMessages(err, fallback = "Something went wrong. Please try again.") {
+  const data = err?.response?.data;
+  const messages = [];
+  if (data?.errors && typeof data.errors === "object") {
+    for (const list of Object.values(data.errors)) {
+      if (Array.isArray(list)) messages.push(...list.map(String));
+      else if (list) messages.push(String(list));
+    }
+  }
+  if (!messages.length && data?.message) messages.push(String(data.message));
+  if (!messages.length) messages.push(fallback);
+  return messages;
+}
+
+export const CHANNEL_META = {
+  customer_app: {
+    label: "Customer App",
+    kind: "Retail",
+    badgeClass: "border-[#064E3B]/40 bg-[#064E3B]/10 text-[#064E3B] dark:text-emerald-300",
+  },
+  booker: {
+    label: "Booker",
+    kind: "Wholesale",
+    badgeClass: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+  },
+};
+
+export function channelMeta(channel) {
+  return CHANNEL_META[channel] || CHANNEL_META.booker;
+}
+
+export const FLAG_LABELS = {
+  first_order: "First order",
+  high_value: "High value",
+  rx: "Prescription (Rx)",
+  confirm_call_required: "Confirm call required",
+  possible_duplicate: "Possible duplicate",
+  refused_cod_history: "Refused COD before",
+};
+
+export function flagLabel(flag) {
+  return FLAG_LABELS[flag] || String(flag || "").replace(/_/g, " ");
+}
+
+// Desk lifecycle mirrors server TRANSITIONS in
+// routes/customerAppOrders.js. `ready` for pickup is the invoiced stage
+// (convert-to-invoice), then delivered at collection — no dispatch.
+export const CUSTOMER_ORDER_ACTIONS = {
+  received: ["under_review", "accepted", "rejected", "cancelled"],
+  under_review: ["accepted", "rejected", "cancelled"],
+  accepted: ["packing", "cancelled"],
+  packing: ["cancelled"],
+  invoiced: ["dispatched", "delivered"],
+  dispatched: ["delivered"],
+  delivered: [],
+  rejected: [],
+  cancelled: [],
+};
+
+export function allowedOrderActions(status, fulfilment) {
+  const actions = CUSTOMER_ORDER_ACTIONS[status] || [];
+  return fulfilment === "pickup"
+    ? actions.filter((a) => a !== "dispatched")
+    : [...actions];
+}
+
+export const ACTION_LABELS = {
+  under_review: "Mark Under Review",
+  accepted: "Accept Order",
+  rejected: "Reject",
+  packing: "Mark Packing",
+  dispatched: "Mark Out for Delivery",
+  delivered: "Mark Delivered",
+  cancelled: "Cancel Order",
+};
+
+// Endpoint suffix per transition (routes/customerAppOrders.js).
+export const ACTION_ENDPOINTS = {
+  under_review: "under-review",
+  accepted: "accept",
+  rejected: "reject",
+  packing: "packing",
+  dispatched: "dispatched",
+  delivered: "delivered",
+  cancelled: "cancel",
+};
+
+export function fulfilmentLabel(order) {
+  if (!order) return "—";
+  return order.fulfilment === "pickup" ? "Pickup" : "Delivery";
+}
+
+export function paymentLabel(order) {
+  if (!order) return "—";
+  if (order.payment_method === "cod") return "Cash on delivery";
+  if (order.payment_method === "pay_at_pickup") return "Pay at pickup";
+  return order.payment_method || "—";
+}
+
+// A line needs desk attention when the price the customer saw differs
+// from the price that will be charged, or the current retail price has
+// moved since the order was placed.
+export function linePriceWarning(line) {
+  if (!line) return null;
+  const seenDiff = line.price_seen_diff === null || line.price_seen_diff === undefined
+    ? 0 : Number(line.price_seen_diff);
+  const currentDiff = line.price_diff === null || line.price_diff === undefined
+    ? 0 : Number(line.price_diff);
+  if (Math.abs(seenDiff) > 0.005) return "seen";
+  if (Math.abs(currentDiff) > 0.005) return "current";
+  return null;
+}

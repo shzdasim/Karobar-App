@@ -1,0 +1,180 @@
+// City Pharmacy customer app desk API (/api/customer-app/*).
+// Phase 1 Slice A: settings (GET/PUT), gated by customer_app.settings.
+// Phase 1 Slice B: catalogue publish + publish status, same gate.
+// Order import and desk order routes live in customerAppOrders.js.
+// Phase 1 Slice E: blocklist list/add/remove, same settings gate.
+// Ordering defaults OFF in the settings row; publishing a catalogue
+// while ordering is OFF is allowed (the published profile carries
+// ordering_enabled=false).
+const express = require('express');
+const { authMiddleware, requirePerm } = require('../auth');
+const { validationError } = require('../helpers');
+const { pool } = require('../db');
+const customerAppSettings = require('../services/customerAppSettings');
+const customerAppPublisher = require('../services/customerAppPublisher');
+const { getRelayAdapter } = require('../services/customerAppRelay');
+const { normalizePhone } = require('../services/customerAppOrders');
+const { recordHistory } = require('../services/documentHistory');
+
+const router = express.Router();
+router.use(authMiddleware);
+
+router.get('/customer-app/settings', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      return res.json(await customerAppSettings.getSettings());
+    } catch (e) { return next(e); }
+  });
+
+router.put('/customer-app/settings', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      return res.json(await customerAppSettings.updateSettings(req.body || {}, {
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+      }));
+    } catch (e) {
+      if (e.status === 422 && e.errors) return validationError(res, e.errors);
+      return next(e);
+    }
+  });
+
+// Manual publish (Slice B). The banned-field scan runs inside
+// publishCatalogue and fails the publish before anything reaches the
+// relay; the audit event is recorded there too.
+router.post('/customer-app/publish', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const relay = getRelayAdapter();
+      const { manifest } = await customerAppPublisher.publishCatalogue(
+        pool, relay, {
+          userId: req.user?.id ?? null,
+          terminalId: req.terminal?.id ?? null,
+        });
+      return res.json({
+        version: manifest.version,
+        published_at: manifest.published_at,
+        product_count: manifest.product_count,
+        chunk_count: manifest.chunk_count,
+        relay: relay.kind,
+      });
+    } catch (e) {
+      if (e.code === 'CUSTOMER_APP_BANNED_FIELD'
+        || e.code === 'CUSTOMER_APP_RELAY_NOT_CONFIGURED') {
+        return res.status(e.status || 422).json({ message: e.message });
+      }
+      return next(e);
+    }
+  });
+
+router.get('/customer-app/publish-status', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      return res.json(await customerAppPublisher.getPublishStatus(pool));
+    } catch (e) { return next(e); }
+  });
+
+// ---- blocklist (Slice E) ---------------------------------------------------
+// Gate choice: customer_app.settings for view AND manage. The blocklist
+// is an anti-abuse shop policy managed from the Settings tab (same home
+// as per-phone caps), not a per-order desk action — refuse-cod on an
+// order remains the desk path (customer_app.orders.manage) and writes
+// the same table. Phones are stored normalized (+923XXXXXXXXX) via the
+// import path's normalizePhone, so a block typed as 03xx… matches the
+// +92 form import checks. Add/remove are audited (entity
+// customer_app_blocklist); a duplicate add is a clear 409, never a
+// silent no-op, so staff know the number was already blocked.
+const serializeBlocklistRow = (r) => ({
+  id: r.id,
+  phone: r.phone,
+  reason: r.reason ?? null,
+  created_by: r.created_by ?? null,
+  created_by_name: r.created_by_name ?? null,
+  created_at: r.created_at ?? null,
+});
+
+router.get('/customer-app/blocklist', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const [rows] = await pool.query(
+        `SELECT b.id, b.phone, b.reason, b.created_by, b.created_at,
+                u.name AS created_by_name
+           FROM customer_app_blocklist b
+           LEFT JOIN users u ON u.id = b.created_by
+          ORDER BY b.id DESC`);
+      return res.json({ data: rows.map(serializeBlocklistRow) });
+    } catch (e) { return next(e); }
+  });
+
+router.post('/customer-app/blocklist', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const phone = normalizePhone(body.phone);
+      if (!phone) {
+        return validationError(res, {
+          phone: ['Enter a valid Pakistani mobile number (e.g. 0300 1234567).'],
+        });
+      }
+      const reason = String(body.reason || '').trim().slice(0, 1000) || null;
+      const [[existing]] = await pool.query(
+        'SELECT id, phone, reason, created_by, created_at FROM customer_app_blocklist WHERE phone = ? LIMIT 1',
+        [phone]);
+      if (existing) {
+        return res.status(409).json({
+          message: `${phone} is already on the blocklist.`,
+          data: serializeBlocklistRow(existing),
+        });
+      }
+      const [ins] = await pool.query(
+        'INSERT INTO customer_app_blocklist (phone, reason, created_by) VALUES (?, ?, ?)',
+        [phone, reason, req.user?.id ?? null]);
+      const [[row]] = await pool.query(
+        `SELECT b.id, b.phone, b.reason, b.created_by, b.created_at,
+                u.name AS created_by_name
+           FROM customer_app_blocklist b
+           LEFT JOIN users u ON u.id = b.created_by
+          WHERE b.id = ? LIMIT 1`, [ins.insertId]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_blocklist',
+        entityId: row.id,
+        action: 'created',
+        reason: `Phone ${phone} added to customer app blocklist${reason ? `: ${reason}` : ''}`,
+        before: null,
+        after: serializeBlocklistRow(row),
+      });
+      return res.status(201).json({ data: serializeBlocklistRow(row) });
+    } catch (e) { return next(e); }
+  });
+
+router.delete('/customer-app/blocklist/:id', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Blocklist entry not found.' });
+      }
+      const [[row]] = await pool.query(
+        'SELECT id, phone, reason, created_by, created_at FROM customer_app_blocklist WHERE id = ? LIMIT 1',
+        [id]);
+      if (!row) {
+        return res.status(404).json({ message: 'Blocklist entry not found.' });
+      }
+      await pool.query('DELETE FROM customer_app_blocklist WHERE id = ?', [id]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_blocklist',
+        entityId: row.id,
+        action: 'deleted',
+        reason: `Phone ${row.phone} removed from customer app blocklist`,
+        before: serializeBlocklistRow(row),
+        after: null,
+      });
+      return res.json({ data: serializeBlocklistRow(row), deleted: true });
+    } catch (e) { return next(e); }
+  });
+
+module.exports = router;

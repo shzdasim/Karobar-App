@@ -27,6 +27,7 @@ import {
   ServerStackIcon,
   BookOpenIcon,
   MagnifyingGlassIcon,
+  DevicePhoneMobileIcon,
 } from "@heroicons/react/24/solid";
 
 // Setting Components
@@ -56,6 +57,7 @@ import ZakatSetting from "@/components/settings/ZakatSetting.jsx";
 import { parseZakatSettings } from "@/utils/zakat.js";
 import { parseAdvanceTaxSettings } from "@/utils/advanceTax.js";
 import RefillSetting from "@/components/settings/RefillSetting.jsx";
+import CustomerAppSetting from "@/components/settings/CustomerAppSetting.jsx";
 import { DEFAULT_REFILL_TEMPLATE, parseRefillSettings } from "@/utils/refill.js";
 import { DEFAULT_LOYALTY_WHATSAPP_TEMPLATE, parseExcludedCategoryIds, parseLoyaltySettings } from "@/utils/loyalty.js";
 
@@ -88,6 +90,8 @@ const SETTING_GROUPS = [
         keywords: "sales pos retail wholesale currency rupee shop type industry billing counter loyalty points rewards redeem earn customer insurance tpa claim copay payer policy home personal use drawings family staff sample hu" },
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
         keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy refill reminder chronic repeat medicine" },
+      { id: "customer-app", label: "Customer App", subtitle: "Online ordering, catalogue, delivery & pickup", icon: DevicePhoneMobileIcon,
+        keywords: "customer app online order ordering catalogue catalog publish delivery pickup cod cash on delivery retail shop profile branding blocklist anti abuse" },
     ],
   },
   {
@@ -154,6 +158,7 @@ export default function Setting() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const { isDark, theme } = useTheme();
+  const { has: hasPerm } = usePermissions();
 
   const resolvedDest = resolveHashDestination(
     typeof window !== "undefined" ? window.location.hash : ""
@@ -182,10 +187,12 @@ export default function Setting() {
     ...group,
     items: group.items.filter(
       (item) =>
-        !searchQuery ||
-        `${item.label} ${item.subtitle} ${group.groupLabel} ${item.keywords || ""}`
-          .toLowerCase()
-          .includes(searchQuery)
+        // Customer App tab needs its own permission on top of settings.view.
+        (item.id !== "customer-app" || hasPerm("customer_app.settings")) &&
+        (!searchQuery ||
+          `${item.label} ${item.subtitle} ${group.groupLabel} ${item.keywords || ""}`
+            .toLowerCase()
+            .includes(searchQuery))
     ),
   })).filter((group) => group.items.length > 0);
   const firstSearchMatch = visibleSettingGroups[0]?.items[0] || null;
@@ -1235,12 +1242,22 @@ export default function Setting() {
             </div>
           )}
 
+          {activeTab === "customer-app" && (
+            hasPerm("customer_app.settings") ? (
+              <CustomerAppSetting />
+            ) : (
+              <div className="settings-panel"><div className="settings-body">
+                <p className="settings-hint">You do not have permission to manage Customer App settings.</p>
+              </div></div>
+            )
+          )}
+
           {activeTab === "server-dashboard" && <ServerDashboard />}
 
           {activeTab === "user-manual" && <UserManual />}
 
           {/* Bottom Save Bar */}
-          {!["license", "server-dashboard", "user-manual"].includes(activeTab) && (
+          {!["license", "server-dashboard", "user-manual", "customer-app"].includes(activeTab) && (
             <div className="settings-panel">
               <div className="settings-body">
                 <div className="settings-actions settings-actions-between">

@@ -735,6 +735,7 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   advance_tax_section VARCHAR(16) NULL,
   advance_tax_mode VARCHAR(16) NULL,
   advance_tax_cpr_no VARCHAR(100) NULL,
+  delivery_fee NUMERIC(15,2) NOT NULL DEFAULT 0,
   CONSTRAINT sale_invoices_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT sale_invoices_doctor_id_fk FOREIGN KEY (doctor_id) REFERENCES doctors (id) ON DELETE SET NULL,
   CONSTRAINT sale_invoices_user_id_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
@@ -3045,3 +3046,63 @@ CREATE TABLE IF NOT EXISTS image_finder_provenance (
 CREATE INDEX IF NOT EXISTS idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status);
 CREATE INDEX IF NOT EXISTS idx_imgfind_cand_status ON image_finder_candidates (status, score);
 CREATE INDEX IF NOT EXISTS idx_imgfind_prov_entity ON image_finder_provenance (entity_type, entity_id);
+
+-- ---------- City Pharmacy customer app (2026-12-15, Phase 1 Slice A) ----------
+-- Settings/publish-log/blocklist only; order_requests channel columns live
+-- in migrations-sqlite/2026-12-15-customer-app-phase1.sql (booker tables
+-- are migration-only, not in this base schema). Ordering defaults OFF.
+CREATE TABLE IF NOT EXISTS customer_app_settings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  ordering_enabled INTEGER NOT NULL DEFAULT 0,
+  delivery_fee NUMERIC(15,2) NOT NULL DEFAULT 150,
+  free_delivery_above NUMERIC(15,2) NOT NULL DEFAULT 2500,
+  min_order NUMERIC(15,2) NOT NULL DEFAULT 300,
+  pickup_enabled INTEGER NOT NULL DEFAULT 1,
+  delivery_enabled INTEGER NOT NULL DEFAULT 1,
+  shop_open_time VARCHAR(5) NOT NULL DEFAULT '08:00',
+  shop_close_time VARCHAR(5) NOT NULL DEFAULT '23:00',
+  accept_orders_24_7 INTEGER NOT NULL DEFAULT 1,
+  rx_listed INTEGER NOT NULL DEFAULT 1,
+  strict_rx_pickup_only INTEGER NOT NULL DEFAULT 1,
+  safety_buffer INTEGER NOT NULL DEFAULT 0,
+  include_not_available INTEGER NOT NULL DEFAULT 1,
+  hide_no_price INTEGER NOT NULL DEFAULT 1,
+  excluded_category_ids TEXT NULL,
+  stale_pause_hours INTEGER NOT NULL DEFAULT 12,
+  prescription_retention_days INTEGER NOT NULL DEFAULT 365,
+  per_phone_daily_cap INTEGER NOT NULL DEFAULT 5,
+  high_value_confirm_threshold NUMERIC(15,2) NOT NULL DEFAULT 10000,
+  delivery_areas_note TEXT NULL,
+  display_name VARCHAR(255) NULL,
+  tagline VARCHAR(255) NULL,
+  display_phone VARCHAR(32) NULL,
+  display_whatsapp VARCHAR(32) NULL,
+  display_address TEXT NULL,
+  show_license_number INTEGER NOT NULL DEFAULT 1,
+  last_published_at TEXT NULL,
+  last_published_version VARCHAR(64) NULL,
+  last_published_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT OR IGNORE INTO customer_app_settings (id) VALUES (1);
+CREATE TABLE IF NOT EXISTS customer_app_publish_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  version VARCHAR(64) NULL,
+  published_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  product_count INTEGER NOT NULL DEFAULT 0,
+  chunk_count INTEGER NOT NULL DEFAULT 0,
+  result VARCHAR(20) NOT NULL DEFAULT 'success',
+  error TEXT NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS customer_app_publish_log_published_idx ON customer_app_publish_log ("published_at");
+CREATE TABLE IF NOT EXISTS customer_app_blocklist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  phone VARCHAR(32) NOT NULL,
+  reason TEXT NULL,
+  created_by INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS customer_app_blocklist_phone_unique ON customer_app_blocklist ("phone");

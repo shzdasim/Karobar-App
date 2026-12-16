@@ -1,0 +1,688 @@
+// City Pharmacy customer app — order import + desk operations
+// (Phase 1 Slice C, 2026-12-15). Architecture §3.4-3.9, §4.2, §5.
+//
+// An imported customer order is a REQUEST, exactly like a booker order:
+// nothing here touches sale_invoices, products.quantity or batches at
+// import. Stock moves only when the desk converts an accepted order
+// through the existing POST /api/sale-invoices path (retail, SI- series)
+// in routes/customerAppOrders.js.
+//
+// Classification is imported from Slice B's publisher
+// (customerAppPublisher.js classifyProduct/isStrictRx) so catalogue
+// listing and order validation can never drift:
+//   controlled = narcotic flag OR schedule in
+//                narcotic/controlled/schedule_x/schedule_b/schedule_d
+//   rx         = schedule_h/schedule_g/unknown non-otc (fail-safe)
+//   strict Rx  = schedule_h (and not controlled)
+// (schedule_g/unknown = Rx is conservative for a public ordering
+// channel; the sale-path classifier treats schedule_g as neither.
+// Open question for Malik/pharmacist.)
+'use strict';
+
+const crypto = require('crypto');
+const { pool } = require('../db');
+const { recordHistory } = require('./documentHistory');
+const customerAppSettings = require('./customerAppSettings');
+const {
+  ORDER_STATUSES, STAGE_AT_COLUMN, availableStockForProducts, loadSaleInvoiceLink,
+} = require('./bookerOrders');
+
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const r4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+
+const MAX_LINES = 50;
+const MAX_QTY_PER_LINE = 50;
+const DUPLICATE_WINDOW_MINUTES = 30;
+
+class OrderError extends Error {
+  constructor(status, code, message, errors) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    if (errors) this.errors = errors;
+  }
+}
+const reject = (code, message, field) => new OrderError(
+  422, code, message, field ? { [field]: [message] } : undefined);
+
+// ---- classification (Slice B publisher is the single source) -----------
+const publisher = require('./customerAppPublisher');
+function classifyProduct(product) {
+  const cls = publisher.classifyProduct(product);
+  return {
+    controlled: cls === 'controlled',
+    rx: cls === 'rx' || cls === 'controlled',
+    strictRx: publisher.isStrictRx(product),
+    schedule: String(product?.drug_schedule || '').trim().toLowerCase() || null,
+  };
+}
+const isStrictRx = (product) => publisher.isStrictRx(product);
+
+// ---- phone ---------------------------------------------------------------
+// Pakistani mobile: normalize +92 / 0092 / 0 prefixes to +923XXXXXXXXX.
+// Accepts spaces/dashes/parentheses. Landlines and short numbers reject.
+function normalizePhone(raw) {
+  let s = String(raw ?? '').replace(/[\s\-()]/g, '');
+  if (s.startsWith('0092')) s = `+92${s.slice(4)}`;
+  else if (s.startsWith('92') && s.length === 12) s = `+${s}`;
+  else if (s.startsWith('0')) s = `+92${s.slice(1)}`;
+  return /^\+923\d{9}$/.test(s) ? s : null;
+}
+
+// ---- payload hash (booker SQ5-BUG-01 pattern) ----------------------------
+// Binds the idempotency key to ONE submission: same key + same payload
+// replays the original order; same key + different payload is a 409.
+function customerOrderPayloadHash(p) {
+  const canonical = {
+    v: Number(p.v) || 1,
+    customer: {
+      name: String(p.customer?.name || '').trim(),
+      phone: normalizePhone(p.customer?.phone) || String(p.customer?.phone || ''),
+      address: String(p.customer?.address || '').trim(),
+      area: String(p.customer?.area || '').trim(),
+    },
+    fulfilment: p.fulfilment || null,
+    payment_method: p.payment_method || null,
+    lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => ({
+      product_id: Number(l?.product_id) || 0,
+      sell_kind: l?.sell_kind || 'unit',
+      qty: Number(l?.qty) || 0,
+      price_seen: l?.price_seen === undefined || l?.price_seen === null
+        ? null : r2(Number(l.price_seen)),
+    })).sort((a, b) => a.product_id - b.product_id
+      || String(a.sell_kind).localeCompare(String(b.sell_kind))),
+    prescription_refs: (Array.isArray(p.prescription_refs) ? p.prescription_refs : [])
+      .map(String).sort(),
+    note: String(p.note || ''),
+    catalogue_version_seen: p.catalogue_version_seen || null,
+  };
+  return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+// Next CP-YYYY-NNNN reference (channel-aware sibling of booker ORD-).
+// MAX+1 inside the caller's transaction with a taken-skip loop; the
+// UNIQUE key on reference is the backstop.
+async function nextCustomerReference(conn) {
+  const year = new Date().getFullYear();
+  const prefix = `CP-${year}-`;
+  const [[m]] = await conn.query(
+    `SELECT COALESCE(MAX(CAST(SUBSTRING(reference, 9) AS UNSIGNED)), 0) AS m
+     FROM order_requests WHERE reference LIKE ?`,
+    [`${prefix}%`]);
+  let n = (Number(m?.m) || 0) + 1;
+  for (;;) {
+    const candidate = prefix + String(n).padStart(4, '0');
+    const [dup] = await conn.query(
+      'SELECT id FROM order_requests WHERE reference = ? LIMIT 1', [candidate]);
+    if (!dup.length) return candidate;
+    n += 1;
+  }
+}
+
+async function loadSettings(conn) {
+  // customerAppSettings reads via the shared pool; when a transaction
+  // connection is supplied, read the same row through it so import sees
+  // one consistent snapshot. normalizeSettings is the shared shape.
+  if (conn && conn !== pool) {
+    const [rows] = await conn.query(
+      'SELECT * FROM customer_app_settings WHERE id = 1 LIMIT 1');
+    if (rows.length) return customerAppSettings.normalizeSettings(rows[0]);
+  }
+  return customerAppSettings.getSettings();
+}
+
+function parseRefs(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch { return []; }
+}
+function parseFlags(value) {
+  if (Array.isArray(value)) return value.map(String);
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch { return []; }
+}
+
+// Retail price for one line by sell_kind. unit = unit_sale_price (per
+// base unit/strip), pack = pack_sale_price (per full pack). Falls back
+// to deriving one from the other via pack_size when only one is set;
+// null when the product has no retail price at all.
+function retailPrice(product, sellKind) {
+  const packSize = Math.max(1, Number(product.pack_size) || 1);
+  const unit = Number(product.unit_sale_price) > 0 ? r2(Number(product.unit_sale_price)) : null;
+  const pack = Number(product.pack_sale_price) > 0 ? r2(Number(product.pack_sale_price)) : null;
+  if (sellKind === 'pack') return pack ?? (unit !== null ? r2(unit * packSize) : null);
+  return unit ?? (pack !== null ? r4(pack / packSize) : null);
+}
+
+// -------------------------------------------------------------------------
+// importCustomerOrder(db, payload, actor)
+//   db: pool-like (query + getConnection) or a transaction connection.
+//   actor: { userId, terminalId, source } — source 'system-import' for the
+//          relay watcher, 'customer-submit' for a direct submit.
+// Returns { order, items, already_submitted } serialized for the desk.
+// Throws OrderError with .status/.code on every validation rejection.
+// -------------------------------------------------------------------------
+async function importCustomerOrder(db, payload, actor = {}) {
+  const conn0 = db || pool;
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const idemKey = typeof p.idempotency_key === 'string' ? p.idempotency_key.trim() : '';
+  if (!idemKey || idemKey.length > 100) {
+    throw reject('idempotency_key_required',
+      'idempotency_key is required (client-generated UUID).', 'idempotency_key');
+  }
+  const payloadHash = customerOrderPayloadHash(p);
+
+  // Idempotent replay first: a retry must return the original even if
+  // ordering has since been switched off or the phone blocklisted.
+  const [existing] = await conn0.query(
+    'SELECT * FROM order_requests WHERE idempotency_key = ? LIMIT 1', [idemKey]);
+  if (existing.length) {
+    if (existing[0].channel !== 'customer_app'
+      || (existing[0].payload_hash && existing[0].payload_hash !== payloadHash)) {
+      throw new OrderError(409, 'idempotency_conflict',
+        `Idempotency key already used for a different order (${existing[0].reference}) — start a new order instead of retrying this one.`);
+    }
+    const loaded = await loadCustomerOrder(conn0, existing[0].id);
+    return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
+      already_submitted: true };
+  }
+
+  const settings = await loadSettings(conn0);
+  if (!settings.ordering_enabled) {
+    throw reject('ordering_disabled',
+      'Customer ordering is currently switched off at the shop.', 'ordering_enabled');
+  }
+
+  const customer = p.customer && typeof p.customer === 'object' ? p.customer : {};
+  const name = String(customer.name || '').trim().slice(0, 255);
+  if (!name) throw reject('name_required', 'Customer name is required.', 'customer.name');
+  const phone = normalizePhone(customer.phone);
+  if (!phone) {
+    throw reject('phone_invalid',
+      'A valid Pakistani mobile number is required (e.g. 0300 1234567).', 'customer.phone');
+  }
+  const address = String(customer.address || '').trim().slice(0, 2000) || null;
+  const area = String(customer.area || '').trim().slice(0, 255) || null;
+
+  const fulfilment = String(p.fulfilment || '').trim().toLowerCase();
+  if (!['delivery', 'pickup'].includes(fulfilment)) {
+    throw reject('fulfilment_invalid', 'fulfilment must be delivery or pickup.', 'fulfilment');
+  }
+  if (fulfilment === 'delivery' && !settings.delivery_enabled) {
+    throw reject('delivery_disabled', 'Delivery is currently switched off; pickup only.', 'fulfilment');
+  }
+  if (fulfilment === 'pickup' && !settings.pickup_enabled) {
+    throw reject('pickup_disabled', 'Pickup is currently switched off; delivery only.', 'fulfilment');
+  }
+  if (fulfilment === 'delivery' && !address) {
+    throw reject('address_required', 'A delivery address is required.', 'customer.address');
+  }
+  // Payment/fulfilment combo is strict in v1: COD rides with delivery,
+  // pay-at-pickup rides with pickup. Anything else is a client bug.
+  const paymentMethod = String(p.payment_method || '').trim().toLowerCase();
+  if (!['cod', 'pay_at_pickup'].includes(paymentMethod)) {
+    throw reject('payment_method_invalid',
+      'payment_method must be cod or pay_at_pickup.', 'payment_method');
+  }
+  if ((fulfilment === 'delivery' && paymentMethod !== 'cod')
+    || (fulfilment === 'pickup' && paymentMethod !== 'pay_at_pickup')) {
+    throw reject('payment_fulfilment_mismatch',
+      'cod is for delivery orders and pay_at_pickup is for pickup orders.', 'payment_method');
+  }
+
+  const prescriptionRefs = (Array.isArray(p.prescription_refs) ? p.prescription_refs : [])
+    .map((r) => String(r).trim()).filter(Boolean).slice(0, 10);
+  const rawLines = Array.isArray(p.lines) ? p.lines : null;
+  if (rawLines === null) {
+    throw reject('lines_invalid', 'lines must be an array.', 'lines');
+  }
+  if (rawLines.length === 0 && prescriptionRefs.length === 0) {
+    throw reject('empty_order',
+      'An order needs at least one line, or a prescription photo to order from.', 'lines');
+  }
+  if (rawLines.length > MAX_LINES) {
+    throw reject('too_many_lines', `An order can have at most ${MAX_LINES} lines.`, 'lines');
+  }
+
+  // Blocklist (phone stored normalized; also match the raw form a desk
+  // user may have typed before normalization existed).
+  const [blocked] = await conn0.query(
+    'SELECT id FROM customer_app_blocklist WHERE phone IN (?, ?) LIMIT 1',
+    [phone, String(customer.phone || '').trim()]);
+  if (blocked.length) {
+    throw reject('phone_blocklisted',
+      'This phone number cannot place customer app orders. Please call the shop.', 'customer.phone');
+  }
+
+  // Per-phone daily cap (customer channel only, shop-local day).
+  const cap = Number(settings.per_phone_daily_cap) || 0;
+  if (cap > 0) {
+    const [[cnt]] = await conn0.query(
+      `SELECT COUNT(*) AS n FROM order_requests
+        WHERE channel = 'customer_app' AND customer_phone = ?
+          AND DATE(created_at) = CURDATE()`, [phone]);
+    if (Number(cnt.n) >= cap) {
+      throw reject('daily_cap_reached',
+        `Daily order limit reached for this phone number (${cap}). Please call the shop.`,
+        'customer.phone');
+    }
+  }
+
+  // Price + classify every line from CURRENT retail prices. price_seen
+  // is evidence for the desk diff, never authority.
+  const productIds = [...new Set(rawLines.map((l) => Number(l?.product_id) || 0).filter(Boolean))];
+  const [prodRows] = productIds.length
+    ? await conn0.query(
+      `SELECT * FROM products WHERE id IN (${productIds.map(() => '?').join(',')})`, productIds)
+    : [[]];
+  const products = new Map(prodRows.map((pr) => [Number(pr.id), pr]));
+  const stock = await availableStockForProducts(conn0, productIds);
+
+  const lines = [];
+  let subtotal = 0;
+  let hasRx = false;
+  let hasStrictRx = false;
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const raw = rawLines[idx] || {};
+    const productId = Number(raw.product_id) || 0;
+    const product = products.get(productId);
+    if (!product) {
+      throw reject('product_not_found', `Product #${productId} not found.`,
+        `lines.${idx}.product_id`);
+    }
+    const sellKind = String(raw.sell_kind || 'unit').trim().toLowerCase();
+    if (!['unit', 'pack'].includes(sellKind)) {
+      throw reject('sell_kind_invalid', 'sell_kind must be unit or pack.',
+        `lines.${idx}.sell_kind`);
+    }
+    const qty = Number(raw.qty);
+    if (!Number.isInteger(qty) || qty < 1) {
+      throw reject('qty_invalid', 'Quantity must be a whole number of at least 1.',
+        `lines.${idx}.qty`);
+    }
+    if (qty > MAX_QTY_PER_LINE) {
+      throw reject('qty_cap_exceeded',
+        `Quantity per line is capped at ${MAX_QTY_PER_LINE}; please call the shop for bulk orders.`,
+        `lines.${idx}.qty`);
+    }
+    const cls = classifyProduct(product);
+    if (cls.controlled) {
+      // Controlled products are never listed and never orderable online.
+      throw reject('controlled_not_orderable',
+        `'${product.name}' cannot be ordered online. Please visit the shop with your prescription.`,
+        `lines.${idx}.product_id`);
+    }
+    if (cls.rx) hasRx = true;
+    if (cls.strictRx) hasStrictRx = true;
+    const price = retailPrice(product, sellKind);
+    if (price === null) {
+      throw reject('product_no_price', `Product '${product.name}' has no retail price set.`,
+        `lines.${idx}.product_id`);
+    }
+    const packSize = Math.max(1, Number(product.pack_size) || 1);
+    const totalUnits = sellKind === 'pack' ? qty * packSize : qty;
+    const avail = stock.get(productId);
+    const lineTotal = r2(qty * price);
+    subtotal = r2(subtotal + lineTotal);
+    lines.push({
+      product_id: productId,
+      product_name: product.name,
+      sell_kind: sellKind,
+      qty,
+      pack_size: packSize,
+      pack_quantity: sellKind === 'pack' ? qty : 0,
+      unit_quantity: sellKind === 'unit' ? qty : 0,
+      // pack_price snapshot column: retail price per pack (booker
+      // semantics preserved); unit lines derive it from the unit price.
+      pack_price: sellKind === 'pack' ? price : r2(price * packSize),
+      unit_price: sellKind === 'unit' ? price : r4(price / packSize),
+      price,
+      price_seen: raw.price_seen === undefined || raw.price_seen === null
+        ? null : r2(Number(raw.price_seen)),
+      line_total: lineTotal,
+      needs_stock_confirmation: avail ? totalUnits > avail.available_units : false,
+      rx: cls.rx,
+      strict_rx: cls.strictRx,
+    });
+  }
+
+  if (hasRx && prescriptionRefs.length === 0) {
+    throw reject('prescription_required',
+      'This order contains prescription medicines — please attach a prescription photo.',
+      'prescription_refs');
+  }
+  if (hasStrictRx && fulfilment === 'delivery' && settings.strict_rx_pickup_only) {
+    throw reject('strict_rx_pickup_only',
+      'This order contains a medicine that must be collected from the shop with the original prescription. Please choose pickup.',
+      'fulfilment');
+  }
+  // Prescription-photo-only orders have no priced lines yet: the
+  // pharmacist builds the order at the desk, so min-order does not apply.
+  const prescriptionOnly = lines.length === 0;
+  if (!prescriptionOnly && subtotal < Number(settings.min_order)) {
+    throw reject('below_min_order',
+      `Minimum order is Rs. ${Number(settings.min_order).toFixed(0)} (your items total Rs. ${subtotal.toFixed(2)}).`,
+      'lines');
+  }
+
+  const deliveryFee = fulfilment === 'pickup' || prescriptionOnly
+    ? (fulfilment === 'pickup' ? 0 : r2(settings.delivery_fee))
+    : (Number(settings.free_delivery_above) > 0
+        && subtotal >= Number(settings.free_delivery_above)
+      ? 0 : r2(settings.delivery_fee));
+  const confirmedTotal = r2(subtotal + deliveryFee);
+  const note = String(p.note || '').trim().slice(0, 1000) || null;
+
+  // Desk flags (architecture §3.9): duplicate cart, first order, high
+  // value, Rx, refused-COD history -> confirm-by-call before packing.
+  const flags = [];
+  const [[prior]] = await conn0.query(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(refused_cod), 0) AS refused
+       FROM order_requests WHERE channel = 'customer_app' AND customer_phone = ?`,
+    [phone]);
+  if (Number(prior.n) === 0) flags.push('first_order');
+  if (Number(prior.refused) > 0) flags.push('refused_cod_history');
+  if (hasRx || prescriptionOnly) flags.push('rx');
+  if (confirmedTotal >= Number(settings.high_value_confirm_threshold)
+    && Number(settings.high_value_confirm_threshold) > 0) flags.push('high_value');
+  let duplicateFlag = 0;
+  if (lines.length) {
+    const [recent] = await conn0.query(
+      `SELECT id, estimated_total FROM order_requests
+        WHERE channel = 'customer_app' AND customer_phone = ?
+          AND status NOT IN ('rejected', 'cancelled')
+          AND created_at >= DATE_SUB(NOW(), INTERVAL ${DUPLICATE_WINDOW_MINUTES} MINUTE)
+        ORDER BY id DESC LIMIT 5`,
+      [phone]);
+    for (const r of recent) {
+      if (Math.abs(Number(r.estimated_total) - subtotal) > 0.005) continue;
+      const [rItems] = await conn0.query(
+        'SELECT product_id, sell_kind, pack_quantity, unit_quantity FROM order_request_items WHERE order_request_id = ?',
+        [r.id]);
+      const key = (arr) => arr.map((i) => `${i.product_id}:${i.sell_kind || 'unit'}:`
+        + `${Number(i.pack_quantity) || Number(i.unit_quantity)}`).sort().join('|');
+      if (key(rItems) === key(lines.map((l) => ({
+        product_id: l.product_id, sell_kind: l.sell_kind,
+        pack_quantity: l.pack_quantity, unit_quantity: l.unit_quantity,
+      })))) {
+        duplicateFlag = 1;
+        flags.push('possible_duplicate');
+        break;
+      }
+    }
+  }
+  if (flags.some((f) => ['first_order', 'high_value', 'rx', 'refused_cod_history'].includes(f))) {
+    flags.push('confirm_call_required');
+  }
+
+  const insert = async (conn) => {
+    const reference = await nextCustomerReference(conn);
+    const [ins] = await conn.query(
+      `INSERT INTO order_requests
+         (reference, channel, booker_user_id, customer_id, status, delivery_note,
+          estimated_total, confirmed_total, delivery_fee, idempotency_key, payload_hash,
+          customer_name, customer_phone, customer_address, customer_area,
+          fulfilment, payment_method, prescription_refs, source_catalogue_version,
+          duplicate_flag, desk_flags, received_at)
+       VALUES (?, 'customer_app', NULL, NULL, 'received', ?, ?, ?, ?, ?, ?,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [reference, note, subtotal, confirmedTotal, deliveryFee, idemKey, payloadHash,
+        name, phone, address, area, fulfilment, paymentMethod,
+        JSON.stringify(prescriptionRefs),
+        p.catalogue_version_seen ? String(p.catalogue_version_seen).slice(0, 64) : null,
+        duplicateFlag, JSON.stringify(flags)]);
+    const orderId = ins.insertId;
+    for (const l of lines) {
+      await conn.query(
+        `INSERT INTO order_request_items
+           (order_request_id, product_id, pack_size, pack_quantity, unit_quantity,
+            pack_price, needs_stock_confirmation, sell_kind, price_seen,
+            line_state, confirmed_qty)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
+        [orderId, l.product_id, l.pack_size, l.pack_quantity, l.unit_quantity,
+          l.pack_price, l.needs_stock_confirmation ? 1 : 0, l.sell_kind, l.price_seen]);
+    }
+    return orderId;
+  };
+
+  let orderId;
+  if (typeof conn0.getConnection === 'function') {
+    const conn = await conn0.getConnection();
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await conn.beginTransaction();
+          orderId = await insert(conn);
+          await conn.commit();
+          break;
+        } catch (e) {
+          await conn.rollback().catch(() => {});
+          const refCollision = String(e.message || '').includes('order_requests_reference_unique')
+            || e.code === 'ER_DUP_ENTRY';
+          // A concurrent import of the same key won: replay it.
+          if (String(e.message || '').includes('idempotency')) {
+            const [again] = await pool.query(
+              'SELECT * FROM order_requests WHERE idempotency_key = ? LIMIT 1', [idemKey]);
+            if (again.length && again[0].payload_hash === payloadHash) {
+              const loaded = await loadCustomerOrder(pool, again[0].id);
+              return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
+                already_submitted: true };
+            }
+            throw new OrderError(409, 'idempotency_conflict',
+              'Idempotency key already used for a different order.');
+          }
+          if (!refCollision || attempt === 3) throw e;
+        }
+      }
+    } finally {
+      conn.release();
+    }
+  } else {
+    orderId = await insert(conn0);
+  }
+
+  const loaded = await loadCustomerOrder(pool, orderId);
+  await auditOrder(actor, loaded.order, 'created',
+    `Customer app order ${loaded.order.reference} received (${actor.source || 'system-import'})`,
+    null, {
+      reference: loaded.order.reference, channel: 'customer_app',
+      customer_phone: phone, fulfilment, payment_method: paymentMethod,
+      subtotal, delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
+      lines: lines.length, prescription_refs: prescriptionRefs.length,
+      flags, source: actor.source || 'system-import',
+    });
+  return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
+    already_submitted: false };
+}
+
+async function auditOrder(actor, order, action, reason, before, after) {
+  await recordHistory({
+    userId: actor?.userId ?? null,
+    terminalId: actor?.terminalId ?? null,
+    entityType: 'customer_app_order',
+    entityId: order.id,
+    action,
+    reason,
+    before,
+    after,
+  });
+}
+
+async function loadCustomerOrder(conn, orderId) {
+  const [rows] = await conn.query(
+    'SELECT * FROM order_requests WHERE id = ? LIMIT 1', [orderId]);
+  if (!rows.length) return null;
+  const order = rows[0];
+  const [items] = await conn.query(
+    `SELECT i.*, p.name AS product_name, p.product_code,
+            p.unit_sale_price, p.pack_sale_price, p.narcotic, p.drug_schedule
+       FROM order_request_items i
+       LEFT JOIN products p ON p.id = i.product_id
+      WHERE i.order_request_id = ? ORDER BY i.id ASC`, [orderId]);
+  return { order, items };
+}
+
+function lineQty(item) {
+  return item.sell_kind === 'pack'
+    ? Number(item.pack_quantity) : Number(item.unit_quantity);
+}
+function lineSnapshotPrice(item) {
+  // Retail price snapshot per sell_kind unit.
+  if (item.sell_kind === 'pack') return r2(Number(item.pack_price));
+  const packSize = Math.max(1, Number(item.pack_size) || 1);
+  return r4(Number(item.pack_price) / packSize);
+}
+function lineEffectiveQty(item) {
+  if (item.line_state === 'unavailable') return 0;
+  if (item.line_state === 'reduced' && item.confirmed_qty !== null
+    && item.confirmed_qty !== undefined) return Number(item.confirmed_qty);
+  return lineQty(item);
+}
+
+// Confirmed subtotal from line states (substitute lines keep their
+// snapshot price until the desk re-prices via a new line; the note
+// records what was agreed with the customer).
+function confirmedSubtotal(items) {
+  return r2((items || []).reduce(
+    (sum, it) => sum + r2(lineEffectiveQty(it) * lineSnapshotPrice(it)), 0));
+}
+
+function serializeCustomerOrder(order, items, invoice) {
+  const lines = (items || []).map((it) => {
+    const qty = lineQty(it);
+    const snapshot = lineSnapshotPrice(it);
+    const current = it.product_id && (it.unit_sale_price !== undefined)
+      ? retailPrice(it, it.sell_kind || 'unit') : null;
+    const cls = classifyProduct(it);
+    return {
+      id: it.id,
+      product_id: it.product_id,
+      product_name: it.product_name || null,
+      sell_kind: it.sell_kind || 'unit',
+      qty,
+      pack_size: it.pack_size,
+      price: snapshot,
+      price_seen: it.price_seen === null || it.price_seen === undefined
+        ? null : Number(it.price_seen),
+      current_price: current,
+      price_diff: current === null ? null : r2(current - snapshot),
+      price_seen_diff: it.price_seen === null || it.price_seen === undefined
+        ? null : r2(snapshot - Number(it.price_seen)),
+      line_total: r2(qty * snapshot),
+      line_state: it.line_state || 'pending',
+      confirmed_qty: it.confirmed_qty === null || it.confirmed_qty === undefined
+        ? null : Number(it.confirmed_qty),
+      confirmed_line_total: r2(lineEffectiveQty(it) * snapshot),
+      line_note: it.line_note || null,
+      needs_stock_confirmation: Number(it.needs_stock_confirmation) === 1,
+      rx: cls.rx,
+      strict_rx: cls.strictRx,
+    };
+  });
+  const subtotal = r2(lines.reduce((s, l) => s + l.line_total, 0));
+  const confSubtotal = confirmedSubtotal(items);
+  return {
+    id: order.id,
+    reference: order.reference,
+    channel: order.channel || 'booker',
+    status: order.status,
+    customer: {
+      name: order.customer_name || null,
+      phone: order.customer_phone || null,
+      address: order.customer_address || null,
+      area: order.customer_area || null,
+    },
+    fulfilment: order.fulfilment || null,
+    payment_method: order.payment_method || null,
+    note: order.delivery_note || null,
+    prescription_refs: parseRefs(order.prescription_refs),
+    source_catalogue_version: order.source_catalogue_version || null,
+    subtotal,
+    estimated_total: Number(order.estimated_total),
+    delivery_fee: Number(order.delivery_fee) || 0,
+    confirmed_subtotal: confSubtotal,
+    confirmed_total: order.confirmed_total === null || order.confirmed_total === undefined
+      ? r2(confSubtotal + (Number(order.delivery_fee) || 0))
+      : Number(order.confirmed_total),
+    duplicate_flag: Number(order.duplicate_flag) === 1,
+    flags: parseFlags(order.desk_flags),
+    confirm_call_at: order.confirm_call_at || null,
+    confirm_call_by: order.confirm_call_by || null,
+    confirm_call_note: order.confirm_call_note || null,
+    refused_cod: Number(order.refused_cod) === 1,
+    rejected_reason: order.rejected_reason || null,
+    sale_invoice_id: order.sale_invoice_id || null,
+    sale_invoice: invoice ? {
+      id: invoice.id, posted_number: invoice.posted_number,
+      total: invoice.total === undefined ? null : Number(invoice.total),
+      delivery_fee: invoice.delivery_fee === undefined
+        ? null : Number(invoice.delivery_fee),
+    } : null,
+    lines,
+    received_at: order.received_at || null,
+    accepted_at: order.accepted_at || null,
+    rejected_at: order.rejected_at || null,
+    packing_at: order.packing_at || null,
+    invoiced_at: order.invoiced_at || null,
+    dispatched_at: order.dispatched_at || null,
+    delivered_at: order.delivered_at || null,
+    cancelled_at: order.cancelled_at || null,
+    created_at: order.created_at || null,
+    updated_at: order.updated_at || null,
+  };
+}
+
+// Recompute + persist confirmed_total after line confirmation changes.
+// Delivery fee is re-evaluated against the confirmed subtotal (a
+// reduction can drop the order below the free-delivery threshold; the
+// desk/customer agree the new total on the confirm call).
+async function recomputeConfirmedTotal(conn, order, items) {
+  const settings = await loadSettings(conn);
+  const confSubtotal = confirmedSubtotal(items);
+  let fee = 0;
+  if (order.fulfilment === 'delivery') {
+    fee = Number(settings.free_delivery_above) > 0
+      && confSubtotal >= Number(settings.free_delivery_above)
+      ? 0 : r2(settings.delivery_fee);
+  }
+  const total = r2(confSubtotal + fee);
+  await conn.query(
+    'UPDATE order_requests SET delivery_fee = ?, confirmed_total = ?, updated_at = NOW() WHERE id = ?',
+    [fee, total, order.id]);
+  return { delivery_fee: fee, confirmed_subtotal: confSubtotal, confirmed_total: total };
+}
+
+module.exports = {
+  OrderError,
+  MAX_LINES,
+  MAX_QTY_PER_LINE,
+  classifyProduct,
+  isStrictRx,
+  normalizePhone,
+  customerOrderPayloadHash,
+  nextCustomerReference,
+  retailPrice,
+  importCustomerOrder,
+  loadCustomerOrder,
+  serializeCustomerOrder,
+  confirmedSubtotal,
+  recomputeConfirmedTotal,
+  auditOrder,
+  parseRefs,
+  parseFlags,
+  lineQty,
+  lineSnapshotPrice,
+  lineEffectiveQty,
+  ORDER_STATUSES,
+  STAGE_AT_COLUMN,
+  availableStockForProducts,
+  loadSaleInvoiceLink,
+  r2,
+  r4,
+};

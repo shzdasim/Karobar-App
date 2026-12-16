@@ -643,6 +643,7 @@ CREATE TABLE IF NOT EXISTS sale_invoices (
   advance_tax_section VARCHAR(16) NULL,
   advance_tax_mode VARCHAR(16) NULL,
   advance_tax_cpr_no VARCHAR(100) NULL,
+  delivery_fee DECIMAL(15,2) NOT NULL DEFAULT 0,
   KEY idx_sale_invoices_terminal_id (terminal_id),
   UNIQUE KEY sale_invoices_posted_number_unique (posted_number),
   UNIQUE KEY sale_invoices_idempotency_key_unique (idempotency_key),
@@ -2803,3 +2804,63 @@ CREATE TABLE IF NOT EXISTS image_finder_provenance (
 CREATE INDEX idx_imgfind_cand_entity ON image_finder_candidates (entity_type, entity_id, status);
 CREATE INDEX idx_imgfind_cand_status ON image_finder_candidates (status, score);
 CREATE INDEX idx_imgfind_prov_entity ON image_finder_provenance (entity_type, entity_id);
+
+-- ---------- City Pharmacy customer app (2026-12-15, Phase 1 Slice A) ----------
+-- Settings/publish-log/blocklist only; order_requests channel columns live
+-- in migrations/2026-12-15-customer-app-phase1.sql (booker tables are
+-- migration-only, not in this base schema). Ordering defaults OFF.
+CREATE TABLE IF NOT EXISTS customer_app_settings (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  ordering_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  delivery_fee DECIMAL(15,2) NOT NULL DEFAULT 150,
+  free_delivery_above DECIMAL(15,2) NOT NULL DEFAULT 2500,
+  min_order DECIMAL(15,2) NOT NULL DEFAULT 300,
+  pickup_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  delivery_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  shop_open_time VARCHAR(5) NOT NULL DEFAULT '08:00',
+  shop_close_time VARCHAR(5) NOT NULL DEFAULT '23:00',
+  accept_orders_24_7 TINYINT(1) NOT NULL DEFAULT 1,
+  rx_listed TINYINT(1) NOT NULL DEFAULT 1,
+  strict_rx_pickup_only TINYINT(1) NOT NULL DEFAULT 1,
+  safety_buffer INT NOT NULL DEFAULT 0,
+  include_not_available TINYINT(1) NOT NULL DEFAULT 1,
+  hide_no_price TINYINT(1) NOT NULL DEFAULT 1,
+  excluded_category_ids TEXT NULL,
+  stale_pause_hours INT NOT NULL DEFAULT 12,
+  prescription_retention_days INT NOT NULL DEFAULT 365,
+  per_phone_daily_cap INT NOT NULL DEFAULT 5,
+  high_value_confirm_threshold DECIMAL(15,2) NOT NULL DEFAULT 10000,
+  delivery_areas_note TEXT NULL,
+  display_name VARCHAR(255) NULL,
+  tagline VARCHAR(255) NULL,
+  display_phone VARCHAR(32) NULL,
+  display_whatsapp VARCHAR(32) NULL,
+  display_address TEXT NULL,
+  show_license_number TINYINT(1) NOT NULL DEFAULT 1,
+  last_published_at DATETIME NULL,
+  last_published_version VARCHAR(64) NULL,
+  last_published_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT IGNORE INTO customer_app_settings (id) VALUES (1);
+CREATE TABLE IF NOT EXISTS customer_app_publish_log (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  version VARCHAR(64) NULL,
+  published_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  product_count INT NOT NULL DEFAULT 0,
+  chunk_count INT NOT NULL DEFAULT 0,
+  result VARCHAR(20) NOT NULL DEFAULT 'success',
+  error TEXT NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY customer_app_publish_log_published_idx (published_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS customer_app_blocklist (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  phone VARCHAR(32) NOT NULL,
+  reason TEXT NULL,
+  created_by BIGINT UNSIGNED NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY customer_app_blocklist_phone_unique (phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -1,0 +1,393 @@
+// Online Orders desk (Phase 1 Slice D): channel-separated order queue.
+//
+// Why a separate page instead of extending Bookers/OrderRequests.jsx:
+// that page is wholesale-shaped end to end (booker endpoint, shop/booker
+// columns, "Send to Wholesale Invoice" navigation). Mixing retail
+// customer orders into it risks a customer order reaching the wholesale
+// form. This page uses the unified desk API
+// (GET /api/customer-app/orders?channel=…) with an All / Customer App /
+// Booker filter and unmistakable channel badges; customer rows open the
+// retail detail modal, booker rows link to the existing Bookers desk —
+// neither channel can convert through the other's path here.
+//
+// The list polls every 30s while mounted (same order of magnitude as
+// the WhatsApp 10s poll; orders are less chatty than messages). The
+// nav badge + new-order alert live in hooks/useCustomerAppOrders.js.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import axios from "axios";
+import toast from "react-hot-toast";
+import {
+  ShoppingBagIcon, ArrowPathIcon, MagnifyingGlassIcon, EyeIcon,
+  XCircleIcon, ExclamationTriangleIcon,
+} from "@heroicons/react/24/outline";
+import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
+import { usePermissions } from "@/api/usePermissions.js";
+import { useCurrency } from "@/context/CurrencyContext.jsx";
+import {
+  apiErrorMessages, flagLabel, fulfilmentLabel, paymentLabel,
+  CUSTOMER_APP_GREEN,
+} from "@/utils/customerApp.js";
+import { StatusBadge, ChannelBadge } from "./badges.jsx";
+import CustomerOrderDetail from "./CustomerOrderDetail.jsx";
+
+export const ONLINE_ORDERS_POLL_MS = 30000;
+
+const STATUS_FILTERS = [
+  { id: "", label: "All" },
+  { id: "received,under_review", label: "Awaiting Action" },
+  { id: "accepted", label: "Accepted" },
+  { id: "packing", label: "Packing" },
+  { id: "invoiced", label: "Invoiced" },
+  { id: "dispatched", label: "Out for Delivery" },
+  { id: "delivered", label: "Delivered" },
+  { id: "rejected", label: "Rejected" },
+  { id: "cancelled", label: "Cancelled" },
+];
+
+function formatDateTime(v) {
+  if (!v) return "—";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
+}
+
+export default function OnlineOrders() {
+  const { loading: permsLoading, has } = usePermissions();
+  const { formatCurrency } = useCurrency();
+  const canCustomer = !permsLoading
+    && (has("customer_app.orders.view") || has("customer_app.orders.manage"));
+  const canManage = !permsLoading && has("customer_app.orders.manage");
+  const canBooker = !permsLoading
+    && (has("booker.orders.view") || has("booker.orders.manage"));
+  const canView = canCustomer || canBooker;
+
+  const [channel, setChannel] = useState(null); // set once perms known
+  const [statusFilter, setStatusFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [orders, setOrders] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [lastPage, setLastPage] = useState(1);
+  const [counts, setCounts] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [selectedId, setSelectedId] = useState(null);
+  const firstLoadRef = useRef(true);
+
+  useEffect(() => {
+    document.title = "Online Orders - Karobar App";
+  }, []);
+
+  useEffect(() => {
+    if (permsLoading || channel !== null) return;
+    setChannel(canCustomer && canBooker ? "all" : canCustomer ? "customer_app" : "booker");
+  }, [permsLoading, canCustomer, canBooker, channel]);
+
+  const fetchOrders = useCallback(async ({ silent = false } = {}) => {
+    if (!channel) return;
+    if (!silent) setLoading(true);
+    try {
+      const { data } = await axios.get("/api/customer-app/orders", {
+        params: {
+          channel, per_page: 25, page,
+          ...(statusFilter ? { status: statusFilter } : {}),
+        },
+      });
+      setOrders(Array.isArray(data?.data) ? data.data : []);
+      setTotal(Number(data?.total || 0));
+      setLastPage(Math.max(1, Number(data?.last_page || 1)));
+      setCounts(data?.counts || null);
+    } catch (err) {
+      if (!silent) {
+        apiErrorMessages(err, "Failed to load online orders")
+          .forEach((m) => toast.error(m));
+      }
+    } finally {
+      setLoading(false);
+      firstLoadRef.current = false;
+    }
+  }, [channel, page, statusFilter]);
+
+  useEffect(() => {
+    if (canView && channel) fetchOrders();
+  }, [canView, channel, fetchOrders]);
+
+  // 30s silent poll while the desk is open; new orders also arrive via
+  // the nav badge/alert hook, this keeps the queue itself fresh.
+  useEffect(() => {
+    if (!canView || !channel) return undefined;
+    const t = setInterval(() => fetchOrders({ silent: true }), ONLINE_ORDERS_POLL_MS);
+    const onChanged = () => fetchOrders({ silent: true });
+    window.addEventListener("customer-app-settings-changed", onChanged);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("customer-app-settings-changed", onChanged);
+    };
+  }, [canView, channel, fetchOrders]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return orders;
+    return orders.filter((o) =>
+      String(o.reference || "").toLowerCase().includes(q)
+      || String(o.customer?.name || "").toLowerCase().includes(q)
+      || String(o.customer?.phone || "").toLowerCase().includes(q));
+  }, [orders, search]);
+
+  if (permsLoading || channel === null) {
+    return <div className="p-6 text-sm text-gray-600 dark:text-slate-400">Loading online orders…</div>;
+  }
+  if (!canView) {
+    return (
+      <GlassCard className="p-8 text-center">
+        <XCircleIcon className="w-10 h-10 mx-auto text-rose-500 mb-2" />
+        <h2 className="text-base font-bold text-gray-900 dark:text-white">Access Restricted</h2>
+        <p className="text-sm text-gray-600 dark:text-slate-400 mt-1">
+          You don&apos;t have permission to view online orders.
+        </p>
+      </GlassCard>
+    );
+  }
+
+  const channelTabs = [
+    ...(canCustomer && canBooker ? [{ id: "all", label: "All Channels" }] : []),
+    ...(canCustomer ? [{ id: "customer_app", label: "Customer App · Retail" }] : []),
+    ...(canBooker ? [{ id: "booker", label: "Booker · Wholesale" }] : []),
+  ];
+  const openFor = (ch) => counts?.[ch]?.open;
+
+  return (
+    <div className="w-full max-w-none space-y-5">
+      <GlassCard className="p-4 sm:p-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div
+              className="w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 text-white"
+              style={{ backgroundColor: CUSTOMER_APP_GREEN }}
+            >
+              <ShoppingBagIcon className="w-6 h-6" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight text-gray-900 dark:text-white">
+                Online Orders
+              </h1>
+              <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+                Customer App orders are retail — confirm lines, call the customer,
+                then convert to a retail invoice. Booker orders are wholesale and
+                stay on the Bookers desk.
+              </p>
+            </div>
+          </div>
+          <GlassBtn onClick={() => fetchOrders()} disabled={loading}>
+            <ArrowPathIcon className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </GlassBtn>
+        </div>
+      </GlassCard>
+
+      {/* Per-channel open counts (from the desk API) */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 max-w-2xl">
+        {canCustomer && (
+          <GlassCard
+            className={`p-4 cursor-pointer transition ${channel === "customer_app" ? "ring-2 ring-emerald-600/50" : ""}`}
+            onClick={() => { setChannel("customer_app"); setPage(1); }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <ChannelBadge channel="customer_app" />
+            </div>
+            <div className="mt-2 text-2xl font-extrabold text-gray-900 dark:text-white">
+              {openFor("customer_app") ?? "—"}
+            </div>
+            <div className="text-sm text-gray-600 dark:text-slate-400">awaiting action</div>
+          </GlassCard>
+        )}
+        {canBooker && (
+          <GlassCard
+            className={`p-4 cursor-pointer transition ${channel === "booker" ? "ring-2 ring-blue-500/50" : ""}`}
+            onClick={() => { setChannel("booker"); setPage(1); }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <ChannelBadge channel="booker" />
+            </div>
+            <div className="mt-2 text-2xl font-extrabold text-gray-900 dark:text-white">
+              {openFor("booker") ?? "—"}
+            </div>
+            <div className="text-sm text-gray-600 dark:text-slate-400">awaiting action</div>
+          </GlassCard>
+        )}
+      </div>
+
+      <GlassCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Order channel">
+            {channelTabs.map((t) => (
+              <button
+                key={t.id} type="button" role="tab" aria-selected={channel === t.id}
+                onClick={() => { setChannel(t.id); setPage(1); }}
+                className={`px-3.5 py-2 rounded-lg text-sm font-bold transition border ${
+                  channel === t.id
+                    ? "text-white border-transparent"
+                    : "text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 border-gray-200 dark:border-slate-700"
+                }`}
+                style={channel === t.id ? { backgroundColor: CUSTOMER_APP_GREEN } : undefined}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full max-w-md">
+            <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <GlassInput
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search reference, customer name or phone…"
+              className="w-full pl-9 text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {STATUS_FILTERS.map((f) => (
+            <button
+              key={f.id || "all"} type="button"
+              onClick={() => { setStatusFilter(f.id); setPage(1); }}
+              className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition ${
+                statusFilter === f.id
+                  ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30"
+                  : "text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 border border-transparent"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-slate-400">
+                <th className="px-4 py-3">Reference</th>
+                <th className="px-4 py-3">Channel</th>
+                <th className="px-4 py-3">Customer / Shop</th>
+                <th className="px-4 py-3">Fulfilment</th>
+                <th className="px-4 py-3 text-right">Lines</th>
+                <th className="px-4 py-3 text-right">Total</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Received</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+              {filtered.map((o) => {
+                const isCustomer = o.channel === "customer_app";
+                return (
+                  <tr
+                    key={`${o.channel}-${o.id}`}
+                    className={`hover:bg-gray-50/60 dark:hover:bg-slate-800/40 transition-colors ${isCustomer ? "cursor-pointer" : ""}`}
+                    onClick={() => isCustomer && setSelectedId(o.id)}
+                  >
+                    <td className="px-4 py-3 font-mono text-sm font-semibold text-gray-900 dark:text-white">
+                      {o.reference}
+                      {isCustomer && (o.flags || []).length > 0 && (
+                        <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                          <ExclamationTriangleIcon className="w-3 h-3" />
+                          {o.flags.map(flagLabel).join(" · ")}
+                        </span>
+                      )}
+                      {!isCustomer && o.over_stock && (
+                        <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                          Needs stock confirmation
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3"><ChannelBadge channel={o.channel} /></td>
+                    <td className="px-4 py-3">
+                      {isCustomer ? (
+                        <>
+                          <div className="font-semibold text-gray-900 dark:text-white">{o.customer?.name || "—"}</div>
+                          {o.customer?.phone && (
+                            <div className="text-xs text-gray-600 dark:text-slate-400">{o.customer.phone}</div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-gray-600 dark:text-slate-400">Wholesale shop order</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-gray-700 dark:text-slate-300">
+                      {isCustomer ? `${fulfilmentLabel(o)} · ${paymentLabel(o)}` : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-right text-gray-700 dark:text-slate-300">
+                      {(o.lines || []).length}
+                      {isCustomer && (o.prescription_refs || []).length > 0
+                        ? ` + ${o.prescription_refs.length} Rx photo${o.prescription_refs.length === 1 ? "" : "s"}` : ""}
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold text-gray-900 dark:text-white">
+                      {formatCurrency(isCustomer ? o.confirmed_total : o.estimated_total)}
+                    </td>
+                    <td className="px-4 py-3"><StatusBadge status={o.status} /></td>
+                    <td className="px-4 py-3 text-xs text-gray-600 dark:text-slate-400 whitespace-nowrap">
+                      {formatDateTime(o.received_at || o.created_at)}
+                    </td>
+                    <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
+                      {isCustomer ? (
+                        <GlassBtn onClick={() => setSelectedId(o.id)}>
+                          <EyeIcon className="w-4 h-4" />
+                          View
+                        </GlassBtn>
+                      ) : (
+                        <Link
+                          to="/bookers?tab=order-requests"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-500/10"
+                        >
+                          Open on Bookers desk
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!filtered.length && !loading && (
+                <tr>
+                  <td colSpan={9} className="px-4 py-10 text-center">
+                    <ShoppingBagIcon className="w-9 h-9 mx-auto text-gray-300 dark:text-slate-600 mb-2" />
+                    <div className="text-sm font-semibold text-gray-700 dark:text-slate-300">
+                      {total === 0 ? "No orders here yet" : "No matching orders"}
+                    </div>
+                    <p className="text-sm text-gray-600 dark:text-slate-400 mt-1">
+                      {total === 0
+                        ? "Customer orders will appear here as soon as they are placed."
+                        : "Try clearing your search or filters."}
+                    </p>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="flex items-center justify-between text-sm">
+          <span className="text-slate-600 dark:text-slate-400">
+            Page {page} of {lastPage} — {total} order{total === 1 ? "" : "s"}
+          </span>
+          <div className="flex items-center gap-1">
+            <GlassBtn disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+              Previous
+            </GlassBtn>
+            <span className="mx-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-medium">{page}</span>
+            <GlassBtn disabled={page >= lastPage} onClick={() => setPage((p) => Math.min(lastPage, p + 1))}>
+              Next
+            </GlassBtn>
+          </div>
+        </div>
+      </GlassCard>
+
+      {selectedId !== null && (
+        <CustomerOrderDetail
+          orderId={selectedId}
+          canManage={canManage}
+          onClose={() => setSelectedId(null)}
+          onChanged={() => fetchOrders({ silent: true })}
+        />
+      )}
+    </div>
+  );
+}

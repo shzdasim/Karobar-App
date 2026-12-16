@@ -17,6 +17,8 @@ const EXPECTED = [
   ['general', 'Business Profile'],
   ['sale', 'Sales & POS'],
   ['pharmacy_clinical', 'Pharmacy & Compliance'],
+  // Customer App online ordering (Phase 1 Slice D, permission-gated).
+  ['customer-app', 'Customer App'],
   ['printer', 'Printing & PDF Sharing'],
   ['fbr', 'Tax & FBR'],
   ['operator-pin', 'Users & Security'],
