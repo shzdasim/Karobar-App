@@ -59,11 +59,14 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # v4, NOT v3: v3 runs `sdkmanager tools`, a package Google removed
+      # from the repository, so the step fails with
+      # "Failed to find package 'tools'" before any build starts
+      # (run #1, a3c19b6, failed in 17s). v4 drops `tools` from defaults.
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4

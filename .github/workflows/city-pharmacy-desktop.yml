@@ -90,6 +90,12 @@ jobs:
       - name: Build Electron package (${{ matrix.platform }}, City channel)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+        # bash on every OS (Git Bash on Windows): the default Windows
+        # shell is PowerShell, which mangles the quoted -c.* overrides
+        # below (productName with spaces, ${version}/${ext} templates)
+        # and electron-builder exits 1 -- run #1 windows job failed in
+        # 47s while linux/mac with the identical command passed.
+        shell: bash
         run: >
           npx electron-builder --${{ matrix.platform }} --publish never
           -c.appId=com.citypharmacy.karobar
