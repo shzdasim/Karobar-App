@@ -113,11 +113,8 @@ test("white ink clears AA on both gradient stops of every Glass gem", () => {
   }
 });
 
-test("dashboard Make a Bill opens the standard retail invoice, not barcode POS", () => {
+test("dashboard New Sale opens standard retail invoice, cards removed", () => {
   const dash = read("resources/js/pages/Dashboard.jsx");
-  const cards = dash.slice(dash.indexOf("const counterCards = ["));
-  const makeBill = cards.slice(cards.indexOf('label: "Make a Bill"'), cards.indexOf("},", cards.indexOf('label: "Make a Bill"')));
-  assert.ok(makeBill.includes('to: "/sale-invoices/create/retail"'), "retail form route");
-  assert.ok(!makeBill.includes("/sale-invoices/pos"), "not barcode POS");
-  assert.ok(!/Barcode POS|QR/.test(makeBill), "no POS/QR wording");
+  assert.ok(dash.includes('to="/sale-invoices/create/retail"'), "retail form route");
+  assert.ok(!dash.includes("counterCards"), "quick-action cards removed");
 });
