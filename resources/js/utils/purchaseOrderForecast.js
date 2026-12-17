@@ -258,3 +258,11 @@ export function calculateRowScrollOffset({
   return 0;
 }
 
+
+/** Delta to add to page/ancestor scroll so row is inside viewport. */
+export function calculateViewportScrollOffset({trTop,trBottom,viewportHeight,topInset=76,bottomInset=20,padding=12}) {
+  const minTop=topInset+padding, maxBottom=viewportHeight-bottomInset-padding;
+  if (trBottom>maxBottom) return trBottom-maxBottom;
+  if (trTop<minTop) return trTop-minTop;
+  return 0;
+}
