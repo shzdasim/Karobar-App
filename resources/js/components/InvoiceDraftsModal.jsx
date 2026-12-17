@@ -17,6 +17,7 @@ import {
 import { useTheme } from "@/context/ThemeContext.jsx";
 import ShareDocumentModal from "./ShareDocumentModal.jsx";
 import DraggableDocument from "./DraggableDocument.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 export default function InvoiceDraftsModal({
   isOpen,
@@ -105,7 +106,7 @@ export default function InvoiceDraftsModal({
         return;
       }
 
-      if (e.altKey && e.key.toLowerCase() === "n") {
+      if (isAltOrCtrlKey(e, "n")) {
         e.stopPropagation(); // Alt+N new-blank exists only in this dialog
         e.preventDefault();
         onStartBlank && onStartBlank();

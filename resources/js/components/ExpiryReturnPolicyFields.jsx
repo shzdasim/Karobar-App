@@ -147,13 +147,13 @@ export function getReactSelectStyles(isDark = false, primaryColor = "#3b82f6") {
       ...base,
       fontSize: "0.8125rem",
       backgroundColor: state.isSelected
-        ? primaryColor
+        ? "var(--btn-primary-bg)"
         : state.isFocused
         ? isDark
           ? "#1e293b"
           : "#eff6ff"
         : "transparent",
-      color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
+      color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#0f172a",
       cursor: "pointer",
     }),
   };

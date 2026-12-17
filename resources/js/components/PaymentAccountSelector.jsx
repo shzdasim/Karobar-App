@@ -136,7 +136,7 @@ export default function PaymentAccountSelector({
         borderRadius: 6,
         backgroundColor: isDark ? "rgba(30, 41, 59, 0.9)" : "#ffffff",
         borderColor: state.isFocused
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : isDark ? "rgba(71, 85, 105, 0.7)" : "rgba(209, 213, 219, 0.8)",
         boxShadow: state.isFocused
           ? `0 0 0 2px ${theme?.primary_color || "#3b82f6"}33`
@@ -180,11 +180,11 @@ export default function PaymentAccountSelector({
       option: (base, state) => ({
         ...base,
         backgroundColor: state.isSelected
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark ? "#334155" : "#f1f5f9"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#1e293b",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#1e293b",
         fontSize: "12px",
         cursor: "pointer",
         padding: "6px 10px",

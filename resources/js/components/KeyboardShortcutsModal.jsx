@@ -12,7 +12,9 @@ import { guideCategories } from "@/utils/shortcutRegistry.js";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 
 // Generated from utils/shortcutRegistry.js — the guide can only
-// describe keys that actually exist, labelled Alt (never Ctrl).
+// describe keys that actually exist. Alt shortcuts also work with
+// Ctrl (shown as "or Ctrl+…") except browser-reserved combos, which
+// carry an explanatory note from the registry.
 const SHORTCUT_CATEGORIES = guideCategories();
 
 function KeyCap({ keyStr }) {
@@ -140,10 +142,7 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
         >
           <div className="flex items-center gap-3">
             <div
-              className="p-2.5 rounded-xl text-white shadow-md"
-              style={{
-                backgroundColor: theme?.primary_color || "#3b82f6",
-              }}
+              className="p-2.5 rounded-xl shadow-md on-primary-fill"
             >
               <CommandLineIcon className="w-5 h-5" />
             </div>
@@ -155,7 +154,7 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
                 </span>
               </div>
               <p className={`text-xs ${isDark ? "text-slate-400" : "text-slate-500"}`}>
-                Work at lightning speed without lifting your hands from the keyboard
+                Every Alt shortcut also works with Ctrl, except browser-reserved combos (noted)
               </p>
             </div>
           </div>
