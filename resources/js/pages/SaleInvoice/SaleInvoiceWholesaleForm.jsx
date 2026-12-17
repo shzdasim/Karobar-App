@@ -1,4 +1,5 @@
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 // /src/pages/sales/SaleInvoiceWholesaleForm.jsx - True B2B Wholesale Sale Invoice Form
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
@@ -172,6 +173,7 @@ const normalizeFormLoaded = (f) => {
 };
 
 export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
+  const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   const generateRowId = () => `row_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
   const createEmptyRow = () => ({
@@ -2496,6 +2498,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         <InvoiceErrorSummary errors={invoiceErrors} />
         {/* Header */}
         <div
+          ref={formArrowRef}
           className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${
             isDark ? "border-slate-700" : "border-gray-200"
           }`}

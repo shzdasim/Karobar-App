@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -65,6 +66,10 @@ export default function SaleDetailReport() {
   // Data + States
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [serverSummary, setServerSummary] = useState(null);
+  const [totalInvoices, setTotalInvoices] = useState(0);
   const [pdfLoading, setPdfLoading] = useState(false);
 
   // permissions
@@ -107,12 +112,12 @@ export default function SaleDetailReport() {
     const items = data.flatMap((invoice) => invoice.items || []);
 
     return {
-      invoiceCount: data.length,
-      itemCount: items.length,
+      invoiceCount: serverSummary ? n(serverSummary.invoice_count) : data.length,
+      itemCount: serverSummary ? n(serverSummary.item_count) : items.length,
       quantity: items.reduce((total, item) => total + n(item.quantity), 0),
-      saleValue: items.reduce((total, item) => total + n(item.sub_total), 0),
+      saleValue: serverSummary ? n(serverSummary.items_value) : items.reduce((total, item) => total + n(item.sub_total), 0),
     };
-  }, [data]);
+  }, [data, serverSummary]);
 
   /* ============ Product fetch (for ProductSearchInput) ============ */
   const fetchProducts = async (q = "") => {
@@ -153,10 +158,15 @@ export default function SaleDetailReport() {
         ? res.data.data
         : [];
       setData(rows);
+      setServerSummary(res.data?.summary || null);
+      setTotalInvoices(Number(res.data?.total ?? rows.length) || rows.length);
+      setHasLoaded(true);
+      setLoadError(false);
       if (!rows.length) toast("No data found for selected range.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Sale Detail report");
+      setLoadError(true);
       setData([]);
     } finally {
       setLoading(false);
@@ -280,7 +290,7 @@ export default function SaleDetailReport() {
               <h1 className="products-title">Sale Detail Report</h1>
               <p className="products-subtitle">
                 <Squares2X2Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{summary.invoiceCount} invoices · {summary.itemCount} item lines</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded, label: totalInvoices > data.length ? `Showing ${data.length} of ${summary.invoiceCount} invoices · ${summary.itemCount} item lines` : `${summary.invoiceCount} invoices · ${summary.itemCount} item lines` })}</span>
               </p>
             </div>
           </div>
@@ -486,7 +496,7 @@ export default function SaleDetailReport() {
           <KpiCard
             label="Quantity Sold"
             value={summary.quantity.toLocaleString()}
-            note="Total quantity across item lines"
+            note={totalInvoices > data.length ? "Quantity on this page of invoices" : "Total quantity across item lines"}
             icon={CubeIcon}
             accent={themeColors.secondary}
           />
@@ -496,7 +506,7 @@ export default function SaleDetailReport() {
       {/* ===== Empty state ===== */}
       {data.length === 0 && !loading && (
         <section className="products-panel">
-          <p className="report-state">No data found for the selected filters.</p>
+          <p className="report-state">{hasLoaded ? "No data found for the selected filters." : loadError ? "Failed to load — click Load Report to retry." : "Not loaded yet — click Load Report."}</p>
         </section>
       )}
 

@@ -466,6 +466,9 @@ export default function Dashboard() {
   // General loading & state
   const [loading, setLoading] = useState(false);
   const [booted, setBooted] = useState(false);
+  // Fetch-fail truthfulness (2026-12-17 audit): a failed overview load
+  // must not flip booted and present the initial Rs 0 values as real.
+  const [loadError, setLoadError] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
 
   const [cards, setCards] = useState({
@@ -718,14 +721,18 @@ export default function Dashboard() {
       }
 
       setLastUpdated(new Date());
+      setLoadError(false);
       setBooted(true);
     } catch (e) {
       if (e?.name === "CanceledError" || e?.code === "ERR_CANCELED") return;
+      setLoadError(true);
       toast.error("Failed to load dashboard metrics");
     } finally {
       if (seq === fetchSeqRef.current) {
         setLoading(false);
-        setBooted(true);
+        // Deliberately not booted here: booted means "real data
+        // arrived". On failure the KPIs keep showing — (first load) or
+        // the last good values under the error banner (refresh).
       }
     }
   }, [from, to]);
@@ -908,7 +915,7 @@ export default function Dashboard() {
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
                 </span>
-                Live Store
+                {loadError ? "Connection issue" : "Live Store"}
               </span>
             </div>
             <p className="text-xs text-[var(--workspace-muted)] flex items-center gap-1.5 mt-0.5">
@@ -931,7 +938,7 @@ export default function Dashboard() {
         {/* Fast Action Buttons & Refresh */}
         <div className="flex items-center gap-2 flex-wrap">
           <Link
-            to="/sale-invoices/create"
+            to="/sale-invoices/create/retail"
             className="theme-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold shadow-xs"
             title="Create a new sale invoice"
           >
@@ -960,6 +967,20 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+          <ExclamationTriangleIcon className="w-4 h-4 shrink-0" />
+          <span>
+            {booted
+              ? "Could not refresh dashboard metrics — figures below are from the last successful load and may be stale."
+              : "Could not load dashboard metrics — figures are unavailable, not zero."}
+          </span>
+          <button type="button" onClick={() => fetchAll()} disabled={loading} className="font-bold underline disabled:opacity-50">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* ===================== Control Bar: Tabs & Period Selector ===================== */}
       <div className="g-card p-3 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -1067,7 +1088,9 @@ export default function Dashboard() {
             <div
               role="button"
               tabIndex={0}
+              aria-label="Net Sales — view all sale invoices"
               onClick={() => navigate("/sale-invoices")}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/sale-invoices"); } }}
               className="g-card p-4 sm:p-5 border-l-4 border-l-[var(--workspace-accent)] flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
               title="Click to view all sale invoices"
             >
@@ -1100,7 +1123,9 @@ export default function Dashboard() {
             <div
               role="button"
               tabIndex={0}
+              aria-label="Purchases — view all purchase invoices"
               onClick={() => navigate("/purchase-invoices")}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); navigate("/purchase-invoices"); } }}
               className="g-card p-4 sm:p-5 border-l-4 border-l-purple-500 flex flex-col justify-between cursor-pointer hover:shadow-md transition-all group"
               title="Click to view all purchase invoices"
             >

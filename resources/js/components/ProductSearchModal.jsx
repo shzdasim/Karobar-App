@@ -1,4 +1,5 @@
 // src/components/ProductSearchModal.jsx
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import {
@@ -251,6 +252,7 @@ function DetailPane({ detail, loading, error, onOpen }) {
 
 /* ─────────────── Main Modal Component ─────────────── */
 export default function ProductSearchModal({ isOpen, onClose }) {
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState([]);
@@ -375,6 +377,8 @@ export default function ProductSearchModal({ isOpen, onClose }) {
         }
       }}
       className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-20 p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150 cursor-default"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
     >

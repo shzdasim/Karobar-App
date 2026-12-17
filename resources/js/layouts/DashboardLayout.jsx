@@ -69,6 +69,8 @@ export default function DashboardLayout({ children }) {
     };
   }, [showGlassBottomDock]);
   const openTimerRef = useRef(null);
+  const dockTriggerRef = useRef(null);
+  const dockPanelRef = useRef(null);
   const closeTimerRef = useRef(null);
 
   const clearDockTimers = useCallback(() => {
@@ -333,6 +335,37 @@ export default function DashboardLayout({ children }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dockOpen, sidebarPinned, mobileSidebarOpen]);
 
+  // "/" (global shortcut, registry scope:global) reveals the dock if
+  // needed and focuses the sidebar menu filter — from anywhere, not
+  // only when focus is already inside the nav (audit 2026-12-17).
+  useEffect(() => {
+    const onFocusFilter = () => {
+      if (showGlassBottomDock) return; // bottom dock has no filter input
+      const isDesktop = window.matchMedia("(min-width: 1024px)").matches;
+      if (!isDesktop) setMobileSidebarOpen(true);
+      else if (!sidebarPinned) { clearDockTimers(); setDockOpen(true); }
+      window.setTimeout(() => {
+        const inputs = [...document.querySelectorAll("[data-sidebar-filter]")];
+        const visible = inputs.find(
+          (el) => !el.closest("[inert]") && el.getBoundingClientRect().width > 0
+        );
+        visible?.focus();
+        visible?.select?.();
+      }, 80);
+    };
+    window.addEventListener("focus-sidebar-filter", onFocusFilter);
+    return () => window.removeEventListener("focus-sidebar-filter", onFocusFilter);
+  }, [showGlassBottomDock, sidebarPinned, clearDockTimers]);
+
+  // When the auto-hide dock closes with focus inside it, inert would
+  // drop focus to <body>; hand it to the dock trigger instead.
+  useEffect(() => {
+    if (dockOpen || sidebarPinned) return;
+    if (dockPanelRef.current?.contains(document.activeElement)) {
+      dockTriggerRef.current?.focus();
+    }
+  }, [dockOpen, sidebarPinned]);
+
   // Cleanup timers on unmount
   useEffect(() => () => clearDockTimers(), [clearDockTimers]);
 
@@ -373,6 +406,7 @@ export default function DashboardLayout({ children }) {
         /* Desktop macOS Dock Mode — left edge trigger + floating dock on lg+ */
         <>
           <div
+            ref={dockTriggerRef}
             className="workspace-dock-trigger hidden lg:flex"
             onMouseEnter={handleDockTriggerEnter}
             onMouseLeave={handleDockTriggerLeave}
@@ -396,6 +430,9 @@ export default function DashboardLayout({ children }) {
           </div>
 
           <div
+            ref={dockPanelRef}
+            inert={!dockOpen}
+            aria-hidden={!dockOpen}
             className={`workspace-dock-floating hidden lg:block ${dockOpen ? "is-open" : ""}`}
             onMouseEnter={handleDockPanelEnter}
             onMouseLeave={handleDockPanelLeave}

@@ -12,6 +12,7 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { printUrlViaIframe, setDocumentPrintUrl } from "@/utils/printHelper.js";
+import { ledgerAccountOptions, ledgerAccountSelectValue } from "@/utils/cashAccount.js";
 
 // glass primitives
 import { GlassCard, GlassSectionHeader, GlassInput } from "@/components/Glass.jsx";
@@ -259,11 +260,7 @@ const [customers, setCustomers] = useState([]);
         if (!can.create && !can.update) return;
         openSaveModal();
       }
-      if (e.altKey && k === "p") {
-        e.preventDefault();
-        if (!can.view) return;
-        handlePrint();
-      }
+      // Alt+P is global product search — ledger prints via Ctrl+P only.
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -1346,7 +1343,7 @@ return (
                                   ))}
                                 </select>
                                 <select
-                                  value={r.account_id || ""}
+                                  value={ledgerAccountSelectValue(accounts, r.payment_method || "cash", r.account_id)}
                                   onChange={(e) => handleField(r.__i, "account_id", e.target.value ? Number(e.target.value) : null)}
                                   aria-label="Account"
                                   title={(r.payment_method || "cash") === "cash" ? "Cash in Hand unless another cash account is chosen" : "The account this money is received into — required for non-cash"}
@@ -1357,8 +1354,7 @@ return (
                                   ) : (
                                     <option value="">Select account…</option>
                                   )}
-                                  {accounts
-                                    .filter((a) => a.type === METHOD_ACCOUNT_TYPE[r.payment_method || "cash"])
+                                  {ledgerAccountOptions(accounts, r.payment_method || "cash", METHOD_ACCOUNT_TYPE)
                                     .map((a) => (
                                       <option key={a.id} value={a.id}>{a.name}</option>
                                     ))}

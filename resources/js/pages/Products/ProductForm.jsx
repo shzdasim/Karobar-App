@@ -1,4 +1,5 @@
 // src/pages/products/ProductForm.jsx
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle, useMemo } from "react";
 import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
@@ -900,6 +901,7 @@ const ProductFormFields = forwardRef(({
 ProductFormFields.displayName = "ProductFormFields";
 
 export default function ProductForm({ initialData = null, onSubmitSuccess }) {
+  const formArrowRef = useFormArrowNavigation();
   const isEdit = !!initialData;
   const navigate = useNavigate();
   const formFieldsRef = useRef(null);
@@ -1567,7 +1569,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
   // ===== Keyboard Shortcuts =====
   useEffect(() => {
     const handleShortcut = (e) => {
-      if (e.altKey && (e.key.toLowerCase() === "s" || e.key.toLowerCase() === "n")) {
+      if (e.altKey && e.key.toLowerCase() === "s") { // Alt+S saves; Alt+N is New, never save
         e.preventDefault();
         document.getElementById("save-product-btn-top")?.click();
       }
@@ -1715,7 +1717,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
     return (
       <>
         <GlassCard className="product-form-panel">
-          <form id="product-form" onSubmit={handleSubmit} className="product-form-body">
+          <form ref={formArrowRef} id="product-form" onSubmit={handleSubmit} className="product-form-body">
             <ProductFormFields
               ref={formFieldsRef}
               form={form}
@@ -1792,7 +1794,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
             </div>
           </div>
 
-          <form id="product-form" onSubmit={handleSubmit} className="product-form-body">
+          <form ref={formArrowRef} id="product-form" onSubmit={handleSubmit} className="product-form-body">
             <ProductFormFields
               ref={formFieldsRef}
               form={form}

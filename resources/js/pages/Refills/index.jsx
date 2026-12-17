@@ -1,8 +1,9 @@
 // Refill reminders hub (gap #10): due/overdue queue with staff actions
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 // (WhatsApp one-tap, call, snooze, refilled elsewhere, one-tap reorder
 // draft), patient plans, and the due/reminded/converted/lapsed report.
 // Nothing auto-sends: every WhatsApp message is a staff tap.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
@@ -11,6 +12,8 @@ import {
   CheckCircleIcon, ShoppingCartIcon, ChartBarIcon, PlusIcon,
 } from "@heroicons/react/24/solid";
 import { dueLabel, BUCKET_LABELS } from "@/utils/refill.js";
+import useDebouncedValue from "@/hooks/useDebouncedValue.js";
+import WhatsAppSendConfirm from "@/components/WhatsAppSendConfirm.jsx";
 
 const inputClass =
   "h-9 border rounded-lg px-2.5 text-sm font-semibold bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-900 dark:text-slate-100";
@@ -19,6 +22,7 @@ const btn = "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs fon
 const btnGhost = `${btn} bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100`;
 
 export default function RefillsPage() {
+  const formArrowRef = useFormArrowNavigation();
   const navigate = useNavigate();
   const [tab, setTab] = useState("queue");
   const [bucket, setBucket] = useState("worklist");
@@ -33,24 +37,42 @@ export default function RefillsPage() {
   const [planForm, setPlanForm] = useState(null);
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
+  const [customersTotal, setCustomersTotal] = useState(null);
+  const [productsTotal, setProductsTotal] = useState(null);
+  const [patientSearch, setPatientSearch] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  // WhatsApp confirm+preview (never one-click send).
+  const [waPlan, setWaPlan] = useState(null);
+  const [waPreview, setWaPreview] = useState(null);
+  const [waPreviewLoading, setWaPreviewLoading] = useState(false);
+  // Search refetch storm guard: fetch on the debounced value only,
+  // and drop stale responses that land out of order.
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const debouncedPatientSearch = useDebouncedValue(patientSearch, 300);
+  const debouncedProductSearch = useDebouncedValue(productSearch, 300);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
       const [q, r, p] = await Promise.all([
-        axios.get("/api/refills/queue", { params: { bucket, search: search || undefined } }),
+        axios.get("/api/refills/queue", { params: { bucket, search: debouncedSearch || undefined } }),
         axios.get("/api/refills/report"),
         axios.get("/api/refills/plans"),
       ]);
+      if (seq !== loadSeq.current) return; // stale response
       setQueue(q.data?.data || []);
       setCounts(q.data?.counts || { due: 0, overdue: 0, upcoming: 0 });
       setEnabled(Boolean(q.data?.refill_enabled));
       setReport(r.data || null);
       setPlans(p.data?.data || []);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Could not load refills");
-    } finally { setLoading(false); }
-  }, [bucket, search]);
+      if (seq === loadSeq.current) {
+        toast.error(err?.response?.data?.message || "Could not load refills");
+      }
+    } finally { if (seq === loadSeq.current) setLoading(false); }
+  }, [bucket, debouncedSearch]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { document.title = "Refill Reminders - Karobar App"; }, []);
@@ -81,16 +103,59 @@ export default function RefillsPage() {
     } finally { setBusyId(null); }
   };
 
-  const openPlanForm = async () => {
-    setPlanForm({ customer_id: "", product_id: "", cycle_days: 30, reminder_lead_days: 3 });
+  // Patient/medicine pickers are capped server-side (200 patients,
+  // 100 medicines) — search runs on the server so anyone past the cap
+  // is still findable, and the label below states the cap plainly.
+  const fetchPatients = useCallback(async (q) => {
     try {
-      const [c, p] = await Promise.all([
-        axios.get("/api/customers", { params: { per_page: 200 } }),
-        axios.get("/api/products", { params: { per_page: 200 } }),
-      ]);
-      setCustomers(c.data?.data || c.data?.customers || []);
-      setProducts(p.data?.data || p.data?.products || []);
-    } catch { /* selects stay empty; staff can retry */ }
+      const { data } = await axios.get("/api/customers", {
+        params: { per_page: 200, search: q || undefined },
+      });
+      setCustomers(data?.data || data?.customers || []);
+      setCustomersTotal(typeof data?.total === "number" ? data.total : null);
+    } catch { /* select stays as-is; staff can retry */ }
+  }, []);
+  const fetchMedicines = useCallback(async (q) => {
+    try {
+      const { data } = await axios.get("/api/products", {
+        params: { per_page: 100, search: q || undefined },
+      });
+      setProducts(data?.data || data?.products || []);
+      setProductsTotal(typeof data?.total === "number" ? data.total : null);
+    } catch { /* select stays as-is; staff can retry */ }
+  }, []);
+
+  const openPlanForm = () => {
+    setPlanForm({ customer_id: "", product_id: "", cycle_days: 30, reminder_lead_days: 3 });
+    setPatientSearch("");
+    setProductSearch("");
+    fetchPatients("");
+    fetchMedicines("");
+  };
+
+  useEffect(() => {
+    if (planForm) fetchPatients(debouncedPatientSearch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedPatientSearch]);
+  useEffect(() => {
+    if (planForm) fetchMedicines(debouncedProductSearch);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedProductSearch]);
+
+  const openWaConfirm = async (plan) => {
+    setWaPlan(plan);
+    setWaPreview(null);
+    setWaPreviewLoading(true);
+    try {
+      const { data } = await axios.get(
+        `/api/refills/plans/${plan.id}/whatsapp-preview`
+      );
+      setWaPreview(data.message || null);
+    } catch {
+      setWaPreview(null);
+    } finally {
+      setWaPreviewLoading(false);
+    }
   };
 
   const savePlan = async () => {
@@ -133,7 +198,7 @@ export default function RefillsPage() {
   );
 
   return (
-    <div className="space-y-4 p-4">
+    <div ref={formArrowRef} className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-extrabold text-gray-900 dark:text-slate-100">Refill Reminders</h1>
@@ -159,16 +224,44 @@ export default function RefillsPage() {
         <div className={cardClass}>
           <h3 className="text-sm font-bold mb-3 text-gray-900 dark:text-slate-100">Patient refill plan (opt-in)</h3>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-            <select className={inputClass} value={planForm.customer_id}
-              onChange={(e) => setPlanForm({ ...planForm, customer_id: e.target.value })}>
-              <option value="">Select patient…</option>
-              {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
-            <select className={inputClass} value={planForm.product_id}
-              onChange={(e) => setPlanForm({ ...planForm, product_id: e.target.value })}>
-              <option value="">Select medicine…</option>
-              {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            <div>
+              <input className={`${inputClass} w-full mb-1.5`} placeholder="Search patient…"
+                aria-label="Search patient" value={patientSearch}
+                onChange={(e) => setPatientSearch(e.target.value)} />
+              <select className={`${inputClass} w-full`} value={planForm.customer_id} aria-label="Patient"
+                onChange={(e) => setPlanForm({ ...planForm, customer_id: e.target.value,
+                  customer_name: customers.find((c) => String(c.id) === e.target.value)?.name || "" })}>
+                <option value="">Select patient…</option>
+                {planForm.customer_id && !customers.some((c) => String(c.id) === String(planForm.customer_id)) && (
+                  <option value={planForm.customer_id}>{planForm.customer_name || "Selected patient"}</option>
+                )}
+                {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <p className="text-xs text-gray-600 dark:text-slate-400 mt-1">
+                {customersTotal !== null && customersTotal > customers.length
+                  ? `Showing ${customers.length} of ${customersTotal} patients — type above to search all.`
+                  : `${customers.length} patients`}
+              </p>
+            </div>
+            <div>
+              <input className={`${inputClass} w-full mb-1.5`} placeholder="Search medicine…"
+                aria-label="Search medicine" value={productSearch}
+                onChange={(e) => setProductSearch(e.target.value)} />
+              <select className={`${inputClass} w-full`} value={planForm.product_id} aria-label="Medicine"
+                onChange={(e) => setPlanForm({ ...planForm, product_id: e.target.value,
+                  product_name: products.find((p) => String(p.id) === e.target.value)?.name || "" })}>
+                <option value="">Select medicine…</option>
+                {planForm.product_id && !products.some((p) => String(p.id) === String(planForm.product_id)) && (
+                  <option value={planForm.product_id}>{planForm.product_name || "Selected medicine"}</option>
+                )}
+                {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <p className="text-xs text-gray-600 dark:text-slate-400 mt-1">
+                {productsTotal !== null && productsTotal > products.length
+                  ? `Showing ${products.length} of ${productsTotal} medicines — type above to search all.`
+                  : `${products.length} medicines`}
+              </p>
+            </div>
             <input type="number" min="3" max="180" className={inputClass} value={planForm.cycle_days}
               onChange={(e) => setPlanForm({ ...planForm, cycle_days: e.target.value })} aria-label="Cycle days" />
             <input type="number" min="0" max="30" className={inputClass} value={planForm.reminder_lead_days}
@@ -245,7 +338,7 @@ export default function RefillsPage() {
                           <td className="py-2.5">
                             <div className="flex flex-wrap gap-1.5">
                               <button disabled={busyId === plan.id || !plan.customer_phone}
-                                onClick={() => act(plan, "whatsapp")}
+                                onClick={() => openWaConfirm(plan)}
                                 className={`${btn} bg-emerald-600 text-white`}>
                                 <ChatBubbleLeftRightIcon className="w-4 h-4" /> WhatsApp
                               </button>
@@ -348,6 +441,26 @@ export default function RefillsPage() {
           </div>
         </div>
       )}
+
+      <WhatsAppSendConfirm
+        open={Boolean(waPlan)}
+        title="Send WhatsApp refill reminder?"
+        recipients={waPlan ? [{
+          name: waPlan.customer_name,
+          phone: waPlan.customer_phone || "",
+          detail: waPlan.product_name,
+        }] : []}
+        previewMessage={waPreview}
+        previewLoading={waPreviewLoading}
+        sending={Boolean(waPlan && busyId === waPlan.id)}
+        confirmLabel="Send reminder"
+        onCancel={() => setWaPlan(null)}
+        onConfirm={async () => {
+          const plan = waPlan;
+          setWaPlan(null);
+          await act(plan, "whatsapp");
+        }}
+      />
     </div>
   );
 }

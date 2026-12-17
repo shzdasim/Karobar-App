@@ -494,15 +494,15 @@ function buildDashboardSpotlightSteps(container) {
       element: overviewEl,
       title: {
         en: "Business Intelligence Command Bar & Live Refresh",
-        ur: "بزنس ڈیش بورڈ ہیڈر اور لائیو ریفریش (Alt+R)",
+        ur: "بزنس ڈیش بورڈ ہیڈر اور لائیو ریفریش (Ctrl+R)",
       },
       instruction: {
-        en: "This top command bar shows your active date window along with live headline pills for Net Sales, Daily Average, and Return Rate. Click 'Refresh' (or press Alt+R) anytime to reload live figures.",
-        ur: "یہ اوپری بار آپ کی منتخب کردہ تاریخ، خالص سیلز (Net Sales)، روزانہ اوسط اور واپسی کی شرح (Return Rate) دکھاتی ہے۔ تازہ ترین اعداد و شمار کے لیے 'Refresh' بٹن (یا Alt+R) دبائیں۔",
+        en: "This top command bar shows your active date window along with live headline pills for Net Sales, Daily Average, and Return Rate. Click 'Refresh' (or press Ctrl+R) anytime to reload live figures.",
+        ur: "یہ اوپری بار آپ کی منتخب کردہ تاریخ، خالص سیلز (Net Sales)، روزانہ اوسط اور واپسی کی شرح (Return Rate) دکھاتی ہے۔ تازہ ترین اعداد و شمار کے لیے 'Refresh' بٹن (یا Ctrl+R) دبائیں۔",
       },
       observedInstruction: {
-        en: "This top command bar shows your active date window along with live headline pills for Net Sales, Daily Average, and Return Rate. Click 'Refresh' (or press Alt+R) anytime to reload live figures.",
-        ur: "یہ اوپری بار آپ کی منتخب کردہ تاریخ، خالص سیلز (Net Sales)، روزانہ اوسط اور واپسی کی شرح (Return Rate) دکھاتی ہے۔ تازہ ترین اعداد و شمار کے لیے 'Refresh' بٹن (یا Alt+R) دبائیں۔",
+        en: "This top command bar shows your active date window along with live headline pills for Net Sales, Daily Average, and Return Rate. Click 'Refresh' (or press Ctrl+R) anytime to reload live figures.",
+        ur: "یہ اوپری بار آپ کی منتخب کردہ تاریخ، خالص سیلز (Net Sales)، روزانہ اوسط اور واپسی کی شرح (Return Rate) دکھاتی ہے۔ تازہ ترین اعداد و شمار کے لیے 'Refresh' بٹن (یا Ctrl+R) دبائیں۔",
       },
       checkpoint: {
         en: "Read-only analytical screen — refreshing or changing filters never alters any accounting or stock records.",
@@ -1634,24 +1634,24 @@ function buildInvoiceShowSteps(container, currentPath) {
         );
       },
       title: {
-        en: "Document Command Bar: Search (Alt+F), Print (Alt+P), Share PDF, Payment, History & Void",
-        ur: "بل کمانڈ بار: سرچ (Alt+F)، پرنٹ (Alt+P)، شیئر، پیمنٹ، ہسٹری اور کینسل (Void)",
+        en: "Document Command Bar: Search (Alt+F), Print (Ctrl+P), Share PDF, Payment, History & Void",
+        ur: "بل کمانڈ بار: سرچ (Alt+F)، پرنٹ (Ctrl+P)، شیئر، پیمنٹ، ہسٹری اور کینسل (Void)",
       },
       instruction: {
         en: isPurchase
-          ? "From this top toolbar you can Search & jump to another Purchase Invoice (Alt+F), Print (Alt+P), Share PDF, click 'Pay Supplier' if a credit balance is remaining, inspect Audit History, Void/Reverse the invoice safely, Edit (Alt+E), Delete (Alt+D), or start a New invoice (Alt+N)."
-          : "From this top toolbar you can Search & jump to another Sale Invoice (Alt+F), Print Receipt/A4 (Alt+P), Share PDF on WhatsApp/Email, print an unpriced 'Delivery Challan', click 'Receive Payment' if Udhar balance is due, inspect Audit History, Void/Reverse the bill, or Edit (Alt+E).",
+          ? "From this top toolbar you can Search & jump to another Purchase Invoice (Alt+F), Print (Ctrl+P), Share PDF, click 'Pay Supplier' if a credit balance is remaining, inspect Audit History, Void/Reverse the invoice safely, Edit (Alt+E), or start a New invoice (Alt+N)."
+          : "From this top toolbar you can Search & jump to another Sale Invoice (Alt+F), Print Receipt/A4 (Ctrl+P), Share PDF on WhatsApp/Email, print an unpriced 'Delivery Challan', click 'Receive Payment' if Udhar balance is due, inspect Audit History, Void/Reverse the bill, or Edit (Alt+E).",
         ur: isPurchase
-          ? "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Alt+P)، بقایا رقم کی ادائیگی کے لیے 'Pay Supplier' دبا سکتے ہیں، بل کی ہسٹری دیکھ سکتے ہیں، یا بل کو ریورس (Void) اور ایڈٹ (Alt+E) کر سکتے ہیں۔"
-          : "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Alt+P)، واٹس ایپ پر PDF شیئر کر سکتے ہیں، ڈلیوری چالان نکال سکتے ہیں، بقایا ادھار وصول کرنے کے لیے 'Receive Payment' دبا سکتے ہیں، یا بل کو Void اور ایڈٹ (Alt+E) کر سکتے ہیں۔",
+          ? "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Ctrl+P)، بقایا رقم کی ادائیگی کے لیے 'Pay Supplier' دبا سکتے ہیں، بل کی ہسٹری دیکھ سکتے ہیں، یا بل کو ریورس (Void) اور ایڈٹ (Alt+E) کر سکتے ہیں۔"
+          : "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Ctrl+P)، واٹس ایپ پر PDF شیئر کر سکتے ہیں، ڈلیوری چالان نکال سکتے ہیں، بقایا ادھار وصول کرنے کے لیے 'Receive Payment' دبا سکتے ہیں، یا بل کو Void اور ایڈٹ (Alt+E) کر سکتے ہیں۔",
       },
       observedInstruction: {
         en: isPurchase
-          ? "From this top toolbar you can Search & jump to another Purchase Invoice (Alt+F), Print (Alt+P), Share PDF, click 'Pay Supplier' if a credit balance is remaining, inspect Audit History, Void/Reverse the invoice safely, Edit (Alt+E), Delete (Alt+D), or start a New invoice (Alt+N)."
-          : "From this top toolbar you can Search & jump to another Sale Invoice (Alt+F), Print Receipt/A4 (Alt+P), Share PDF on WhatsApp/Email, print an unpriced 'Delivery Challan', click 'Receive Payment' if Udhar balance is due, inspect Audit History, Void/Reverse the bill, or Edit (Alt+E).",
+          ? "From this top toolbar you can Search & jump to another Purchase Invoice (Alt+F), Print (Ctrl+P), Share PDF, click 'Pay Supplier' if a credit balance is remaining, inspect Audit History, Void/Reverse the invoice safely, Edit (Alt+E), or start a New invoice (Alt+N)."
+          : "From this top toolbar you can Search & jump to another Sale Invoice (Alt+F), Print Receipt/A4 (Ctrl+P), Share PDF on WhatsApp/Email, print an unpriced 'Delivery Challan', click 'Receive Payment' if Udhar balance is due, inspect Audit History, Void/Reverse the bill, or Edit (Alt+E).",
         ur: isPurchase
-          ? "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Alt+P)، بقایا رقم کی ادائیگی کے لیے 'Pay Supplier' دبا سکتے ہیں، بل کی ہسٹری دیکھ سکتے ہیں، یا بل کو ریورس (Void) اور ایڈٹ (Alt+E) کر سکتے ہیں۔"
-          : "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Alt+P)، واٹس ایپ پر PDF شیئر کر سکتے ہیں، ڈلیوری چالان نکال سکتے ہیں، بقایا ادھار وصول کرنے کے لیے 'Receive Payment' دبا سکتے ہیں، یا بل کو Void اور ایڈٹ (Alt+E) کر سکتے ہیں۔",
+          ? "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Ctrl+P)، بقایا رقم کی ادائیگی کے لیے 'Pay Supplier' دبا سکتے ہیں، بل کی ہسٹری دیکھ سکتے ہیں، یا بل کو ریورس (Void) اور ایڈٹ (Alt+E) کر سکتے ہیں۔"
+          : "اس ٹاپ بار سے آپ کوئی دوسرا بل سرچ کر سکتے ہیں (Alt+F)، پرنٹ نکال سکتے ہیں (Ctrl+P)، واٹس ایپ پر PDF شیئر کر سکتے ہیں، ڈلیوری چالان نکال سکتے ہیں، بقایا ادھار وصول کرنے کے لیے 'Receive Payment' دبا سکتے ہیں، یا بل کو Void اور ایڈٹ (Alt+E) کر سکتے ہیں۔",
       },
     },
     {

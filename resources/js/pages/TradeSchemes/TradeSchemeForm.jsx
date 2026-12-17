@@ -1,4 +1,5 @@
 // resources/js/pages/TradeSchemes/TradeSchemeForm.jsx
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 // Shared create/edit form for trade schemes. Mirrors the .NET
 // TradeSchemeForm.jsx: scheme definition + target scope, then a bonus-slab
 // builder (ratio "buy X get Y free" or tiered quantity brackets), with a
@@ -92,6 +93,7 @@ const selectStyles = (isDark, primaryColor) => ({
 });
 
 export default function TradeSchemeForm({ initialData = null, onSubmit, saving = false, isEdit = false }) {
+  const formArrowRef = useFormArrowNavigation();
   const navigate = useNavigate();
   const { isDark, theme } = useTheme();
   const primaryColor = theme?.primary_color || "#3b82f6";
@@ -392,7 +394,7 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
         </div>
       </GlassCard>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form ref={formArrowRef} onSubmit={handleSubmit} className="space-y-4">
         <GlassCard className="p-5">
           <GlassSectionHeader title="1. Scheme Definition & Target Scope" />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-3">

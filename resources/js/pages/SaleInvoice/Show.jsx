@@ -405,17 +405,13 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
       if (!e.altKey) return;
       const k = (e.key || "").toLowerCase();
       if (k === "b" || e.code === "KeyB") { e.preventDefault(); navigate(-1); }
-      if (k === "p" || e.code === "KeyP") { e.preventDefault(); handlePrint(); }
+      // Alt+P = global product search; print is Ctrl+P only.
       if (k === "e" || e.code === "KeyE") {
         if (!can.update) return;
         e.preventDefault();
         navigate(`/sale-invoices/${id}/edit`);
       }
-      if (k === "d" || e.code === "KeyD") {
-        if (!can.delete) return;
-        e.preventDefault();
-        openDeleteModal();
-      }
+      // Alt+D = global Cash Drawer; delete has no Alt shortcut.
       if (k === "n" || e.code === "KeyN") {
         if (!can.create) return;
         e.preventDefault();
@@ -583,7 +579,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                 )}
               </div>
               <p className="text-[10px] text-white/80 mt-0.5">
-                Alt+F search · Alt+E edit · Alt+P print · Alt+N new · Alt+B back
+                Alt+F search · Alt+E edit · Ctrl+P print · Alt+N new · Alt+B back
               </p>
             </div>
           </div>
@@ -1810,7 +1806,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                         onClick={handlePrint}
                         className={`h-8 rounded-lg text-[11px] font-semibold transition-all duration-200 ${btnSuccess.className}`}
                         style={btnSuccess.style}
-                        title="Alt+P"
+                        title="Print (Ctrl+P)"
                       >
                         <PrinterIcon className="w-4 h-4" aria-hidden="true" />
                         <span>Print</span>
@@ -2024,7 +2020,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                     onClick={handlePrint}
                     className={`h-8 rounded-lg text-[11px] font-semibold transition-all duration-200 ${btnSuccess.className}`}
                     style={btnSuccess.style}
-                    title="Alt+P"
+                    title="Print (Ctrl+P)"
                   >
                     <PrinterIcon className="w-4 h-4" aria-hidden="true" />
                     <span>Print</span>

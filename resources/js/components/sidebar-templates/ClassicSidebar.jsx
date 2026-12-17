@@ -60,6 +60,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
+import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
 
 const FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
 const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v2";
@@ -632,54 +633,84 @@ export default function ClassicSidebar({
     };
   };
 
-  // Keyboard navigation across visible items
+  // Keyboard navigation: the nav is ONE Tab stop (roving tabindex).
+  // ↑/↓/Home/End move through Dashboard, section headers and page
+  // links in visual order; → reaches a row's quick-create/star
+  // actions, ← returns. Focus scrolls the nav scrollbar along.
   const isSearching = searchQuery.trim().length > 0;
-  const navigableItems = useMemo(() => {
-    const list = [];
+  const showDashboardLink =
+    !searchQuery.trim() || "dashboard".includes(searchQuery.trim().toLowerCase());
+  const mainNavKeys = useMemo(() => {
+    const keys = [];
+    if (showDashboardLink) keys.push("dashboard");
     visibleSections.forEach((sec) => {
+      if (!effectiveCollapsed) keys.push(`sec:${sec.key}`);
       const isOpen = effectiveCollapsed || isSearching || expandedSections[sec.key];
-      if (isOpen) {
-        sec.items.forEach((it) => {
-          list.push({
-            ...it,
-            uniqueKey: `${sec.key}:${it.path}`,
-          });
-        });
-      }
+      if (isOpen) sec.items.forEach((it) => keys.push(`${sec.key}:${it.path}`));
     });
-    return list;
-  }, [visibleSections, effectiveCollapsed, isSearching, expandedSections]);
+    return keys;
+  }, [visibleSections, effectiveCollapsed, isSearching, expandedSections, showDashboardLink]);
 
   const itemRefs = useRef({});
   const [focusedKey, setFocusedKey] = useState(null);
+  const activeItemKey = useMemo(() => {
+    for (const sec of visibleSections) {
+      const hit = sec.items.find((it) => isItemActive(it));
+      if (hit) return `${sec.key}:${hit.path}`;
+    }
+    return null;
+  }, [visibleSections, isItemActive]);
+  const rovingKey =
+    focusedKey && mainNavKeys.includes(focusedKey)
+      ? focusedKey
+      : activeItemKey && mainNavKeys.includes(activeItemKey)
+        ? activeItemKey
+        : mainNavKeys[0];
+  const navTabIndex = (key) => (key === rovingKey ? 0 : -1);
+  const registerNavRef = (key) => (el) => {
+    itemRefs.current[key] = el;
+  };
+  const focusNavKey = (key) => {
+    if (!key) return;
+    setFocusedKey(key.replace(/:(plus|star)$/, ""));
+    focusElement(itemRefs.current[key]);
+  };
 
   function handleKeyDown(e) {
-    if (e.key === "/" && document.activeElement !== searchInputRef.current) {
+    const key = e.target?.dataset?.navKey;
+    if (!key) return; // headers/filter no longer teleport into the list
+    const mainKey = key.replace(/:(plus|star)$/, "");
+    const idx = mainNavKeys.indexOf(mainKey);
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+      const next = rovingNextIndex(e.key, idx, mainNavKeys.length, "vertical");
+      if (next === -1) return;
       e.preventDefault();
-      searchInputRef.current?.focus();
-      return;
-    }
-    if (navigableItems.length === 0) return;
-    const currentIdx = navigableItems.findIndex((i) => i.uniqueKey === focusedKey);
-    switch (e.key) {
-      case "ArrowDown": {
+      focusNavKey(mainNavKeys[next]);
+    } else if (e.key === "ArrowRight") {
+      if (key.endsWith(":plus")) {
         e.preventDefault();
-        const nextIdx = (currentIdx + 1) % navigableItems.length;
-        const nextKey = navigableItems[nextIdx].uniqueKey;
-        setFocusedKey(nextKey);
-        itemRefs.current[nextKey]?.focus();
-        break;
-      }
-      case "ArrowUp": {
+        focusNavKey(`${mainKey}:star`);
+      } else if (!key.endsWith(":star") && !key.startsWith("sec:") && key !== "dashboard") {
+        const action = itemRefs.current[`${mainKey}:plus`] ? "plus" : "star";
+        if (itemRefs.current[`${mainKey}:${action}`]) {
+          e.preventDefault();
+          focusNavKey(`${mainKey}:${action}`);
+        }
+      } else if (key.startsWith("sec:") && !expandedSections[key.slice(4)] && !isSearching) {
         e.preventDefault();
-        const prevIdx = currentIdx <= 0 ? navigableItems.length - 1 : currentIdx - 1;
-        const prevKey = navigableItems[prevIdx].uniqueKey;
-        setFocusedKey(prevKey);
-        itemRefs.current[prevKey]?.focus();
-        break;
+        toggleSection(key.slice(4));
       }
-      default:
-        break;
+    } else if (e.key === "ArrowLeft") {
+      if (key.endsWith(":star") && itemRefs.current[`${mainKey}:plus`]) {
+        e.preventDefault();
+        focusNavKey(`${mainKey}:plus`);
+      } else if (key.endsWith(":plus") || key.endsWith(":star")) {
+        e.preventDefault();
+        focusNavKey(mainKey);
+      } else if (key.startsWith("sec:") && expandedSections[key.slice(4)] && !isSearching) {
+        e.preventDefault();
+        toggleSection(key.slice(4));
+      }
     }
   }
 
@@ -774,6 +805,13 @@ export default function ClassicSidebar({
                 />
                 <input
                   ref={searchInputRef}
+                  data-sidebar-filter
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      focusNavKey(mainNavKeys[0]);
+                    }
+                  }}
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
@@ -817,7 +855,7 @@ export default function ClassicSidebar({
           onKeyDown={handleKeyDown}
         >
           {/* Standalone Pinned Dashboard Link */}
-          {(!searchQuery.trim() || "dashboard".includes(searchQuery.trim().toLowerCase())) && (
+          {showDashboardLink && (
             <div className="mb-1.5 pb-1.5 border-b border-gray-200/60 dark:border-slate-700/60">
               <div
                 className="workspace-nav-row group/navitem relative flex items-center"
@@ -825,8 +863,14 @@ export default function ClassicSidebar({
               >
                 <Link
                   to="/dashboard"
+                  ref={registerNavRef("dashboard")}
+                  data-nav-key="dashboard"
+                  tabIndex={navTabIndex("dashboard")}
                   onMouseEnter={() => preloadRoute("/dashboard")}
-                  onFocus={() => preloadRoute("/dashboard")}
+                  onFocus={() => {
+                    setFocusedKey("dashboard");
+                    preloadRoute("/dashboard");
+                  }}
                   onClick={() => {
                     if (!isPinned && onRequestCloseDock) {
                       onRequestCloseDock();
@@ -901,6 +945,10 @@ export default function ClassicSidebar({
                   ) : (
                     <button
                       type="button"
+                      ref={registerNavRef(`sec:${section.key}`)}
+                      data-nav-key={`sec:${section.key}`}
+                      tabIndex={navTabIndex(`sec:${section.key}`)}
+                      onFocus={() => setFocusedKey(`sec:${section.key}`)}
                       onClick={() => toggleSection(section.key)}
                       aria-expanded={isOpen}
                       aria-controls={`sidebar-sec-${section.key}`}
@@ -959,6 +1007,7 @@ export default function ClassicSidebar({
                   {/* Collapsible Accordion Panel */}
                   <div
                     id={`sidebar-sec-${section.key}`}
+                    inert={!isOpen}
                     hidden={!isOpen && Boolean(hiddenPanels[section.key])}
                     onTransitionEnd={(e) => {
                       if (
@@ -997,9 +1046,9 @@ export default function ClassicSidebar({
                           >
                             <Link
                               to={item.path}
-                              ref={(el) => {
-                                itemRefs.current[uniqueKey] = el;
-                              }}
+                              ref={registerNavRef(uniqueKey)}
+                              data-nav-key={uniqueKey}
+                              tabIndex={navTabIndex(uniqueKey)}
                               onMouseEnter={() => preloadRoute(item.path)}
                               onClick={() => {
                                 if (!isPinned && onRequestCloseDock) {
@@ -1068,6 +1117,9 @@ export default function ClassicSidebar({
                                 {item.canQuickCreate && (
                                   <button
                                     type="button"
+                                    ref={registerNavRef(`${uniqueKey}:plus`)}
+                                    data-nav-key={`${uniqueKey}:plus`}
+                                    tabIndex={-1}
                                     onMouseEnter={() => preloadRoute(item.quickCreatePath)}
                                     onFocus={() => preloadRoute(item.quickCreatePath)}
                                     onClick={(e) => {
@@ -1090,6 +1142,9 @@ export default function ClassicSidebar({
 
                                 <button
                                   type="button"
+                                  ref={registerNavRef(`${uniqueKey}:star`)}
+                                  data-nav-key={`${uniqueKey}:star`}
+                                  tabIndex={-1}
                                   onClick={(e) => toggleFavorite(e, item.path)}
                                   title={
                                     isFav ? "Remove from Starred" : "Pin to Starred at top"

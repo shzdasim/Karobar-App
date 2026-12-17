@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -81,6 +82,8 @@ export default function NarcoticsReport() {
 
   // Data state
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [data, setData] = useState(EMPTY_DATA);
 
@@ -138,6 +141,8 @@ export default function NarcoticsReport() {
         if (qProd) params.product_id = qProd;
         if (qDoc) params.doctor_id = qDoc;
         const { data: res } = await axios.get("/api/reports/narcotics", { params });
+        setHasLoaded(true);
+        setLoadError(false);
         setData({
           period: res?.period || { from: qFrom, to: qTo },
           store_license: res?.store_license || {},
@@ -166,6 +171,7 @@ export default function NarcoticsReport() {
             : [],
         });
       } catch (err) {
+        setLoadError(true);
         toast.error(
           err?.response?.data?.message ||
             "Failed to load Pakistani Statutory Narcotics Register."
@@ -400,15 +406,16 @@ export default function NarcoticsReport() {
     batches: filteredBatches.length,
   };
 
+  const statValue = (v) => (hasLoaded ? v : "—");
   const statCards = [
-    { label: "Controlled Products", value: fmtInt(summary.total_narcotic_products) },
-    { label: "Opening Units", value: fmtInt(summary.opening_units_total) },
-    { label: "Units Purchased", value: fmtInt(summary.units_purchased) },
-    { label: "Units Dispensed", value: fmtInt(summary.units_dispensed) },
-    { label: "Closing On Hand", value: fmtInt(summary.total_units_on_hand) },
-    { label: "Rx Compliance", value: `${n(summary.compliance_rate).toFixed(1)}%` },
-    { label: "Missing Rx", value: fmtInt(summary.missing_rx_sales_count) },
-    { label: "Units Disposed", value: fmtInt(summary.units_disposed) },
+    { label: "Controlled Products", value: statValue(fmtInt(summary.total_narcotic_products)) },
+    { label: "Opening Units", value: statValue(fmtInt(summary.opening_units_total)) },
+    { label: "Units Purchased", value: statValue(fmtInt(summary.units_purchased)) },
+    { label: "Units Dispensed", value: statValue(fmtInt(summary.units_dispensed)) },
+    { label: "Closing On Hand", value: statValue(fmtInt(summary.total_units_on_hand)) },
+    { label: "Rx Compliance", value: statValue(`${n(summary.compliance_rate).toFixed(1)}%`) },
+    { label: "Missing Rx", value: statValue(fmtInt(summary.missing_rx_sales_count)) },
+    { label: "Units Disposed", value: statValue(fmtInt(summary.units_disposed)) },
   ];
 
   return (
@@ -426,6 +433,7 @@ export default function NarcoticsReport() {
                 {storeLicense.store_name || "Karobar Pharmacy"}
                 {storeLicense.license_number ? ` · License ${storeLicense.license_number}` : ""}
                 {" · "}Drugs Act 1976 / Rule 13 &amp; Schedule G · 3-year retention
+                {!hasLoaded && (loadError ? " · Failed to load — click Load Report to retry" : loading ? " · Loading…" : " · Not loaded yet — click Load Report")}
               </span>
             </p>
           </div>
@@ -606,7 +614,7 @@ export default function NarcoticsReport() {
             className={`products-action ${activeTab === t.key ? "theme-btn-primary" : "theme-btn-tertiary"}`}
             style={activeTab === t.key ? { background: themeColors.primary } : undefined}
           >
-            {t.label} ({tabCounts[t.key]})
+            {t.label} ({hasLoaded ? tabCounts[t.key] : "—"})
           </button>
         ))}
       </div>

@@ -39,6 +39,8 @@ export const Button = React.forwardRef(function Button(
     disabled = false,
     pressed,
     tooltipWhenDisabled,
+    title,
+    "aria-label": ariaLabel,
     type = "button",
     className = "",
     children,
@@ -57,6 +59,8 @@ export const Button = React.forwardRef(function Button(
       ref={ref}
       type={type}
       disabled={isDisabled}
+      title={title}
+      aria-label={ariaLabel || (iconOnly ? title : undefined)}
       aria-busy={loading || undefined}
       aria-pressed={typeof pressed === "boolean" ? pressed : undefined}
       className={[

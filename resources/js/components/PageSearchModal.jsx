@@ -1,4 +1,5 @@
 // resources/js/components/PageSearchModal.jsx
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
@@ -43,6 +44,7 @@ import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 
 export default function PageSearchModal({ isOpen, onClose }) {
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { loading: permsLoading, has } = usePermissions();
@@ -694,6 +696,8 @@ export default function PageSearchModal({ isOpen, onClose }) {
         }
       }}
       className="fixed inset-0 z-100000 flex items-start justify-center pt-12 sm:pt-24 p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-in fade-in duration-150"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Go to page"

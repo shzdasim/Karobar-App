@@ -31,6 +31,7 @@ import {
 import { useTheme } from "@/context/ThemeContext";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import useRovingTabs from "@/hooks/useRovingTabs.js";
 
 // Product Images tab: the existing Image Finder batch queue, embedded.
 // Lazy so the products list does not pay for it until the tab is opened.
@@ -67,6 +68,7 @@ const getInitials = (name = "") =>
     .toUpperCase() || "?";
 
 export default function ProductsIndex() {
+  const { tabListProps, tabProps } = useRovingTabs();
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -400,7 +402,7 @@ useEffect(() => {
     navigate(`/products${qs ? `?${qs}` : ""}`);
   };
   const tabsBar = (
-    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Products sections" data-products-tabs>
+    <div className="flex flex-nowrap items-center gap-2 overflow-x-auto" role="tablist" aria-label="Products sections" data-products-tabs {...tabListProps}>
       {[
         ["products", "Products", CubeIcon],
         ["images", "Product Images", PhotoIcon],
@@ -410,6 +412,7 @@ useEffect(() => {
           type="button"
           role="tab"
           aria-selected={activeTab === value}
+          {...tabProps(activeTab === value)}
           data-products-tab={value}
           onClick={() => switchTab(value)}
           className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold border transition-colors ${

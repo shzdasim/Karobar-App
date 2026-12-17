@@ -289,10 +289,10 @@ export default function PartyCreditsPage() {
         </GlassCard>
         <GlassCard className="p-4 min-w-0">
           <div className="flex items-center gap-2 mb-1">
-            <WalletIcon className="w-4 h-4 text-violet-500 shrink-0" />
-            <p className="text-xs uppercase tracking-wide font-medium truncate text-violet-600 dark:text-violet-400">Unapplied Credit</p>
+            <WalletIcon className="w-4 h-4 text-teal-500 shrink-0" />
+            <p className="text-xs uppercase tracking-wide font-medium truncate text-teal-600 dark:text-teal-400">Unapplied Credit</p>
           </div>
-          <p className="text-lg sm:text-2xl font-bold font-mono truncate text-violet-600 dark:text-violet-400">
+          <p className="text-lg sm:text-2xl font-bold font-mono truncate text-teal-600 dark:text-teal-400">
             {formatCurrency(summary.total_available_credit)}
           </p>
           <p className={`text-xs ${muted} mt-1 truncate`}>
@@ -471,7 +471,7 @@ export default function PartyCreditsPage() {
                       </td>
                       <td className="py-3.5 px-4 text-right tabular-nums whitespace-nowrap">
                         {row.available_credit > 0.01 ? (
-                          <span className="font-semibold text-violet-600 dark:text-violet-400">
+                          <span className="font-semibold text-teal-600 dark:text-teal-400">
                             {formatCurrency(row.available_credit)}
                           </span>
                         ) : (
@@ -547,7 +547,7 @@ export default function PartyCreditsPage() {
               {[
                 { label: "Total Due", value: formatCurrency(detailData?.total_due ?? selectedParty.total_due), cls: selectedParty.party_type === "customer" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400" },
                 { label: "Overdue Amount", value: formatCurrency(detailData?.total_overdue ?? selectedParty.overdue_amount), cls: "text-rose-600 dark:text-rose-400" },
-                { label: "Available Credit", value: formatCurrency(detailData?.available_credit ?? selectedParty.available_credit), cls: "text-violet-600 dark:text-violet-400" },
+                { label: "Available Credit", value: formatCurrency(detailData?.available_credit ?? selectedParty.available_credit), cls: "text-teal-600 dark:text-teal-400" },
                 { label: "Credit Used", value: formatCurrency(detailData?.credit_used ?? selectedParty.credit_used), cls: heading },
                 { label: "Open Items", value: String(detailData?.items?.length ?? selectedParty.open_invoices_count), cls: heading },
                 { label: "Credit Terms", value: selectedParty.credit_days ? `${selectedParty.credit_days} days` : "Standard", cls: heading },

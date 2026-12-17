@@ -1,8 +1,10 @@
 // resources/js/pages/Insurance/index.jsx
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import useRovingTabs from "@/hooks/useRovingTabs.js";
 // Insurance / TPA hub (gap #7): payers master, claims lifecycle,
 // insurer payments, receivable ledger and the aging report.
 // Data: /api/insurance/* (see server/src/routes/insurance.js).
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
@@ -11,6 +13,7 @@ import {
   BanknotesIcon, ClipboardDocumentListIcon, ChartBarIcon,
 } from "@heroicons/react/24/solid";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
+import useDebouncedValue from "@/hooks/useDebouncedValue.js";
 import {
   CLAIM_STATUSES, CLAIM_STATUS_LABELS, PAYER_TYPES, fmtRs,
 } from "@/utils/insurance.js";
@@ -29,7 +32,7 @@ const STATUS_BADGE = {
   draft: "bg-gray-200 text-gray-800 dark:bg-slate-700 dark:text-slate-100",
   pending: "bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-100",
   submitted: "bg-sky-100 text-sky-900 dark:bg-sky-900/50 dark:text-sky-100",
-  approved: "bg-violet-100 text-violet-900 dark:bg-violet-900/50 dark:text-violet-100",
+  approved: "bg-sky-100 text-sky-900 dark:bg-sky-900/50 dark:text-sky-100",
   partially_paid: "bg-teal-100 text-teal-900 dark:bg-teal-900/50 dark:text-teal-100",
   paid: "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-100",
   rejected: "bg-red-100 text-red-900 dark:bg-red-900/50 dark:text-red-100",
@@ -50,6 +53,8 @@ const EMPTY_PAYER = {
 };
 
 export default function InsurancePage() {
+  const { tabListProps, tabProps } = useRovingTabs();
+  const formArrowRef = useFormArrowNavigation();
   const { insuranceEnabled } = useSaleSystem();
   const [tab, setTab] = useState("claims");
   const [payers, setPayers] = useState([]);
@@ -66,32 +71,47 @@ export default function InsurancePage() {
   const [action, setAction] = useState(null); // {kind:'approve'|'reject'|'pay'|'submit', claim}
   const [actionForm, setActionForm] = useState({});
   const [saving, setSaving] = useState(false);
+  const [claimsTotal, setClaimsTotal] = useState(null);
+  const [claimsPerPage, setClaimsPerPage] = useState(100);
+  // Search refetch storm guard: fetch on the debounced value only,
+  // and drop stale responses that land out of order.
+  const debouncedSearch = useDebouncedValue(filters.search, 300);
+  const loadSeq = useRef(0);
 
   const filterParams = useMemo(() => {
     const p = {};
-    for (const [k, v] of Object.entries(filters)) if (v) p[k] = v;
+    for (const [k, v] of Object.entries(filters)) {
+      if (k === "search") continue; // debounced below
+      if (v) p[k] = v;
+    }
+    if (debouncedSearch) p.search = debouncedSearch;
     return p;
-  }, [filters]);
+  }, [filters, debouncedSearch]);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
       const [payerRes, claimRes, reportRes, accountRes] = await Promise.all([
         axios.get("/api/insurance/payers"),
-        axios.get("/api/insurance/claims", { params: { ...filterParams, per_page: 100 } }),
+        axios.get("/api/insurance/claims", { params: { ...filterParams, per_page: claimsPerPage } }),
         axios.get("/api/insurance/report", { params: filterParams }),
         axios.get("/api/accounts", { params: { active_only: 1 } }).catch(() => ({ data: { accounts: [] } })),
       ]);
+      if (seq !== loadSeq.current) return; // stale response
       setPayers(payerRes.data?.data || []);
       setClaims(claimRes.data?.data || []);
+      setClaimsTotal(typeof claimRes.data?.total === "number" ? claimRes.data.total : null);
       setReport(reportRes.data || null);
       setAccounts(accountRes.data?.accounts || []);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Could not load insurance data");
+      if (seq === loadSeq.current) {
+        toast.error(err?.response?.data?.message || "Could not load insurance data");
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [filterParams]);
+  }, [filterParams, claimsPerPage]);
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { document.title = "Insurance / TPA - Karobar App"; }, []);
@@ -197,7 +217,7 @@ export default function InsurancePage() {
   const aging = report?.aging || {};
 
   return (
-    <div className="space-y-4 p-1" data-insurance-page>
+    <div ref={formArrowRef} className="space-y-4 p-1" data-insurance-page>
       <div className={cardClass}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -233,7 +253,7 @@ export default function InsurancePage() {
             </div>
           ))}
         </div>
-        <div className="mt-4 flex gap-2" role="tablist" aria-label="Insurance sections">
+        <div className="mt-4 flex flex-nowrap gap-2 overflow-x-auto" role="tablist" aria-label="Insurance sections" {...tabListProps}>
           {[
             ["claims", "Claims", ClipboardDocumentListIcon],
             ["payers", "Payers", ShieldCheckIcon],
@@ -244,6 +264,7 @@ export default function InsurancePage() {
               type="button"
               role="tab"
               aria-selected={tab === id}
+              {...tabProps(tab === id)}
               onClick={() => setTab(id)}
               className={tab === id ? btnPrimary : btnGhost}
             >
@@ -351,6 +372,17 @@ export default function InsurancePage() {
             </p>
           ) : (
             <div className="overflow-x-auto">
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-xs font-semibold text-gray-700 dark:text-slate-300">
+                {claimsTotal !== null && claimsTotal > claims.length
+                  ? `Showing ${claims.length} of ${claimsTotal} claims — list is capped; search or filter to narrow it.`
+                  : `Showing ${claims.length}${claimsTotal !== null ? ` of ${claimsTotal}` : ""} claims.`}
+                {claimsTotal !== null && claimsTotal > claims.length && claimsPerPage < 200 && (
+                  <button type="button" className={btnGhost}
+                    onClick={() => setClaimsPerPage(200)}>
+                    Show up to 200
+                  </button>
+                )}
+              </p>
               <table className="w-full text-xs min-w-[760px]">
                 <thead>
                   <tr className="text-left text-gray-500 dark:text-slate-400">

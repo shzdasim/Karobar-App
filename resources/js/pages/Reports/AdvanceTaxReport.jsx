@@ -29,6 +29,8 @@ const inputClass =
 const labelClass = "block text-xs font-bold text-gray-700 dark:text-slate-300 mb-1";
 
 function SummaryCard({ title, value, hint, tone }) {
+  // No summary yet (loading/failed) is unavailable, not Rs 0.
+  const display = value === null || value === undefined ? "—" : fmtRs(value);
   const tones = {
     emerald: "bg-emerald-700 text-white",
     amber: "bg-amber-500 text-gray-900",
@@ -41,7 +43,7 @@ function SummaryCard({ title, value, hint, tone }) {
         {title}
       </span>
       <p className="mt-2 text-xl font-black font-mono text-gray-900 dark:text-slate-100">
-        {fmtRs(value)}
+        {display}
       </p>
       <p className="mt-1 text-[11px] leading-snug text-gray-500 dark:text-slate-400">{hint}</p>
     </div>

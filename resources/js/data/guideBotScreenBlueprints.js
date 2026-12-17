@@ -1152,9 +1152,9 @@ export const UNIVERSAL_CONTROL_DICTIONARY = [
   },
   {
     keywords: ["save & print", "save and print", "f9", "post & print"],
-    title: { en: "Save & Print Receipt Button (F9)", ur: "محفوظ اور پرنٹ کریں (Save & Print — F9)" },
-    en: "**What this button does:** Validates and posts the transaction (updating stock, cash drawer, and ledgers) and **immediately opens the thermal/A4 print dialog** for the customer or supplier receipt.\n**Keyboard Shortcut:** Press `F9` from anywhere on the billing screen.",
-    ur: "**یہ بٹن کیا کرتا ہے:** بل کو محفوظ کر کے اسٹاک اور کھاتے اپڈیٹ کرتا ہے اور ساتھ ہی رسید پرنٹ کرنے کے لیے پرنٹر ڈائیلاگ کھول دیتا ہے۔ شارٹ کٹ: `F9`۔",
+    title: { en: "Save & Print Receipt Button (Alt+S)", ur: "محفوظ اور پرنٹ کریں (Save & Print — Alt+S)" },
+    en: "**What this button does:** Validates and posts the transaction (updating stock, cash drawer, and ledgers) and **immediately opens the thermal/A4 print dialog** for the customer or supplier receipt.\n**Keyboard Shortcut:** Press `Alt+S` from anywhere on the billing screen.",
+    ur: "**یہ بٹن کیا کرتا ہے:** بل کو محفوظ کر کے اسٹاک اور کھاتے اپڈیٹ کرتا ہے اور ساتھ ہی رسید پرنٹ کرنے کے لیے پرنٹر ڈائیلاگ کھول دیتا ہے۔ شارٹ کٹ: `Alt+S`۔",
   },
   {
     keywords: ["save invoice", "save purchase", "save sale", "save product", "save changes", "submit", "f10", "save bill", "complete sale"],
@@ -1342,9 +1342,9 @@ export const UNIVERSAL_CONTROL_DICTIONARY = [
       en: "Press `Alt + C` from anywhere in the app to open the Cash Register",
       ur: "کیش رجسٹر کھولنے کے لیے کہیں بھی `Alt + C` دبائیں",
     },
-    title: { en: "Cash Register / Shift Drawer Shortcut (Alt+C)", ur: "کیش رجسٹر / گلے کا بٹن (Alt+C)" },
-    en: "**What this topbar button does:** Opens the **Cash Register & Shift Reconciliation** screen (or press `Alt+C` anytime) to view live counter cash, record cash in/out, or close the shift with a Z-Report.",
-    ur: "**یہ بٹن کیا کرتا ہے:** کیش رجسٹر (گلے کا حساب) کھولتا ہے جہاں آپ موجودہ کیش بیلنس دیکھ سکتے ہیں اور شفٹ کلوز کر سکتے ہیں۔ شارٹ کٹ: `Alt+C`۔",
+    title: { en: "Cash Register / Shift Drawer Shortcut (Alt+D)", ur: "کیش رجسٹر / گلے کا بٹن (Alt+D)" },
+    en: "**What this topbar button does:** Opens the **Cash Register & Shift Reconciliation** screen (or press `Alt+D` anytime) to view live counter cash, record cash in/out, or close the shift with a Z-Report.",
+    ur: "**یہ بٹن کیا کرتا ہے:** کیش رجسٹر (گلے کا حساب) کھولتا ہے جہاں آپ موجودہ کیش بیلنس دیکھ سکتے ہیں اور شفٹ کلوز کر سکتے ہیں۔ شارٹ کٹ: `Alt+D`۔",
   },
   {
     keywords: ["alt+a", "accounts hub", "chart of accounts"],

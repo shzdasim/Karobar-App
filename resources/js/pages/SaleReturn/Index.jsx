@@ -420,7 +420,7 @@ export default function SaleReturnsIndex() {
             <div>
               <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">Return List</span>
               <p className="text-[11px] text-gray-400">
-                {loading ? "Loading…" : `${start + 1}-${Math.min(filtered.length, start + pageSize)} of ${filtered.length}`}
+                {loading ? "Loading…" : filtered.length === 0 ? "0 of 0" : `${start + 1}-${Math.min(filtered.length, start + pageSize)} of ${filtered.length}`}
               </p>
             </div>
           </div>

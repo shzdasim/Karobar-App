@@ -2,6 +2,7 @@
 import { useEffect, useState, useMemo } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -65,6 +66,7 @@ export default function StockAdjustmentReport() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [pagination, setPagination] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -174,11 +176,13 @@ export default function StockAdjustmentReport() {
       setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
       setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
 
+      setLoadError(false);
       setData({ rows, summary });
       if (!rows.length) toast("No stock adjustments found for the selected date range.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Stock Adjustment report");
+      setLoadError(true);
       setData({ rows: [], summary: {} });
       setPagination(null);
     } finally {
@@ -276,7 +280,7 @@ export default function StockAdjustmentReport() {
               <h1 className="products-title">Stock Adjustment Report</h1>
               <p className="products-subtitle">
                 <Squares2X2Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{rows.length} adjustments</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded: pagination !== null, label: `${pagination?.total ?? rows.length} adjustments` })}</span>
               </p>
             </div>
           </div>
@@ -412,7 +416,7 @@ export default function StockAdjustmentReport() {
                         Loading…
                       </span>
                     ) : (
-                      `${rows.length} adjustments`
+                      pagination && pagination.total > rows.length ? `Showing ${rows.length} of ${pagination.total} adjustments` : `${rows.length} adjustments`
                     )}
                   </p>
                 </div>

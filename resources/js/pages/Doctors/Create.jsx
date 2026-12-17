@@ -2,6 +2,7 @@
 // and the Node Brands Create page (permission gate via usePermissions).
 import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
 import {
@@ -24,9 +25,7 @@ export default function CreateDoctor() {
     [canFor]
   );
 
-  useEffect(() => {
-    document.title = "Add Doctor - Karobar App";
-  }, []);
+  usePageTitle("Add Doctor - Karobar App");
 
   const handleCreate = async (payload) => {
     if (!can.create) {

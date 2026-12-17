@@ -67,6 +67,8 @@ export default function UserDemandsIndex() {
   useEffect(() => {
     const onKeyDown = (e) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.key.toLowerCase() !== "n") return;
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable) return;
       if (!canView || !canCreate || deleteOpen) return;
       e.preventDefault();
       navigate("/user-demands/create");

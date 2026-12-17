@@ -1,5 +1,6 @@
 // resources/js/pages/Reports/CurrentStockReport.jsx
 import { useMemo, useState } from "react";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import AsyncSelect from "react-select/async";
 import { createFilter } from "react-select";
@@ -121,6 +122,7 @@ export default function CurrentStockReport() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [pagination, setPagination] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -312,11 +314,13 @@ export default function CurrentStockReport() {
       setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
       setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
 
+      setLoadError(false);
       setData({ rows, summary });
       if (!rows.length) toast("No stock items found with quantity > 0.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Current Stock report");
+      setLoadError(true);
       setData({ rows: [], summary: {} });
       setPagination(null);
     } finally {
@@ -390,7 +394,7 @@ export default function CurrentStockReport() {
               <h1 className="products-title">Current Stock Report</h1>
               <p className="products-subtitle">
                 <Squares2X2Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{rows.length} items in stock</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded: pagination !== null, label: `${pagination?.total ?? rows.length} items in stock` })}</span>
               </p>
             </div>
           </div>
@@ -592,7 +596,7 @@ export default function CurrentStockReport() {
                             Loading…
                           </span>
                         ) : (
-                          `${rows.length} items`
+                          pagination && pagination.total > rows.length ? `Showing ${rows.length} of ${pagination.total} items` : `${rows.length} items`
                         )}
                       </p>
                     </div>

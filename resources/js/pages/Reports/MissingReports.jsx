@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -133,6 +134,7 @@ export default function MissingReports({ type }) {
   const [asOf, setAsOf] = useState(today());
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [partyType, setPartyType] = useState("customers");
   const [supplier, setSupplier] = useState(null);
   const [supplierSearchOpen, setSupplierSearchOpen] = useState(false);
@@ -207,6 +209,7 @@ export default function MissingReports({ type }) {
           },
         });
         setWorkQueuePayload(data);
+        setLoadError(false);
         if (!data?.parties?.length) {
           toast("No overdue balances found matching criteria.");
         }
@@ -221,6 +224,7 @@ export default function MissingReports({ type }) {
                 : undefined,
         });
         setPayload(data);
+        setLoadError(false);
         const rowCount = Array.isArray(data?.rows) ? data.rows.length : data?.rows?.data?.length || 0;
         if (!(rowCount || data?.customers?.length || data?.suppliers?.length)) {
           toast("No data found for the selected report.");
@@ -229,6 +233,7 @@ export default function MissingReports({ type }) {
     } catch (error) {
       console.error(error);
       toast.error(`Failed to load ${report.title}.`);
+      setLoadError(true);
       if (agingTab === "work_queue") setWorkQueuePayload(null);
       else setPayload(null);
     } finally {
@@ -410,6 +415,18 @@ export default function MissingReports({ type }) {
   }
 
   const summary = payload?.summary || {};
+  // Truthful counts: dated/reorder rows are a server page (default 25)
+  // of payload.rows.total — never present the page count as the total,
+  // and never show 0 before a successful load.
+  const reportHasLoaded = type === "outstanding-aging" && agingTab === "work_queue"
+    ? workQueuePayload !== null
+    : payload !== null;
+  const reportTotal = type === "outstanding-aging" && agingTab === "work_queue"
+    ? Number(workQueuePayload?.total_parties ?? rows.length) || rows.length
+    : Number(payload?.rows?.total ?? rows.length) || rows.length;
+  const showingLabel = (noun) => reportTotal > rows.length
+    ? `Showing ${rows.length} of ${reportTotal} ${noun}`
+    : `${reportTotal} ${noun}`;
   const selectedAgingSummary = summary[selectedPartyType] || {};
   const summaryCards = report.summary || (type === "outstanding-aging"
     ? agingTab === "work_queue"
@@ -463,11 +480,12 @@ export default function MissingReports({ type }) {
                   : report.title}
               </h1>
               <p className="products-subtitle">
-                {type === "reorder" && supplier
-                  ? `${supplier.name} · ${rows.length} products`
-                  : type === "outstanding-aging" && agingTab === "work_queue"
-                  ? `${rows.length} overdue accounts · prioritized by highest debt`
-                  : `${rows.length} records · live database results`}
+                {reportCountLabel({ loading, loadError, hasLoaded: reportHasLoaded, label:
+                  type === "reorder" && supplier
+                    ? `${supplier.name} · ${showingLabel("products")}`
+                    : type === "outstanding-aging" && agingTab === "work_queue"
+                    ? `${showingLabel("overdue accounts")} · prioritized by highest debt`
+                    : `${showingLabel("records")} · live database results` })}
               </p>
             </div>
           </div>
@@ -645,7 +663,7 @@ export default function MissingReports({ type }) {
                 ? "Collections Work Queue"
                 : `${report.title} Details`}
             </h2>
-            <p className="products-subtitle">{loading ? "Loading live data…" : type === "reorder" && supplier ? `Supplier: ${supplier.name} · ${rows.length} products` : `${rows.length} records`}</p>
+            <p className="products-subtitle">{reportCountLabel({ loading, loadError, hasLoaded: reportHasLoaded, label: type === "reorder" && supplier ? `Supplier: ${supplier.name} · ${showingLabel("products")}` : showingLabel("records") })}</p>
           </div>
         </div>
         <div className="report-table-scroll" tabIndex={0} role="region" aria-label={`${report.title} data`} aria-busy={loading}>

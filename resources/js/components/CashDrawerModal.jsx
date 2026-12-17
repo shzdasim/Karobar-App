@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import Select from "react-select";
 import {
@@ -45,6 +46,7 @@ function sortAndAttachRunningBalance(transactions, openingBalance = 0) {
 }
 
 export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
   const { formatCurrency } = useCurrency();
   const { isDark, theme } = useTheme();
   const { has } = usePermissions();
@@ -340,20 +342,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
     }
   }, [isOpen, activeTab, reportSessionId, fetchDetailedReport]);
 
-  // Close on Escape key
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  // Esc/trap/restore: useModalFocusTrap above.
 
   const mouseDownTargetRef = useRef(null);
 
@@ -480,6 +469,8 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
       onMouseDown={handleMouseDown}
       onClick={handleBackdropClick}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200 cursor-default"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
     >

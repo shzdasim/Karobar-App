@@ -19,6 +19,7 @@ import { initAxiosAuth } from "./context/axiosSetup.js";
 import { installElectronIntegration } from "./utils/shortcutModifier.js";
 import { installPrintPopupShortcuts } from "./utils/printHelper.js";
 import PrintPopup from "./components/PrintPopup.jsx";
+import GlobalShortcuts from "./components/GlobalShortcuts.jsx";
 initAxiosAuth();
 installElectronIntegration();
 installPrintPopupShortcuts();
@@ -31,6 +32,7 @@ ReactDOM.createRoot(document.getElementById("app")).render(
           <SaleSystemProvider>
             <CurrencyProvider>
               <Routing />
+              <GlobalShortcuts />
               <PrintPopup />
             </CurrencyProvider>
           </SaleSystemProvider>

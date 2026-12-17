@@ -87,6 +87,24 @@ export default function ReportPagination({
         : "text-gray-600 hover:bg-gray-200 dark:text-gray-300 dark:hover:bg-slate-700"
     }`;
 
+  // Truthful footer (2026-12-17 audit): before the first successful
+  // load there is no total — "Showing 0 to 0 of 0" claimed an empty
+  // report. A loaded empty report says so plainly.
+  if (!pagination) {
+    return (
+      <div className="px-2 py-3 text-center text-xs text-gray-500 dark:text-gray-400 lg:px-4">
+        {loading ? "Loading…" : "No results loaded yet."}
+      </div>
+    );
+  }
+  if (total === 0) {
+    return (
+      <div className="px-2 py-3 text-center text-xs text-gray-500 dark:text-gray-400 lg:px-4">
+        No records found.
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-wrap items-center justify-center gap-2 px-2 py-3 sm:justify-between lg:px-4">
       <span className="text-xs text-gray-500 dark:text-gray-400">

@@ -974,7 +974,7 @@ export default function BackupsIndex() {
                     disabled={creatingBackup}
                     className="products-action theme-btn-primary"
                   >
-                    <CloudArrowDownIcon className={`w-4 h-4 ${creatingBackup ? "animate-bounce" : ""}`} />
+                    <CloudArrowDownIcon className={`w-4 h-4 ${creatingBackup ? "animate-pulse" : ""}`} />
                     <span>{creatingBackup ? "Generating Backup…" : "Create Backup Now"}</span>
                   </button>
                 </div>

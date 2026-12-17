@@ -1,4 +1,6 @@
 // resources/js/pages/Bookers/index.jsx
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 // Order Booker desk page: manage booker users, 4-digit phone PINs,
 // QR device pairing, paired phones, and per-shop Firebase mailbox config.
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
@@ -151,6 +153,7 @@ function formatAuditEntry(a) {
 const VALID_TABS = ["bookers", "routes", "field-force", "order-requests", "out-for-delivery", "shop-approvals", "devices", "firebase"];
 
 export default function BookersIndex({ initialTab = null } = {}) {
+  const formArrowRef = useFormArrowNavigation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { loading: permsLoading, has } = usePermissions();
   const canManage = !permsLoading && has("booker.manage");
@@ -622,6 +625,11 @@ export default function BookersIndex({ initialTab = null } = {}) {
     });
   }, [bookers, search, filterMode]);
 
+  const addModalRef = useModalFocusTrap({ isOpen: addOpen, onClose: () => { if (!creating) setAddOpen(false); } });
+  const pinModalRef = useModalFocusTrap({ isOpen: Boolean(pinBooker), onClose: () => { if (!pinSaving) { setPinBooker(null); setPinInput(""); } } });
+  const qrModalRef = useModalFocusTrap({ isOpen: Boolean(qr), onClose: () => setQr(null) });
+  const editModalRef = useModalFocusTrap({ isOpen: Boolean(editBooker), onClose: () => { if (!editSaving) setEditBooker(null); } });
+  const deleteModalRef = useModalFocusTrap({ isOpen: Boolean(deleteBooker), onClose: () => { if (!deleteBusy) setDeleteBooker(null); } });
   if (permsLoading) {
     return (
       <div className="p-6 text-sm text-gray-500 dark:text-slate-400">Loading bookers…</div>
@@ -642,7 +650,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
   const fbConnected = Boolean(fbStatus?.configured);
 
   return (
-    <div className="w-full max-w-none space-y-5">
+    <div ref={formArrowRef} className="w-full max-w-none space-y-5">
       {/* Header */}
       <GlassCard className="p-4 sm:p-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1569,7 +1577,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* MODAL: ADD BOOKER */}
       {addOpen && (
-        <div
+        <div ref={addModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add booker"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !creating) setAddOpen(false);
@@ -1640,7 +1648,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* MODAL: SET PIN */}
       {pinBooker && (
-        <div
+        <div ref={pinModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Set booker PIN"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !pinSaving) {
@@ -1736,7 +1744,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* MODAL: PAIRING QR */}
       {qr && (
-        <div
+        <div ref={qrModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Booker pairing QR"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setQr(null);
@@ -1823,7 +1831,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* MODAL: EDIT BOOKER */}
       {editBooker && (
-        <div
+        <div ref={editModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Edit booker"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !editSaving) setEditBooker(null);
@@ -1890,7 +1898,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
       {/* MODAL: DELETE BOOKER — confirm what will be revoked */}
       {deleteBooker && (
-        <div
+        <div ref={deleteModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Delete booker"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !deleteBusy) setDeleteBooker(null);

@@ -1,8 +1,15 @@
 /**
- * Platform-aware primary shortcut modifier:
- * - macOS Electron: Cmd (metaKey)
- * - Windows / Linux Electron: Ctrl (ctrlKey)
- * - Web Browser: Alt (altKey)
+ * Shortcut modifier truthfulness (audit 2026-12-17).
+ *
+ * App shortcuts are Alt+<key> on EVERY platform — web, Windows and
+ * macOS Electron alike. They are never relabelled or bridged to
+ * Ctrl/Cmd: Ctrl+W closes the tab, Ctrl+1/2 switch tabs and Ctrl+P
+ * prints, so a guide (or bridge) claiming "Ctrl+W = new wholesale
+ * invoice" is actively dangerous. Ctrl+P / Cmd+P keep their native
+ * meaning and are owned by the print popup (utils/printHelper.js).
+ *
+ * The single source of truth for which keys exist is
+ * utils/shortcutRegistry.js.
  */
 
 export function isElectronApp() {
@@ -19,83 +26,16 @@ export function isMacPlatform() {
   return false;
 }
 
+// Always "Alt" — the label must match the key that actually works.
 export function getPrimaryModifierLabel() {
-  if (!isElectronApp()) return "Alt";
-  return isMacPlatform() ? "Cmd" : "Ctrl";
+  return "Alt";
 }
 
 export function isPrimaryShortcut(e) {
   if (!e) return false;
-  if (!isElectronApp()) {
-    return Boolean(e.altKey && !e.ctrlKey && !e.metaKey);
-  }
-  if (isMacPlatform()) {
-    return Boolean(e.metaKey && !e.ctrlKey && !e.altKey);
-  }
-  return Boolean(e.ctrlKey && !e.metaKey && !e.altKey);
+  return Boolean(e.altKey && !e.ctrlKey && !e.metaKey);
 }
 
-const TEXT_EDIT_KEYS = new Set(["c", "v", "x", "a", "z", "y"]);
-
-function isEditableElement(el) {
-  if (!el || !el.tagName) return false;
-  const tag = el.tagName.toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") return true;
-  return Boolean(el.isContentEditable);
-}
-
-let installed = false;
-
-export function installElectronIntegration() {
-  if (installed || typeof window === "undefined" || !isElectronApp()) return;
-  installed = true;
-
-  // window.print() + Ctrl/Cmd+P are owned by the print popup
-  // (utils/printHelper.js) — silent printing is deleted, and P is
-  // never bridged to the Alt+P handlers below.
-
-  // Bridge Cmd+<key> (Mac) / Ctrl+<key> (Win/Linux) -> existing e.altKey handlers
-  const mac = isMacPlatform();
-  window.addEventListener(
-    "keydown",
-    (e) => {
-      if (e.__karobarBridged) return;
-      const modPressed = mac
-        ? e.metaKey && !e.ctrlKey && !e.altKey
-        : e.ctrlKey && !e.metaKey && !e.altKey;
-      if (!modPressed) return;
-
-      const keyLower = String(e.key || "").toLowerCase();
-      if (!keyLower || ["meta", "control", "alt", "shift"].includes(keyLower)) return;
-      if (keyLower === "p" || e.code === "KeyP") return; // print popup owns Ctrl/Cmd+P
-
-      // Preserve native Copy/Paste/Cut/SelectAll/Undo in inputs or when text is selected
-      if (TEXT_EDIT_KEYS.has(keyLower)) {
-        const hasSelection = Boolean(window.getSelection && window.getSelection().toString());
-        if (isEditableElement(e.target) || hasSelection) return;
-      }
-
-      const bridged = new KeyboardEvent("keydown", {
-        key: e.key,
-        code: e.code,
-        keyCode: e.keyCode,
-        which: e.which,
-        shiftKey: e.shiftKey,
-        altKey: true,
-        ctrlKey: false,
-        metaKey: false,
-        repeat: e.repeat,
-        bubbles: true,
-        cancelable: true,
-      });
-      bridged.__karobarBridged = true;
-
-      const target = e.target || document;
-      const notCancelled = target.dispatchEvent(bridged);
-      if (!notCancelled || bridged.defaultPrevented) {
-        e.preventDefault();
-      }
-    },
-    true
-  );
-}
+// Kept as a no-op for the existing app.jsx call site. There is no
+// Ctrl/Cmd -> Alt bridging anymore (see header).
+export function installElectronIntegration() {}

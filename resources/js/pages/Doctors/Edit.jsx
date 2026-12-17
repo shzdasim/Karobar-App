@@ -2,6 +2,7 @@
 // and the Node Brands Edit page (permission gate + PageSkeleton).
 import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 import toast from "react-hot-toast";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -30,9 +31,7 @@ export default function EditDoctor() {
     [canFor]
   );
 
-  useEffect(() => {
-    document.title = "Edit Doctor - Karobar App";
-  }, []);
+  usePageTitle("Edit Doctor - Karobar App");
 
   useEffect(() => {
     if (permsLoading || !can.view) return;

@@ -420,15 +420,14 @@ export function templateFromUrl(url) {
   }
 }
 
-// Ctrl+P / Cmd+P always; Alt+P only when a document context is published
-// (else Alt+P stays the global product lookup).
-export function isPrintShortcut(e, { hasDocument = false } = {}) {
+// Ctrl+P / Cmd+P only. Alt+P is ALWAYS the global product lookup
+// (shortcutRegistry.js) — it never prints, even when a document print
+// context is published (audit 2026-12-17: timing-dependent Alt+P).
+export function isPrintShortcut(e) {
   if (!e || e.shiftKey) return false;
   const key = String(e.key || "").toLowerCase();
   if (key !== "p" && e.code !== "KeyP") return false;
-  if ((e.ctrlKey || e.metaKey) && !e.altKey) return true;
-  if (e.altKey && !e.ctrlKey && !e.metaKey && hasDocument) return true;
-  return false;
+  return Boolean((e.ctrlKey || e.metaKey) && !e.altKey);
 }
 
 // HTML documents built client-side used to auto-print on load

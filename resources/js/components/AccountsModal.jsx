@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import Select from "react-select";
 import {
@@ -61,6 +62,7 @@ const DEFAULT_PAKISTAN_PRESETS = [
 ];
 
 export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpenCashDrawer }) {
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
   const { formatCurrency } = useCurrency();
   const { isDark, theme } = useTheme();
 
@@ -108,18 +110,7 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
   const [successMsg, setSuccessMsg] = useState("");
   const mouseDownRef = useRef(null);
 
-  // Close on Escape key
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose && onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
+  // Esc/trap/restore: useModalFocusTrap above.
 
   const selectStyles = useMemo(() => ({
     control: (base, state) => ({
@@ -448,6 +439,8 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
         }
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200 cursor-default"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
     >

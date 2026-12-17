@@ -1,4 +1,5 @@
 import { arrangePurchaseInvoiceRows, purchaseInvoiceArrangements } from "../../utils/purchaseInvoiceArrangement";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
@@ -91,6 +92,7 @@ function showAxiosError(err) {
 }
 
 export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, initialData }) {
+  const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   const [drawerPrompt, setDrawerPrompt] = useState(null);
   const originalInvoiceMetaRef = useRef(null);
   const nextRowKeyRef = useRef(1);
@@ -421,14 +423,12 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
   }, [invoiceId]);
 
   useEffect(() => {
-    // Handle shortcuts: Alt+S for save, Alt+D for Debit, Alt+C for Credit, Alt+T to toggle
+    // Handle shortcuts: Alt+S save, Alt+C Credit, Alt+T toggle Debit/Credit.
+    // (Alt+D is the global Cash Drawer — never Debit.)
     const handleKeyDown = (e) => {
       if (e.altKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         handleSubmit(e);
-      } else if (e.altKey && e.key.toLowerCase() === "d") {
-        e.preventDefault();
-        handleInvoiceTypeChange("debit");
       } else if (e.altKey && e.key.toLowerCase() === "c") {
         e.preventDefault();
         handleInvoiceTypeChange("credit");
@@ -1346,6 +1346,19 @@ const contRect = container.getBoundingClientRect();
           expiry: restItem.expiry ? String(restItem.expiry).trim() : null,
         })),
       };
+      // A loaded invoice's keys are never this save's idempotency key:
+      // the interceptor mints a managed header key per save action.
+      delete payloadToSend.idempotency_key;
+      delete payloadToSend.idempotency_payload_hash;
+      if (invoiceId) {
+        // Editing a PO-received invoice: its stored receipt_key /
+        // purchase_order_id describe the original receipt. Resending
+        // them fails validation against the invoice itself ("receipt
+        // has already been saved"); the server reads the PO link from
+        // the stored row on update.
+        delete payloadToSend.receipt_key;
+        delete payloadToSend.purchase_order_id;
+      }
       if (!invoiceId) {
         // Do NOT send posted_number on CREATE; server will atomically generate it.
         delete payloadToSend.posted_number;
@@ -1631,7 +1644,7 @@ const contRect = container.getBoundingClientRect();
         </div>
       )}
 {/* ================= HEADER SECTION ================= */}
-      <div className="purchase-entry-header sticky top-0 z-10 shadow-sm" autoComplete="off">
+      <div ref={formArrowRef} className="purchase-entry-header sticky top-0 z-10 shadow-sm" autoComplete="off">
 {/* ---- Compact Branded Title Banner ---- */}
         <div className="purchase-entry-banner px-3 py-1 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
