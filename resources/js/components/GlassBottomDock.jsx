@@ -511,7 +511,7 @@ export default function GlassBottomDock() {
   // Roving focus across the pill: ←/→/Home/End; the pill is one Tab stop.
   const onDockKeyDown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-    if (e.altKey) return; // Alt+←/→ reorders the focused item (below).
+    if (e.altKey || e.ctrlKey || e.metaKey) return; // Alt/Ctrl+←/→ reorders the focused item (below).
     const focusables = [...dockRef.current.querySelectorAll(".glass-dock-item")];
     const index = focusables.indexOf(document.activeElement);
     if (index === -1) return;
@@ -526,7 +526,7 @@ export default function GlassBottomDock() {
   const onDockItemKeyDown = (e, item) => {
     const order = configRef.current.order;
     const index = order.indexOf(item.path);
-    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    if ((e.altKey || e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
       const target = e.key === "ArrowLeft" ? index - 1 : index + 2;
       if (target >= 0 && target <= order.length) applyMove(item, target);

@@ -1996,7 +1996,10 @@ html[data-theme="windows"] .settings-chip-muted {
 /* ---------- 11e. Dark-mode iron-rule audit fixes ---------- */
 /* Amber-primary fills (inline style / remapped blue) carry dark ink;
    white text on genuinely dark panels (POS navy) is untouched. */
-html.dark[data-theme="windows"] button.text-white:not([class*="bg-gradient"]):not([class*="bg-slate"]):not([class*="bg-emerald"]):not([class*="bg-teal"]):not([class*="bg-red"]):not([class*="bg-green"]),
+/* Narrowed 2026-12-17: only fills remapped to a light Fluent solid above
+   (blue/indigo/amber/yellow/orange) take black ink. The old blanket rule
+   also blackened sky/cyan/violet/purple/pink saturated buttons. */
+html.dark[data-theme="windows"] button.text-white:is([class*="bg-blue-"], [class*="bg-indigo-"], [class*="bg-amber-"], [class*="bg-yellow-"], [class*="bg-orange-"]):not([class*="bg-gradient"]),
 html.dark[data-theme="windows"] span.text-white.ring-2,
 html.dark[data-theme="windows"] span.text-white[class*="bg-blue-"] {
   color: var(--win-on-primary) !important;

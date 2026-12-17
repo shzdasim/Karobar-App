@@ -2570,7 +2570,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                   <button
                     type="button"
                     onClick={() => handleNavigateToRoute(guide.key)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white transition-all cursor-pointer shadow-xs"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-700 to-blue-700 hover:from-cyan-800 hover:to-blue-800 text-white transition-all cursor-pointer shadow-xs"
                   >
                     <span>{isUr ? "یہ صفحہ کھولیں" : `Open ${guide.title.en}`}</span>
                     <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" />
@@ -2973,7 +2973,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
         {/* Clean Editorial Bot Message Header (Avatar + Title + Live Streaming Indicator) */}
         <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/60 dark:border-slate-800/80">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-500 text-white text-xs font-black shrink-0 shadow-2xs">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-gradient-to-br from-blue-600 via-indigo-600 to-cyan-700 text-white text-xs font-black shrink-0 shadow-2xs">
               <SparklesIcon className="w-3.5 h-3.5" />
             </span>
             <div className="min-w-0">
@@ -3657,7 +3657,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 key={lnk.path}
                 type="button"
                 onClick={() => handleNavigateToRoute(lnk.path)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-2xs transition-all cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-700 to-blue-700 hover:from-cyan-800 hover:to-blue-800 text-white shadow-2xs transition-all cursor-pointer"
               >
                 <span>{isUr ? lnk.ur : lnk.en}</span>
                 <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5 shrink-0" />
@@ -4083,7 +4083,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 );
                 runSmoothClose(true);
               }}
-              className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-2xs cursor-pointer"
+              className="px-2 py-0.5 rounded-lg text-[10px] font-extrabold bg-gradient-to-r from-cyan-700 to-blue-700 hover:from-cyan-800 hover:to-blue-800 text-white shadow-2xs cursor-pointer"
             >
               {isUr ? "لائیو اسپاٹ لائٹ کھولیں" : "Live On-Screen Spotlight"}
             </button>
@@ -4106,7 +4106,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
         {/* Progress Bar */}
         <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-emerald-500 to-cyan-500 transition-all duration-300"
+            className="h-full bg-gradient-to-r from-emerald-700 to-cyan-700 transition-all duration-300"
             style={{ width: `${Math.round(((stepIndex + 1) / totalSteps) * 100)}%` }}
           />
         </div>
@@ -4148,7 +4148,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
             <button
               type="button"
               onClick={() => handleNavigateToRoute(step.screen)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-2xs cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-gradient-to-r from-cyan-700 to-blue-700 text-white shadow-2xs cursor-pointer"
             >
               <span>{isUr ? `صفحہ کھولیں (${step.screen})` : `Open ${step.screen}`}</span>
               <ArrowTopRightOnSquareIcon className="w-3 h-3" />
@@ -4251,7 +4251,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
             <button
               type="button"
               onClick={() => setActiveDemo(null)}
-              className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-emerald-500 to-cyan-500 text-white shadow-2xs transition-colors cursor-pointer"
+              className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-emerald-700 to-cyan-700 text-white shadow-2xs transition-colors cursor-pointer"
             >
               {isUr ? "✓ گائیڈ مکمل" : "✓ Finish Walkthrough"}
             </button>
@@ -4675,7 +4675,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                         <button
                           type="button"
                           onClick={() => handleNavigateToRoute(mod.key)}
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white inline-flex items-center gap-1 transition-all cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-gradient-to-r from-cyan-700 to-blue-700 hover:from-cyan-800 hover:to-blue-800 text-white inline-flex items-center gap-1 transition-all cursor-pointer"
                         >
                           <span>{isUr ? "کھولیں" : "Open"}</span>
                           <ArrowTopRightOnSquareIcon className="w-3 h-3" />
@@ -5052,7 +5052,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                   <div
                     className={`h-full transition-all duration-300 ${
                       bgTask.running
-                        ? "bg-gradient-to-r from-indigo-500 via-blue-500 to-emerald-500"
+                        ? "bg-gradient-to-r from-indigo-600 via-blue-600 to-emerald-700"
                         : "bg-emerald-500"
                     }`}
                     style={{
@@ -5613,7 +5613,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-500 text-white text-[11px] font-black shrink-0 animate-pulse">
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-lg bg-gradient-to-br from-blue-600 to-cyan-700 text-white text-[11px] font-black shrink-0 animate-pulse">
                         <SparklesIcon className="w-3 h-3" />
                       </span>
                       <span className="text-xs font-extrabold text-blue-600 dark:text-blue-400 truncate">
@@ -6022,7 +6022,7 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                   disabled={isTyping || !questionInput.trim()}
                   onClick={(e) => handleAskSubmit(e)}
                   aria-label={isUr ? "سوال بھیجیں" : "Send message"}
-                  className="h-8 px-3 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer shrink-0 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-40 active:scale-95"
+                  className="h-8 px-3 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-2xs transition-all cursor-pointer shrink-0 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-40 active:scale-95"
                 >
                   <PaperAirplaneIcon className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">{isUr ? "بھیجیں" : "Send"}</span>

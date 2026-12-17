@@ -187,19 +187,19 @@ export default function MakeRegularCustomerModal({
         ...base,
         padding: "8px 12px",
         backgroundColor: state.isSelected
-          ? primaryColor
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "rgba(51, 65, 85, 0.85)"
             : "rgba(239, 246, 255, 1)"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#0f172a",
         cursor: "pointer",
         fontSize: "12px",
         fontWeight: state.isSelected ? "600" : "500",
         "&:active": {
-          backgroundColor: primaryColor,
-          color: "#ffffff",
+          backgroundColor: "var(--btn-primary-bg)",
+          color: "var(--btn-primary-ink)",
         },
       }),
     }),
@@ -967,8 +967,7 @@ export default function MakeRegularCustomerModal({
                 type="submit"
                 variant="primary"
                 disabled={submitting || selectedCount === 0}
-                className="px-5 py-2 text-xs font-bold text-white shadow-sm flex items-center gap-1.5 disabled:opacity-50"
-                style={{ backgroundColor: primaryColor }}
+                className="px-5 py-2 text-xs font-bold shadow-sm flex items-center gap-1.5 disabled:opacity-50 on-primary-fill"
               >
                 {submitting ? (
                   <ArrowPathIcon className="w-4 h-4 animate-spin" />

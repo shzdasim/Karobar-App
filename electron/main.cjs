@@ -369,7 +369,29 @@ function cycleTab(delta) {
   switchToTab(tabs[nextIdx].id);
 }
 
-function closeTab(tabId) {
+// Unsaved-changes guard: ask the tab's renderer (DirtyFormGuardContext)
+// before anything that would abandon a dirty form — tab close
+// (Ctrl+W), reload (Ctrl+R), menu navigation, window close/quit.
+// The renderer shows Stay / Discard / Save draft & leave and resolves
+// true only when leaving is approved. No guard installed (login page,
+// print view) or a dead renderer resolves true so the shell never wedges.
+async function askTabCanLeave(tab, action) {
+  const wc = tab?.view?.webContents;
+  if (!wc || wc.isDestroyed()) return true;
+  try {
+    const ok = await wc.executeJavaScript(
+      `window.__karobarDirtyGuard ? window.__karobarDirtyGuard.requestLeave(${JSON.stringify(action)}) : true`
+    );
+    return ok !== false;
+  } catch (_) {
+    return true;
+  }
+}
+
+let forceCloseWindow = false;
+async function closeTab(tabId) {
+  const target = tabs.find((t) => t.id === tabId);
+  if (target && !(await askTabCanLeave(target, 'close-tab'))) return;
   const idx = tabs.findIndex((t) => t.id === tabId);
   if (idx === -1) return;
   const [removed] = tabs.splice(idx, 1);
@@ -412,8 +434,11 @@ function attachShortcuts(wc) {
       event.preventDefault();
       const active = getActiveTab();
       if (active) {
-        if (input.shift) active.view.webContents.reloadIgnoringCache();
-        else active.view.webContents.reload();
+        askTabCanLeave(active, 'reload').then((ok) => {
+          if (!ok || active.view.webContents.isDestroyed()) return;
+          if (input.shift) active.view.webContents.reloadIgnoringCache();
+          else active.view.webContents.reload();
+        });
       }
     } else if (/^[1-9]$/.test(key)) {
       const idx = Number(key) - 1;
@@ -500,6 +525,23 @@ function createTab(urlPathOrFull = '/') {
   });
 
   attachShortcuts(wc);
+  // Backstop: an unguarded unload path (OS quit, role-quit) where the
+  // renderer's beforeunload prevented leaving because a form is dirty.
+  // The draft was already autosaved locally by the renderer; offer
+  // Stay / Leave natively. Guarded paths set allowUnload in the
+  // renderer first, so this never double-prompts.
+  wc.on('will-prevent-unload', (event) => {
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning',
+      buttons: ['Stay', 'Leave'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Unsaved changes',
+      message: 'This tab has unsaved changes.',
+      detail: 'A draft was saved locally and can be recovered when you reopen the form.',
+    });
+    if (choice === 1) event.preventDefault(); // allow the unload
+  });
 
   activeTabId = tab.id;
   layoutActiveTab();
@@ -516,7 +558,11 @@ function navigateToRoute(routePath) {
     createTab(targetUrl);
   } else {
     const active = getActiveTab();
-    active.view.webContents.loadURL(targetUrl);
+    askTabCanLeave(active, 'navigate').then((ok) => {
+      if (ok && !active.view.webContents.isDestroyed()) {
+        active.view.webContents.loadURL(targetUrl);
+      }
+    });
   }
 }
 
@@ -604,12 +650,12 @@ function buildApplicationMenu() {
         {
           label: 'Reload Tab',
           accelerator: 'CmdOrCtrl+R',
-          click: () => getActiveTab()?.view?.webContents?.reload(),
+          click: () => { const t = getActiveTab(); if (t) askTabCanLeave(t, 'reload').then((ok) => { if (ok && !t.view.webContents.isDestroyed()) t.view.webContents.reload(); }); },
         },
         {
           label: 'Force Reload Tab',
           accelerator: 'CmdOrCtrl+Shift+R',
-          click: () => getActiveTab()?.view?.webContents?.reloadIgnoringCache(),
+          click: () => { const t = getActiveTab(); if (t) askTabCanLeave(t, 'reload').then((ok) => { if (ok && !t.view.webContents.isDestroyed()) t.view.webContents.reloadIgnoringCache(); }); },
         },
         {
           label: 'Toggle Developer Tools',
@@ -980,6 +1026,18 @@ async function openMainWindow(config) {
   });
 
   mainWindow.on('resize', layoutActiveTab);
+  mainWindow.on('close', (event) => {
+    if (forceCloseWindow || tabs.length === 0) return;
+    event.preventDefault();
+    (async () => {
+      for (const tab of [...tabs]) {
+        switchToTab(tab.id);
+        if (!(await askTabCanLeave(tab, 'close-window'))) return; // Stay
+      }
+      forceCloseWindow = true;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    })();
+  });
   mainWindow.on('closed', () => {
     tabs = [];
     activeTabId = null;
@@ -1374,10 +1432,12 @@ ipcMain.handle('tabs:nav', (_e, action) => {
   if (!active) return;
   const wc = active.view.webContents;
   const nav = wc.navigationHistory;
+  // Back/forward are guarded in-renderer by the dirty-form sentinel
+  // history entry; reload/home abandon the page, so ask first.
   if (action === 'back' && nav?.canGoBack()) nav.goBack();
   else if (action === 'forward' && nav?.canGoForward()) nav.goForward();
-  else if (action === 'reload') wc.reload();
-  else if (action === 'home' && activePort) wc.loadURL(`http://127.0.0.1:${activePort}/`);
+  else if (action === 'reload') askTabCanLeave(active, 'reload').then((ok) => { if (ok && !wc.isDestroyed()) wc.reload(); });
+  else if (action === 'home' && activePort) askTabCanLeave(active, 'navigate').then((ok) => { if (ok && !wc.isDestroyed()) wc.loadURL(`http://127.0.0.1:${activePort}/`); });
 });
 
 ipcMain.handle('updater:action', (_e, action) => {
