@@ -39,6 +39,7 @@ import {
   buildCreateOrderPayload,
   buildForecastQueryParams,
   calculateRowScrollOffset,
+  calculateViewportScrollOffset,
   finalizeForecastRowPacks,
   getForecastFilterSignature,
   updateForecastRowPacks,
@@ -399,6 +400,30 @@ export default function PurchaseOrder() {
     if (offset !== 0) {
       wrap.scrollTop += offset;
     }
+
+    // Internal box alone is not enough: table can extend past viewport and
+    // focus({preventScroll:true}) stops browser following cursor. Scroll
+    // every scrollable ancestor, then window, until row is on screen.
+    const scrollAncestors = [];
+    for (let el = wrap.parentElement; el; el = el.parentElement) {
+      const style = window.getComputedStyle(el);
+      if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) {
+        scrollAncestors.push(el);
+      }
+    }
+    for (const el of scrollAncestors) {
+      const box = trEl.getBoundingClientRect();
+      const delta = calculateViewportScrollOffset({
+        trTop: box.top, trBottom: box.bottom, viewportHeight: window.innerHeight,
+      });
+      if (!delta) break;
+      el.scrollTop += delta;
+    }
+    const finalBox = trEl.getBoundingClientRect();
+    const windowDelta = calculateViewportScrollOffset({
+      trTop: finalBox.top, trBottom: finalBox.bottom, viewportHeight: window.innerHeight,
+    });
+    if (windowDelta) window.scrollBy({ top: windowDelta, behavior: "auto" });
   }, []);
 
   // === Explicit Row Focus Effect (ONLY when navigating rows via keyboard) ===
@@ -413,6 +438,7 @@ export default function PurchaseOrder() {
       inputEl.focus({ preventScroll: true });
       inputEl.select();
       ensureRowVisible(pendingFocusRowId);
+      requestAnimationFrame(() => ensureRowVisible(pendingFocusRowId));
     });
     setPendingFocusRowId(null);
   }, [pendingFocusRowId, ensureRowVisible, renderedCount]);
@@ -1881,6 +1907,7 @@ ${
                           onFocus={() => {
                             setSelectedRowId(r._rowId);
                             ensureRowVisible(r._rowId);
+                            requestAnimationFrame(() => ensureRowVisible(r._rowId));
                           }}
                           onChange={(e) => handleOrderPacksChange(r._rowId, e.target.value)}
                           onBlur={() => handleOrderPacksBlur(r._rowId)}

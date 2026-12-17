@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { calculateRowScrollOffset } from "../../resources/js/utils/purchaseOrderForecast.js";
+import { calculateRowScrollOffset, calculateViewportScrollOffset } from "../../resources/js/utils/purchaseOrderForecast.js";
 
 const page = readFileSync(new URL("../../resources/js/pages/PurchaseOrder.jsx", import.meta.url), "utf8");
 
@@ -33,4 +33,13 @@ test("row scroll offset: below footer scrolls down, above header scrolls up, vis
   assert.ok(calculateRowScrollOffset({ ...base, trTop: 640, trBottom: 690 }) > 0);
   assert.ok(calculateRowScrollOffset({ ...base, trTop: 110, trBottom: 160 }) < 0);
   assert.equal(calculateRowScrollOffset({ ...base, trTop: 300, trBottom: 350 }), 0);
+});
+
+test("viewport/page follows focused row beyond internal box", () => {
+  assert.ok(calculateViewportScrollOffset({trTop:760,trBottom:810,viewportHeight:800}) > 0);
+  assert.ok(calculateViewportScrollOffset({trTop:20,trBottom:70,viewportHeight:800}) < 0);
+  assert.equal(calculateViewportScrollOffset({trTop:300,trBottom:350,viewportHeight:800}), 0);
+  assert.match(page, /scrollAncestors/);
+  assert.match(page, /window\.scrollBy/);
+  assert.match(page, /requestAnimationFrame\(\(\) => ensureRowVisible/);
 });
