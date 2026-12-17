@@ -285,12 +285,11 @@ export default function OnlineOrders() {
               <button
                 key={t.id} type="button" role="tab" aria-selected={channel === t.id} {...tabProps(channel === t.id)}
                 onClick={() => { setChannel(t.id); setPage(1); }}
-                className={`px-3.5 py-2 rounded-lg text-sm font-bold transition border ${
+                className={`karobar-tab px-3.5 py-2 rounded-lg text-sm font-bold transition border ${
                   channel === t.id
-                    ? "text-white border-transparent"
+                    ? "is-active border-transparent"
                     : "text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 border-gray-200 dark:border-slate-700"
                 }`}
-                style={channel === t.id ? { backgroundColor: CUSTOMER_APP_GREEN } : undefined}
               >
                 {t.label}
               </button>

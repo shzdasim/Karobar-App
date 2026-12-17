@@ -210,7 +210,7 @@ export default function RefillsPage() {
         <div className="flex gap-2">
           {["queue", "plans", "report"].map((t) => (
             <button key={t} onClick={() => setTab(t)}
-              className={`${btn} ${tab === t ? "bg-teal-600 text-white" : "bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100"}`}>
+              className={`karobar-tab ${btn} ${tab === t ? "is-active" : "bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100"}`}>
               {t === "queue" ? "Queue" : t === "plans" ? "Patient plans" : "Report"}
             </button>
           ))}

@@ -514,10 +514,9 @@ function SessionLedger({
             <button
               type="button"
               onClick={() => setViewMode("two_column")}
-              style={viewMode === "two_column" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
-              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+              className={`karobar-tab px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
                 viewMode === "two_column"
-                  ? "text-white shadow-sm"
+                  ? "is-active shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               }`}
             >
@@ -526,10 +525,9 @@ function SessionLedger({
             <button
               type="button"
               onClick={() => setViewMode("chronological")}
-              style={viewMode === "chronological" ? { backgroundColor: "var(--color-brand-primary)" } : undefined}
-              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+              className={`karobar-tab px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
                 viewMode === "chronological"
-                  ? "text-white shadow-sm"
+                  ? "is-active shadow-sm"
                   : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               }`}
             >

@@ -193,14 +193,9 @@ export default function ShopLocations() {
                 key={f.key}
                 type="button"
                 onClick={() => setFilter(f.key)}
-                style={
+                className={`karobar-tab px-2 py-1 rounded-lg text-[11px] font-semibold ${
                   filter === f.key
-                    ? { backgroundColor: 'var(--color-brand-primary)' }
-                    : undefined
-                }
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold ${
-                  filter === f.key
-                    ? 'text-white'
+                    ? 'is-active'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                 }`}
               >

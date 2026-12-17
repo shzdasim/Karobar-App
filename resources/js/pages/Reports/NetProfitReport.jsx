@@ -97,6 +97,19 @@ export default function NetProfitReport() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permsLoading, canView]);
 
+  const quickRange = (() => {
+    const t = today();
+    if (from === t && to === t) return "today";
+    if (from === monthStart() && to === t) return "this_month";
+    const now = new Date();
+    const d = new Date(now.getFullYear(), now.getMonth(), 0);
+    const lmFrom = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+    const lmTo = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (from === lmFrom && to === lmTo) return "last_month";
+    if (from === `${t.slice(0, 4)}-01-01` && to === t) return "this_year";
+    return null;
+  })();
+
   function setQuickRange(type) {
     const t = today();
     if (type === "today") {
@@ -280,30 +293,30 @@ export default function NetProfitReport() {
 
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <button
-            onClick={() => setQuickRange("today")}
-            className={`px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium theme-btn-tertiary ${btnTertiary.className}`}
-            style={btnTertiary.style}
+            onClick={() => setQuickRange("today")} aria-pressed={quickRange === "today"}
+            className={`karobar-tab px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium ${quickRange === "today" ? "is-active" : `theme-btn-tertiary ${btnTertiary.className}`}`}
+            style={quickRange === "today" ? undefined : btnTertiary.style}
           >
             Today
           </button>
           <button
-            onClick={() => setQuickRange("this_month")}
-            className={`px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium theme-btn-tertiary ${btnTertiary.className}`}
-            style={btnTertiary.style}
+            onClick={() => setQuickRange("this_month")} aria-pressed={quickRange === "this_month"}
+            className={`karobar-tab px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium ${quickRange === "this_month" ? "is-active" : `theme-btn-tertiary ${btnTertiary.className}`}`}
+            style={quickRange === "this_month" ? undefined : btnTertiary.style}
           >
             This Month
           </button>
           <button
-            onClick={() => setQuickRange("last_month")}
-            className={`px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium theme-btn-tertiary ${btnTertiary.className}`}
-            style={btnTertiary.style}
+            onClick={() => setQuickRange("last_month")} aria-pressed={quickRange === "last_month"}
+            className={`karobar-tab px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium ${quickRange === "last_month" ? "is-active" : `theme-btn-tertiary ${btnTertiary.className}`}`}
+            style={quickRange === "last_month" ? undefined : btnTertiary.style}
           >
             Last Month
           </button>
           <button
-            onClick={() => setQuickRange("this_year")}
-            className={`px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium theme-btn-tertiary ${btnTertiary.className}`}
-            style={btnTertiary.style}
+            onClick={() => setQuickRange("this_year")} aria-pressed={quickRange === "this_year"}
+            className={`karobar-tab px-2.5 py-1 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-medium ${quickRange === "this_year" ? "is-active" : `theme-btn-tertiary ${btnTertiary.className}`}`}
+            style={quickRange === "this_year" ? undefined : btnTertiary.style}
           >
             This Year
           </button>

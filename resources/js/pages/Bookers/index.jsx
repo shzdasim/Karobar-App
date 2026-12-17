@@ -800,9 +800,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("bookers")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "bookers"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -822,9 +822,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("order-requests")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "order-requests"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -848,9 +848,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("out-for-delivery")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "out-for-delivery"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -874,9 +874,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("shop-approvals")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "shop-approvals"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -900,9 +900,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("devices")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "devices"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -922,9 +922,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("firebase")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "firebase"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -938,9 +938,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("routes")}
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "routes"
-              ? "bg-blue-600 text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >
@@ -951,14 +951,9 @@ export default function BookersIndex({ initialTab = null } = {}) {
         <button
           type="button"
           onClick={() => setActiveTab("field-force")}
-          style={
+          className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
             activeTab === "field-force"
-              ? { backgroundColor: "var(--color-brand-primary)" }
-              : undefined
-          }
-          className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
-            activeTab === "field-force"
-              ? "text-white shadow-sm"
+              ? "is-active shadow-sm"
               : "text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800"
           }`}
         >

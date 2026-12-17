@@ -335,9 +335,9 @@ export default function UserManual() {
                 key={tab.id}
                 type="button"
                 onClick={() => setCategory(tab.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                className={`karobar-tab px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
                   category === tab.id
-                    ? "theme-btn-primary"
+                    ? "is-active"
                     : "text-[var(--workspace-muted)] hover:bg-slate-100 dark:hover:bg-slate-800"
                 }`}
               >

@@ -178,14 +178,9 @@ export default function LiveTracking() {
                 key={tab.key}
                 type="button"
                 onClick={() => setStatusFilter(tab.key)}
-                style={
+                className={`karobar-tab px-2 py-1 rounded-lg text-[11px] font-semibold transition ${
                   statusFilter === tab.key
-                    ? { backgroundColor: 'var(--color-brand-primary)' }
-                    : undefined
-                }
-                className={`px-2 py-1 rounded-lg text-[11px] font-semibold transition ${
-                  statusFilter === tab.key
-                    ? 'text-white shadow-sm'
+                    ? 'is-active shadow-sm'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }`}
               >

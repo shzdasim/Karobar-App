@@ -206,9 +206,9 @@ export default function WhatsApp() {
               role="tab"
               aria-selected={active}
               onClick={() => selectTab(id)}
-              className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold border-b-[3px] -mb-px transition-colors ${
+              className={`karobar-tab karobar-tab-underline flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold border-b-[3px] -mb-px transition-colors ${
                 active
-                  ? "border-[#25D366] text-[#008069] dark:text-[#25D366]"
+                  ? "is-active"
                   : "border-transparent text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200"
               }`}
             >

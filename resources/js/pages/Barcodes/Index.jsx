@@ -1538,15 +1538,7 @@ export default function BarcodeIndex() {
                 id={`barcode-tab-${tab.id}`}
                 aria-selected={isActive}
                 onClick={() => setActiveTab(tab.id)}
-                style={
-                  isActive
-                    ? {
-                        backgroundColor: theme?.primary_color || "#2563eb",
-                        color: "#ffffff",
-                      }
-                    : undefined
-                }
-                className={`group relative flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                className={`karobar-tab group relative flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all duration-200 cursor-pointer ${
                   isActive
                     ? "shadow-md shadow-blue-500/25 dark:shadow-blue-900/40"
                     : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
@@ -1554,7 +1546,7 @@ export default function BarcodeIndex() {
               >
                 <Icon
                   className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                    isActive ? "text-white" : "text-slate-400 dark:text-slate-500 group-hover:text-blue-500"
+                    isActive ? "" : "text-slate-400 dark:text-slate-500 group-hover:text-blue-500"
                   }`}
                 />
                 <span>{tab.label}</span>

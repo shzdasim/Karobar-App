@@ -198,7 +198,7 @@ export default function UserDemandsIndex() {
                   key={s}
                   onClick={() => setStatusFilter(s === "all" ? "" : s)}
                   aria-pressed={statusFilter === (s === "all" ? "" : s)}
-                  className={`user-demand-status-option ${statusFilter === (s === "all" ? "" : s) ? "theme-btn-secondary" : "theme-btn-tertiary"}`}
+                  className={`karobar-tab user-demand-status-option ${statusFilter === (s === "all" ? "" : s) ? "is-active" : "theme-btn-tertiary"}`}
                 >
                   <span>{s === "all" ? "All" : STATUS_STYLES[s]?.label}</span>
                   {typeof badgeCount === "number" && (

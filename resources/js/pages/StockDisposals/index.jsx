@@ -408,9 +408,9 @@ export default function StockDisposalsIndex() {
                   setStatusFilter(tab.id);
                   setPage(1);
                 }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                className={`karobar-tab px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
                   active
-                    ? "bg-blue-600 text-white shadow-sm"
+                    ? "is-active shadow-sm"
                     : isDark
                     ? "text-slate-300 hover:bg-slate-700/70"
                     : "text-gray-600 hover:bg-gray-200/70"

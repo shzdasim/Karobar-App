@@ -941,9 +941,9 @@ export default function HrPayrollCenter() {
               key={tab.key}
               type="button"
               onClick={() => switchTab(tab.key)}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-normal text-left transition-all cursor-pointer border min-w-0 ${
+              className={`karobar-tab inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-normal text-left transition-all cursor-pointer border min-w-0 ${
                 isActive
-                  ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                  ? "is-active shadow-sm"
                   : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
               }`}
             >

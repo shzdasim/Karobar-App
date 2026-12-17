@@ -415,9 +415,9 @@ useEffect(() => {
           {...tabProps(activeTab === value)}
           data-products-tab={value}
           onClick={() => switchTab(value)}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold border transition-colors ${
+          className={`karobar-tab inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold border transition-colors ${
             activeTab === value
-              ? "bg-indigo-600 border-indigo-600 text-white"
+              ? "is-active"
               : "bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100 hover:border-indigo-400"
           }`}
         >

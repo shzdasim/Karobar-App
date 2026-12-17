@@ -843,9 +843,9 @@ export default function PurchaseOrders() {
                   setSelectedDeliveryDate('');
                   setPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`karobar-tab px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   urgencyFilter === 'all' && !selectedDeliveryDate
-                    ? 'theme-btn-primary shadow-xs'
+                    ? 'is-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]'
                 }`}
               >
@@ -859,7 +859,7 @@ export default function PurchaseOrders() {
                   setSelectedDeliveryDate('');
                   setPage(1);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   urgencyFilter === 'overdue'
                     ? 'bg-rose-600 text-white shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-[var(--workspace-border)]'
@@ -869,7 +869,7 @@ export default function PurchaseOrders() {
                 <span>Overdue Deliveries</span>
                 {counts.overdue > 0 && (
                   <span className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                    urgencyFilter === 'overdue' ? 'bg-white/20 text-white' : 'bg-rose-200 text-rose-900 dark:bg-rose-900 dark:text-rose-100'
+                    urgencyFilter === 'overdue' ? 'bg-black/25 text-white' : 'bg-rose-200 text-rose-900 dark:bg-rose-900 dark:text-rose-100'
                   }`}>
                     {counts.overdue}
                   </span>
@@ -883,9 +883,9 @@ export default function PurchaseOrders() {
                   setSelectedDeliveryDate('');
                   setPage(1);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   urgencyFilter === 'today'
-                    ? 'bg-amber-600 text-white shadow-xs'
+                    ? 'bg-amber-700 text-white shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-[var(--workspace-border)]'
                 }`}
               >
@@ -893,7 +893,7 @@ export default function PurchaseOrders() {
                 <span>Due Today</span>
                 {counts.today > 0 && (
                   <span className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                    urgencyFilter === 'today' ? 'bg-white/20 text-white' : 'bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-100'
+                    urgencyFilter === 'today' ? 'bg-black/25 text-white' : 'bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-100'
                   }`}>
                     {counts.today}
                   </span>
@@ -907,9 +907,9 @@ export default function PurchaseOrders() {
                   setSelectedDeliveryDate('');
                   setPage(1);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   urgencyFilter === 'upcoming'
-                    ? 'bg-[var(--workspace-accent)] text-white shadow-xs'
+                    ? 'is-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]'
                 }`}
               >

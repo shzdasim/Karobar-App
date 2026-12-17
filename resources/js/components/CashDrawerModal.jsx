@@ -563,7 +563,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
                 setErrorMsg("");
                 setSuccessMsg("");
               }}
-              className={`px-3 py-2 border-b-2 transition-all whitespace-nowrap ${
+              className={`karobar-tab karobar-tab-underline px-3 py-2 border-b-2 transition-all whitespace-nowrap ${
                 activeTab === tab.id
                   ? "border-blue-500 text-blue-500 font-bold"
                   : "border-transparent text-gray-500 hover:text-gray-700 dark:text-slate-400 dark:hover:text-slate-200"

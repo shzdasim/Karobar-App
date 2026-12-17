@@ -94,14 +94,9 @@ export default function FieldForceManagement() {
               key={t.key}
               type="button"
               onClick={() => handleTabChange(t.key)}
-              style={
+              className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
                 isActive
-                  ? { backgroundColor: 'var(--color-brand-primary)' }
-                  : undefined
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition ${
-                isActive
-                  ? 'text-white shadow-sm'
+                  ? 'is-active shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >

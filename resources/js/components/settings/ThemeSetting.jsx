@@ -212,8 +212,8 @@ function GlassSegmented({ label, options, value, onChange, disabled }) {
                 fontWeight: 600,
                 cursor: disabled ? 'not-allowed' : 'pointer',
                 opacity: disabled ? 0.55 : 1,
-                background: isActive ? 'var(--workspace-accent)' : 'transparent',
-                color: isActive ? '#FFFFFF' : 'var(--workspace-ink)',
+                background: isActive ? 'var(--btn-primary-bg)' : 'transparent',
+                color: isActive ? 'var(--btn-primary-ink)' : 'var(--workspace-ink)',
                 transition: 'background-color .15s ease-out, color .15s ease-out',
               }}
             >
