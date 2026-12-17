@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 // Shared create/edit form for a prescribing doctor (RMP).
 // Mirrors native-win/resources/js/pages/Doctors/DoctorForm.jsx.
 // NOTE: the Node API returns is_active as 0/1 (MySQL TINYINT), so the
@@ -5,6 +7,7 @@
 // as active.
 import React, { useEffect, useRef, useState } from "react";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const isActiveValue = (v) => (v === undefined || v === null ? true : Number(v) !== 0);
 
@@ -67,12 +70,7 @@ export default function DoctorForm({
   // Keyboard shortcuts: Ctrl+S / Cmd+S to save, Esc to cancel/back
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (e.key || "").toLowerCase() === "s"
-      ) {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       } else if (e.key === "Escape" && !e.defaultPrevented) {
@@ -109,11 +107,19 @@ export default function DoctorForm({
     }
   };
 
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? "doctor-edit-" + initialData.id : "doctor-create",
+    label: initialData?.id ? "Edit Doctor" : "New Doctor",
+    value: form,
+    setValue: setForm,
+    baselineKey: String(initialData?.id || "create"),
+  });
+
   const handleSubmit = (e) => {
     if (e?.preventDefault) e.preventDefault();
     if (saving) return;
 
-    onSubmit?.({
+    guard.allowLeave(); onSubmit?.({
       name: (form.name || "").trim(),
       pmdc_number: (form.pmdc_number || "").trim() || null,
       hospital_clinic: (form.hospital_clinic || "").trim() || null,
@@ -127,6 +133,7 @@ export default function DoctorForm({
   return (
     <GlassCard className="p-5">
       <form id="doctor-form" onSubmit={handleSubmit} className="space-y-6">
+        <DraftRecoveryBanner guard={guard} />
         <fieldset className="space-y-4">
           <legend className="text-sm font-bold text-slate-800 dark:text-slate-100 border-b border-slate-200/70 dark:border-slate-700/70 pb-2 w-full">
             Prescribing Doctor (RMP) Profile &amp; PM&amp;DC Credentials

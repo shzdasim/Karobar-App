@@ -30,6 +30,7 @@ import InvoiceDraftsModal from "@/components/InvoiceDraftsModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
+import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
 const to2 = (n) => Number(parseFloat(n || 0).toFixed(2));
 
@@ -326,7 +327,7 @@ export default function PurchaseInvoiceShow() {
         handlePrint();
         return;
       }
-      if (!e.altKey) return;
+      if (!hasShortcutModifier(e)) return;
       const k = (e.key || "").toLowerCase();
       if (k === "b" || e.code === "KeyB") {
         e.preventDefault();

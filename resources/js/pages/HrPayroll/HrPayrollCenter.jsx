@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
@@ -219,6 +220,10 @@ export default function HrPayrollCenter() {
     cheque_status: "pending",
     date: todayIso,
   });
+  useDirtyFormGuard({ id: editingEmployee ? `employee-edit-${editingEmployee.id}` : "employee-create", label: editingEmployee ? "Edit Employee" : "New Employee", value: empForm, setValue: setEmpForm, enabled: employeeModalOpen, ready: employeeModalOpen, baselineKey: String(editingEmployee?.id || "create") });
+  useDirtyFormGuard({ id: "staff-advance-create", label: "Staff Advance", value: advanceForm, setValue: setAdvanceForm, enabled: advanceModalOpen, ready: advanceModalOpen });
+  useDirtyFormGuard({ id: editingPayslip ? `payslip-edit-${editingPayslip.id}` : "payslip-edit", label: "Edit Payslip", value: payslipForm, setValue: setPayslipForm, enabled: Boolean(editingPayslip), ready: Boolean(editingPayslip), baselineKey: String(editingPayslip?.id || "none") });
+  useDirtyFormGuard({ id: "payslip-pay", label: "Pay Payslip", value: payForm, setValue: setPayForm, enabled: Boolean(payingPayslip), ready: Boolean(payingPayslip), baselineKey: String(payingPayslip?.id || "none") });
   const [processingPayment, setProcessingPayment] = useState(false);
   const [printingPayslip, setPrintingPayslip] = useState(null);
 

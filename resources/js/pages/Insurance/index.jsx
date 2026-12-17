@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // resources/js/pages/Insurance/index.jsx
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
@@ -70,6 +71,8 @@ export default function InsurancePage() {
   const [ledgerPayer, setLedgerPayer] = useState(null);
   const [action, setAction] = useState(null); // {kind:'approve'|'reject'|'pay'|'submit', claim}
   const [actionForm, setActionForm] = useState({});
+  useDirtyFormGuard({ id: editingPayerId ? `insurance-payer-edit-${editingPayerId}` : "insurance-payer-create", label: "Insurance Payer", value: payerForm, setValue: setPayerForm, enabled: Boolean(payerForm), ready: Boolean(payerForm), baselineKey: String(editingPayerId || "create") });
+  useDirtyFormGuard({ id: "insurance-claim-action", label: "Insurance Claim Action", value: actionForm, setValue: setActionForm, enabled: Boolean(action), ready: Boolean(action), baselineKey: String(action?.claim?.id || "none") });
   const [saving, setSaving] = useState(false);
   const [claimsTotal, setClaimsTotal] = useState(null);
   const [claimsPerPage, setClaimsPerPage] = useState(100);

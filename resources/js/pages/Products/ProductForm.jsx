@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // src/pages/products/ProductForm.jsx
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle, useMemo } from "react";
@@ -56,12 +59,18 @@ const normalizeFormulation = (val) => String(val ?? "").trim().replace(/\s+/g, "
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 // ===== Form Fields Component =====
@@ -937,6 +946,15 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
   const [manageLocationsOpen, setManageLocationsOpen] = useState(false);
 
   const [isLoaded, setIsLoaded] = useState(false);
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? `product-edit-${initialData.id}` : "product-create",
+    label: initialData?.id ? "Edit Product" : "New Product",
+    value: form,
+    setValue: setForm,
+    ready: isLoaded,
+    baselineKey: String(initialData?.id || "create"),
+  });
+
 
   const { isDark, theme, buttonStyle } = useTheme();
 
@@ -1531,6 +1549,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
           setForm((prev) => ({ ...prev, formulation: data.formulation }));
         }
         toast.success("Product updated!");
+        guard.allowLeave(); guard.markClean();
       } else {
         const { data } = await axios.post("/api/products", formData, {
           headers: { "Content-Type": "multipart/form-data" },
@@ -1549,6 +1568,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
         setForm({ narcotic: "no", hs_code: "", fbr_sale_type: "", fbr_rate: "", fbr_uom: "", drug_class: "", pregnancy_warning: 0, min_age_years: "", max_age_years: "" });
         setFiles([]);
         await fetchNewCodes();
+        guard.markClean();
         setTimeout(() => formFieldsRef.current?.focusName(), 50);
       }
 
@@ -1569,11 +1589,11 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
   // ===== Keyboard Shortcuts =====
   useEffect(() => {
     const handleShortcut = (e) => {
-      if (e.altKey && e.key.toLowerCase() === "s") { // Alt+S saves; Alt+N is New, never save
+      if (isAltOrCtrlKey(e, "s")) { // Alt+S saves; Alt+N is New, never save
         e.preventDefault();
         document.getElementById("save-product-btn-top")?.click();
       }
-      if (e.altKey && e.key.toLowerCase() === "c") {
+      if (isAltOrCtrlKey(e, "c", { notTyping: true })) {
         e.preventDefault();
         navigate("/products");
       }
@@ -1718,6 +1738,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
       <>
         <GlassCard className="product-form-panel">
           <form ref={formArrowRef} id="product-form" onSubmit={handleSubmit} className="product-form-body">
+            <DraftRecoveryBanner guard={guard} />
             <ProductFormFields
               ref={formFieldsRef}
               form={form}
@@ -1795,6 +1816,7 @@ export default function ProductForm({ initialData = null, onSubmitSuccess }) {
           </div>
 
           <form ref={formArrowRef} id="product-form" onSubmit={handleSubmit} className="product-form-body">
+            <DraftRecoveryBanner guard={guard} />
             <ProductFormFields
               ref={formFieldsRef}
               form={form}

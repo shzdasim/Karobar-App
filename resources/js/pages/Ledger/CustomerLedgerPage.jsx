@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // resources/js/pages/Ledger/CustomerLedgerPage.jsx
 import React, { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
@@ -42,12 +45,18 @@ import {
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
@@ -255,7 +264,7 @@ const [customers, setCustomers] = useState([]);
         handlePrint();
         return;
       }
-      if (e.altKey && k === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         if (!can.create && !can.update) return;
         openSaveModal();
@@ -705,6 +714,16 @@ const [customers, setCustomers] = useState([]);
   }, [derivedRows, sortField]);
 
   const pendingCount = useMemo(() => rows.filter(isPendingRow).length, [rows]);
+  const guard = useDirtyFormGuard({
+    id: "customer-ledger-pending-rows",
+    label: "Customer Ledger (unsaved rows)",
+    dirty: pendingCount > 0,
+    getSnapshot: () => ({ customerId, pendingRows: rows.filter(isPendingRow) }),
+    restore: (snap) => {
+      if (!snap?.pendingRows?.length) return;
+      setRows((prev) => [...snap.pendingRows, ...prev.filter((r) => r.id)]);
+    },
+  });
 
   // ---------- pagination ----------
   const pageCount = Math.max(1, Math.ceil(sortedRows.length / perPage));
@@ -1006,6 +1025,7 @@ return (
 {/* ===== Ledger table ===== */}
       <div className="ledger-table-panel products-panel overflow-hidden">
         {/* Toolbar */}
+        <DraftRecoveryBanner guard={guard} />
         <div className="ledger-table-toolbar flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-2">
             <div className="p-1 rounded-md" style={{ backgroundColor: `${themeColors.primary}1a` }}>

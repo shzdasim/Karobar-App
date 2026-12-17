@@ -30,6 +30,7 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import { isAltOrCtrlKey, hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
 import {
   GlassCard,
@@ -159,7 +160,7 @@ export default function PurchaseInvoicesIndex() {
   // Alt+H opens Held Drafts (Alt+D is the global Cash Drawer)
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "h") {
+      if (isAltOrCtrlKey(e, "h")) {
         e.preventDefault();
         fetchDrafts();
         setIsDraftsOpen(true);
@@ -222,7 +223,7 @@ export default function PurchaseInvoicesIndex() {
   // Alt+N => /purchase-invoices/create (only when can.create)
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (!e.altKey) return;
+      if (!hasShortcutModifier(e)) return;
       const key = (e.key || "").toLowerCase();
       if (key !== "n") return;
       const tag = (e.target?.tagName || "").toLowerCase();
@@ -745,7 +746,7 @@ export default function PurchaseInvoicesIndex() {
                         : "text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-slate-700"
                       }
                     `}
-                    style={page === pageNum ? { backgroundColor: themeColors.primary, color: '#fff' } : {}}
+                    style={page === pageNum ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' } : {}}
                   >
                     {pageNum}
                   </button>

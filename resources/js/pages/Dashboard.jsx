@@ -1,3 +1,4 @@
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 import { memo, useEffect, useMemo, useState, useCallback, useRef } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -306,7 +307,7 @@ const getPeriodSelectStyles = (isDark = false) => ({
         ? "rgba(51, 65, 85, 0.8)"
         : "rgba(241, 245, 249, 1)"
       : "transparent",
-    color: state.isSelected ? "#ffffff" : isDark ? "#f1f5f9" : "#0f172a",
+    color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f1f5f9" : "#0f172a",
     cursor: "pointer",
   }),
   singleValue: (base) => ({
@@ -787,7 +788,7 @@ export default function Dashboard() {
   // Keyboard shortcut Ctrl+R
   useEffect(() => {
     const handleKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r" && !e.shiftKey && !e.altKey) {
+      if (isAltOrCtrlKey(e, "r")) {
         e.preventDefault();
         fetchAll();
       }
