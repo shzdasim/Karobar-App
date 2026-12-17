@@ -20,10 +20,10 @@ test('dock pill: main sections, active expands with label, More menu for rest', 
   for (const name of ['Dashboard', 'POS', 'Products', 'Invoices', 'WhatsApp', 'Customers', 'Reports', 'Settings']) {
     assert.ok(dock.includes(`name: "${name}"`), `main item ${name}`);
   }
-  for (const group of ['Items & Masters', 'Bookers & Schemes', 'Invoices & Returns', 'Stock & Finance', 'System']) {
+  for (const group of ['Sales', 'Purchases', 'Inventory', 'Customers & Pharmacy', 'Field & Bookers', 'Finance & Ledgers', 'HR', 'Reports', 'System']) {
     assert.ok(dock.includes(`name: "${group}"`), `more group ${group}`);
   }
-  for (const name of ['Batches & Expiry', 'Bookers', 'Purchase Invoices', 'Sale Returns', 'Finance & Accounting', 'Users & Roles', 'Backups & Data']) {
+  for (const name of ['Batches & Expiry', 'Bookers', 'Purchase Invoices', 'Sale Returns', 'Wholesale Invoices', 'Suppliers', 'Cash & Bank', 'Users & Roles', 'Backups & Data']) {
     assert.ok(dock.includes(`name: "${name}"`), `more item ${name}`);
   }
   assert.match(dock, /aria-haspopup="menu"/);

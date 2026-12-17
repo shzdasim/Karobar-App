@@ -47,6 +47,7 @@ import {
   PlusIcon,
   BuildingStorefrontIcon,
   ChevronRightIcon,
+  QrCodeIcon,
 } from "@heroicons/react/24/outline";
 
 /* ===================== Helpers ===================== */
@@ -897,6 +898,68 @@ export default function Dashboard() {
     }
   }, []);
 
+  // Prototype 3 counter dashboard: big daily-action cards under the
+  // header, above the tabs/KPIs. Labels/descriptions are the prototype's;
+  // the only numbers shown are real ones already in state (near-expiry
+  // count, and only once the overview has loaded — never a fake count).
+  // Dashboard has no permission hook, so cards are not permission-gated
+  // here; ProtectedRoute still enforces each route's permission on open.
+  const nearExpiryCount = Number(kpiMetrics.near_expiry) || 0;
+  const counterCards = [
+    {
+      label: "Make a Bill",
+      description: "Barcode POS — retail counter sale.",
+      to: "/sale-invoices/pos",
+      icon: QrCodeIcon,
+      hero: true,
+    },
+    {
+      label: "Wholesale Bill",
+      description: "Credit bill for a shop customer.",
+      to: "/sale-invoices/create/wholesale",
+      icon: ClipboardDocumentListIcon,
+    },
+    {
+      label: "Receive Payment",
+      description: "Customer udhar payment, cash/bank.",
+      to: "/customer-ledger",
+      icon: BanknotesIcon,
+    },
+    {
+      label: "Add Purchase",
+      description: "Supplier bill entry.",
+      to: "/purchase-invoices/create",
+      icon: ShoppingCartIcon,
+    },
+    {
+      label: "Expiry Today",
+      description: booted
+        ? `${nearExpiryCount} item${nearExpiryCount === 1 ? "" : "s"} — check before selling.`
+        : "Check before selling.",
+      to: "/batches",
+      icon: ClockIcon,
+    },
+    {
+      label: "Cash Drawer",
+      description: "Open, count, close drawer.",
+      to: "/finance?tab=cash-drawer",
+      icon: CurrencyDollarIcon,
+    },
+    {
+      label: "WhatsApp",
+      // No unread count in Dashboard state — no invented number.
+      description: "Customer messages.",
+      to: "/whatsapp",
+      icon: ChatBubbleLeftRightIcon,
+    },
+    {
+      label: "Today's Profit",
+      description: "Sale, cost and profit so far.",
+      to: "/reports/financial?tab=net-profit",
+      icon: ArrowTrendingUpIcon,
+    },
+  ];
+
   return (
     <div className="dashboard-page space-y-4">
       {/* ===================== Modern Header Strip ===================== */}
@@ -981,6 +1044,73 @@ export default function Dashboard() {
           </button>
         </div>
       )}
+
+      {/* ===================== Prototype 3: Daily-Action Counter Cards ===================== */}
+      <nav
+        aria-label="Daily actions"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
+      >
+        {counterCards.map((card) => (
+          <Link
+            key={card.to}
+            to={card.to}
+            className={`block min-h-[128px] rounded-2xl border p-5 transition-shadow hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--workspace-accent)] ${
+              card.hero ? "" : "dashboard-panel"
+            }`}
+            style={
+              card.hero
+                ? {
+                    // Designed primary pairing (readable in every theme,
+                    // incl. Windows/Glass ink flips) — prototype hero card.
+                    background: "var(--btn-primary-bg, var(--workspace-accent))",
+                    borderColor: "var(--btn-primary-bg, var(--workspace-accent))",
+                    color: "var(--btn-primary-ink, var(--color-button-text, #ffffff))",
+                  }
+                : undefined
+            }
+          >
+            <span
+              className="mb-3 flex h-[42px] w-[42px] items-center justify-center rounded-[11px]"
+              style={
+                card.hero
+                  ? {
+                      background:
+                        "color-mix(in srgb, var(--btn-primary-ink, #ffffff) 20%, transparent)",
+                    }
+                  : {
+                      background:
+                        "color-mix(in srgb, var(--workspace-accent) 12%, var(--workspace-surface))",
+                      color: "var(--workspace-accent)",
+                    }
+              }
+            >
+              <card.icon className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <span
+              className={`block text-[16.5px] font-bold ${
+                card.hero ? "" : "text-[var(--workspace-ink)]"
+              }`}
+            >
+              {card.label}
+            </span>
+            <span
+              className={`mt-1 block text-[13px] leading-relaxed ${
+                card.hero ? "" : "text-[var(--workspace-muted)]"
+              }`}
+              style={
+                card.hero
+                  ? {
+                      color:
+                        "color-mix(in srgb, var(--btn-primary-ink, #ffffff) 88%, transparent)",
+                    }
+                  : undefined
+              }
+            >
+              {card.description}
+            </span>
+          </Link>
+        ))}
+      </nav>
 
       {/* ===================== Control Bar: Tabs & Period Selector ===================== */}
       <div className="g-card p-3 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">

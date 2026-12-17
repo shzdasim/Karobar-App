@@ -43,6 +43,8 @@ import {
 import { MapPinIcon as MapPinSolidIcon } from "@heroicons/react/24/solid";
 import { MapPinIcon as MapPinOutlineIcon } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
+import { isNavItemActive, resolveNavPath } from "@/utils/navigation.js";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useAuth } from "@/context/AuthContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
 import {
@@ -73,8 +75,14 @@ export const DOCK_MAIN_ITEMS = [
     path: "/sale-invoices",
     icon: icon(DocumentTextIcon),
     permAny: ["sale-invoice.view", "sale-invoice.create"],
+    activeTabs: [null, "retail"],
     match: ["/sale-invoices"],
-    exclude: ["/sale-invoices/pos", "/sale-invoices/barcode-pos"],
+    exclude: [
+      "/sale-invoices/pos",
+      "/sale-invoices/barcode-pos",
+      "/sale-invoices/create/wholesale",
+      "/sale-invoices/create-wholesale",
+    ],
   },
   {
     name: "WhatsApp",
@@ -85,10 +93,11 @@ export const DOCK_MAIN_ITEMS = [
   },
   {
     name: "Customers",
-    path: "/parties",
+    path: "/parties?tab=customers",
     icon: icon(UsersIcon),
     permAny: ["customer.view", "doctor.view"],
-    match: ["/parties", "/customers", "/doctors"],
+    activeTabs: [null, "customers"],
+    match: ["/customers"],
   },
   {
     name: "Reports",
@@ -100,45 +109,83 @@ export const DOCK_MAIN_ITEMS = [
   { name: "Settings", path: "/settings", icon: icon(Cog6ToothIcon), permAny: ["settings.view", "setting.view"] },
 ];
 
-// Everything else, grouped like the sidebar sections.
+// Everything else, grouped like the Prototype 1 sidebar sections
+// (Malik approved 2026-12-17). Items already in the default pill
+// (Dashboard, POS, Products, Sale Invoices, WhatsApp, Customers,
+// Reports, Settings) are excluded here; if the user drags one out
+// it reappears under "Main sections" in More.
 export const DOCK_MORE_GROUPS = [
   {
-    name: "Items & Masters",
+    name: "Sales",
     items: [
-      { name: "Batches & Expiry", path: "/batches", icon: icon(BoltIcon), permAny: ["product.view", "product.update", "batch-expiry.view"], badge: "expiry" },
-      { name: "Catalog & Suppliers", path: "/catalog-masters", icon: icon(Squares2X2Icon), permAny: ["category.view", "brand.view", "supplier.view"], match: ["/catalog-masters", "/categories", "/brands", "/suppliers"] },
-      { name: "Barcode Studio", path: "/barcode-labels", icon: icon(QrCodeIcon), permAny: ["barcode.view", "barcode.print"] },
-    ],
-  },
-  {
-    name: "Bookers & Schemes",
-    items: [
-      { name: "Trade Schemes", path: "/trade-schemes", icon: icon(TagIcon), perm: "trade-scheme.view" },
-      { name: "Insurance / TPA", path: "/insurance", icon: icon(ShieldCheckIcon), permAny: ["insurance.view", "insurance.manage", "customer.view"] },
-      { name: "Refill Reminders", path: "/refills", icon: icon(ArrowPathIcon), permAny: ["refill.view", "refill.manage", "customer.view"] },
-      { name: "Home / Personal Use", path: "/home-use", icon: icon(HomeIcon), permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"] },
-      { name: "Bookers", path: "/bookers", icon: icon(BuildingStorefrontIcon), permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"], match: ["/bookers", "/field-force"] },
-    ],
-  },
-  {
-    name: "Invoices & Returns",
-    items: [
-      { name: "Live Billing", path: "/live-billing", icon: icon(ClipboardDocumentListIcon), permAny: ["sale-invoice.view", "live-billing.view"] },
-      { name: "Purchase Invoices", path: "/purchase-invoices", icon: icon(TruckIcon), permAny: ["purchase-invoice.view", "purchase-invoice.create"] },
-      { name: "Purchasing & Demands", path: "/purchasing", icon: icon(ClipboardDocumentListIcon), permAny: ["purchase-order.view", "user-demand.view", "purchase-invoice.view"], match: ["/purchasing", "/purchase-orders", "/user-demands"] },
+      { name: "Wholesale Invoices", path: "/sale-invoices?tab=wholesale", icon: icon(BuildingStorefrontIcon), perm: "sale-invoice.view", requiresWholesale: true, activeTabs: ["wholesale"], match: ["/wholesale-invoices", "/sale-invoices/create/wholesale", "/sale-invoices/create-wholesale"] },
+      { name: "Live Billing", path: "/live-billing", icon: icon(ClipboardDocumentListIcon), permAny: ["live-billing.view", "sale-invoice.view"] },
       { name: "Sale Returns", path: "/sale-returns", icon: icon(ArrowUturnLeftIcon), permAny: ["sale-return.view", "sale-return.create"] },
+    ],
+  },
+  {
+    name: "Purchases",
+    items: [
+      { name: "Purchase Invoices", path: "/purchase-invoices", icon: icon(TruckIcon), permAny: ["purchase-invoice.view", "purchase-invoice.create"] },
+      { name: "Purchase Orders", path: "/purchasing?tab=purchase-orders", icon: icon(ClipboardDocumentListIcon), perm: "purchase-order.view", activeTabs: ["purchase-orders"], match: ["/purchase-orders"], exactExclude: ["/purchase-orders/forecast"] },
+      { name: "Smart Order Forecast", path: "/purchase-orders/forecast", icon: icon(ChartBarIcon), perm: "purchase-order.view" },
+      { name: "User Demands", path: "/purchasing?tab=user-demands", icon: icon(ClipboardDocumentListIcon), perm: "user-demands.view", activeTabs: [null, "user-demands"], match: ["/user-demands"] },
       { name: "Purchase Returns", path: "/purchase-returns", icon: icon(ArrowUturnDownIcon), permAny: ["purchase-return.view", "purchase-return.create"] },
     ],
   },
   {
-    name: "Stock & Finance",
+    name: "Inventory",
     items: [
-      { name: "Stock Operations", path: "/stock-operations", icon: icon(ArrowsRightLeftIcon), permAny: ["stock-adjustment.view", "stocktake.view", "product.view"], match: ["/stock-operations", "/stock-adjustments", "/stocktake-sessions", "/stock-disposals", "/product-batches"] },
+      { name: "Batches & Expiry", path: "/batches", icon: icon(BoltIcon), permAny: ["product.view", "product.update", "batch-expiry.view"], badge: "expiry", match: ["/batches", "/batch-expiry", "/product-batches"] },
+      { name: "Suppliers", path: "/catalog-masters?tab=suppliers", icon: icon(TruckIcon), perm: "supplier.view", activeTabs: ["suppliers"], match: ["/suppliers"] },
+      { name: "Brands & Categories", path: "/catalog-masters", icon: icon(Squares2X2Icon), permAny: ["category.view", "brand.view"], activeTabs: [null, "categories", "brands"], match: ["/catalog-masters", "/categories", "/brands"] },
+      { name: "Barcode Labels", path: "/barcode-labels", icon: icon(QrCodeIcon), permAny: ["barcode.view", "barcode.print"] },
+      { name: "Stock Adjustments", path: "/stock-operations?tab=stock-adjustments", icon: icon(ArrowsRightLeftIcon), perm: "stock-adjustment.view", activeTabs: [null, "stock-adjustments"], match: ["/stock-adjustments"] },
+      { name: "Stocktake Sessions", path: "/stock-operations?tab=stocktake-sessions", icon: icon(ClipboardDocumentListIcon), perm: "stocktake.view", activeTabs: ["stocktake-sessions"], match: ["/stocktake-sessions"] },
+      { name: "Quarantine & Disposal", path: "/stock-operations?tab=stock-disposals", icon: icon(ShieldCheckIcon), perm: "stock-disposal.view", activeTabs: ["stock-disposals"], match: ["/stock-disposals"] },
+      { name: "Home / Personal Use", path: "/home-use", icon: icon(HomeIcon), permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"] },
+    ],
+  },
+  {
+    name: "Customers & Pharmacy",
+    items: [
+      { name: "Doctors", path: "/parties?tab=doctors", icon: icon(UsersIcon), perm: "doctor.view", activeTabs: ["doctors"], match: ["/doctors"] },
+      { name: "Refill Reminders", path: "/refills", icon: icon(ArrowPathIcon), permAny: ["refill.view", "refill.manage", "customer.view"] },
+    ],
+  },
+  {
+    name: "Field & Bookers",
+    items: [
+      { name: "Bookers", path: "/bookers", icon: icon(BuildingStorefrontIcon), permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"], match: ["/bookers", "/field-force"] },
+      { name: "Trade Schemes", path: "/trade-schemes", icon: icon(TagIcon), perm: "trade-scheme.view" },
+    ],
+  },
+  {
+    name: "Finance & Ledgers",
+    items: [
       { name: "Customer Ledger", path: "/customer-ledger", icon: icon(BanknotesIcon), permAny: ["customer-ledger.view", "customer.view"] },
       { name: "Supplier Ledger", path: "/supplier-ledger", icon: icon(BanknotesIcon), permAny: ["supplier-ledger.view", "supplier.view"] },
-      { name: "Finance & Accounting", path: "/finance", icon: icon(BuildingLibraryIcon), permAny: ["accounting.view", "account.view", "finance.view"], match: ["/finance", "/accounting", "/accounts", "/payments", "/cash-drawer", "/expenses"] },
+      { name: "Cash & Bank", path: "/finance?tab=accounts", icon: icon(BuildingLibraryIcon), perm: "account.view", activeTabs: ["accounts"], match: ["/accounts"] },
+      { name: "Cash Drawer", path: "/finance?tab=cash-drawer", icon: icon(BanknotesIcon), perm: "cash-drawer.view", activeTabs: ["cash-drawer"], match: ["/cash-drawer"] },
+      { name: "Payments", path: "/finance?tab=payments", icon: icon(CurrencyDollarIcon), perm: "payment.view", activeTabs: [null, "payments"], match: ["/payments"] },
+      { name: "Expenses", path: "/finance?tab=expenses", icon: icon(ClipboardDocumentListIcon), perm: "expense.view", activeTabs: ["expenses"], match: ["/expenses"] },
       { name: "Party Credits", path: "/party-credits", icon: icon(CurrencyDollarIcon), permAny: ["party-credit.view", "customer.view"] },
+      { name: "Insurance / TPA", path: "/insurance", icon: icon(ShieldCheckIcon), permAny: ["insurance.view", "insurance.manage", "customer.view"] },
+      { name: "Accounting", path: "/finance?tab=accounting", icon: icon(BuildingLibraryIcon), permAny: ["account.view", "report.net-profit.view"], activeTabs: ["accounting"], match: ["/accounting"] },
+    ],
+  },
+  {
+    name: "HR",
+    items: [
       { name: "HR, Payroll & Commissions", path: "/hr-payroll", icon: icon(UserGroupIcon), permAny: ["hr.view", "payroll.view", "employee.view"] },
+    ],
+  },
+  {
+    name: "Reports",
+    items: [
+      { name: "Financial & Tax", path: "/reports/financial", icon: icon(BanknotesIcon), permAny: ["report.net-profit.view", "report.sale-detail.view", "account.view", "report.outstanding-aging.view"] },
+      { name: "Sales, Purchases & Returns", path: "/reports/sales-purchases", icon: icon(DocumentTextIcon), permAny: ["report.sale-detail.view", "report.purchase-detail.view", "report.purchase-summary.view", "report.sale-returns.view", "report.purchase-returns.view", "report.cost-of-sale.view", "report.cost-of-sale-detail.view"] },
+      { name: "Inventory & Stock", path: "/reports/inventory", icon: icon(CubeIcon), permAny: ["report.current-stock.view", "report.reorder.view", "report.product-comprehensive.view", "report.near-expiry-product.view", "report.stock-adjustment.view", "report.narcotics.view"] },
     ],
   },
   {
@@ -150,10 +197,10 @@ export const DOCK_MORE_GROUPS = [
   },
 ];
 
-export function dockItemMatches(item, pathname) {
-  const prefixes = item.match || [item.path];
-  if ((item.exclude || []).some((p) => pathname === p || pathname.startsWith(`${p}/`))) return false;
-  return prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+// Tab-aware (Prototype 1 split entries): on a hub pathname the ?tab=
+// decides, so e.g. Cash & Bank and Payments don't both light up.
+export function dockItemMatches(item, pathname, search = "") {
+  return isNavItemActive(item, pathname, search);
 }
 
 function Badge({ count, label }) {
@@ -176,16 +223,26 @@ const ITEM_BY_PATH = new Map(ALL_DOCK_ITEMS.map((i) => [i.path, i]));
 function loadDockConfig(storageKey) {
   try {
     const raw = localStorage.getItem(storageKey);
-    return sanitizeDockConfig(raw ? JSON.parse(raw) : null, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    // Migrate pre-split hub paths (e.g. /parties, /finance) saved in
+    // older dock layouts to the split entry owning the default tab.
+    if (parsed && Array.isArray(parsed.order)) {
+      parsed.order = parsed.order.map((path) => resolveNavPath(path));
+      if (Array.isArray(parsed.pinned)) {
+        parsed.pinned = parsed.pinned.map((path) => resolveNavPath(path));
+      }
+    }
+    return sanitizeDockConfig(parsed, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
   } catch {
     return sanitizeDockConfig(null, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
   }
 }
 
 export default function GlassBottomDock() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { user } = useAuth();
   const { loading: permsLoading, has } = usePermissions();
+  const { hasWholesale } = useSaleSystem();
   const storageKey = dockStorageKey(user);
   const [config, setConfig] = useState(() => loadDockConfig(storageKey));
   const [moreOpen, setMoreOpen] = useState(false);
@@ -243,7 +300,7 @@ export default function GlassBottomDock() {
     };
   }, []);
 
-  useEffect(() => setMoreOpen(false), [pathname]);
+  useEffect(() => setMoreOpen(false), [pathname, search]);
 
   // Close More on outside click / Escape, returning focus to the button.
   // While dragging, Escape cancels the drag instead.
@@ -269,12 +326,13 @@ export default function GlassBottomDock() {
 
   const allowed = useCallback(
     (item) => {
+      if (item.requiresWholesale && !hasWholesale) return false;
       if (permsLoading) return true;
       if (item.perm) return has(item.perm);
       if (item.permAny) return item.permAny.some((p) => has(p));
       return true;
     },
-    [permsLoading, has]
+    [permsLoading, has, hasWholesale]
   );
 
   const dockItems = useMemo(
@@ -304,7 +362,7 @@ export default function GlassBottomDock() {
     ],
     [removedDefaults, moreGroups]
   );
-  const moreActive = allMoreGroups.some((g) => g.items.some((i) => dockItemMatches(i, pathname)));
+  const moreActive = allMoreGroups.some((g) => g.items.some((i) => dockItemMatches(i, pathname, search)));
   const expiryInMore = allMoreGroups.some((g) => g.items.some((i) => i.badge === "expiry"));
   const moreBadge = expiryCount > 0 && expiryInMore ? expiryCount : 0;
 
@@ -563,7 +621,7 @@ export default function GlassBottomDock() {
         config.order.every((p) => config.pinned.includes(p))));
 
   const renderDockItem = (item) => {
-    const active = dockItemMatches(item, pathname);
+    const active = dockItemMatches(item, pathname, search);
     const badge = badgeFor(item);
     const pinned = config.pinned.includes(item.path);
     const isDragging = drag?.active && drag.path === item.path;
@@ -639,7 +697,7 @@ export default function GlassBottomDock() {
             <div key={group.name} className="glass-dock-menu-group">
               <div className="glass-dock-menu-heading" aria-hidden="true">{group.name}</div>
               {group.items.map((item) => {
-                const active = dockItemMatches(item, pathname);
+                const active = dockItemMatches(item, pathname, search);
                 const badge = badgeFor(item);
                 const isDragging = drag?.active && drag.path === item.path;
                 return (

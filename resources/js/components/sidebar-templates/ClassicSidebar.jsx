@@ -61,19 +61,27 @@ import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
 import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
+import {
+  isNavItemActive,
+  navItemMatchesSearch,
+  resolveNavPath,
+} from "@/utils/navigation.js";
 
 const FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
-const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v2";
+// v3: Prototype 1 familiar sections 2026-12-17 — old keys
+// (items/bookers/invoices/returns) no longer exist, start fresh.
+const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v3";
 
 // Section color mapping
 const SECTION_CONFIG = {
   favorites: { key: "primary" },
-  items: { key: "primary" },
-  bookers: { key: "secondary" },
-  invoices: { key: "secondary" },
-  returns: { key: "tertiary" },
+  sales: { key: "secondary" },
+  purchases: { key: "tertiary" },
   inventory: { key: "primary" },
+  customers: { key: "secondary" },
+  field: { key: "tertiary" },
   finance: { key: "secondary" },
+  hr: { key: "tertiary" },
   reports: { key: "tertiary" },
   system: { key: "primary" },
 };
@@ -96,7 +104,7 @@ export default function ClassicSidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef(null);
 
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { hasWholesale } = useSaleSystem();
@@ -125,29 +133,24 @@ export default function ClassicSidebar({
     }
     return {
       favorites: true,
-      items: true,
-      bookers: true,
-      invoices: true,
-      returns: true,
-      inventory: false,
+      sales: true,
+      purchases: true,
+      inventory: true,
+      customers: true,
+      field: false,
       finance: false,
+      hr: false,
       reports: false,
       system: false,
     };
   });
 
   // Track which collapsed panels have finished their exit transition so we can set `hidden`
-  const [hiddenPanels, setHiddenPanels] = useState(() => ({
-    favorites: !expandedSections.favorites,
-    items: !expandedSections.items,
-    bookers: !expandedSections.bookers,
-    invoices: !expandedSections.invoices,
-    returns: !expandedSections.returns,
-    inventory: !expandedSections.inventory,
-    finance: !expandedSections.finance,
-    reports: !expandedSections.reports,
-    system: !expandedSections.system,
-  }));
+  const [hiddenPanels, setHiddenPanels] = useState(() =>
+    Object.fromEntries(
+      Object.entries(expandedSections).map(([k, v]) => [k, !v])
+    )
+  );
 
   // When in floating dock mode, always show full expanded width (never icon-only rail)
   const effectiveCollapsed = isPinned ? collapsed : false;
@@ -171,20 +174,145 @@ export default function ClassicSidebar({
     ...new Set([logoUrl, "/logo.png"].filter(Boolean)),
   ];
 
-  // Cleanly grouped, domain-sorted menu definition:
-  // 1. Items & Masters (all item & party creation in one tab)
-  // 2. Bookers & Schemes (trade schemes, order requests, new shop approvals, bookers)
-  // 3. Invoices (all invoices, orders & POS in one tab)
-  // 3. Returns (all returns in one tab)
-  // 4. Stock & Inventory (batch/expiry, demands, adjustments, stocktake, disposal)
-  // 5. Finance & Ledgers (customer/supplier ledgers, payments, cash drawer, accounts, expenses, GL)
-  // 6. Reports (all reports in one tab)
-  // 7. System & Settings (settings, users, roles, backups)
+  // Prototype 1 — cleaned familiar sidebar (Malik approved
+  // 2026-12-17): familiar names only, no subtitles. Daily hub pages
+  // get their OWN entry via the hub's existing ?tab= deep link
+  // (Wholesale Invoices, Purchase Orders, Suppliers, Customers,
+  // Doctors, Cash & Bank, Cash Drawer, Payments, Expenses, Stock
+  // Adjustments …); the remaining hub tabs stay reachable the same
+  // way (User Demands, Stocktake Sessions, Quarantine & Disposal,
+  // Accounting), so no page reachable before is lost. Matching rules
+  // (aliases, tab-aware active) live in utils/navigation.js.
   const rawSections = useMemo(
     () => [
       {
-        key: "items",
-        name: "Items & Masters",
+        key: "sales",
+        name: "Sales",
+        icon: <ShoppingCartIcon className="w-4 h-4" />,
+        items: [
+          {
+            name: "Barcode POS",
+            path: "/sale-invoices/pos",
+            icon: <QrCodeIcon className="w-5 h-5" />,
+            permAny: ["barcode-pos.view", "barcode-pos.create"],
+            match: ["/sale-invoices/pos", "/sale-invoices/barcode-pos"],
+            aliases: ["pos", "counter", "billing"],
+          },
+          {
+            name: "Sale Invoices",
+            path: "/sale-invoices",
+            icon: <DocumentCurrencyDollarIcon className="w-5 h-5" />,
+            perm: "sale-invoice.view",
+            activeTabs: [null, "retail"],
+            match: ["/sale-invoices"],
+            exactExclude: [
+              "/sale-invoices/pos",
+              "/sale-invoices/barcode-pos",
+              "/sale-invoices/create/wholesale",
+              "/sale-invoices/create-wholesale",
+            ],
+            aliases: ["retail", "sale bill", "bills"],
+            quickCreatePath: "/sale-invoices/create/retail",
+            quickCreatePerm: "sale-invoice.create",
+            quickCreateLabel: "Create Retail Sale Invoice",
+          },
+          ...(hasWholesale
+            ? [
+                {
+                  name: "Wholesale Invoices",
+                  path: "/sale-invoices?tab=wholesale",
+                  icon: <BuildingStorefrontIcon className="w-5 h-5" />,
+                  perm: "sale-invoice.view",
+                  activeTabs: ["wholesale"],
+                  match: [
+                    "/wholesale-invoices",
+                    "/sale-invoices/create/wholesale",
+                    "/sale-invoices/create-wholesale",
+                  ],
+                  aliases: ["wholesale", "b2b"],
+                  quickCreatePath: "/sale-invoices/create/wholesale",
+                  quickCreatePerm: "sale-invoice.create",
+                  quickCreateLabel: "Create Wholesale Invoice",
+                },
+              ]
+            : []),
+          {
+            // Live Billing — real-time bills per terminal on the
+            // server/main PC (Phase 1E). Admin permission only.
+            name: "Live Billing",
+            path: "/live-billing",
+            icon: <BoltIcon className="w-5 h-5" />,
+            perm: "live-billing.view",
+            aliases: ["live", "terminal"],
+          },
+          {
+            name: "Sale Returns",
+            path: "/sale-returns",
+            icon: <ArrowUturnLeftIcon className="w-5 h-5" />,
+            perm: "sale-return.view",
+            aliases: ["return", "refund"],
+            quickCreatePath: "/sale-returns/create",
+            quickCreatePerm: "sale-return.create",
+            quickCreateLabel: "Create Sale Return",
+          },
+        ],
+      },
+      {
+        key: "purchases",
+        name: "Purchases",
+        icon: <TruckIcon className="w-4 h-4" />,
+        items: [
+          {
+            name: "Purchase Invoices",
+            path: "/purchase-invoices",
+            icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
+            perm: "purchase-invoice.view",
+            aliases: ["purchase bill", "grn", "buying"],
+            quickCreatePath: "/purchase-invoices/create",
+            quickCreatePerm: "purchase-invoice.create",
+            quickCreateLabel: "Create Purchase Invoice",
+          },
+          {
+            name: "Purchase Orders",
+            path: "/purchasing?tab=purchase-orders",
+            icon: <ClipboardDocumentCheckIcon className="w-5 h-5" />,
+            perm: "purchase-order.view",
+            activeTabs: ["purchase-orders"],
+            match: ["/purchase-orders"],
+            exactExclude: ["/purchase-orders/forecast"],
+            aliases: ["purchase order", "po"],
+          },
+          {
+            name: "Smart Order Forecast",
+            path: "/purchase-orders/forecast",
+            icon: <ChartBarIcon className="w-5 h-5" />,
+            perm: "purchase-order.view",
+            aliases: ["forecast", "smart order", "reorder"],
+          },
+          {
+            name: "User Demands",
+            path: "/purchasing?tab=user-demands",
+            icon: <HandRaisedIcon className="w-5 h-5" />,
+            perm: "user-demands.view",
+            activeTabs: [null, "user-demands"],
+            match: ["/user-demands"],
+            aliases: ["demand", "demands"],
+          },
+          {
+            name: "Purchase Returns",
+            path: "/purchase-returns",
+            icon: <ArrowUturnDownIcon className="w-5 h-5" />,
+            perm: "purchase-return.view",
+            aliases: ["return", "debit note"],
+            quickCreatePath: "/purchase-returns/create",
+            quickCreatePerm: "purchase-return.create",
+            quickCreateLabel: "Create Purchase Return",
+          },
+        ],
+      },
+      {
+        key: "inventory",
+        name: "Inventory",
         icon: <CubeIcon className="w-4 h-4" />,
         items: [
           {
@@ -192,6 +320,7 @@ export default function ClassicSidebar({
             path: "/products",
             icon: <CubeIcon className="w-5 h-5" />,
             perm: "product.view",
+            aliases: ["items", "medicine", "stock"],
             quickCreatePath: "/products/create",
             quickCreatePerm: "product.create",
             quickCreateLabel: "Add Product",
@@ -201,190 +330,226 @@ export default function ClassicSidebar({
             path: "/batches",
             icon: <BoltIcon className="w-5 h-5" />,
             permAny: ["product.view", "product.update", "batch-expiry.view"],
+            match: ["/batches", "/batch-expiry", "/product-batches"],
+            aliases: ["expiry", "expire", "expired", "batch"],
           },
           {
-            name: "Catalog & Suppliers",
+            name: "Suppliers",
+            path: "/catalog-masters?tab=suppliers",
+            icon: <TruckIcon className="w-5 h-5" />,
+            perm: "supplier.view",
+            activeTabs: ["suppliers"],
+            match: ["/suppliers"],
+            aliases: ["supplier", "vendor", "distributor"],
+          },
+          {
+            name: "Brands & Categories",
             path: "/catalog-masters",
             icon: <Squares2X2Icon className="w-5 h-5" />,
-            permAny: ["category.view", "brand.view", "supplier.view"],
+            permAny: ["category.view", "brand.view"],
+            activeTabs: [null, "categories", "brands"],
+            match: ["/catalog-masters", "/categories", "/brands"],
+            aliases: ["brand", "category", "categories", "catalog"],
           },
           {
-            name: "Customers & Doctors",
-            path: "/parties",
-            icon: <UserPlusIcon className="w-5 h-5" />,
-            permAny: ["customer.view", "doctor.view"],
-          },
-          {
-            name: "Barcode Studio",
+            name: "Barcode Labels",
             path: "/barcode-labels",
             icon: <QrCodeIcon className="w-5 h-5" />,
             permAny: ["barcode.view", "barcode.print"],
-          },
-        ],
-      },
-      {
-        key: "bookers",
-        name: "Bookers & Schemes",
-        icon: <BuildingStorefrontIcon className="w-4 h-4" />,
-        items: [
-          {
-            name: "Trade Schemes",
-            path: "/trade-schemes",
-            icon: <TagIcon className="w-5 h-5" />,
-            perm: "trade-scheme.view",
-            quickCreatePath: "/trade-schemes/create",
-            quickCreatePerm: "trade-scheme.create",
-            quickCreateLabel: "Add Scheme",
+            aliases: ["barcode", "labels", "stickers", "studio"],
           },
           {
-            name: "Insurance / TPA",
-            path: "/insurance",
-            icon: <ShieldCheckIcon className="w-5 h-5" />,
-            permAny: ["insurance.view", "insurance.manage", "customer.view"],
+            name: "Stock Adjustments",
+            path: "/stock-operations?tab=stock-adjustments",
+            icon: <ArrowsRightLeftIcon className="w-5 h-5" />,
+            perm: "stock-adjustment.view",
+            activeTabs: [null, "stock-adjustments"],
+            match: ["/stock-adjustments"],
+            aliases: ["adjustment", "stock correction"],
           },
           {
-            name: "Refill Reminders",
-            path: "/refills",
-            icon: <ArrowPathIcon className="w-5 h-5" />,
-            permAny: ["refill.view", "refill.manage", "customer.view"],
+            name: "Stocktake Sessions",
+            path: "/stock-operations?tab=stocktake-sessions",
+            icon: <ClipboardDocumentCheckIcon className="w-5 h-5" />,
+            perm: "stocktake.view",
+            activeTabs: ["stocktake-sessions"],
+            match: ["/stocktake-sessions"],
+            aliases: ["stocktake", "physical count"],
+          },
+          {
+            name: "Quarantine & Disposal",
+            path: "/stock-operations?tab=stock-disposals",
+            icon: <ShieldExclamationIcon className="w-5 h-5" />,
+            perm: "stock-disposal.view",
+            activeTabs: ["stock-disposals"],
+            match: ["/stock-disposals"],
+            aliases: ["disposal", "quarantine", "damaged"],
           },
           {
             name: "Home / Personal Use",
             path: "/home-use",
             icon: <HomeIcon className="w-5 h-5" />,
             permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"],
+            aliases: ["home use", "personal"],
           },
+        ],
+      },
+      {
+        key: "customers",
+        name: "Customers & Pharmacy",
+        icon: <UsersIcon className="w-4 h-4" />,
+        items: [
+          {
+            name: "Customers",
+            path: "/parties?tab=customers",
+            icon: <UserPlusIcon className="w-5 h-5" />,
+            perm: "customer.view",
+            activeTabs: [null, "customers"],
+            match: ["/customers"],
+            aliases: ["customer", "patient"],
+          },
+          {
+            name: "Doctors",
+            path: "/parties?tab=doctors",
+            icon: <UserPlusIcon className="w-5 h-5" />,
+            perm: "doctor.view",
+            activeTabs: ["doctors"],
+            match: ["/doctors"],
+            aliases: ["doctor"],
+          },
+          {
+            name: "Refill Reminders",
+            path: "/refills",
+            icon: <ArrowPathIcon className="w-5 h-5" />,
+            permAny: ["refill.view", "refill.manage", "customer.view"],
+            aliases: ["refill"],
+          },
+          {
+            // WhatsApp — full page; the quick inbox is the Topbar popup.
+            name: "WhatsApp Inbox",
+            path: "/whatsapp",
+            icon: <ChatBubbleLeftRightIcon className="w-5 h-5" />,
+            perm: "whatsapp.view",
+            aliases: ["whatsapp", "chat", "messages"],
+          },
+        ],
+      },
+      {
+        key: "field",
+        name: "Field & Bookers",
+        icon: <BuildingStorefrontIcon className="w-4 h-4" />,
+        items: [
           {
             name: "Bookers",
             path: "/bookers",
-            icon: <QrCodeIcon className="w-5 h-5" />,
+            icon: <BuildingStorefrontIcon className="w-5 h-5" />,
             permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"],
-          },
-        ],
-      },
-      {
-        key: "invoices",
-        name: "Invoices",
-        icon: <DocumentTextIcon className="w-4 h-4" />,
-        items: [
-          {
-            name: "Barcode POS",
-            path: "/sale-invoices/pos",
-            icon: <QrCodeIcon className="w-5 h-5" />,
-            permAny: ["barcode-pos.view", "barcode-pos.create"],
+            match: ["/bookers", "/field-force"],
+            aliases: ["booker", "field force", "order booker"],
           },
           {
-            name: "Sale Invoices",
-            path: "/sale-invoices",
-            exactExclude: [
-              "/sale-invoices/pos",
-              "/sale-invoices/barcode-pos",
-              "/sale-invoices/create/wholesale",
-              "/sale-invoices/create-wholesale",
-            ],
-            icon: <DocumentCurrencyDollarIcon className="w-5 h-5" />,
-            perm: "sale-invoice.view",
-            quickCreatePath: "/sale-invoices/create/retail",
-            quickCreatePerm: "sale-invoice.create",
-            quickCreateLabel: "Create Retail Sale Invoice",
-          },
-          {
-            // Live Billing — real-time bills per terminal on the
-            // server/main PC (Phase 1E). Admin permission only.
-            name: "Live Billing",
-            path: "/live-billing",
-            icon: <BoltIcon className="w-5 h-5" />,
-            perm: "live-billing.view",
-          },
-          {
-            name: "Purchase Invoices",
-            path: "/purchase-invoices",
-            icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
-            perm: "purchase-invoice.view",
-            quickCreatePath: "/purchase-invoices/create",
-            quickCreatePerm: "purchase-invoice.create",
-            quickCreateLabel: "Create Purchase Invoice",
-          },
-          {
-            name: "Purchasing & Demands",
-            path: "/purchasing",
-            icon: <ClipboardDocumentCheckIcon className="w-5 h-5" />,
-            permAny: ["user-demands.view", "purchase-order.view"],
-          },
-        ],
-      },
-      {
-        key: "returns",
-        name: "Returns",
-        icon: <ArrowUturnLeftIcon className="w-4 h-4" />,
-        items: [
-          {
-            name: "Sale Returns",
-            path: "/sale-returns",
-            icon: <ArrowUturnLeftIcon className="w-5 h-5" />,
-            perm: "sale-return.view",
-            quickCreatePath: "/sale-returns/create",
-            quickCreatePerm: "sale-return.create",
-            quickCreateLabel: "Create Sale Return",
-          },
-          {
-            name: "Purchase Returns",
-            path: "/purchase-returns",
-            icon: <ArrowUturnDownIcon className="w-5 h-5" />,
-            perm: "purchase-return.view",
-            quickCreatePath: "/purchase-returns/create",
-            quickCreatePerm: "purchase-return.create",
-            quickCreateLabel: "Create Purchase Return",
-          },
-        ],
-      },
-      {
-        key: "inventory",
-        name: "Stock & Inventory",
-        icon: <ShoppingCartIcon className="w-4 h-4" />,
-        items: [
-          {
-            name: "Stock Operations",
-            path: "/stock-operations",
-            icon: <ArrowsRightLeftIcon className="w-5 h-5" />,
-            permAny: ["stock-adjustment.view", "stocktake.view", "stock-disposal.view"],
+            name: "Trade Schemes",
+            path: "/trade-schemes",
+            icon: <TagIcon className="w-5 h-5" />,
+            perm: "trade-scheme.view",
+            aliases: ["scheme", "discount scheme"],
+            quickCreatePath: "/trade-schemes/create",
+            quickCreatePerm: "trade-scheme.create",
+            quickCreateLabel: "Add Scheme",
           },
         ],
       },
       {
         key: "finance",
         name: "Finance & Ledgers",
-        icon: <CurrencyDollarIcon className="w-4 h-4" />,
+        icon: <BanknotesIcon className="w-4 h-4" />,
         items: [
           {
             name: "Customer Ledger",
             path: "/customer-ledger",
             icon: <UsersIcon className="w-5 h-5" />,
             perm: "customer-ledger.view",
+            aliases: ["udhar", "udhaar", "khata", "receivables"],
           },
           {
             name: "Supplier Ledger",
             path: "/supplier-ledger",
             icon: <BuildingStorefrontIcon className="w-5 h-5" />,
             perm: "supplier-ledger.view",
+            aliases: ["supplier ledger", "payables"],
           },
           {
-            name: "Finance & Accounting",
-            path: "/finance",
+            name: "Cash & Bank",
+            path: "/finance?tab=accounts",
+            icon: <BuildingLibraryIcon className="w-5 h-5" />,
+            perm: "account.view",
+            activeTabs: ["accounts"],
+            match: ["/accounts"],
+            aliases: ["cash", "bank", "accounts", "cash in hand"],
+          },
+          {
+            name: "Cash Drawer",
+            path: "/finance?tab=cash-drawer",
             icon: <BanknotesIcon className="w-5 h-5" />,
-            permAny: ["payment.view", "cash-drawer.view", "account.view", "expense.view", "report.net-profit.view"],
+            perm: "cash-drawer.view",
+            activeTabs: ["cash-drawer"],
+            match: ["/cash-drawer"],
+            aliases: ["drawer", "till", "shift"],
+          },
+          {
+            name: "Payments",
+            path: "/finance?tab=payments",
+            icon: <CurrencyDollarIcon className="w-5 h-5" />,
+            perm: "payment.view",
+            activeTabs: [null, "payments"],
+            match: ["/payments"],
+            aliases: ["payment", "receipt", "voucher"],
+          },
+          {
+            name: "Expenses",
+            path: "/finance?tab=expenses",
+            icon: <ClipboardDocumentListIcon className="w-5 h-5" />,
+            perm: "expense.view",
+            activeTabs: ["expenses"],
+            match: ["/expenses"],
+            aliases: ["expense", "kharcha"],
           },
           {
             name: "Party Credits",
             path: "/party-credits",
             icon: <BanknotesIcon className="w-5 h-5" />,
             perm: "payment.view",
+            aliases: ["party credit", "advance"],
           },
+          {
+            name: "Insurance / TPA",
+            path: "/insurance",
+            icon: <ShieldCheckIcon className="w-5 h-5" />,
+            permAny: ["insurance.view", "insurance.manage", "customer.view"],
+            aliases: ["insurance", "tpa", "claims"],
+          },
+          {
+            name: "Accounting",
+            path: "/finance?tab=accounting",
+            icon: <CalculatorIcon className="w-5 h-5" />,
+            permAny: ["account.view", "report.net-profit.view"],
+            activeTabs: ["accounting"],
+            match: ["/accounting"],
+            aliases: ["accounting", "gl", "journal", "trial balance"],
+          },
+        ],
+      },
+      {
+        key: "hr",
+        name: "HR",
+        icon: <UserGroupIcon className="w-4 h-4" />,
+        items: [
           {
             name: "HR, Payroll & Commissions",
             path: "/hr-payroll",
             icon: <UserGroupIcon className="w-5 h-5" />,
             permAny: ["expense.view", "account.view", "user.view"],
+            aliases: ["tankhwah", "tankha", "salary", "payroll", "employees", "attendance"],
           },
         ],
       },
@@ -403,6 +568,7 @@ export default function ClassicSidebar({
               "account.view",
               "report.outstanding-aging.view",
             ],
+            aliases: ["profit", "tax", "financial report"],
           },
           {
             name: "Sales, Purchases & Returns",
@@ -417,6 +583,7 @@ export default function ClassicSidebar({
               "report.cost-of-sale.view",
               "report.cost-of-sale-detail.view",
             ],
+            aliases: ["sale report", "purchase report"],
           },
           {
             name: "Inventory & Stock",
@@ -430,12 +597,13 @@ export default function ClassicSidebar({
               "report.stock-adjustment.view",
               "report.narcotics.view",
             ],
+            aliases: ["stock report", "current stock"],
           },
         ],
       },
       {
         key: "system",
-        name: "System & Settings",
+        name: "System",
         icon: <Cog6ToothIcon className="w-4 h-4" />,
         items: [
           {
@@ -443,27 +611,23 @@ export default function ClassicSidebar({
             path: "/settings",
             icon: <Cog6ToothIcon className="w-5 h-5" />,
             perm: "settings.view",
-          },
-          {
-            // WhatsApp — full page (connection panel, QR/status, all
-            // messages, settings). The quick inbox is the Topbar popup
-            // card; this entry is the everything route.
-            name: "WhatsApp Inbox",
-            path: "/whatsapp",
-            icon: <ChatBubbleLeftRightIcon className="w-5 h-5" />,
-            perm: "whatsapp.view",
+            aliases: ["settings", "configuration"],
           },
           {
             name: "Users & Roles",
             path: "/access-control",
             icon: <UserGroupIcon className="w-5 h-5" />,
             permAny: ["user.view", "user.manage", "role.view"],
+            match: ["/access-control", "/users", "/roles"],
+            aliases: ["users", "roles", "permissions"],
           },
           {
             name: "Backups & Data",
             path: "/data-management",
             icon: <ServerIcon className="w-5 h-5" />,
             permAny: ["backup.view", "sqlite-import.manage"],
+            match: ["/data-management", "/backups"],
+            aliases: ["backup", "restore", "data"],
           },
         ],
       },
@@ -471,17 +635,11 @@ export default function ClassicSidebar({
     [hasWholesale]
   );
 
+  // Tab-aware: split hub entries (e.g. Customers vs Doctors on
+  // /parties) light up only for their own ?tab= — see navigation.js.
   const isItemActive = useCallback(
-    (item) => {
-      if (item.exactExclude && item.exactExclude.some((ex) => pathname.startsWith(ex))) {
-        return false;
-      }
-      if (Array.isArray(item.matchPaths) && item.matchPaths.length > 0) {
-        return item.matchPaths.some((mp) => pathname === mp || pathname.startsWith(mp + "/"));
-      }
-      return pathname === item.path || pathname.startsWith(item.path + "/");
-    },
-    [pathname]
+    (item) => isNavItemActive(item, pathname, search),
+    [pathname, search]
   );
 
   // Filter sections by user permissions and search query
@@ -509,12 +667,7 @@ export default function ClassicSidebar({
           }));
 
         const matchingItems = q
-          ? permittedItems.filter(
-              (it) =>
-                it.name.toLowerCase().includes(q) ||
-                section.name.toLowerCase().includes(q) ||
-                (it.subGroup && it.subGroup.toLowerCase().includes(q))
-            )
+          ? permittedItems.filter((it) => navItemMatchesSearch(it, section.name, q))
           : permittedItems;
 
         return {
@@ -528,9 +681,11 @@ export default function ClassicSidebar({
     // Build Starred / Favorites section at the top if user has starred items
     const allPermittedFlat = allowedSections.flatMap((s) => s.allPermittedItems);
     const favItems = favorites
-      .map((favPath) => allPermittedFlat.find((it) => it.path === favPath))
+      .map((favPath) =>
+        allPermittedFlat.find((it) => it.path === resolveNavPath(favPath))
+      )
       .filter(Boolean)
-      .filter((it) => !q || it.name.toLowerCase().includes(q));
+      .filter((it) => navItemMatchesSearch(it, "", q));
 
     if (favItems.length > 0) {
       return [
@@ -564,7 +719,7 @@ export default function ClassicSidebar({
         return next;
       });
     }
-  }, [pathname, visibleSections, isItemActive]);
+  }, [pathname, search, visibleSections, isItemActive]);
 
   const toggleFavorite = useCallback((e, path) => {
     e.preventDefault();
@@ -623,7 +778,7 @@ export default function ClassicSidebar({
   }, [allExpanded, visibleSections]);
 
   const getSectionTheme = (sectionKey) => {
-    const config = SECTION_CONFIG[sectionKey] || SECTION_CONFIG.items;
+    const config = SECTION_CONFIG[sectionKey] || SECTION_CONFIG.sales;
     const colorKey = config.key || "primary";
     return {
       key: colorKey,
@@ -815,7 +970,7 @@ export default function ClassicSidebar({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter menu... (/)"
+                  placeholder="Filter menu... udhar, expiry, tankhwah (/)"
                   aria-label="Filter navigation menu"
                   className="w-full h-8.5 pl-8 pr-7 text-base sm:text-sm font-semibold rounded-xl bg-slate-500/8 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition-all"
                 />
@@ -1023,7 +1178,7 @@ export default function ClassicSidebar({
                     {section.items.map((item) => {
                       const uniqueKey = `${section.key}:${item.path}`;
                       const active = isItemActive(item);
-                      const isFav = favorites.includes(item.path);
+                      const isFav = favorites.some((f) => resolveNavPath(f) === item.path);
                       const showSubGroupHeader =
                         !effectiveCollapsed &&
                         item.subGroup &&
