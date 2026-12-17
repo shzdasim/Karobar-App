@@ -226,7 +226,13 @@ async function syncPurchaseOrderStatus(conn, poId, userId) {
     totalRecv += r.qty + r.bonus;
     if (r.qty < ord.qty || r.bonus < ord.bonus) complete = false;
   }
-  if (totalRecv <= 0) {
+  // Extra products received against this PO (not ordered lines) count as
+  // a receipt having happened, but never toward PO completion: an
+  // extra-only receipt is partially_received, and completion still
+  // depends only on the ordered lines above.
+  let totalRecvAll = 0;
+  for (const r of recvByPid.values()) totalRecvAll += r.qty + r.bonus;
+  if (totalRecvAll <= 0) {
     await conn.query(
       "UPDATE purchase_orders SET status = 'ordered', received_by = NULL, received_at = NULL, updated_by = ? WHERE id = ?",
       [userId || null, poId]
@@ -709,6 +715,21 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
             ? lineById.get(Number(row.purchase_order_item_id))
             : lineByProd.get(Number(row.product_id));
           if (!line) {
+            // Malik (2026-12-17): a product the supplier sent that was
+            // not on the PO must still be receivable on the same
+            // invoice. An unlinked row for a product with no PO line is
+            // an extra: it stocks in at its entered prices/batch with
+            // purchase_order_item_id NULL, counts in invoice totals,
+            // and does not change what the PO still owes. A row naming
+            // a purchase_order_item_id that is not on this PO is still
+            // an error (stale/forged link, not an extra).
+            if (row.purchase_order_item_id) {
+              vfail({ [`items.${idx}.product_id`]: [`Product #${row.product_id} is not on this purchase order.`] });
+            }
+            row.purchase_order_item_id = null;
+            continue;
+          }
+          if (Number(line.product_id) !== Number(row.product_id)) {
             vfail({ [`items.${idx}.product_id`]: [`Product #${row.product_id} is not on this purchase order.`] });
           }
           if (!row.purchase_order_item_id) row.purchase_order_item_id = line.id;

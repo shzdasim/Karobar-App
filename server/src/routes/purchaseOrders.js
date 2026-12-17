@@ -740,23 +740,27 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       for (let i = 0; i < body.items.length; i++) {
         const raw = body.items[i] || {};
         const productId = Number(raw.product_id);
-        const line = lineByProduct.get(productId);
-        if (!line) { errors[`items.${i}.product_id`] = [`Product #${productId} is not on this purchase order.`]; continue; }
+        const line = lineByProduct.get(productId) || null;
         const qty = Number(raw.unit_quantity ?? raw.quantity ?? 0);
         const bonus = Number(raw.unit_bonus ?? raw.bonus ?? 0);
         if (!Number.isInteger(qty) || qty < 0) { errors[`items.${i}.unit_quantity`] = ['The unit quantity must be an integer greater than or equal to 0.']; continue; }
         if (!Number.isInteger(bonus) || bonus < 0) { errors[`items.${i}.unit_bonus`] = ['The unit bonus must be an integer greater than or equal to 0.']; continue; }
-        if (qty > line.remaining_quantity) {
+        // Malik (2026-12-17): extra product not on the PO is receivable
+        // on the same receipt (purchase_order_item_id NULL, entered
+        // prices/batch, no remaining cap, PO completion unchanged).
+        // Ordered lines keep their remaining qty/bonus caps.
+        if (line && qty > line.remaining_quantity) {
           errors[`items.${i}.unit_quantity`] = [`Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`];
           continue;
         }
-        if (bonus > line.remaining_bonus) {
+        if (line && bonus > line.remaining_bonus) {
           errors[`items.${i}.unit_bonus`] = [`Only ${line.remaining_bonus} bonus units remain to be received for ${line.product_name}.`];
           continue;
         }
         if (qty + bonus <= 0) continue;
         const [pRows] = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [productId]);
         const p = pRows[0];
+        if (!p) { errors[`items.${i}.product_id`] = ['The selected product id is invalid.']; continue; }
         const recent = await recentBatchForProduct(conn, productId);
         const batch = raw.batch !== undefined && raw.batch !== null && String(raw.batch) !== '' ? String(raw.batch) : recent.batch_number;
         const expiry = raw.expiry !== undefined && raw.expiry !== null && String(raw.expiry) !== '' ? String(raw.expiry).slice(0, 10) : recent.expiry;
@@ -769,11 +773,12 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           continue;
         }
         const unitPrice = raw.unit_purchase_price !== undefined && raw.unit_purchase_price !== null && raw.unit_purchase_price !== ''
-          ? Number(raw.unit_purchase_price) : Number(line.unit_purchase_price);
-        const packSize = Number(line.pack_size) || 1;
+          ? Number(raw.unit_purchase_price)
+          : Number(line ? line.unit_purchase_price : (p.unit_purchase_price || 0));
+        const packSize = Number(raw.pack_size || (line ? line.pack_size : p.pack_size)) || 1;
         invoiceItems.push({
           product_id: productId,
-          purchase_order_item_id: line.id,
+          purchase_order_item_id: line ? line.id : null,
           pack_size: packSize,
           pack_quantity: qty / packSize,
           unit_quantity: qty,
@@ -781,11 +786,11 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           unit_bonus: bonus,
           pack_purchase_price: r2(unitPrice * packSize),
           unit_purchase_price: unitPrice,
-          pack_sale_price: r2(Number(p.unit_sale_price || 0) * packSize),
-          unit_sale_price: Number(p.unit_sale_price || 0),
-          whole_sale_pack_price: r2(Number(p.whole_sale_unit_price || 0) * packSize),
-          whole_sale_unit_price: Number(p.whole_sale_unit_price || 0),
-          item_discount_percentage: Number(line.item_discount_percentage || 0),
+          pack_sale_price: r2(Number(raw.unit_sale_price ?? p.unit_sale_price ?? 0) * packSize),
+          unit_sale_price: Number(raw.unit_sale_price ?? p.unit_sale_price ?? 0),
+          whole_sale_pack_price: r2(Number(raw.whole_sale_unit_price ?? p.whole_sale_unit_price ?? 0) * packSize),
+          whole_sale_unit_price: Number(raw.whole_sale_unit_price ?? p.whole_sale_unit_price ?? 0),
+          item_discount_percentage: Number(raw.item_discount_percentage ?? (line ? line.item_discount_percentage : 0) ?? 0),
           batch: batch || null,
           expiry: expiry || null,
           storage_location_id: raw.storage_location_id ?? null,
