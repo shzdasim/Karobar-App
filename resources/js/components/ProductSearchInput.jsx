@@ -5,6 +5,8 @@ import React, {
   forwardRef,
   useImperativeHandle,
   useMemo,
+  useCallback,
+  memo,
 } from "react";
 import axios from "axios";
 import { createPortal } from "react-dom";
@@ -15,6 +17,27 @@ import {
   XMarkIcon,
 } from "@heroicons/react/24/solid";
 import { GlassToolbar } from "@/components/Glass";
+import {
+  PICKER_PAGE_SIZE,
+  filterPickerProducts,
+  productIndex,
+  normalizeQuery,
+} from "@/utils/productSearchCore.js";
+
+// One shared formatter: Number#toLocaleString per cell per render was a
+// measurable slice of the old multi-thousand-row picker paint.
+const NUM_FMT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+const numFmt = (v) => {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = Number(v);
+  return Number.isFinite(n) ? NUM_FMT.format(n) : "—";
+};
+const getPackSize = (p) => p?.pack_size ?? p?.packSize ?? p?.packsize ?? "";
+const getSupplierName = (p) => p?.supplier?.name || p?.supplier_name || "";
+const getBrandName = (p) => p?.brand?.name || p?.brand_name || "";
+const getQuantity = (p) => p?.quantity ?? p?.current_quantity ?? null;
+const getMargin = (p) => p?.margin ?? p?.margin_percentage ?? p?.marginPercent ?? null;
+const getAvgPrice = (p) => p?.avg_price ?? p?.average_price ?? p?.avgPrice ?? null;
 
 let sharedPrefsCache = null;
 let sharedPrefsPromise = null;
@@ -130,7 +153,6 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       }
     };
 
-    const didRefreshRef = useRef(false);
     const debounceRef = useRef(null);
     const [internalProducts, setInternalProducts] = useState(null);
 
@@ -141,7 +163,7 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       return async (q = "") => {
         try {
           const { data } = await axios.get("/api/products/search", {
-            params: { q: q || "", limit: 200 },
+            params: { q: q || "", limit: 50 },
           });
           const list = Array.isArray(data?.data)
             ? data.data
@@ -169,10 +191,6 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       rowRefs.current = [];
     }, [items.length]);
 
-    useEffect(() => {
-      if (highlightIndex >= items.length) setHighlightIndex(0);
-    }, [items.length, highlightIndex]);
-
     // Sync display + selectedProduct from value
     useEffect(() => {
       if (!value) {
@@ -187,14 +205,14 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
           setSelectedProduct(value);
           return;
         }
-        const selected = items.find((p) => String(p?.id) === String(value?.id));
+        const selected = productIndex(items).get(String(value?.id));
         if (selected) {
           setDisplay(selected.name || "");
           setSelectedProduct(selected);
         }
         return;
       }
-      const selected = items.find((p) => String(p?.id) === String(value));
+      const selected = productIndex(items).get(String(value));
       if (selected) {
         setDisplay(selected.name || "");
         setSelectedProduct(selected);
@@ -203,7 +221,7 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
 
     useImperativeHandle(ref, () => ({
       focus: () => triggerRef.current?.focus(),
-      refresh: () => effectiveRefreshProducts?.(search),
+      refresh: () => effectiveRefreshProducts?.(search, { force: true }),
       openMenu: () => openModal(),
       closeMenu: () => closeModal(),
     }));
@@ -247,75 +265,89 @@ const MIN_WIDTH = typeof window !== "undefined" && window.innerWidth < 1024
       }, 50);
     }, [isOpen]);
 
+    // ONE fetch path per query. Previously opening fired an immediate
+    // fetch AND the 200ms debounce fired the same query again (plus the
+    // scroll handler refetched on every scroll event near the bottom);
+    // each response rebuilt the parent form. Now: first query on open
+    // fetches immediately, typing debounces 100ms, and an unchanged
+    // query is never refetched. Parents additionally cache by query.
+    const lastFetchedQueryRef = useRef(null);
+    const [isSearching, setIsSearching] = useState(false);
     useEffect(() => {
-      if (isOpen && effectiveRefreshProducts && !didRefreshRef.current) {
-        didRefreshRef.current = true;
-        Promise.resolve(effectiveRefreshProducts(search)).catch(() => {});
+      if (!isOpen) {
+        lastFetchedQueryRef.current = null;
+        return undefined;
       }
-      if (!isOpen) didRefreshRef.current = false;
-    }, [isOpen, effectiveRefreshProducts, search]);
+      if (!effectiveRefreshProducts) return undefined;
+      const q = normalizeQuery(search);
+      if (lastFetchedQueryRef.current === q) return undefined;
+      const firstOnOpen = lastFetchedQueryRef.current === null;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      setIsSearching(true);
+      debounceRef.current = setTimeout(
+        () => {
+          lastFetchedQueryRef.current = q;
+          Promise.resolve(effectiveRefreshProducts(search))
+            .catch(() => {})
+            .finally(() => setIsSearching(false));
+        },
+        firstOnOpen ? 0 : 100
+      );
+      return () => clearTimeout(debounceRef.current);
+    }, [search, effectiveRefreshProducts, isOpen]);
 
     useEffect(() => {
       if (!isOpen || !effectiveRefreshProducts) return undefined;
-      const handler = () => effectiveRefreshProducts?.(search);
+      const handler = () => {
+        lastFetchedQueryRef.current = normalizeQuery(search);
+        effectiveRefreshProducts?.(search, { force: true });
+      };
       window.addEventListener("product:created", handler);
       return () => window.removeEventListener("product:created", handler);
     }, [isOpen, effectiveRefreshProducts, search]);
 
+    // Windowed local filter (name prefix, typing order). Only one window
+    // of rows is ever rendered — rendering the whole accumulated list on
+    // an empty next row was the ~10s freeze. Scrolling / arrowing past
+    // the window grows it locally; no API call is involved.
+    const [renderLimit, setRenderLimit] = useState(PICKER_PAGE_SIZE);
     useEffect(() => {
-      if (!effectiveRefreshProducts || !isOpen) return;
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => effectiveRefreshProducts(search), 200);
-      return () => clearTimeout(debounceRef.current);
-    }, [search, effectiveRefreshProducts, isOpen]);
-
-    // Local filter (matches product name only, in typing order / starts-with) — skip when modal is closed
-    const filtered = useMemo(() => {
-      if (!isOpen) return [];
-      const q = (search || "").toLowerCase().trim();
-      if (!q) return items;
-      return items.filter((p) =>
-        (p?.name ?? "").toString().toLowerCase().startsWith(q)
-      );
-    }, [isOpen, items, search]);
-
-    // Infinite scroll
+      setRenderLimit(PICKER_PAGE_SIZE);
+    }, [isOpen, search]);
+    const { rows: visible, total: filteredTotal } = useMemo(
+      () => (isOpen ? filterPickerProducts(items, search, renderLimit) : { rows: [], total: 0 }),
+      [isOpen, items, search, renderLimit]
+    );
+    useEffect(() => {
+      if (highlightIndex >= filteredTotal && filteredTotal > 0) setHighlightIndex(0);
+    }, [filteredTotal, highlightIndex]);
+    const growWindow = useCallback(() => {
+      setRenderLimit((limit) => limit + PICKER_PAGE_SIZE);
+    }, []);
     useEffect(() => {
       const container = listRef.current;
-      if (!container) return;
+      if (!container || !isOpen) return undefined;
       const handleScroll = () => {
         if (
           container.scrollTop + container.clientHeight >=
-          container.scrollHeight - 80
+          container.scrollHeight - 160
         ) {
-          effectiveRefreshProducts?.(search);
+          growWindow();
         }
       };
-      container.addEventListener("scroll", handleScroll);
+      container.addEventListener("scroll", handleScroll, { passive: true });
       return () => container.removeEventListener("scroll", handleScroll);
-    }, [effectiveRefreshProducts, search, isOpen]);
+    }, [isOpen, growWindow, visible.length]);
 
-    const getPackSize = (p) => p?.pack_size ?? p?.packSize ?? p?.packsize ?? "";
-    const getSupplierName = (p) => p?.supplier?.name || p?.supplier_name || "";
-    const getBrandName = (p) => p?.brand?.name || p?.brand_name || "";
-const getQuantity = (p) => p?.quantity ?? p?.current_quantity ?? null;
-    const getMargin = (p) =>
-      p?.margin ?? p?.margin_percentage ?? p?.marginPercent ?? null;
-    const getAvgPrice = (p) =>
-      p?.avg_price ?? p?.average_price ?? p?.avgPrice ?? null;
-
-    const numFmt = (v) => {
-      if (v === null || v === undefined || v === "") return "—";
-      const n = Number(v);
-      return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 3 }) : "—";
-    };
-
-    const handleSelect = (product) => {
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
+    const handleSelect = useCallback((product) => {
       setDisplay(product?.name || "");
       setSelectedProduct(product);
-      onChange?.(product);
-      closeModal();
-    };
+      onChangeRef.current?.(product);
+      setIsOpen(false);
+    }, []);
+    const handleHighlight = useCallback((idx) => setHighlightIndex(idx), []);
 
     // Auto-scroll to active row
     useEffect(() => {
@@ -323,7 +355,7 @@ const getQuantity = (p) => p?.quantity ?? p?.current_quantity ?? null;
       if (highlightIndex < 0) return;
       const row = rowRefs.current[highlightIndex];
       if (row) row.scrollIntoView({ block: "nearest" });
-    }, [highlightIndex, isOpen, filtered.length]);
+    }, [highlightIndex, isOpen, visible.length]);
 
     // Close on Escape
     useEffect(() => {
@@ -342,13 +374,16 @@ const getQuantity = (p) => p?.quantity ?? p?.current_quantity ?? null;
         closeModal();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        setHighlightIndex((i) => (i < filtered.length - 1 ? i + 1 : i));
+        if (highlightIndex >= visible.length - 2 && visible.length < filteredTotal) {
+          growWindow();
+        }
+        setHighlightIndex((i) => (i < filteredTotal - 1 ? i + 1 : i));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setHighlightIndex((i) => (i > 0 ? i - 1 : 0));
       } else if (e.key === "Enter") {
         e.preventDefault();
-        if (filtered[highlightIndex]) handleSelect(filtered[highlightIndex]);
+        if (visible[highlightIndex]) handleSelect(visible[highlightIndex]);
       }
     };
 
@@ -610,10 +645,10 @@ const stopResize = () => {
                 </div>
 
                   {/* Results table */}
-                  {filtered.length === 0 ? (
+                  {filteredTotal === 0 ? (
                     <div className="product-search-empty flex flex-col items-center justify-center py-14">
                       <CubeIcon className="w-8 h-8 mb-2" />
-                      <span className="text-[1em]">No products found</span>
+                      <span className="text-[1em]">{isSearching ? "Searching…" : "No products found"}</span>
                     </div>
                   ) : (
                     <div ref={listRef} className="product-search-results">
@@ -639,8 +674,73 @@ const stopResize = () => {
                           </tr>
                         </thead>
                         <tbody className="text-slate-700 dark:text-slate-200">
-{filtered.map((p, idx) => {
-                            const active = idx === highlightIndex;
+{visible.map((p, idx) => (
+                            <PickerRow
+                              key={p.id}
+                              p={p}
+                              idx={idx}
+                              active={idx === highlightIndex}
+                              rowRef={rowRefs}
+                              onHighlight={handleHighlight}
+                              onSelect={handleSelect}
+                            />
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+{/* Footer */}
+                  <GlassToolbar className="product-search-footer items-center justify-between py-2 px-4">
+                    <div className="text-[0.857em] text-slate-500 dark:text-slate-400">
+                      {search ? (
+                        <>
+                          <span className="font-bold">{filteredTotal}</span> results for{" "}
+                          <span className="font-medium">"{search}"</span>
+                          {visible.length < filteredTotal && (
+                            <> · showing {visible.length} — scroll or ↓ for more</>
+                          )}
+                        </>
+                      ) : visible.length < filteredTotal ? (
+                        <>Showing {visible.length} of {filteredTotal} products — type to search, scroll or ↓ for more</>
+                      ) : (
+                        <>All products</>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-[0.714em] text-slate-400">
+                      <span className="flex items-center gap-1">
+                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↑↓</kbd>
+                        <span>Navigate</span>
+                      </span>
+                      <span className="flex items-center gap-1">
+                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↵</kbd>
+                        <span>Select</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={closeModal}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-200/60 dark:bg-slate-700/60 hover:bg-rose-500 hover:text-white dark:hover:bg-rose-600 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1 cursor-pointer font-bold"
+                      >
+                        <XMarkIcon className="w-3 h-3" />
+                        <span>Close (Esc)</span>
+                      </button>
+                    </div>
+                  </GlassToolbar>
+              </div>
+            </div>,
+            document.body
+          )}
+      </>
+    );
+  }
+);
+
+
+// Memoised picker row: ArrowDown / mouse-hover highlight changes then
+// re-render only the two affected rows, not the whole window.
+const PickerRow = memo(function PickerRow({ p, idx, active, rowRef, onHighlight, onSelect }) {
+
+                            
                             const qty = getQuantity(p);
                             const margin = getMargin(p);
                             const avg = getAvgPrice(p);
@@ -656,9 +756,9 @@ const stopResize = () => {
                             return (
                               <tr
                                 key={p.id}
-                                ref={(el) => (rowRefs.current[idx] = el)}
-                                onMouseEnter={() => setHighlightIndex(idx)}
-                                onClick={() => handleSelect(p)}
+                                ref={(el) => (rowRef.current[idx] = el)}
+                                onMouseEnter={() => onHighlight(idx)}
+                                onClick={() => onSelect(p)}
                                 className={`product-search-row cursor-pointer ${active ? "is-active" : ""}`}
                                 aria-selected={active}
                                 title="Select product"
@@ -764,51 +864,7 @@ const stopResize = () => {
                                 </td>
                               </tr>
                             );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-
-{/* Footer */}
-                  <GlassToolbar className="product-search-footer items-center justify-between py-2 px-4">
-                    <div className="text-[0.857em] text-slate-500 dark:text-slate-400">
-                      {search ? (
-                        <>
-                          <span className="font-bold">{filtered.length}</span> results for{" "}
-                          <span className="font-medium">"{search}"</span>
-                        </>
-                      ) : (
-                        <>All products</>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-3 text-[0.714em] text-slate-400">
-                      <span className="flex items-center gap-1">
-                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↑↓</kbd>
-                        <span>Navigate</span>
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <kbd className="px-1.5 py-0.5 rounded-sm border border-slate-200 dark:border-slate-600 text-[0.643em]">↵</kbd>
-                        <span>Select</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={closeModal}
-                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-200/60 dark:bg-slate-700/60 hover:bg-rose-500 hover:text-white dark:hover:bg-rose-600 text-slate-700 dark:text-slate-300 transition-colors flex items-center gap-1 cursor-pointer font-bold"
-                      >
-                        <XMarkIcon className="w-3 h-3" />
-                        <span>Close (Esc)</span>
-                      </button>
-                    </div>
-                  </GlassToolbar>
-              </div>
-            </div>,
-            document.body
-          )}
-      </>
-    );
-  }
-);
+});
 
 ProductSearchInput.displayName = "ProductSearchInput";
 export default ProductSearchInput;

@@ -128,13 +128,13 @@ export default function AccountingPage() {
         ...base,
         fontSize: "12px",
         backgroundColor: state.isSelected
-          ? themeColors.primary
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "#334155"
             : "#f1f5f9"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f1f5f9" : "#0f172a",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f1f5f9" : "#0f172a",
         cursor: "pointer",
       }),
       singleValue: (base) => ({

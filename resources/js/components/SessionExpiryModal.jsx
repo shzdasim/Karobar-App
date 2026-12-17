@@ -214,7 +214,7 @@ export default function SessionExpiryModal() {
               type="button"
               onClick={handleWaitTenMinutes}
               disabled={isExtending || isLoggingOut}
-              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-sky-500/25 transition hover:from-sky-400 hover:to-blue-500 cursor-pointer"
+              className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-700 to-blue-700 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-sky-500/25 transition hover:from-sky-800 hover:to-blue-800 cursor-pointer"
             >
               <ClockIcon className="h-4 w-4" />
               <span>{isExtending ? "Extending…" : "Wait 10 Minutes"}</span>

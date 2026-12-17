@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // src/pages/Categories.jsx
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import axios from "axios";
@@ -113,7 +116,7 @@ export default function Categories() {
   // Alt+S save
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         if (!can.create && !can.update) return;
         e.preventDefault();
         handleSave();
@@ -126,6 +129,14 @@ export default function Categories() {
   const onEnterFocusNext = (e) => {
     if (e.key === "Enter") { e.preventDefault(); saveBtnRef.current?.focus(); }
   };
+
+  const guard = useDirtyFormGuard({
+    id: editingId ? `category-edit-${editingId}` : "category-create",
+    label: editingId ? "Edit Category" : "New Category",
+    value: form,
+    setValue: setForm,
+    baselineKey: String(editingId || "create"),
+  });
 
   const resetForm = () => {
     setForm({ name: "" });
@@ -152,6 +163,7 @@ export default function Categories() {
         toast.success("Category saved");
       }
       resetForm();
+      guard.markClean();
       fetchCategories();
     } catch (err) {
       const status = err?.response?.status;
@@ -358,6 +370,7 @@ return (
             </div>
 
             <form onSubmit={(e) => e.preventDefault()} className="p-3 space-y-3">
+            <DraftRecoveryBanner guard={guard} />
               <div>
                 <label className="block text-xs font-medium mb-1">Name</label>
                 <GlassInput

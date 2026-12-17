@@ -523,7 +523,7 @@ export function BackgroundTaskDetailView({
           <div
             className={`h-full transition-all duration-300 ${
               isRunning
-                ? "bg-gradient-to-r from-indigo-500 via-blue-500 to-emerald-500"
+                ? "bg-gradient-to-r from-indigo-600 via-blue-600 to-emerald-700"
                 : "bg-emerald-500"
             }`}
             style={{ width: `${progressPct}%` }}

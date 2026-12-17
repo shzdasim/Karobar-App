@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // resources/js/pages/Accounts/index.jsx
 // Dedicated Financial Accounts dashboard page — bank, wallet & cash balances with statements.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -163,6 +164,14 @@ export default function AccountsPage() {
   const [formColor, setFormColor] = useState("");
   const [formIsActive, setFormIsActive] = useState(true);
   const [formNotes, setFormNotes] = useState("");
+  useDirtyFormGuard({
+    id: editingAccount ? `account-edit-${editingAccount.id}` : "account-create",
+    label: editingAccount ? "Edit Account" : "New Account",
+    value: { formName, formType, formBankName, formAccountNumber, formOpeningBalance, formCode, formIcon, formColor, formIsActive, formNotes },
+    setValue: (snap) => { if (!snap) return; setFormName(snap.formName || ""); setFormType(snap.formType || "bank"); setFormBankName(snap.formBankName || ""); setFormAccountNumber(snap.formAccountNumber || ""); setFormOpeningBalance(snap.formOpeningBalance || ""); setFormCode(snap.formCode || ""); setFormIcon(snap.formIcon || ""); setFormColor(snap.formColor || ""); setFormIsActive(snap.formIsActive !== false); setFormNotes(snap.formNotes || ""); },
+    enabled: modalMode === "create", ready: modalMode === "create",
+    baselineKey: String(editingAccount?.id || "create"),
+  });
   const [formSaving, setFormSaving] = useState(false);
   const [seedingDefaults, setSeedingDefaults] = useState(false);
   const [presets, setPresets] = useState({ banks: [], wallets: [] });

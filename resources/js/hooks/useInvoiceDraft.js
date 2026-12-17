@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
 // Immediately flag draft resumption if ?draft_id is in URL so search modals don't pop open on mount
 if (typeof window !== "undefined") {
@@ -277,7 +278,7 @@ export function useInvoiceDraft({ type, form, setForm, enabled = true, onDraftLo
     if (!enabled) return;
 
     const handleKeyDown = (e) => {
-      if (!e.altKey) return;
+      if (!hasShortcutModifier(e)) return;
       const key = (e.key || "").toLowerCase();
 
       // Alt+H: Hold current invoice and clear for next
