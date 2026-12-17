@@ -7,13 +7,11 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
+import { AllocateIcon, DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 import {
   MagnifyingGlassIcon,
-  PencilSquareIcon,
-  TrashIcon,
   PlusIcon,
   ArrowPathIcon,
-  SparklesIcon,
   GiftIcon,
   CheckCircleIcon,
   XCircleIcon,
@@ -379,7 +377,7 @@ export default function TradeSchemesIndex() {
                       </td>
                       <td className="px-4 py-2.5 font-semibold">
                         <div className="flex items-center gap-1.5">
-                          <SparklesIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <AllocateIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                           <span
                             onClick={() => navigate(`/trade-schemes/${s.id}/edit`)}
                             className="cursor-pointer hover:underline hover:text-blue-600 dark:hover:text-blue-400"
@@ -437,7 +435,7 @@ export default function TradeSchemesIndex() {
                               className="p-1 rounded-md text-gray-400 hover:text-blue-600 hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                               title="Edit scheme"
                             >
-                              <PencilSquareIcon className="w-4 h-4" />
+                              <EditIcon className="w-4 h-4" />
                             </button>
                           )}
                           {can.delete && (
@@ -447,7 +445,7 @@ export default function TradeSchemesIndex() {
                               className="p-1 rounded-md text-gray-400 hover:text-red-600 hover:bg-gray-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                               title="Delete scheme"
                             >
-                              <TrashIcon className="w-4 h-4" />
+                              <DeleteIcon className="w-4 h-4" />
                             </button>
                           )}
                         </div>

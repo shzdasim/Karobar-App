@@ -13,11 +13,12 @@ const { paginate, pageParams, validationError, serialize, todayStr } = require('
 const { authMiddleware, requirePerm } = require('../auth');
 const { signedStorageUrl, signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const { sendMail } = require('../services/mailer');
-const { sendWhatsAppMessage } = require('../services/whatsappAgent');
+const { sendWhatsAppMessage, getStatus: getWhatsAppAgentStatus } = require('../services/whatsappAgent');
 const { askCube, executeCubeTask, getCubeConfig, callProvider } = require('../services/cubeAi');
 const { searchFormulationEverywhere } = require('../services/formulationSearch');
 const { buildSharePdfBuffer } = require('../services/pdfGenerator');
 const { filterZeroTotalsRows } = require('../services/printTotals');
+const { getCachedSettings } = require('../services/settingsCache');
 const {
   isCustomTemplateId, findCustomTemplate, parseCustomTemplates,
 } = require('../services/printTemplates');
@@ -42,8 +43,8 @@ router.get('/share/print', requireSignedOrBearer((req) => sharePrintScope(req.qu
     const type = resolveEntityType(req.query.type);
     const params = { type, id: req.query.id, customer_id: req.query.customer_id, supplier_id: req.query.supplier_id };
     if (!SUPPORTED_TYPES.includes(type)) return res.status(404).send('Document type not supported');
-    if (!(await assertShareDocExists(type, params))) return res.status(404).send('Not found');
     const ctx = await resolveShareContext(type, params);
+    if (!ctx.exists) return res.status(404).send('Not found');
     const setting = ctx.setting || {};
     const { resolveOrSend } = require('../services/printResolution');
     const resolvedPrint = resolveOrSend(res, setting, { paper: req.query.paper, template: req.query.template });
@@ -79,8 +80,8 @@ router.get('/share/print-url', async (req, res, next) => {
     if (req.query.template) {
       const tpl = String(req.query.template).trim().toLowerCase();
       if (!SUPPORTED_PDF_DESIGNS.includes(tpl)) {
-        const [srows] = await pool.query('SELECT print_custom_templates_json FROM settings WHERE id = 1 LIMIT 1');
-        if (!isCustomTemplateId(tpl) || !findCustomTemplate(srows[0] || {}, tpl)) {
+        const srow = await getCachedSettings(pool);
+        if (!isCustomTemplateId(tpl) || !findCustomTemplate(srow || {}, tpl)) {
           return res.status(422).json({ message: `Print template "${tpl}" does not exist.`, errors: { template: ['Template not found.'] } });
         }
       }
@@ -255,7 +256,7 @@ function parseJson(v) {
 }
 
 // ---------- Document sharing ----------
-function validateShareParams(body, { requireEmail, requireMessage, requirePhone } = {}) {
+function validateShareParams(body, { requireEmail, requirePhone } = {}) {
   const errors = {};
   if (!SUPPORTED_TYPES.includes(body.type)) errors.type = ['The selected type is invalid.'];
   if (body.size && !SUPPORTED_PAPER_SIZES.includes(body.size)) errors.size = ['The selected size is invalid.'];
@@ -267,14 +268,23 @@ function validateShareParams(body, { requireEmail, requireMessage, requirePhone 
     if (!body.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email)) || String(body.email).length > 150) {
       errors.email = ['The email must be a valid email address.'];
     }
-    if (!body.subject || String(body.subject).trim() === '' || String(body.subject).length > 255) errors.subject = ['The subject field is required.'];
   }
-  if (requireMessage) {
-    if (!body.message || String(body.message).trim() === '' || String(body.message).length > 5000) {
-      errors.message = ['The message field is required and must not be greater than 5000 characters.'];
+  // Subject/message are optional: the small share popup sends only the
+  // recipient, and the server builds both from Settings/document data.
+  // Explicit values (drag-drop caption, refill modal) still win, bounded.
+  if (body.subject && String(body.subject).length > 255) {
+    errors.subject = ['The subject must not be greater than 255 characters.'];
+  }
+  if (body.message && String(body.message).length > 5000) {
+    errors.message = ['The message must not be greater than 5000 characters.'];
+  }
+  if (requirePhone) {
+    if (!body.phone || String(body.phone).trim() === '') {
+      errors.phone = ['The phone field is required.'];
+    } else if (String(body.phone).length > 50) {
+      errors.phone = ['The phone must not be greater than 50 characters.'];
     }
   }
-  if (requirePhone && body.phone && String(body.phone).length > 50) errors.phone = ['The phone must not be greater than 50 characters.'];
   return errors;
 }
 
@@ -288,8 +298,9 @@ const dateOnly = (v) => (v ? String(v).slice(0, 10) : '');
 const num = (v) => Number(v || 0);
 
 async function resolveShareContext(type, params) {
-  const [settings] = await pool.query('SELECT * FROM settings ORDER BY id LIMIT 1');
-  const store = settings[0] || {};
+  // Cached settings row (invalidated on every Settings save): share /
+  // print / WhatsApp-send all resolve through here on the hot path.
+  const store = await getCachedSettings(pool);
   const sym = store.currency_symbol || 'Rs.';
   const ctx = {
     type,
@@ -298,6 +309,10 @@ async function resolveShareContext(type, params) {
     party_type: null, party_id: null,
     recipient_name: '', recipient_phone: '', recipient_email: '',
     doc: null, items: [], printDoc: null, setting: store,
+    // False when the caller named a document/party that does not
+    // exist — routes 404 from this instead of a separate existence
+    // query before resolving (one less round-trip per share).
+    exists: true,
   };
   const id = params.id ? Number(params.id) : null;
   const loadParty = async (partyType, partyId) => {
@@ -327,15 +342,9 @@ async function resolveShareContext(type, params) {
       const [rows] = await pool.query(
         `SELECT si.*, c.name AS c_name, c.phone AS c_phone, c.email AS c_email, c.address AS c_address
          FROM sale_invoices si LEFT JOIN customers c ON c.id = si.customer_id WHERE si.id = ? LIMIT 1`, [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const inv = rows[0];
-        // Loyalty balance for the printed totals; absent column/table on
-        // an unmigrated DB simply omits the line.
-        try {
-          const [balRows] = await pool.query(
-            'SELECT loyalty_points_balance FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
-          inv.c_loyalty_balance = balRows[0]?.loyalty_points_balance ?? null;
-        } catch { inv.c_loyalty_balance = null; }
         ctx.doc = inv;
         ctx.title = type === 'delivery_challan' ? 'Delivery Challan' : `Sale Invoice ${inv.posted_number || ''}`.trim();
         ctx.filename = `${type}-${inv.posted_number || id}.pdf`;
@@ -343,17 +352,30 @@ async function resolveShareContext(type, params) {
         ctx.recipient_name = inv.c_name || inv.walk_in_customer_name || inv.patient_name || 'Walk-in Customer';
         ctx.recipient_phone = inv.c_phone || '';
         ctx.recipient_email = inv.c_email || '';
-        const items = await productItems('sale_invoice_items', 'sale_invoice_id', id, (it) => ({
-          name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
-          qty: it.quantity, bonus: it.bonus || 0, price: it.price, sub: it.sub_total,
-          batch: it.batch_number || '', expiry: dateOnly(it.expiry),
-          dosage: it.dosage_instruction || it.p_dosage || '',
-        }));
-        let netDue = 0;
-        try {
-          const { customerNetBalance } = require('../services/stock');
-          netDue = await customerNetBalance(pool, Number(inv.customer_id));
-        } catch { netDue = 0; }
+        // Items, loyalty balance and customer net balance are
+        // independent reads — run them together, not serially.
+        // Loyalty: absent column on an unmigrated DB omits the line.
+        const [items, netDue] = await Promise.all([
+          productItems('sale_invoice_items', 'sale_invoice_id', id, (it) => ({
+            name: it.p_name || 'Item', code: it.p_code || '', barcode: it.p_barcode || it.p_code || '',
+            qty: it.quantity, bonus: it.bonus || 0, price: it.price, sub: it.sub_total,
+            batch: it.batch_number || '', expiry: dateOnly(it.expiry),
+            dosage: it.dosage_instruction || it.p_dosage || '',
+          })),
+          (async () => {
+            try {
+              const { customerNetBalance } = require('../services/stock');
+              return await customerNetBalance(pool, Number(inv.customer_id));
+            } catch { return 0; }
+          })(),
+          (async () => {
+            try {
+              const [balRows] = await pool.query(
+                'SELECT loyalty_points_balance FROM customers WHERE id = ? LIMIT 1', [inv.customer_id]);
+              inv.c_loyalty_balance = balRows[0]?.loyalty_points_balance ?? null;
+            } catch { inv.c_loyalty_balance = null; }
+          })(),
+        ]);
         const total = num(inv.total);
         const received = num(inv.total_receive);
         ctx.printDoc = {
@@ -414,6 +436,7 @@ async function resolveShareContext(type, params) {
       const [rows] = await pool.query(
         `SELECT pi.*, s.name AS s_name, s.phone AS s_phone, s.email AS s_email, s.address AS s_address
          FROM purchase_invoices pi LEFT JOIN suppliers s ON s.id = pi.supplier_id WHERE pi.id = ? LIMIT 1`, [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const inv = rows[0];
         ctx.doc = inv;
@@ -488,6 +511,7 @@ async function resolveShareContext(type, params) {
       const [rows] = await pool.query(
         `SELECT po.*, s.name AS s_name, s.phone AS s_phone, s.email AS s_email, s.address AS s_address
          FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id WHERE po.id = ? LIMIT 1`, [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const po = rows[0];
         ctx.doc = po;
@@ -541,6 +565,7 @@ async function resolveShareContext(type, params) {
           : `SELECT r.*, s.name AS p_name2, s.phone AS p_phone, s.email AS p_email, s.address AS p_address, pi.posted_number AS orig_number
              FROM purchase_returns r LEFT JOIN suppliers s ON s.id = r.supplier_id
              LEFT JOIN purchase_invoices pi ON pi.id = r.purchase_invoice_id WHERE r.id = ? LIMIT 1`, [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const r = rows[0];
         ctx.doc = r;
@@ -591,17 +616,19 @@ async function resolveShareContext(type, params) {
   } else if (type === 'payment') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const p = rows[0];
         ctx.doc = p;
         ctx.title = `Payment ${p.payment_number || ''}`.trim();
         ctx.filename = `payment-${p.payment_number || id}.pdf`;
-        const party = await loadParty(p.party_type, p.party_id);
-        let accountName = '';
-        if (p.account_id) {
-          const [acc] = await pool.query('SELECT name FROM accounts WHERE id = ? LIMIT 1', [p.account_id]).catch(() => [[]]);
-          accountName = acc[0]?.name || '';
-        }
+        const [party, accountName] = await Promise.all([
+          loadParty(p.party_type, p.party_id),
+          p.account_id
+            ? pool.query('SELECT name FROM accounts WHERE id = ? LIMIT 1', [p.account_id])
+              .then(([acc]) => acc[0]?.name || '').catch(() => '')
+            : Promise.resolve(''),
+        ]);
         const isCustomer = p.party_type === 'customer';
         ctx.printDoc = {
           title: isCustomer ? 'PAYMENT RECEIPT' : 'PAYMENT VOUCHER',
@@ -631,6 +658,7 @@ async function resolveShareContext(type, params) {
   } else if (type === 'quotation') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM invoice_drafts WHERE id = ? LIMIT 1', [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const d = rows[0];
         ctx.doc = d;
@@ -640,14 +668,25 @@ async function resolveShareContext(type, params) {
         ctx.filename = `quotation-${id}.pdf`;
         ctx.recipient_name = d.party_name || payload.patient_name || '';
         const rawItems = Array.isArray(payload.items) ? payload.items : [];
+        // One batched lookup for lines missing a name (was N+1).
+        const missingIds = [...new Set(rawItems
+          .filter((it) => !(it.product_name || it.name) && it.product_id)
+          .map((it) => Number(it.product_id)))];
+        const productById = new Map();
+        if (missingIds.length) {
+          const [prs] = await pool.query(
+            `SELECT id, name, product_code, barcode FROM products WHERE id IN (${missingIds.map(() => '?').join(',')})`,
+            missingIds);
+          for (const pr of prs) productById.set(Number(pr.id), pr);
+        }
         const items = [];
         for (const it of rawItems) {
           let name = it.product_name || it.name || '';
           let code = it.product_code || '';
           if (!name && it.product_id) {
-            const [pr] = await pool.query('SELECT name, product_code, barcode FROM products WHERE id = ? LIMIT 1', [it.product_id]);
-            name = pr[0]?.name || 'Item';
-            code = pr[0]?.product_code || '';
+            const pr = productById.get(Number(it.product_id));
+            name = pr?.name || 'Item';
+            code = pr?.product_code || '';
           }
           const qty = num(it.quantity ?? it.unit_quantity ?? it.ordered_quantity);
           const price = num(it.price ?? it.unit_purchase_price ?? it.unit_sale_price);
@@ -678,22 +717,24 @@ async function resolveShareContext(type, params) {
   } else if (type === 'customer_ledger' || type === 'supplier_ledger') {
     const isCustomer = type === 'customer_ledger';
     const partyId = isCustomer ? params.customer_id : params.supplier_id;
-    const party = partyId ? await loadParty(isCustomer ? 'customer' : 'supplier', partyId) : {};
     ctx.title = isCustomer ? 'Customer Ledger' : 'Supplier Ledger';
     ctx.filename = `${type}-${partyId || 'party'}.pdf`;
     const from = dateOnly(params.from);
     const to = dateOnly(params.to);
-    let entries = [];
-    if (partyId) {
-      const table = isCustomer ? 'customer_ledgers' : 'supplier_ledgers';
-      const fk = isCustomer ? 'customer_id' : 'supplier_id';
-      const [rows] = await pool.query(
-        `SELECT * FROM ${table} WHERE ${fk} = ?
-         ${from ? 'AND entry_date >= ?' : ''} ${to ? 'AND entry_date <= ?' : ''}
-         ORDER BY entry_date ASC, id ASC LIMIT 500`,
-        [partyId, ...(from ? [from] : []), ...(to ? [to] : [])]);
-      entries = rows;
-    }
+    const ledgerTable = isCustomer ? 'customer_ledgers' : 'supplier_ledgers';
+    const ledgerFk = isCustomer ? 'customer_id' : 'supplier_id';
+    // Party and entries are independent reads — together, not serially.
+    const [party, entries] = await Promise.all([
+      partyId ? loadParty(isCustomer ? 'customer' : 'supplier', partyId) : Promise.resolve({}),
+      partyId
+        ? pool.query(
+          `SELECT * FROM ${ledgerTable} WHERE ${ledgerFk} = ?
+           ${from ? 'AND entry_date >= ?' : ''} ${to ? 'AND entry_date <= ?' : ''}
+           ORDER BY entry_date ASC, id ASC LIMIT 500`,
+          [partyId, ...(from ? [from] : []), ...(to ? [to] : [])]).then(([rows]) => rows)
+        : Promise.resolve([]),
+    ]);
+    if (partyId && !ctx.party) ctx.exists = false;
     let running = 0;
     const tableRows = entries.map((e) => {
       const debit = isCustomer ? num(e.invoice_total) : num(e.debited_amount) + (e.entry_type === 'invoice' ? num(e.invoice_total) : 0);
@@ -731,6 +772,7 @@ async function resolveShareContext(type, params) {
   } else if (type === 'stock_disposal') {
     if (id) {
       const [rows] = await pool.query('SELECT * FROM stock_disposals WHERE id = ? LIMIT 1', [id]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const d = rows[0];
         ctx.doc = d;
@@ -765,17 +807,20 @@ async function resolveShareContext(type, params) {
     }
   } else if (type === 'cash_drawer_session') {
     if (id) {
-      const [rows] = await pool.query(
-        `SELECT s.*, u.name AS user_name FROM cash_drawer_sessions s
-         LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]);
+      const [[rows], [moves]] = await Promise.all([
+        pool.query(
+          `SELECT s.*, u.name AS user_name FROM cash_drawer_sessions s
+           LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]),
+        pool.query(
+          `SELECT type, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
+           FROM cash_drawer_transactions WHERE session_id = ? GROUP BY type ORDER BY type`, [id]).catch(() => [[]]),
+      ]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const s = rows[0];
         ctx.doc = s;
         ctx.title = `Cash Drawer Session #${id}`;
         ctx.filename = `cash-drawer-session-${id}.pdf`;
-        const [moves] = await pool.query(
-          `SELECT type, COUNT(*) AS n, COALESCE(SUM(amount),0) AS total
-           FROM cash_drawer_transactions WHERE session_id = ? GROUP BY type ORDER BY type`, [id]).catch(() => [[]]);
         ctx.printDoc = {
           title: 'CASH DRAWER SESSION', docNo: String(id),
           partyLabel: 'Cashier', partyName: s.user_name || '',
@@ -804,18 +849,21 @@ async function resolveShareContext(type, params) {
     }
   } else if (type === 'stocktake_session') {
     if (id) {
-      const [rows] = await pool.query(
-        `SELECT s.*, u.name AS user_name FROM stocktake_sessions s
-         LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]);
+      const [[rows], [items]] = await Promise.all([
+        pool.query(
+          `SELECT s.*, u.name AS user_name FROM stocktake_sessions s
+           LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ? LIMIT 1`, [id]),
+        pool.query(
+          `SELECT si.*, p.name AS p_name FROM stocktake_items si
+           LEFT JOIN products p ON p.id = si.product_id
+           WHERE si.stocktake_session_id = ? ORDER BY si.id LIMIT 1000`, [id]),
+      ]);
+      if (!rows.length) ctx.exists = false;
       if (rows.length) {
         const s = rows[0];
         ctx.doc = s;
         ctx.title = `Stocktake ${s.reference_no || ''}`.trim();
         ctx.filename = `stocktake-${s.reference_no || id}.pdf`;
-        const [items] = await pool.query(
-          `SELECT si.*, p.name AS p_name FROM stocktake_items si
-           LEFT JOIN products p ON p.id = si.product_id
-           WHERE si.stocktake_session_id = ? ORDER BY si.id LIMIT 1000`, [id]);
         ctx.items = items;
         const varianceTotal = items.reduce((a, it) => a + num(it.variance_value), 0);
         ctx.printDoc = {
@@ -848,6 +896,7 @@ async function resolveShareContext(type, params) {
   } else if (type === 'regular_refill_reminder') {
     const cid = params.customer_id || id;
     const party = cid ? await loadParty('customer', cid) : {};
+    if (cid && !ctx.party) ctx.exists = false;
     ctx.title = 'Refill Reminder';
     ctx.filename = `refill-reminder-${cid || 'customer'}.pdf`;
     ctx.printDoc = {
@@ -900,21 +949,97 @@ async function assertShareDocExists(type, params) {
 // WhatsApp share flags come from the real settings row (Phase 1 cleanup:
 // these used to be hardcoded `whatsapp_api_configured: false` +
 // `whatsapp_provider: 'whapi_cloud'` even though the local agent exists).
-// `wa` = { enabled, provider, country_code } from getShareWhatsappSettings().
-async function getShareWhatsappSettings() {
-  try {
-    const [rows] = await pool.query(
-      'SELECT whatsapp_enabled, whatsapp_provider, whatsapp_default_country_code FROM settings WHERE id = 1 LIMIT 1',
-    );
-    const s = rows?.[0] || {};
-    return {
-      enabled: Number(s.whatsapp_enabled) === 1,
-      provider: String(s.whatsapp_provider || 'local_agent'),
-      country_code: String(s.whatsapp_default_country_code || '92'),
-    };
-  } catch {
-    return { enabled: false, provider: 'local_agent', country_code: '92' };
-  }
+// `wa` = { enabled, provider, country_code }, derived from the
+// settings row resolveShareContext already loaded (no second query).
+function getShareWhatsappSettings(setting = {}) {
+  const s = setting || {};
+  return {
+    enabled: Number(s.whatsapp_enabled) === 1,
+    provider: String(s.whatsapp_provider || 'local_agent'),
+    country_code: String(s.whatsapp_default_country_code || '92'),
+  };
+}
+
+// Build the WhatsApp caption server-side from the Settings message
+// template (whatsapp_message_en / _ur) with the document's real values
+// substituted for its {placeholders} — the small share popup sends only
+// the number, so this is the message the customer actually receives.
+// Returns '' when no usable template exists (caller falls back to the
+// document title). Lines whose placeholders all resolve empty are
+// dropped, and unknown placeholders are stripped, so a raw "{total}"
+// or a dangling "Tel:" line never reaches a customer. The shipped
+// default template is headed "SALE INVOICE", so it is only applied to
+// sale documents; a generic custom template applies to every type.
+function buildShareWhatsAppMessage(ctx, template, note) {
+  const raw = String(template || '').trim();
+  if (!raw) return '';
+  const isSaleDoc = ctx.type === 'sale_invoice' || ctx.type === 'delivery_challan';
+  if (!isSaleDoc && /sale invoice|سیل انوائس/i.test(raw)) return '';
+  const setting = ctx.setting || {};
+  const doc = ctx.doc || {};
+  const pd = ctx.printDoc || {};
+  const sym = ctx.currency_symbol || setting.currency_symbol || 'Rs.';
+  const totals = {};
+  for (const [label, value] of pd.totals || []) totals[String(label).toLowerCase()] = value;
+  const metaRows = {};
+  for (const [label, value] of pd.meta || []) metaRows[String(label).toLowerCase()] = value;
+  const money = (v) => (v === null || v === undefined || v === '' ? '' : fmtMoney(sym, v));
+  const totalRaw = doc.total ?? doc.total_amount ?? doc.amount;
+  const receivedRaw = doc.total_receive ?? doc.total_paid ?? doc.credited_amount;
+  const items = pd.items || [];
+  const units = items.reduce((sum, it) => sum + num(it.qty ?? it.unitQty ?? it.packQty), 0);
+  const values = {
+    store_name: ctx.store_name || setting.store_name || '',
+    store_address: setting.address || '',
+    address: setting.address || '',
+    store_phone: setting.phone_number || '',
+    phone: setting.phone_number || '',
+    invoice_no: pd.docNo || doc.posted_number || doc.number || doc.payment_number
+      || doc.disposal_number || doc.reference_no || '',
+    date: metaRows.date || dateOnly(doc.date || doc.posted_date || doc.entry_date || doc.created_at),
+    customer_name: ctx.recipient_name || '',
+    items: items.length ? (units ? `${items.length} (${units} units)` : String(items.length)) : '',
+    items_count: items.length ? String(items.length) : '',
+    total: money(totalRaw) || totals.total || totals['closing balance'] || totals.amount || '',
+    received: money(receivedRaw) || totals.received || totals['amount paid'] || '',
+    balance_due: (totalRaw !== null && totalRaw !== undefined && receivedRaw !== null && receivedRaw !== undefined)
+      ? money(num(totalRaw) - num(receivedRaw))
+      : (totals['remaining (this bill)'] || totals['balance payable'] || ''),
+    total_balance: totals['customer total due'] || totals['closing balance'] || '',
+    note: String(note || '').trim(),
+  };
+  values.document_no = values.invoice_no;
+  values.bill_no = values.invoice_no;
+  values.invoice_date = values.date;
+  values.customer = values.customer_name;
+  values.recipient_name = values.customer_name;
+  values.items_summary = values.items;
+  values.total_units = units ? String(units) : '';
+  values.units = values.total_units;
+  values.invoice_total = values.total;
+  values.amount_received = values.received;
+  values.remaining = values.balance_due;
+  values.account_balance = values.total_balance;
+  values.ledger_balance = values.total_balance;
+  values.closing_note = values.note;
+  values.return_policy = values.note;
+  values.document_title = ctx.title || '';
+  values.title = ctx.title || '';
+
+  const placeholderRe = /\{\{?\s*([a-z_]+)\s*\}?\}/gi;
+  const lines = raw.split('\n').filter((line) => {
+    // No closing note: its heading must not dangle above nothing.
+    if (!values.note && /terms\s*&\s*return policy|ضروری\s*ہدایات/i.test(line)) return false;
+    const names = [...line.matchAll(placeholderRe)].map((m) => m[1].toLowerCase());
+    // Keep plain lines; drop a line only when every placeholder on it
+    // resolved empty (e.g. "Tel: {store_phone}" with no store phone).
+    return names.length === 0 || names.some((n) => String(values[n] ?? '').trim() !== '');
+  });
+  const text = lines.join('\n')
+    .replace(placeholderRe, (m, name) => String(values[String(name).toLowerCase()] ?? ''))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return text;
 }
 
 function shareMetadata(type, params, ctx, wa = {}) {
@@ -944,6 +1069,14 @@ function shareMetadata(type, params, ctx, wa = {}) {
   const phone = String(ctx.recipient_phone || '').replace(/\D/g, '');
   const normalizedPhone = phone.startsWith('92') ? phone : (phone.startsWith('0') ? `92${phone.slice(1)}` : phone);
   const whatsappText = `${ctx.title} from ${ctx.store_name}${ctx.recipient_name ? ` for ${ctx.recipient_name}` : ''}.`;
+  // Settings message template with real placeholder values; the plain
+  // title line is the fallback when no template is configured.
+  const whatsappTextEn = buildShareWhatsAppMessage(
+    ctx, setting.whatsapp_message_en, setting.note_en || setting.note,
+  ) || whatsappText;
+  const whatsappTextUr = buildShareWhatsAppMessage(
+    ctx, setting.whatsapp_message_ur, setting.note_ur || setting.note,
+  ) || whatsappText;
   const emailSubject = `${ctx.title} — ${ctx.store_name}`;
   const emailBody = `Dear ${ctx.recipient_name || 'Customer'},\n\nPlease find attached your ${ctx.title.toLowerCase()} from ${ctx.store_name}.\n\nThank you.`;
   const templates = [
@@ -977,9 +1110,9 @@ function shareMetadata(type, params, ctx, wa = {}) {
     recipient_phone: ctx.recipient_phone,
     normalized_phone: normalizedPhone,
     recipient_email: ctx.recipient_email,
-    whatsapp_text: whatsappText,
-    whatsapp_text_en: whatsappText,
-    whatsapp_text_ur: whatsappText,
+    whatsapp_text: whatsappTextEn,
+    whatsapp_text_en: whatsappTextEn,
+    whatsapp_text_ur: whatsappTextUr,
     whatsapp_url: normalizedPhone ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(whatsappText)}` : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`,
     whatsapp_url_ur: normalizedPhone ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(whatsappText)}` : `https://wa.me/?text=${encodeURIComponent(whatsappText)}`,
     whatsapp_api_configured: Boolean(wa.enabled && wa.provider),
@@ -1005,9 +1138,9 @@ router.get('/share/metadata', async (req, res, next) => {
     };
     const errors = validateShareParams(params);
     if (Object.keys(errors).length) return validationError(res, errors);
-    if (!(await assertShareDocExists(params.type, params))) return res.status(404).json({ message: 'Not found' });
     const ctx = await resolveShareContext(params.type, params);
-    const wa = await getShareWhatsappSettings();
+    if (!ctx.exists) return res.status(404).json({ message: 'Not found' });
+    const wa = getShareWhatsappSettings(ctx.setting);
     res.json(serialize(shareMetadata(params.type, params, ctx, wa)));
   } catch (e) { next(e); }
 });
@@ -1023,9 +1156,9 @@ router.get('/share/pdf', async (req, res, next) => {
     };
     const errors = validateShareParams(params);
     if (Object.keys(errors).length) return validationError(res, errors);
-    if (!(await assertShareDocExists(params.type, params))) return res.status(404).json({ message: 'Not found' });
     const ctx = await resolveShareContext(params.type, params);
-    const wa = await getShareWhatsappSettings();
+    if (!ctx.exists) return res.status(404).json({ message: 'Not found' });
+    const wa = getShareWhatsappSettings(ctx.setting);
     const meta = shareMetadata(params.type, params, ctx, wa);
     if (String(req.query.format || '').toLowerCase() === 'html') {
       // Same normalized print document as the PDF — never a raw row dump.
@@ -1076,14 +1209,14 @@ ${meta.custom_template?.options?.footerNote ? `<p style="text-align:center;font-
 // POST /api/share/email
 router.post('/share/email', async (req, res, next) => {
   try {
-    const errors = validateShareParams(req.body || {}, { requireEmail: true, requireMessage: true });
+    const errors = validateShareParams(req.body || {}, { requireEmail: true });
     if (Object.keys(errors).length) return validationError(res, errors);
-    if (!(await assertShareDocExists(req.body.type, req.body))) return res.status(404).json({ message: 'Not found' });
     const ctx = await resolveShareContext(req.body.type, req.body);
-    const meta = shareMetadata(req.body.type, req.body, ctx);
+    if (!ctx.exists) return res.status(404).json({ message: 'Not found' });
+    const meta = shareMetadata(req.body.type, req.body, ctx, getShareWhatsappSettings(ctx.setting));
     const pdfBuf = await buildSharePdfBuffer(meta, ctx);
-    const subject = String(req.body.subject || meta.document_title || `${req.body.type} #${req.body.id || ''}`).trim();
-    const message = String(req.body.message || '');
+    const subject = String(req.body.subject || meta.email_subject || meta.document_title || `${req.body.type} #${req.body.id || ''}`).trim();
+    const message = String(req.body.message || '').trim() || meta.email_body;
     await sendMail({
       to: String(req.body.email).trim(),
       subject,
@@ -1108,18 +1241,54 @@ router.post('/share/email', async (req, res, next) => {
 // POST /api/share/whatsapp
 router.post('/share/whatsapp', async (req, res, next) => {
   try {
-    const errors = validateShareParams(req.body || {}, { requireMessage: true, requirePhone: true });
+    const errors = validateShareParams(req.body || {}, { requirePhone: true });
     if (Object.keys(errors).length) return validationError(res, errors);
-    if (!(await assertShareDocExists(req.body.type, req.body))) return res.status(404).json({ message: 'Not found' });
-    const ctx = await resolveShareContext(req.body.type, req.body);
-    const meta = shareMetadata(req.body.type, req.body, ctx);
+    // Document PDFs go through the linked local agent only — never a
+    // wa.me/download/browser fallback, and never the Cloud API text-only
+    // path (it would drop the PDF while claiming success). Not linked /
+    // agent down is a clear error the popup links to WhatsApp Settings.
+    // The refill-reminder modal keeps its own legacy flow, exempt here.
+    // Agent status (sidecar HTTP) and document resolve (DB) are
+    // independent — run them together; the PDF is built only after
+    // both pass, so a not-connected send never pays for PDF generation.
+    const isRefill = req.body.type === 'regular_refill_reminder';
+    const [ctx, agent] = await Promise.all([
+      resolveShareContext(req.body.type, req.body),
+      isRefill ? Promise.resolve(null) : getWhatsAppAgentStatus().catch(() => null),
+    ]);
+    if (!ctx.exists) return res.status(404).json({ message: 'Not found' });
+    if (!isRefill && (!agent || !(agent.running && agent.connected))) {
+      const linked = Boolean(agent?.linked);
+      return res.json({
+        ok: false,
+        status: linked ? 'agent_stopped' : 'not_connected',
+        message: linked
+          ? 'WhatsApp is linked but the agent is not running, so nothing was sent. Start it in WhatsApp Settings, then try again.'
+          : 'WhatsApp is not linked, so nothing was sent. Link it in WhatsApp Settings, then try again.',
+      });
+    }
+    const meta = shareMetadata(req.body.type, req.body, ctx, getShareWhatsappSettings(ctx.setting));
     const pdfBuf = await buildSharePdfBuffer(meta, ctx);
+    // Explicit caption wins (drag-drop confirm); otherwise the Settings
+    // whatsapp_message_en/_ur template for the requested language
+    // (language/message_language/lang: 'ur' picks Urdu), else the
+    // document title line shareMetadata already fell back to.
+    const lang = String(req.body.language || req.body.message_language || req.body.lang || '')
+      .trim().toLowerCase();
+    const templateText = lang.startsWith('ur') ? meta.whatsapp_text_ur : meta.whatsapp_text_en;
     const result = await sendWhatsAppMessage({
       phone: req.body.phone,
-      message: String(req.body.message),
+      message: String(req.body.message || '').trim() || templateText,
       filename: meta.filename,
-      documentBase64: pdfBuf.toString('base64'),
+      documentBuffer: pdfBuf,
     });
+    // Never hand the client a fallback it could mistake for a send:
+    // no pdf_base64 to download, no wa.me link to open.
+    if (result && typeof result === 'object') {
+      delete result.pdf_base64;
+      delete result.wa_me_url;
+      delete result.whatsapp_url;
+    }
     res.json(result);
   } catch (e) {
     if (e.status === 422) return res.status(422).json({ status: 'error', ok: false, message: e.message });

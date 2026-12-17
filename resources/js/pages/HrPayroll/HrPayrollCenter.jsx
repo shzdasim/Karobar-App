@@ -8,17 +8,15 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles.js";
+import { DeleteIcon, EditIcon, PrintIcon } from "@/components/ActionIcons.jsx";
 import {
   UserGroupIcon,
   ClockIcon,
   BanknotesIcon,
   TrophyIcon,
   PlusIcon,
-  PencilSquareIcon,
-  TrashIcon,
   CheckCircleIcon,
   ArrowPathIcon,
-  PrinterIcon,
   DocumentTextIcon,
   CalendarDaysIcon,
   SparklesIcon,
@@ -1138,7 +1136,7 @@ export default function HrPayrollCenter() {
                             className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
                             title="Edit Employee"
                           >
-                            <PencilSquareIcon className="w-4 h-4" />
+                            <EditIcon className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
@@ -1146,7 +1144,7 @@ export default function HrPayrollCenter() {
                             className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
                             title="Delete Employee"
                           >
-                            <TrashIcon className="w-4 h-4" />
+                            <DeleteIcon className="w-4 h-4" />
                           </button>
                         </div>
                       </td>
@@ -1743,7 +1741,7 @@ export default function HrPayrollCenter() {
                                 className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
                                 title="View / Print Payslip"
                               >
-                                <PrinterIcon className="w-4 h-4" />
+                                <PrintIcon className="w-4 h-4" />
                               </button>
                             </div>
                           </td>
@@ -2826,7 +2824,7 @@ export default function HrPayrollCenter() {
                   onClick={() => window.print()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer"
                 >
-                  <PrinterIcon className="w-4 h-4" />
+                  <PrintIcon className="w-4 h-4" />
                   <span>Print Payslip</span>
                 </button>
                 <button

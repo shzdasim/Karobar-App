@@ -2,18 +2,12 @@
 import { Fragment, useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
+import { DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ReceiptsIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import {
-  DocumentTextIcon,
   MagnifyingGlassIcon,
-  PencilSquareIcon,
-  TrashIcon,
   PlusIcon,
   ArrowLeftIcon,
-  ClockIcon,
-  ArrowUturnLeftIcon,
   BanknotesIcon,
-  PrinterIcon,
-  ShareIcon,
   BuildingStorefrontIcon,
 } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
@@ -426,7 +420,7 @@ export default function PurchaseInvoiceShow() {
           >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="purchase-show-icon purchase-entry-icon w-8 h-8 rounded-lg flex items-center justify-center shadow-inner shrink-0">
-              <DocumentTextIcon aria-hidden="true" className="w-4 h-4" />
+              <ReceiptsIcon aria-hidden="true" className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -507,7 +501,7 @@ export default function PurchaseInvoiceShow() {
               style={btnSecondary.style}
               title="Print GRN / Purchase Invoice (Ctrl+P)"
             >
-              <PrinterIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              <PrintIcon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Print</span>
             </button>
 
@@ -529,7 +523,7 @@ export default function PurchaseInvoiceShow() {
               style={btnSecondary.style}
               title="View audit history"
             >
-              <ClockIcon className="w-3.5 h-3.5" aria-hidden="true" />
+              <HistoryIcon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>History</span>
             </button>
 
@@ -543,7 +537,7 @@ export default function PurchaseInvoiceShow() {
               style={btnSecondary.style}
               title="Open Held Invoices (Alt+H)"
             >
-              <ClockIcon className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              <HistoryIcon className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
               <span>Held</span>
               {draftsList.length > 0 && (
                 <span className="inline-flex items-center justify-center px-1.5 py-0.2 text-[10px] font-bold leading-none text-white bg-amber-500 rounded-full">
@@ -560,7 +554,7 @@ export default function PurchaseInvoiceShow() {
                   className="h-7 px-2.5 rounded-md text-[11px] font-semibold transition-all duration-200 bg-amber-500 hover:bg-amber-600 text-white shadow-xs flex items-center gap-1"
                   title="Void / Reverse this invoice safely"
                 >
-                  <ArrowUturnLeftIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <VoidIcon className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Void</span>
                 </button>
               )}
@@ -575,7 +569,7 @@ export default function PurchaseInvoiceShow() {
                   style={btnSecondary.style}
                   title="Edit Invoice (Alt+E)"
                 >
-                  <PencilSquareIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <EditIcon className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Edit</span>
                 </button>
               ) : (
@@ -583,7 +577,7 @@ export default function PurchaseInvoiceShow() {
                   className="h-7 px-2.5 rounded-md text-[11px] font-semibold opacity-40 cursor-not-allowed bg-gray-200 dark:bg-slate-700 text-gray-500 flex items-center gap-1"
                   title="Reversed invoices cannot be edited"
                 >
-                  <PencilSquareIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <EditIcon className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Edit</span>
                 </span>
               )}
@@ -597,7 +591,7 @@ export default function PurchaseInvoiceShow() {
                 style={btnDanger.style}
                 title="Delete Invoice"
               >
-                <TrashIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                <DeleteIcon className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Delete</span>
               </button>
             </Guard>
@@ -1190,7 +1184,7 @@ export default function PurchaseInvoiceShow() {
                     className={`h-7 px-3 rounded-md text-xs font-semibold transition-all duration-200 ${btnSecondary.className}`}
                     style={btnSecondary.style}
                   >
-                    <PencilSquareIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                    <EditIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Edit</span>
                   </button>
                 )}

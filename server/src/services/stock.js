@@ -576,19 +576,23 @@ async function customerNetBalance(conn, customerId) {
   // R13-BUG-01: same double-count as totalReceivables — received on an
   // invoice row is the LIVE total_receive (capped), and a payment row
   // credits only its unapplied part. See accounting.js.
-  const [[agg]] = await conn.query(
+  // The two ledger aggregates are independent — run them together
+  // (share/print hot path; on MySQL this is two pool connections).
+  const [[ [agg] ], [ [pay] ]] = await Promise.all([
+    conn.query(
     `SELECT COALESCE(SUM(COALESCE(cl.invoice_total, 0)), 0) AS total_invoiced,
             COALESCE(SUM(CASE WHEN si.id IS NOT NULL THEN LEAST(COALESCE(cl.invoice_total, 0), GREATEST(COALESCE(si.total_receive, 0), 0)) WHEN COALESCE(cl.total_received, 0) < COALESCE(cl.invoice_total, 0) THEN COALESCE(cl.total_received, 0) ELSE COALESCE(cl.invoice_total, 0) END), 0) AS received_on_inv
      FROM customer_ledgers cl LEFT JOIN sale_invoices si ON si.id = cl.sale_invoice_id
      WHERE cl.customer_id = ? AND cl.entry_type IN ('invoice', 'manual')
        AND (cl.sale_invoice_id IS NULL OR si.status IS NULL OR si.status != 'reversed')`,
-    [customerId]);
-  const [[pay]] = await conn.query(
+    [customerId]),
+    conn.query(
     `SELECT COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS s
      FROM customer_ledgers cl LEFT JOIN payments pay ON pay.id = cl.payment_id
      WHERE cl.customer_id = ? AND cl.entry_type = 'payment'
        AND (pay.status IS NULL OR pay.status != 'reversed')`,
-    [customerId]);
+    [customerId]),
+  ]);
   const net = (Number(agg.total_invoiced) - Number(agg.received_on_inv)) - Number(pay.s);
   return net > 0 ? r2(net) : 0;
 }

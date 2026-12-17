@@ -2,7 +2,13 @@
 import { useEffect, useRef, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { MagnifyingGlassIcon, PrinterIcon, PencilSquareIcon, TrashIcon, PlusIcon, ArrowLeftIcon, ClockIcon, ArrowUturnLeftIcon, BanknotesIcon, ShareIcon, SparklesIcon } from "@heroicons/react/24/outline";
+import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ShareIcon, VoidIcon } from "@/components/ActionIcons.jsx";
+import {
+  MagnifyingGlassIcon,
+  PlusIcon,
+  ArrowLeftIcon,
+  BanknotesIcon,
+} from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 // permissions
@@ -633,7 +639,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               className={`px-3 py-2 text-[11px] font-bold transition-all duration-200 ${btnSuccess.className}`}
               style={btnSuccess.style}
             >
-              <PrinterIcon className="w-4 h-4" aria-hidden="true" />
+              <PrintIcon className="w-4 h-4" aria-hidden="true" />
               <span>Print</span>
             </button>
             <button
@@ -660,7 +666,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               style={btnSecondary.style}
               title="Print / Share Delivery Challan (Gate Pass without prices)"
             >
-              <PrinterIcon className="w-4 h-4" aria-hidden="true" />
+              <PrintIcon className="w-4 h-4" aria-hidden="true" />
               <span>Delivery Challan</span>
             </button>
             </DraggableDocument>
@@ -683,7 +689,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                 style={btnSecondary.style}
                 title="Make this customer a regular — repeat this invoice's items on a cycle"
               >
-                <SparklesIcon className="w-4 h-4" aria-hidden="true" />
+                <AllocateIcon className="w-4 h-4" aria-hidden="true" />
                 <span>Make Regular Customer</span>
               </button>
             )}
@@ -694,7 +700,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               style={btnSecondary.style}
               title="View change history and reversal logs"
             >
-              <ClockIcon className="w-4 h-4" aria-hidden="true" />
+              <HistoryIcon className="w-4 h-4" aria-hidden="true" />
               <span>History</span>
             </button>
             <button
@@ -707,7 +713,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
               style={btnSecondary.style}
               title="Open Held Invoices (Alt+H)"
             >
-              <ClockIcon className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              <HistoryIcon className="w-4 h-4 text-amber-400" aria-hidden="true" />
               <span>Held Invoices</span>
               {draftsList.length > 0 && (
                 <span className="px-1.5 py-0.2 text-[10px] font-bold rounded-full bg-amber-500 text-white">
@@ -723,7 +729,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                   className="px-3 py-2 text-[11px] font-bold rounded-xl transition-all duration-200 bg-amber-500 hover:bg-amber-600 text-white shadow-sm flex items-center gap-1"
                   title="Void / Reverse this invoice safely"
                 >
-                  <ArrowUturnLeftIcon className="w-4 h-4" aria-hidden="true" />
+                  <VoidIcon className="w-4 h-4" aria-hidden="true" />
                   <span>Void</span>
                 </button>
               )}
@@ -736,7 +742,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                   className={`px-3 py-2 text-[11px] font-bold transition-all duration-200 ${btnSecondary.className}`}
                   style={btnSecondary.style}
                 >
-                  <PencilSquareIcon className="w-4 h-4" aria-hidden="true" />
+                  <EditIcon className="w-4 h-4" aria-hidden="true" />
                   <span>Edit</span>
                 </button>
               ) : (
@@ -744,7 +750,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                   className="px-3 py-2 text-[11px] font-bold rounded-xl opacity-40 cursor-not-allowed bg-gray-200 dark:bg-slate-700 text-gray-500 flex items-center gap-1"
                   title="Reversed invoices cannot be edited"
                 >
-                  <PencilSquareIcon className="w-4 h-4" aria-hidden="true" />
+                  <EditIcon className="w-4 h-4" aria-hidden="true" />
                   <span>Edit</span>
                 </span>
               )}
@@ -756,7 +762,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                 className={`px-3 py-2 text-[11px] font-bold transition-all duration-200 ${btnDanger.className}`}
                 style={btnDanger.style}
               >
-                <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                <DeleteIcon className="w-4 h-4" aria-hidden="true" />
                 <span>Delete</span>
               </button>
             </Guard>
@@ -1815,7 +1821,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                         style={btnSuccess.style}
                         title="Print (Ctrl+P)"
                       >
-                        <PrinterIcon className="w-4 h-4" aria-hidden="true" />
+                        <PrintIcon className="w-4 h-4" aria-hidden="true" />
                         <span>Print</span>
                       </button>
                       <Guard when={can.update}>
@@ -1826,7 +1832,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           style={btnSecondary.style}
                           title="Alt+E"
                         >
-                          <PencilSquareIcon className="w-4 h-4" aria-hidden="true" />
+                          <EditIcon className="w-4 h-4" aria-hidden="true" />
                           <span>Edit</span>
                         </button>
                       </Guard>
@@ -1850,7 +1856,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                           className={`flex-1 h-8 rounded-lg text-[11px] font-semibold transition-all duration-200 ${btnDanger.className}`}
                           style={btnDanger.style}
                         >
-                          <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                          <DeleteIcon className="w-4 h-4" aria-hidden="true" />
                           <span>Delete</span>
                         </button>
                       </Guard>
@@ -2029,7 +2035,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                     style={btnSuccess.style}
                     title="Print (Ctrl+P)"
                   >
-                    <PrinterIcon className="w-4 h-4" aria-hidden="true" />
+                    <PrintIcon className="w-4 h-4" aria-hidden="true" />
                     <span>Print</span>
                   </button>
                   <Guard when={can.update}>
@@ -2040,7 +2046,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                       style={btnSecondary.style}
                       title="Alt+E"
                     >
-                      <PencilSquareIcon className="w-4 h-4" aria-hidden="true" />
+                      <EditIcon className="w-4 h-4" aria-hidden="true" />
                       <span>Edit</span>
                     </button>
                   </Guard>
@@ -2064,7 +2070,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                       className={`flex-1 h-8 rounded-lg text-[11px] font-semibold transition-all duration-200 ${btnDanger.className}`}
                       style={btnDanger.style}
                     >
-                      <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                      <DeleteIcon className="w-4 h-4" aria-hidden="true" />
                       <span>Delete</span>
                     </button>
                   </Guard>

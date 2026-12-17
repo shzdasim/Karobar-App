@@ -1,4 +1,5 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 // resources/js/pages/Insurance/index.jsx
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
@@ -10,8 +11,11 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
 import {
-  ShieldCheckIcon, PlusIcon, PencilSquareIcon, TrashIcon,
-  BanknotesIcon, ClipboardDocumentListIcon, ChartBarIcon,
+  ShieldCheckIcon,
+  PlusIcon,
+  BanknotesIcon,
+  ClipboardDocumentListIcon,
+  ChartBarIcon,
 } from "@heroicons/react/24/solid";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import useDebouncedValue from "@/hooks/useDebouncedValue.js";
@@ -613,12 +617,12 @@ export default function InsurancePage() {
                     <button type="button" aria-label={`Edit payer ${p.name}`}
                       className="p-1.5 rounded-lg text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40"
                       onClick={() => { setEditingPayerId(p.id); setPayerForm({ ...EMPTY_PAYER, ...p }); }}>
-                      <PencilSquareIcon className="w-4 h-4" />
+                      <EditIcon className="w-4 h-4" />
                     </button>
                     <button type="button" aria-label={`Delete payer ${p.name}`}
                       className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
                       onClick={() => deletePayer(p)}>
-                      <TrashIcon className="w-4 h-4" />
+                      <DeleteIcon className="w-4 h-4" />
                     </button>
                   </span>
                 </li>

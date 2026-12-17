@@ -6,19 +6,11 @@ import toast from "react-hot-toast";
 import {
   MagnifyingGlassIcon,
   PlusCircleIcon,
-  PencilSquareIcon,
-  EyeIcon,
-  PrinterIcon,
-  TrashIcon,
   ArrowPathIcon,
-  DocumentTextIcon,
   UserIcon,
   CalendarIcon,
   CurrencyDollarIcon,
-  ClockIcon,
-  ArrowUturnLeftIcon,
   QrCodeIcon,
-  ShareIcon,
   ChevronDoubleLeftIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -29,6 +21,8 @@ import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ReceiptsIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
@@ -526,7 +520,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
         <div className="relative px-6 pt-5 pb-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-sm shadow-inner flex items-center justify-center">
-              <DocumentTextIcon className="w-6 h-6 text-white" />
+              <ReceiptsIcon className="w-6 h-6 text-white" />
             </div>
             <div>
               <div className="flex items-center gap-2.5">
@@ -540,7 +534,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 )}
               </div>
               <p className="text-xs text-white/85 mt-1.5 flex items-center gap-1.5">
-                <DocumentTextIcon className="w-3.5 h-3.5" />
+                <ReceiptsIcon className="w-3.5 h-3.5" />
                 {loading && invoices.length === 0 ? "…" : total} {defaultSaleType === "wholesale" ? "wholesale " : ""}invoices
               </p>
             </div>
@@ -614,7 +608,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 title="View Held Invoices & Drafts (Alt+H / Alt+D)"
                 className="products-action theme-btn-secondary relative"
               >
-                <ClockIcon className="w-3.5 h-3.5 shrink-0" />
+                <HistoryIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>Held Drafts</span>
                 {draftsList.length > 0 && (
                   <span className="h-4 min-w-[16px] px-1 flex items-center justify-center rounded-full text-[10px] font-bold bg-amber-400 text-slate-900 leading-none">
@@ -652,13 +646,13 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
         <div className="relative px-6 pt-2 pb-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 bg-white/15 backdrop-blur-sm border border-white/20 rounded-xl p-3">
             <div className="flex items-center gap-2">
-              <DocumentTextIcon className="w-4 h-4 text-white/80 shrink-0" />
+              <ReceiptsIcon className="w-4 h-4 text-white/80 shrink-0" />
               <TextSearch
                 aria-label="Search by posted number"
                 value={qPosted}
                 onChange={setQPosted}
                 placeholder="Search by Posted No (e.g., SI-000001)…"
-                icon={<DocumentTextIcon className="w-4 h-4 text-white/80" />}
+                icon={<ReceiptsIcon className="w-4 h-4 text-white/80" />}
               />
             </div>
             <div className="flex items-center gap-2">
@@ -684,7 +678,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
               className="p-2 rounded-xl shadow-xs"
               style={{ backgroundColor: themeColors.secondaryLight }}
             >
-              <DocumentTextIcon className="w-4 h-4" style={{ color: themeColors.secondary }} />
+              <ReceiptsIcon className="w-4 h-4" style={{ color: themeColors.secondary }} />
             </div>
             <div>
               <span className="text-sm font-semibold text-gray-700 dark:text-gray-200">Invoice List</span>
@@ -732,7 +726,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">Customer</th>
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">Date</th>
                 <th className="px-3 py-2 font-semibold text-right text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">Total</th>
-                <th className="px-3 py-2 font-semibold text-center text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider w-40">Actions</th>
+                <th className="px-3 py-2 font-semibold text-center text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider w-36">Actions</th>
               </tr>
             </thead>
 
@@ -741,7 +735,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                 <tr>
                   <td className="px-3 py-12 text-center" colSpan={7}>
                     <div className="flex flex-col items-center gap-2">
-                      <DocumentTextIcon className="w-8 h-8 text-gray-400" />
+                      <ReceiptsIcon className="w-8 h-8 text-gray-400" />
                       <p className="text-sm text-gray-500 dark:text-gray-400">No sale invoices found</p>
                     </div>
                   </td>
@@ -789,7 +783,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                     }}
                     className={`
                       transition-colors
-                      odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/40 dark:even:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-slate-600/50
+                      ${invoice.status === 'reversed' ? 'row-reversed' : isCredit ? 'row-credit' : 'row-debit'}
                       border-b border-gray-100 dark:border-slate-600/30
                     `}
                   >
@@ -833,7 +827,7 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                         surfaceSelector="tr"
                       >
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
-                        <DocumentTextIcon className="w-3.5 h-3.5" />
+                        <ReceiptsIcon className="w-3.5 h-3.5" />
                         {invoice.posted_number || "-"}
                       </span>
                       </DraggableDocument>
@@ -865,93 +859,84 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
                       )}
                     </td>
                     <td className="px-3 py-3">
-                      <div className="flex items-center gap-1.5 justify-center">
-                        {/* View Action */}
-                        <Link
-                          to={
-                            invoice.sale_type === "wholesale" || defaultSaleType === "wholesale"
-                              ? `/wholesale-invoices/${invoice.id}`
-                              : `/sale-invoices/${invoice.id}`
-                          }
-                          className="products-row-action"
-                          title="View" aria-label="View sale invoice"
-                        >
-                          <EyeIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                        </Link>
-
-                        {/* Edit Action */}
-                        <Guard when={can.update}>
-                          {invoice.status !== 'reversed' ? (
+                      {/* Primary: View / Edit / Share. Print, History, Void
+                          and Delete fold into the More menu. */}
+                      <RowActionsMenu
+                        label={`More actions for invoice ${invoice.posted_number || invoice.id}`}
+                        primary={
+                          <>
                             <Link
-                              to={`/sale-invoices/${invoice.id}/edit`}
+                              to={
+                                invoice.sale_type === "wholesale" || defaultSaleType === "wholesale"
+                                  ? `/wholesale-invoices/${invoice.id}`
+                                  : `/sale-invoices/${invoice.id}`
+                              }
                               className="products-row-action"
-                              title="Edit" aria-label="Edit sale invoice"
+                              title="View" aria-label="View sale invoice"
                             >
-                              <PencilSquareIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
+                              <ViewIcon className="w-4 h-4"  aria-hidden="true" />
                             </Link>
-                          ) : (
-                            <span
-                              className="products-row-action opacity-30 cursor-not-allowed"
-                              title="Reversed invoices cannot be edited"
-                              aria-label="Cannot edit reversed invoice"
-                            >
-                              <PencilSquareIcon className="w-3.5 h-3.5" />
-                            </span>
-                          )}
-                        </Guard>
-
-                        {/* Print Action */}
-                        <button
-                          onClick={() => handlePrint(invoice.id)}
-                          className="products-row-action"
-                          title="Print" aria-label="Print sale invoice"
-                        >
-                          <PrinterIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                        </button>
-
-                        {/* Share (WhatsApp / Email PDF) Action */}
-                        <button
-                          onClick={() => setSharingInvoiceId(invoice.id)}
-                          className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
-                          title="Share via WhatsApp or Email PDF"
-                          aria-label="Share sale invoice"
-                        >
-                          <ShareIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                        </button>
-
-                        {/* Audit History Action */}
-                        <button
-                          onClick={() => handleOpenHistory(invoice)}
-                          className="products-row-action text-blue-600 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/30"
-                          title="Audit History" aria-label="View invoice change history"
-                        >
-                          <ClockIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                        </button>
-
-                        {/* Void / Reversal Action */}
-                        <Guard when={can.delete}>
-                          {invoice.status !== 'reversed' && (
+                            {can.update && (invoice.status !== 'reversed' ? (
+                              <Link
+                                to={`/sale-invoices/${invoice.id}/edit`}
+                                className="products-row-action"
+                                title="Edit" aria-label="Edit sale invoice"
+                              >
+                                <EditIcon className="w-4 h-4"  aria-hidden="true" />
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="products-row-action opacity-40 cursor-not-allowed"
+                                title="Reversed invoices cannot be edited"
+                                aria-label="Cannot edit reversed invoice"
+                              >
+                                <EditIcon className="w-4 h-4"  aria-hidden="true" />
+                              </button>
+                            ))}
                             <button
-                              onClick={() => handleOpenVoid(invoice)}
-                              className="products-row-action text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:hover:bg-amber-900/30"
-                              title="Void / Reverse Invoice" aria-label="Void sale invoice"
+                              onClick={() => setSharingInvoiceId(invoice.id)}
+                              className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
+                              title="Share via WhatsApp or Email PDF"
+                              aria-label="Share sale invoice"
                             >
-                              <ArrowUturnLeftIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
+                              <ShareIcon className="w-4 h-4"  aria-hidden="true" />
                             </button>
-                          )}
-                        </Guard>
-
-                        {/* Delete Action */}
-                        <Guard when={can.delete}>
-                          <button
-                            onClick={() => openDeleteModal(invoice)}
-                            className="products-row-action products-row-action-danger"
-                            title="Delete" aria-label="Delete sale invoice"
-                          >
-                            <TrashIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                          </button>
-                        </Guard>
-                      </div>
+                          </>
+                        }
+                        actions={[
+                          {
+                            key: "print",
+                            label: "Print",
+                            icon: <PrintIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => handlePrint(invoice.id),
+                            ariaLabel: "Print sale invoice",
+                          },
+                          {
+                            key: "history",
+                            label: "Audit history",
+                            icon: <HistoryIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => handleOpenHistory(invoice),
+                            ariaLabel: "View invoice change history",
+                          },
+                          can.delete && invoice.status !== 'reversed' && {
+                            key: "void",
+                            label: "Void / reverse",
+                            icon: <VoidIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => handleOpenVoid(invoice),
+                            ariaLabel: "Void sale invoice",
+                          },
+                          can.delete && {
+                            key: "delete",
+                            label: "Delete",
+                            icon: <DeleteIcon className="w-4 h-4" aria-hidden="true" />,
+                            danger: true,
+                            onClick: () => openDeleteModal(invoice),
+                            ariaLabel: "Delete sale invoice",
+                          },
+                        ]}
+                      />
                     </td>
                   </tr>
                 );

@@ -9,6 +9,7 @@ const { testSmtp } = require('../services/mailer');
 const { testCubeAi } = require('../services/cubeAi');
 const whatsappAgent = require('../services/whatsappAgent');
 const { signedStorageUrl } = require('../services/signedUrls');
+const { invalidateSettingsCache } = require('../services/settingsCache');
 const {
   isCustomTemplateId, parseCustomTemplates, normalizeTemplateList,
   PrintTemplateValidationError, templatesForPaper,
@@ -798,6 +799,9 @@ router.post('/settings', requirePerm('setting.update'), async (req, res, next) =
     if (filteredEntries.length) {
       const sets = filteredEntries.map(([k]) => `\`${k}\` = ?`).join(', ');
       await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, filteredEntries.map(([, v]) => v));
+      // Share/print read settings through a short-TTL cache: a save
+      // must apply to the very next document.
+      invalidateSettingsCache();
     }
     const s = (await pool.query('SELECT * FROM settings WHERE id = 1 LIMIT 1'))[0][0];
     res.json(maskSecrets(s));
@@ -922,6 +926,7 @@ router.post('/setup/complete', requirePerm('setting.update'), async (req, res, n
     if (b.legal_accepted_version) updates.legal_accepted_version = b.legal_accepted_version;
     const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
     await pool.query(`UPDATE settings SET ${sets} WHERE id = 1`, Object.values(updates));
+    invalidateSettingsCache();
     res.json({ ok: true, is_setup_completed: true });
   } catch (e) { next(e); }
 });

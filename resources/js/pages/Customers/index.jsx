@@ -3,12 +3,10 @@ import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
+import { DeleteIcon, EditIcon, ReceiveIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import {
   MagnifyingGlassIcon,
-  PencilSquareIcon,
-  TrashIcon,
   ArrowUpTrayIcon,
-  ArrowDownTrayIcon,
   ArrowPathIcon,
   PlusCircleIcon,
   UsersIcon,
@@ -20,7 +18,6 @@ import {
   CheckCircleIcon,
   ExclamationTriangleIcon,
   PaperAirplaneIcon,
-  EyeIcon,
   ShoppingCartIcon,
   ChevronDoubleLeftIcon,
   ChevronLeftIcon,
@@ -536,7 +533,7 @@ export default function CustomersIndex() {
                 disabled={exporting}
                 className="products-action theme-btn-secondary"
               >
-                <ArrowDownTrayIcon
+                <ReceiveIcon
                   className={`w-3.5 h-3.5 ${exporting ? "animate-spin" : ""}`}
                 />
                 <span>{exporting ? "..." : "Export"}</span>
@@ -897,7 +894,7 @@ export default function CustomersIndex() {
                               title="View Customer Details"
                               aria-label={`View ${c.name}`}
                             >
-                              <EyeIcon className="w-4 h-4" />
+                              <ViewIcon className="w-4 h-4" />
                             </Link>
 
                             {c.is_regular && itemsCount > 0 && (
@@ -968,7 +965,7 @@ export default function CustomersIndex() {
                                 title="Edit Customer"
                                 aria-label={`Edit ${c.name}`}
                               >
-                                <PencilSquareIcon className="w-4 h-4" />
+                                <EditIcon className="w-4 h-4" />
                               </Link>
                             </Guard>
 
@@ -990,7 +987,7 @@ export default function CustomersIndex() {
                                     : "Delete Customer"
                                 }
                               >
-                                <TrashIcon className="w-4 h-4" />
+                                <DeleteIcon className="w-4 h-4" />
                               </button>
                             </Guard>
                           </div>
@@ -1390,7 +1387,7 @@ export default function CustomersIndex() {
                                     title="Edit custom price"
                                     aria-label="Edit custom price"
                                   >
-                                    <PencilSquareIcon className="w-3.5 h-3.5" />
+                                    <EditIcon className="w-3.5 h-3.5" />
                                   </button>
                                   <button
                                     type="button"
@@ -1399,7 +1396,7 @@ export default function CustomersIndex() {
                                     title="Remove custom price"
                                     aria-label="Remove custom price"
                                   >
-                                    <TrashIcon className="w-3.5 h-3.5" />
+                                    <DeleteIcon className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </td>

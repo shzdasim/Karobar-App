@@ -8,10 +8,9 @@ import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
+import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 import {
   PlusCircleIcon,
-  PencilSquareIcon,
-  TrashIcon,
   MagnifyingGlassIcon,
   ArrowPathIcon,
   UserIcon,
@@ -461,7 +460,7 @@ export default function DoctorsPage() {
                                 title="Edit Doctor"
                                 aria-label={`Edit ${doc.name}`}
                               >
-                                <PencilSquareIcon className="w-4 h-4" />
+                                <EditIcon className="w-4 h-4" />
                               </Link>
                             </Guard>
                             <Guard when={can.delete}>
@@ -472,7 +471,7 @@ export default function DoctorsPage() {
                                 title="Delete Doctor"
                                 aria-label={`Delete ${doc.name}`}
                               >
-                                <TrashIcon className="w-4 h-4" />
+                                <DeleteIcon className="w-4 h-4" />
                               </button>
                             </Guard>
                           </div>

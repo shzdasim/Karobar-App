@@ -1,4 +1,5 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import { DeleteIcon, EditIcon, HomeIssueIcon } from "@/components/ActionIcons.jsx";
 // Home / Personal Use hub (HU- series): quick issue, issue list with
 // reverse, monthly report, user-configurable categories, and the
 // one-time migration of old "home" customer credit bills.
@@ -6,8 +7,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
-  HomeIcon, PlusIcon, ArrowPathIcon, ChartBarIcon, TagIcon,
-  ArrowsRightLeftIcon, PencilSquareIcon, TrashIcon,
+  PlusIcon,
+  ArrowPathIcon,
+  ChartBarIcon,
+  TagIcon,
+  ArrowsRightLeftIcon,
 } from "@heroicons/react/24/solid";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { TREATMENT_LABELS, formatRs } from "@/utils/homeUse.js";
@@ -141,7 +145,7 @@ export default function HomeUsePage() {
     <div className="space-y-4 p-3 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <span className="p-2.5 rounded-2xl bg-emerald-600 text-white"><HomeIcon className="w-6 h-6" /></span>
+          <span className="p-2.5 rounded-2xl bg-emerald-600 text-white"><HomeIssueIcon className="w-6 h-6" /></span>
           <div>
             <h1 className="text-xl font-black text-gray-900 dark:text-slate-100">Home / Personal Use</h1>
             <p className="text-xs text-gray-500 dark:text-slate-400">
@@ -304,11 +308,11 @@ export default function HomeUsePage() {
                       <div className="flex justify-end gap-1">
                         <button type="button" className={btnGhost} aria-label={`Edit ${cat.name}`}
                           onClick={() => setCatForm({ ...cat })}>
-                          <PencilSquareIcon className="w-4 h-4" />
+                          <EditIcon className="w-4 h-4" />
                         </button>
                         <button type="button" className={btnGhost} aria-label={`Delete ${cat.name}`}
                           onClick={() => deleteCategory(cat)}>
-                          <TrashIcon className="w-4 h-4" />
+                          <DeleteIcon className="w-4 h-4" />
                         </button>
                       </div>
                     </td>

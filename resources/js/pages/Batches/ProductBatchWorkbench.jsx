@@ -10,6 +10,7 @@ import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles.js";
 import { usePermissions } from "@/api/usePermissions.js";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
+import { AllocateIcon, DeleteIcon, EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
 import {
   MoveBatchLocationModal,
   ManageStorageLocationsModal,
@@ -17,10 +18,7 @@ import {
 } from "@/components/StorageLocationsModal.jsx";
 import {
   CubeIcon,
-  ClockIcon,
   PlusIcon,
-  PencilSquareIcon,
-  TrashIcon,
   MagnifyingGlassIcon,
   ArrowPathIcon,
   CheckCircleIcon,
@@ -30,7 +28,6 @@ import {
   ArrowsRightLeftIcon,
   XMarkIcon,
   BoltIcon,
-  SparklesIcon,
 } from "@heroicons/react/24/outline";
 
 export default function ProductBatchWorkbench() {
@@ -872,7 +869,7 @@ export default function ProductBatchWorkbench() {
                   className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer flex items-center gap-1"
                   title="Open Advanced Product Search Modal"
                 >
-                  <SparklesIcon className="w-3.5 h-3.5" />
+                  <AllocateIcon className="w-3.5 h-3.5" />
                   <span>Full Search Modal</span>
                 </button>
                 {selectedProduct && (
@@ -1546,7 +1543,7 @@ export default function ProductBatchWorkbench() {
                   }
                 >
                   {editingBatchId ? (
-                    <PencilSquareIcon className="w-4 h-4" />
+                    <EditIcon className="w-4 h-4" />
                   ) : (
                     <PlusIcon className="w-4 h-4" />
                   )}
@@ -1568,7 +1565,7 @@ export default function ProductBatchWorkbench() {
           <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-slate-700/80">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <ClockIcon className="w-4 h-4 text-blue-500" />
+                <HistoryIcon className="w-4 h-4 text-blue-500" />
                 <span>
                   {selectedProduct
                     ? `Batches for ${selectedProduct.name}`
@@ -1694,7 +1691,7 @@ export default function ProductBatchWorkbench() {
                               className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/60 cursor-pointer"
                               title="Edit Batch"
                             >
-                              <PencilSquareIcon className="w-4 h-4" />
+                              <EditIcon className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
@@ -1715,7 +1712,7 @@ export default function ProductBatchWorkbench() {
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60 cursor-pointer"
                               title="Delete Batch"
                             >
-                              <TrashIcon className="w-4 h-4" />
+                              <DeleteIcon className="w-4 h-4" />
                             </button>
                           </div>
                         </td>
@@ -1975,7 +1972,7 @@ export default function ProductBatchWorkbench() {
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
                             title="Load this batch into top workbench editor"
                           >
-                            <PencilSquareIcon className="w-3.5 h-3.5" />
+                            <EditIcon className="w-3.5 h-3.5" />
                             <span>Edit Batch</span>
                           </button>
 

@@ -15,17 +15,12 @@ import {
   ChevronRightIcon,
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
-  EyeIcon,
-  PrinterIcon,
-  ArrowUturnLeftIcon,
   CheckCircleIcon,
   XMarkIcon,
   CalendarDaysIcon,
   ArrowTrendingUpIcon,
   ArrowTrendingDownIcon,
   DocumentTextIcon,
-  ShareIcon,
-  SparklesIcon,
 } from "@heroicons/react/24/solid";
 import { useTheme } from "@/context/ThemeContext";
 import { useCurrency } from "@/context/CurrencyContext";
@@ -36,6 +31,8 @@ import PaymentReceiptModal from "@/components/PaymentReceiptModal.jsx";
 import RecordPaymentModal from "@/components/RecordPaymentModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { AllocateIcon, PrintIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 // Print through the Settings-selected template (server print-url), never
 // window.print() of the on-screen page.
@@ -561,7 +558,7 @@ export default function PaymentsPage() {
               : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
           }`}
         >
-          <SparklesIcon className="w-3.5 h-3.5 text-amber-500" />
+          <AllocateIcon className="w-3.5 h-3.5 text-amber-500" />
           Unapplied Credits Only
         </button>
 
@@ -640,7 +637,7 @@ export default function PaymentsPage() {
                   return (
                     <tr
                       key={payment.id}
-                      className={`transition-colors ${isDark ? "hover:bg-slate-800/40" : "hover:bg-slate-50/70"} ${isReversed ? "opacity-60" : ""}`}
+                      className={`transition-colors ${isReversed ? "row-reversed opacity-60" : isCustomer ? "row-debit" : "row-credit"}`}
                     >
                       {/* Payment # — draggable: grab the number to drag the payment to WhatsApp */}
                       <td className="py-3 px-4">
@@ -772,7 +769,7 @@ export default function PaymentsPage() {
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-sans font-semibold bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60 transition-colors"
                               title="Allocate unapplied credit to open invoices"
                             >
-                              <SparklesIcon className="w-3 h-3" />
+                              <AllocateIcon className="w-3 h-3" />
                               Allocate
                             </button>
                           )}
@@ -783,7 +780,7 @@ export default function PaymentsPage() {
                       <td className="py-3 px-4 text-center">
                         {isReversed ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300">
-                            <ArrowUturnLeftIcon className="w-3 h-3" />
+                            <VoidIcon className="w-3 h-3" />
                             Reversed
                           </span>
                         ) : (
@@ -796,61 +793,52 @@ export default function PaymentsPage() {
 
                       {/* Actions */}
                       <td className={`py-3 px-4 sticky right-0 z-10 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.25)] ${isDark ? "bg-slate-900" : "bg-white"}`}>
-                        <div className="flex items-center justify-center gap-1.5">
-                          {/* Allocate Unapplied Credit */}
-                          {!isReversed && parseFloat(payment.unapplied_amount || 0) > 0 && canCreatePayment && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenAllocate(payment)}
-                              className={`p-1.5 rounded-lg transition-colors ${
-                                isDark
-                                  ? "hover:bg-amber-900/30 text-amber-400 hover:text-amber-300"
-                                  : "hover:bg-amber-50 text-amber-600 hover:text-amber-700"
-                              }`}
-                              title="Allocate unapplied credit to open invoices"
-                            >
-                              <SparklesIcon className="w-4 h-4" />
-                            </button>
-                          )}
-
-                          {/* View receipt */}
-                          <button
-                            onClick={() => handleViewReceipt(payment)}
-                            className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400 hover:text-slate-200" : "hover:bg-slate-100 text-slate-500 hover:text-slate-700"}`}
-                            title="View receipt"
-                          >
-                            <EyeIcon className="w-4 h-4" />
-                          </button>
-
-                          {/* Print (shortcut — loads receipt then auto-prints) */}
-                          <button
-                            onClick={() => printDocumentViaSettings("payment", payment.id)}
-                            className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400 hover:text-slate-200" : "hover:bg-slate-100 text-slate-500 hover:text-slate-700"}`}
-                            title="Print receipt"
-                          >
-                            <PrinterIcon className="w-4 h-4" />
-                          </button>
-
-                          {/* Share (WhatsApp / Email PDF) */}
-                          <button
-                            onClick={() => setSharingPaymentId(payment.id)}
-                            className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-emerald-400 hover:text-emerald-300" : "hover:bg-emerald-50 text-emerald-600 hover:text-emerald-700"}`}
-                            title="Share via WhatsApp or Email PDF"
-                          >
-                            <ShareIcon className="w-4 h-4" />
-                          </button>
-
-                          {/* Reverse */}
-                          {!isReversed && canDeletePayment && payment.payment_method !== "credit_note" && (
-                            <button
-                              onClick={() => { setReversingPayment(payment); setReversalReason(""); }}
-                              className="p-1.5 rounded-lg transition-colors text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30"
-                              title="Reverse payment"
-                            >
-                              <ArrowUturnLeftIcon className="w-4 h-4" />
-                            </button>
-                          )}
-                        </div>
+                        {/* Primary: View / Share. Print, Allocate and
+                            Reverse fold into the More menu. Receipts are
+                            cash-debit rows, supplier payments cash-credit. */}
+                        <RowActionsMenu
+                          label={`More actions for payment ${payment.payment_number || payment.id}`}
+                          primary={
+                            <>
+                              <button
+                                onClick={() => handleViewReceipt(payment)}
+                                className="products-row-action"
+                                title="View receipt" aria-label="View receipt"
+                              >
+                                <ViewIcon className="w-4 h-4"  aria-hidden="true" />
+                              </button>
+                              <button
+                                onClick={() => setSharingPaymentId(payment.id)}
+                                className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-900/30"
+                                title="Share via WhatsApp or Email PDF" aria-label="Share payment receipt"
+                              >
+                                <ShareIcon className="w-4 h-4"  aria-hidden="true" />
+                              </button>
+                            </>
+                          }
+                          actions={[
+                            {
+                              key: "print",
+                              label: "Print receipt",
+                              icon: <PrintIcon className="w-4 h-4" aria-hidden="true" />,
+                              onClick: () => printDocumentViaSettings("payment", payment.id),
+                              ariaLabel: "Print receipt",
+                            },
+                            !isReversed && parseFloat(payment.unapplied_amount || 0) > 0 && canCreatePayment && {
+                              key: "allocate",
+                              label: "Allocate unapplied credit",
+                              icon: <AllocateIcon className="w-4 h-4" aria-hidden="true" />,
+                              onClick: () => handleOpenAllocate(payment),
+                            },
+                            !isReversed && canDeletePayment && payment.payment_method !== "credit_note" && {
+                              key: "reverse",
+                              label: "Reverse payment",
+                              icon: <VoidIcon className="w-4 h-4" aria-hidden="true" />,
+                              danger: true,
+                              onClick: () => { setReversingPayment(payment); setReversalReason(""); },
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   );
@@ -894,7 +882,7 @@ export default function PaymentsPage() {
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <SparklesIcon className="w-5 h-5 text-amber-500" />
+                <AllocateIcon className="w-5 h-5 text-amber-500" />
                 <div>
                   <h3 className={`font-bold text-base ${isDark ? "text-slate-100" : "text-gray-900"}`}>
                     Allocate Unapplied Credit — {allocatingPayment.payment_number}
@@ -947,7 +935,7 @@ export default function PaymentsPage() {
                     className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold ${btnSecondary.className}`}
                     style={btnSecondary.style}
                   >
-                    <SparklesIcon className="w-4 h-4" />
+                    <AllocateIcon className="w-4 h-4" />
                     Auto-Allocate (Oldest First)
                   </button>
                 )}
@@ -1099,7 +1087,7 @@ export default function PaymentsPage() {
           <GlassCard className={`w-full max-w-md border shadow-2xl rounded-2xl overflow-hidden ${isDark ? "bg-slate-900 border-slate-700 text-slate-100" : "bg-white border-gray-200 text-gray-900"}`}>
             <div className={`flex items-center justify-between px-6 py-4 border-b ${isDark ? "border-slate-700 bg-slate-800/50" : "border-gray-200 bg-gray-50"}`}>
               <div className="flex items-center gap-2">
-                <ArrowUturnLeftIcon className="w-5 h-5 text-red-500" />
+                <VoidIcon className="w-5 h-5 text-red-500" />
                 <h3 className={`font-bold text-base ${isDark ? "text-slate-100" : "text-gray-900"}`}>Reverse Payment</h3>
               </div>
               <button onClick={() => setReversingPayment(null)} className={`p-1.5 rounded-lg transition-colors ${isDark ? "hover:bg-slate-700 text-slate-400" : "hover:bg-gray-200/70 text-gray-500"}`}>

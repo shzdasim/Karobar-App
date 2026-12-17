@@ -14,18 +14,10 @@ import ProductSearchInput from "../components/ProductSearchInput";
 import {
   ClipboardDocumentListIcon,
   PlusIcon,
-  TrashIcon,
-  EyeIcon,
-  PencilSquareIcon,
-  ArrowDownTrayIcon,
-  DocumentTextIcon,
   BuildingStorefrontIcon,
   MagnifyingGlassIcon,
   ArrowsUpDownIcon,
-  QrCodeIcon,
-  ShareIcon,
   CalendarIcon,
-  ClockIcon,
   TruckIcon,
   BanknotesIcon,
   CubeIcon,
@@ -37,6 +29,8 @@ import {
 } from "@heroicons/react/24/outline";
 import SupplierSearch from "../components/SupplierSearch";
 import ShareDocumentModal from "../components/ShareDocumentModal";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { BarcodeIcon, DeleteIcon, EditIcon, HistoryIcon, ReceiptsIcon, ReceiveIcon, ShareIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import DraggableDocument from "../components/DraggableDocument.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
@@ -912,7 +906,7 @@ export default function PurchaseOrders() {
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-[var(--workspace-border)]'
                 }`}
               >
-                <ClockIcon className="w-3.5 h-3.5 text-amber-500" />
+                <HistoryIcon className="w-3.5 h-3.5 text-amber-500" />
                 <span>Due Today</span>
                 {counts.today > 0 && (
                   <span className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
@@ -1263,7 +1257,7 @@ export default function PurchaseOrders() {
                           )}
                           {urg.type === 'today' && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold tracking-tight bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                              <ClockIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <HistoryIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                               <span>Due Today</span>
                             </span>
                           )}
@@ -1327,47 +1321,32 @@ export default function PurchaseOrders() {
                         </span>
                       </td>
 
-                      {/* Properly Placed Action Buttons */}
                       <td data-label="Actions" className="px-3 py-2.5 text-right">
-                        <div className="purchase-order-index-actions flex items-center justify-end gap-1.5 flex-nowrap">
-                          {/* Primary CTA: Receive Delivery into Invoice */}
-                          {po.status === 'ordered' && has('purchase-invoice.create') && (
-                            <Link
-                              to={`/purchase-invoices/create?purchase_order_id=${po.id}`}
-                              className="purchase-order-action purchase-order-action-primary shrink-0"
-                              title={`Receive delivery for ${poNum} into Purchase Invoice (GRN)`}
-                              aria-label={`Receive delivery for ${poNum}`}
-                            >
-                              <ArrowDownTrayIcon aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-                              <span>Receive</span>
-                            </Link>
-                          )}
-
-                          {!!po.invoices?.length && (
-                            <Link
-                              to={`/purchase-orders/${po.id}`}
-                              className="purchase-order-action shrink-0 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
-                              title={`View receipt history for ${poNum}`}
-                              aria-label={`View receipts for ${poNum}`}
-                            >
-                              <DocumentTextIcon aria-hidden="true" className="w-3.5 h-3.5 shrink-0" />
-                              <span>Receipts</span>
-                            </Link>
-                          )}
-
-                          {/* Secondary Icon Actions */}
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            {/* View / Print */}
+                      {/* Primary: View / Edit / Share. Receive, Receipts,
+                          Print barcodes and Delete fold into More. */}
+                      <RowActionsMenu
+                        className="justify-end"
+                        label={`More actions for purchase order ${poNum}`}
+                        primary={
+                          <>
                             <Link
                               to={`/purchase-orders/${po.id}`}
                               className="products-row-action"
-                              title={`View & Print ${poNum}`}
+                              title={`View ${poNum}`}
                               aria-label={`View Purchase Order ${poNum}`}
                             >
-                              <EyeIcon aria-hidden="true" className="w-4 h-4" />
+                              <ViewIcon aria-hidden="true" className="w-4 h-4" />
                             </Link>
-
-                            {/* Share / WhatsApp PDF */}
+                            {po.status === 'ordered' && !po.invoices?.length && has('purchase-order.update') && (
+                              <Link
+                                to={`/purchase-orders/${po.id}/edit`}
+                                className="products-row-action"
+                                title={`Edit ${poNum}`}
+                                aria-label={`Edit Purchase Order ${poNum}`}
+                              >
+                                <EditIcon aria-hidden="true" className="w-4 h-4" />
+                              </Link>
+                            )}
                             <button
                               type="button"
                               onClick={() => setSharingPoId(po.id)}
@@ -1377,46 +1356,41 @@ export default function PurchaseOrders() {
                             >
                               <ShareIcon aria-hidden="true" className="w-4 h-4" />
                             </button>
-
-                            {/* Barcode labels */}
-                            {(has('barcode.view') || has('barcode.print')) && (
-                              <Link
-                                to={`/barcode-labels?purchase_order_id=${po.id}`}
-                                className="products-row-action text-indigo-600 dark:text-indigo-400"
-                                title={`Print Barcodes for ${poNum}`}
-                                aria-label={`Print Barcodes for ${poNum}`}
-                              >
-                                <QrCodeIcon aria-hidden="true" className="w-4 h-4" />
-                              </Link>
-                            )}
-
-                            {/* Edit (only if unreceived) */}
-                            {po.status === 'ordered' && !po.invoices?.length && has('purchase-order.update') && (
-                              <Link
-                                to={`/purchase-orders/${po.id}/edit`}
-                                className="products-row-action text-amber-600 dark:text-amber-400"
-                                title={`Edit ${poNum}`}
-                                aria-label={`Edit Purchase Order ${poNum}`}
-                              >
-                                <PencilSquareIcon aria-hidden="true" className="w-4 h-4" />
-                              </Link>
-                            )}
-
-                            {/* Delete (only if unreceived & has delete permission) */}
-                            {!po.invoices?.length && ['ordered', 'cancelled'].includes(po.status) && has('purchase-order.delete') && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => deleteOrder(po)}
-                                className="products-row-action products-row-action-danger"
-                                title={`Delete ${poNum}`}
-                                aria-label={`Delete Purchase Order ${poNum}`}
-                              >
-                                <TrashIcon aria-hidden="true" className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                          </>
+                        }
+                        actions={[
+                          po.status === 'ordered' && has('purchase-invoice.create') && {
+                            key: "receive",
+                            label: "Receive delivery",
+                            icon: <ReceiveIcon className="w-4 h-4" aria-hidden="true" />,
+                            href: `/purchase-invoices/create?purchase_order_id=${po.id}`,
+                            ariaLabel: `Receive delivery for ${poNum}`,
+                          },
+                          !!po.invoices?.length && {
+                            key: "receipts",
+                            label: "Receipts",
+                            icon: <ReceiptsIcon className="w-4 h-4" aria-hidden="true" />,
+                            href: `/purchase-orders/${po.id}`,
+                            ariaLabel: `View receipts for ${poNum}`,
+                          },
+                          (has('barcode.view') || has('barcode.print')) && {
+                            key: "print-barcodes",
+                            label: "Print barcodes",
+                            icon: <BarcodeIcon className="w-4 h-4" aria-hidden="true" />,
+                            href: `/barcode-labels?purchase_order_id=${po.id}`,
+                            ariaLabel: `Print Barcodes for ${poNum}`,
+                          },
+                          !po.invoices?.length && ['ordered', 'cancelled'].includes(po.status) && has('purchase-order.delete') && {
+                            key: "delete",
+                            label: "Delete",
+                            icon: <DeleteIcon className="w-4 h-4" aria-hidden="true" />,
+                            danger: true,
+                            disabled: busy,
+                            onClick: () => deleteOrder(po),
+                            ariaLabel: `Delete Purchase Order ${poNum}`,
+                          },
+                        ]}
+                      />
                       </td>
                     </tr>
                   );
@@ -1484,7 +1458,7 @@ export default function PurchaseOrders() {
         </DraggableDocument>
         <div className="flex flex-wrap gap-2 print:hidden">
           {has('purchase-order.generate') && <Link className="g-btn-secondary theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders/forecast" title="New Forecast (Ctrl+N)"><span>New Forecast</span> <kbd className="text-[10px] opacity-70">Ctrl+N</kbd></Link>}
-          {order && !editing && order.status === 'ordered' && has('purchase-invoice.create') && <button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={receive}><ArrowDownTrayIcon className="w-4 h-4" /><span>{busy ? 'Preparing…' : 'Receive Delivery'}</span></button>}
+          {order && !editing && order.status === 'ordered' && has('purchase-invoice.create') && <button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={receive}><ReceiveIcon className="w-4 h-4" /><span>{busy ? 'Preparing…' : 'Receive Delivery'}</span></button>}
           {entryMode && <button className="purchase-entry-add-product theme-btn-secondary inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg" disabled={busy} onClick={addItem}><PlusIcon className="h-4 w-4" /><span>Add Product</span></button>}
           {(id || creating) && <Link className="g-btn-ghost theme-btn-tertiary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders">All Orders</Link>}
           {!id && !creating && has('purchase-order.create') && <Link className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders/create">New Purchase Order</Link>}
@@ -1530,7 +1504,7 @@ export default function PurchaseOrders() {
         <p className="text-sm px-5 text-[var(--workspace-muted)]">Enter: next field / new row · ↑↓: move between rows · Ctrl+S: save. Order whole packs; one supplier applies to all brands.</p>
         <div ref={itemsContainerRef} className="purchase-entry-items purchase-order-form-items px-1 py-2"><table className="purchase-order-form-table w-full border-collapse text-[11px]"><colgroup>{[3, 26, 12, 6, 8, 12, 7, 7, 7, 12].map((width, index) => <col key={index} style={{ width: `${width}%` }} />)}</colgroup><thead><tr><th rowSpan={2} aria-label="Remove item" />{['Product', 'Brand', 'Pack Size', 'Order Packs', 'Pack Purchase Price'].map(label => <th rowSpan={2} key={label}>{label}</th>)}<th colSpan={2}>Bonus Quantity</th><th rowSpan={2}>Discount %</th><th rowSpan={2}>Total</th></tr><tr><th>Pack Bonus</th><th>Unit Bonus</th></tr></thead><tbody>
           {rows.map((row, i) => <tr key={i} ref={ref => { itemRowRefs.current[i] = ref; }} onFocusCapture={event => { if (event.currentTarget.contains(event.target)) scrollToItem(i); }}>
-            <td data-label="Remove"><button className="products-row-action products-row-delete" title="Remove item" aria-label={`Remove row ${i + 1}`} onClick={() => setForm({ ...form, items: rows.filter((_, n) => i !== n) })}><TrashIcon className="h-4 w-4 text-red-500" /></button></td>
+            <td data-label="Remove"><button className="products-row-action products-row-delete" title="Remove item" aria-label={`Remove row ${i + 1}`} onClick={() => setForm({ ...form, items: rows.filter((_, n) => i !== n) })}><DeleteIcon className="h-4 w-4 text-red-500" /></button></td>
             <td data-label="Product" className="text-left min-w-0" onKeyDownCapture={event => {
               if (event.target.matches('.product-search-trigger input') && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || (event.key === 'Enter' && row.product_id))) navigateItem(event, i, 'product');
             }}><ProductSearchInput ref={ref => { productRefs.current[i] = ref; }} value={productIndex(products).get(String(row.product_id)) || row.product || row.product_id} products={products} onRefreshProducts={refreshProducts} onChange={product => {
@@ -1565,7 +1539,7 @@ export default function PurchaseOrders() {
             {has('purchase-order.cancel') && <button className="g-btn-ghost theme-btn-danger inline-flex items-center justify-center gap-2" disabled={busy} onClick={cancel}>Cancel Order</button>}
           </>}
           {order.status === 'ordered' && has('purchase-invoice.create') && <button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={receive}>{busy ? 'Preparing Purchase Invoice…' : 'Receive Order'}</button>}
-          {(has('barcode.view') || has('barcode.print')) && <Link className="g-btn-ghost theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" to={`/barcode-labels?purchase_order_id=${order.id}`} title="Print Barcode Labels for this order"><QrCodeIcon className="w-4 h-4" /><span>Print Barcodes</span></Link>}
+          {(has('barcode.view') || has('barcode.print')) && <Link className="g-btn-ghost theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" to={`/barcode-labels?purchase_order_id=${order.id}`} title="Print Barcode Labels for this order"><BarcodeIcon className="w-4 h-4" /><span>Print Barcodes</span></Link>}
           <button type="button" className="g-btn-secondary theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" onClick={() => setSharingPoId(order.id)}><ShareIcon className="w-4 h-4" /><span>Share / Email PDF</span></button>
           <button className="g-btn-ghost theme-btn-tertiary inline-flex items-center justify-center gap-2 disabled:opacity-50" onClick={() => handlePrintOrder(order.id)}>Print Order</button>
         </div>
