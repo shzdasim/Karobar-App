@@ -189,6 +189,7 @@ const OPERATIONS = [
   { method: 'POST', pattern: /^\/api\/expenses\/process-recurring$/, name: 'POST /api/expenses/process-recurring' },
   { method: 'PUT', pattern: new RegExp(`^/api/expenses/${ID}$`), name: 'PUT /api/expenses/:id' },
   { method: 'DELETE', pattern: new RegExp(`^/api/expenses/${ID}$`), name: 'DELETE /api/expenses/:id' },
+  { method: 'POST', pattern: new RegExp(`^/api/expenses/${ID}/cheque-status$`), name: 'POST /api/expenses/:id/cheque-status' },
   // Financial accounts.
   { method: 'POST', pattern: /^\/api\/accounts\/transfer$/, name: 'POST /api/accounts/transfer' },
   { method: 'POST', pattern: /^\/api\/accounts\/seed-defaults$/, name: 'POST /api/accounts/seed-defaults' },
@@ -224,6 +225,8 @@ const OPERATIONS = [
   { method: 'POST', pattern: /^\/api\/supplier-ledger\/settle-invoice$/, name: 'POST /api/supplier-ledger/settle-invoice' },
   // HR money: advances, payroll generation/payment.
   { method: 'POST', pattern: /^\/api\/hr\/advances$/, name: 'POST /api/hr/advances' },
+  { method: 'POST', pattern: new RegExp(`^/api/hr/advances/${ID}/reverse$`), name: 'POST /api/hr/advances/:id/reverse' },
+  { method: 'POST', pattern: new RegExp(`^/api/hr/advances/${ID}/cheque-status$`), name: 'POST /api/hr/advances/:id/cheque-status' },
   { method: 'POST', pattern: /^\/api\/hr\/payroll-runs\/generate$/, name: 'POST /api/hr/payroll-runs/generate' },
   { method: 'PUT', pattern: new RegExp(`^/api/hr/payroll-items/${ID}$`), name: 'PUT /api/hr/payroll-items/:id' },
   { method: 'POST', pattern: new RegExp(`^/api/hr/payroll-items/${ID}/pay$`), name: 'POST /api/hr/payroll-items/:id/pay' },
@@ -249,6 +252,20 @@ const OPERATIONS = [
   { method: 'POST', pattern: new RegExp(`^/api/fbr/sale-invoices/${ID}/sync$`), name: 'POST /api/fbr/sale-invoices/:id/sync' },
   { method: 'POST', pattern: new RegExp(`^/api/fbr/sale-returns/${ID}/sync$`), name: 'POST /api/fbr/sale-returns/:id/sync' },
   { method: 'POST', pattern: /^\/api\/fbr\/retry-queue$/, name: 'POST /api/fbr/retry-queue' },
+  // Insurance claim workflow: transition moves the receivable ledger
+  // (approve/reject/cancel), cheque-status settles/reverses insurer
+  // money. Claim PAYMENTS keep their own idempotency-key column
+  // (excluded own-mechanism in writerInventory) and are not recorded
+  // here, so a payment retry never double-records.
+  { method: 'POST', pattern: new RegExp(`^/api/insurance/claims/${ID}/transition$`), name: 'POST /api/insurance/claims/:id/transition' },
+  { method: 'POST', pattern: new RegExp(`^/api/insurance/claims/${ID}/payments/${ID}/cheque-status$`), name: 'POST /api/insurance/claims/:id/payments/:paymentId/cheque-status' },
+  // Loyalty adjust: mutex-only (record: false) — the ledger row's own
+  // idempotency key (adjust:<customer>:<key>) is the durable record and
+  // adjustPoints 409s a same-key/different-points-or-reason reuse, so
+  // generic recording would only double-record. Serialization makes
+  // concurrent same-key adjusts exactly-once instead of racing the
+  // ledger unique index.
+  { method: 'POST', pattern: new RegExp(`^/api/loyalty/customers/${ID}/adjust$`), name: 'POST /api/loyalty/customers/:id/adjust', record: false },
 ];
 
 function matchOperation(method, path) {

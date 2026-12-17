@@ -30,6 +30,7 @@ delete process.env.BOOKER_FIREBASE_KEY_PATH;
 const require = createRequire(import.meta.url);
 let server; let agent; let adminToken; let plainToken;
 let snapshotId;
+let bankAccountId;
 
 function dbq(sql) { return execFileSync('sqlite3', [SQLITE_PATH, sql], { encoding: 'utf8' }).trim(); }
 async function waitFor(fn, label) {
@@ -96,6 +97,7 @@ before(async () => {
   dbq("UPDATE accounts SET current_balance = 100000, opening_balance = 100000 WHERE type='cash' AND is_default=1;");
   dbq(`INSERT INTO accounts (name, type, opening_balance, current_balance, is_active, is_default)
        VALUES ('TEST ZAKAT BANK','bank',50000,50000,1,0);`);
+  bankAccountId = Number(dbq("SELECT id FROM accounts WHERE name='TEST ZAKAT BANK';"));
   dbq(`INSERT INTO customers (name, phone) VALUES ('TEST ZAKAT CUST','03003330001');
        INSERT INTO suppliers (name, phone) VALUES ('TEST ZAKAT SUP','03004440001');`);
   const custId = Number(dbq("SELECT id FROM customers WHERE name='TEST ZAKAT CUST';"));
@@ -299,20 +301,62 @@ test('finalise freezes: edit/delete 422, payments tracked, statement', async () 
     { method: 'POST' });
   assert.equal(refinalise.status, 422);
 
+  const bankBalance = () => Number(dbq(
+    `SELECT current_balance FROM accounts WHERE id=${bankAccountId};`));
+  // Bank payments must name the bank account they move: unnamed 422s
+  // and moves nothing (no default-bank guessing).
   let pay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`, {
     method: 'POST',
     body: { amount: 4000, payment_date: '2026-12-20', recipient: 'TEST recipient', method: 'bank' },
   });
+  assert.equal(pay.status, 422, JSON.stringify(pay.json).slice(0, 300));
+  assert.match(pay.json.message, /must name the account/);
+  assert.equal(bankBalance(), 50000);
+  pay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`, {
+    method: 'POST',
+    body: {
+      amount: 4000, payment_date: '2026-12-20', recipient: 'TEST recipient',
+      method: 'bank', account_id: bankAccountId,
+    },
+  });
   assert.equal(pay.status, 201, JSON.stringify(pay.json).slice(0, 300));
   assert.equal(pay.json.data.paid_total, 4000);
   assert.equal(pay.json.data.remaining, 2375);
+  assert.equal(bankBalance(), 46000, 'named bank account charged');
+  assert.equal(pay.json.data.snapshot.payments[0].account_id, bankAccountId);
+  // Cap: overpaying the remaining due is a 422, nothing moves/records.
   pay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`, {
     method: 'POST',
-    body: { amount: 3000, payment_date: '2026-12-21', method: 'bank_deducted' },
+    body: {
+      amount: 3000, payment_date: '2026-12-21', method: 'bank_deducted',
+      account_id: bankAccountId,
+    },
   });
-  assert.equal(pay.json.data.paid_total, 7000);
+  assert.equal(pay.status, 422, JSON.stringify(pay.json).slice(0, 300));
+  assert.match(pay.json.message, /exceeds the zakat remaining/);
+  assert.equal(bankBalance(), 46000, 'overpay attempt moved nothing');
+  const afterOverpay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}`);
+  assert.equal(afterOverpay.json.data.paid_total, 4000);
+  assert.equal(afterOverpay.json.data.payment_count, 1);
+  // Exact remaining due settles it: remaining 0, no overpaid.
+  pay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`, {
+    method: 'POST',
+    body: {
+      amount: 2375, payment_date: '2026-12-21', method: 'bank_deducted',
+      account_id: bankAccountId,
+    },
+  });
+  assert.equal(pay.status, 201, JSON.stringify(pay.json).slice(0, 300));
+  assert.equal(pay.json.data.paid_total, 6375);
   assert.equal(pay.json.data.remaining, 0);
-  assert.equal(pay.json.data.overpaid, 625);
+  assert.equal(pay.json.data.overpaid, 0);
+  assert.equal(bankBalance(), 43625);
+  // Fully paid: any further payment exceeds the (zero) remaining.
+  pay = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`, {
+    method: 'POST', body: { amount: 1, payment_date: '2026-12-22', method: 'cash' },
+  });
+  assert.equal(pay.status, 422);
+  assert.match(pay.json.message, /exceeds the zakat remaining/);
   const badMethod = await api(adminToken, `/api/zakat/snapshots/${snapshotId}/payments`,
     { method: 'POST', body: { amount: 1, method: 'cheque' } });
   assert.equal(badMethod.status, 422);
@@ -349,7 +393,7 @@ test('revision creates linked draft; original untouched; history compares', asyn
   assert.equal(edit.json.data.zakat_due, 0); // below nisab in revision year
   const orig = await api(adminToken, `/api/zakat/snapshots/${snapshotId}`);
   assert.equal(orig.json.data.zakat_due, 6375);
-  assert.equal(orig.json.data.paid_total, 7000);
+  assert.equal(orig.json.data.paid_total, 6375);
   const fin = await api(adminToken, `/api/zakat/snapshots/${draft.id}/finalise`,
     { method: 'POST' });
   assert.equal(fin.status, 200);

@@ -130,7 +130,7 @@ function completedIdemLookup(idemKey) {
 // server-validated payload (calc items), never from client-supplied
 // totals, so two requests hash equal exactly when they describe the same
 // sale. Stored in sale_invoices.idempotency_payload_hash at insert.
-function idempotencyPayloadHash(d, items) {
+function idempotencyPayloadHash(d, items, legacy = false) {
   const canonical = {
     customer_id: Number(d.customer_id || 0),
     invoice_type: d.invoice_type || 'debit',
@@ -159,7 +159,35 @@ function idempotencyPayloadHash(d, items) {
     advance_tax_cpr_no: d.advance_tax_cpr_no || null,
     payment_method: d.payment_method || 'cash',
   };
+  if (!legacy) {
+    // Tender identity: the same key with the same bill but a different
+    // account, split legs or store-credit application is a DIFFERENT
+    // sale (money lands elsewhere / credit is consumed) — the old hash
+    // replayed the first invoice for all of those.
+    canonical.account_id = d.account_id ? Number(d.account_id) : null;
+    canonical.apply_credit_amount = r2(Number(d.apply_credit_amount) || 0);
+    canonical.money_receive = r2(d._money_receive !== undefined
+      ? Number(d._money_receive) || 0
+      : Number(d.total_receive || 0) - Number(d._loyalty_amount || 0)
+        - Number(d._insurance_amount || 0));
+    canonical.split_payments = (Array.isArray(d.split_payments) ? d.split_payments : [])
+      .map((leg) => ({
+        payment_method: leg?.payment_method || 'cash',
+        account_id: leg?.account_id ? Number(leg.account_id) : null,
+        amount: r2(Number(leg?.amount) || 0),
+      }))
+      .sort((a, b) => a.payment_method.localeCompare(b.payment_method)
+        || (a.account_id || 0) - (b.account_id || 0) || a.amount - b.amount);
+  }
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+// A stored hash from before the tender fields were added still proves a
+// retry of that sale; only a hash matching NEITHER form is a collision.
+function idemHashMatches(storedHash, d, items) {
+  if (!storedHash) return true;
+  return storedHash === d.idempotency_payload_hash
+    || storedHash === idempotencyPayloadHash(d, items, true);
 }
 
 // Correction 2 (ChatGPT Phase 1A review): reversal NEVER releases the
@@ -307,6 +335,20 @@ async function withTx(res, next, fn) {
   }
 }
 
+// The create idempotency key + payload hash are server-side dedup
+// state, never client data: strip them from every invoice handed back
+// (GET by id, list, search, reverse/cheque responses). A leaked key
+// could be replayed/collided by another caller, and the hash is an
+// internal fingerprint. Edit forms already delete both before PUT.
+function stripSaleIdempotency(inv) {
+  if (!inv || typeof inv !== 'object') return inv;
+  const { idempotency_key, idempotency_payload_hash, ...rest } = inv;
+  return rest;
+}
+function serializeSaleInvoice(inv) {
+  return serialize(stripSaleIdempotency(inv));
+}
+
 async function attachCustomers(conn, invoices) {
   const ids = [...new Set(invoices.map((i) => Number(i.customer_id)).filter(Boolean))];
   if (!ids.length) return invoices;
@@ -371,6 +413,55 @@ async function loadInvoice(conn, id) {
 
 // Basic payload validation mirroring Laravel's $request->validate() for the
 // fields the controller actually requires.
+// Split tender legs are real money movements: every leg must be a
+// positive amount on a settled method (cash / bank_transfer / card /
+// mobile_wallet / other). A negative leg used to offset a positive one
+// in the sum while the deposit skipped it (gross money in > bill), and
+// an unknown/cheque/credit_note leg counted toward total_receive while
+// moving nothing (a split cheque leg has no clearance lifecycle).
+const SPLIT_METHODS = ['cash', ...SETTLED_NONCASH_METHODS];
+function splitPaymentsSum(split) {
+  return r2((Array.isArray(split) ? split : [])
+    .reduce((s, leg) => s + (Number(leg?.amount) || 0), 0));
+}
+function validateSplitPaymentsShape(body, errors) {
+  if (body.split_payments === undefined || body.split_payments === null) return;
+  if (!Array.isArray(body.split_payments)) {
+    errors.split_payments = ['Split payments must be a list of payment legs.'];
+    return;
+  }
+  body.split_payments.forEach((leg, idx) => {
+    const method = leg?.payment_method || 'cash';
+    if (!SPLIT_METHODS.includes(method)) {
+      errors[`split_payments.${idx}.payment_method`] = [
+        'Split payment method must be cash, bank transfer, card, mobile wallet or other. Cheques cannot be a split leg.'];
+    }
+    const amount = Number(leg?.amount);
+    if (!Number.isFinite(amount) || r2(amount) <= 0) {
+      errors[`split_payments.${idx}.amount`] = ['Split payment amount must be greater than zero.'];
+    }
+    if (leg?.account_id !== undefined && leg?.account_id !== null && leg?.account_id !== ''
+      && (!Number.isInteger(Number(leg.account_id)) || Number(leg.account_id) <= 0)) {
+      errors[`split_payments.${idx}.account_id`] = ['The selected account id is invalid.'];
+    }
+  });
+}
+// The legs must sum to the money received and cannot exceed the money
+// due (bill less loyalty tender, insurer share and store credit).
+function validateSplitPaymentsSum(data, calc, allocatedAlready = 0) {
+  if (!Array.isArray(data.split_payments) || !data.split_payments.length) return;
+  const sum = splitPaymentsSum(data.split_payments);
+  const moneyDue = Math.max(0, r2(Number(calc.total || data.total || 0)
+    - Number(data._loyalty_amount || 0) - Number(data._insurance_amount || 0)
+    - r2(Number(data.apply_credit_amount) || 0) - r2(Number(allocatedAlready) || 0)));
+  if (sum > moneyDue + 0.009) {
+    fail(422, {
+      message: `Split payments Rs. ${sum.toFixed(2)} exceed the money due Rs. ${moneyDue.toFixed(2)}.`,
+      errors: { split_payments: ['Split payments exceed the money due.'] },
+    });
+  }
+}
+
 async function validateSalePayload(conn, body, isUpdate, invoiceId) {
   const errors = {};
   const b = body || {};
@@ -413,6 +504,7 @@ async function validateSalePayload(conn, body, isUpdate, invoiceId) {
   if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(b.payment_method)) {
     errors.payment_method = ['The selected payment method is invalid.'];
   }
+  validateSplitPaymentsShape(b, errors);
   if (b.sale_type && !['retail', 'wholesale'].includes(b.sale_type)) {
     errors.sale_type = ['The selected sale type is invalid.'];
   }
@@ -434,10 +526,15 @@ function resolveTotalReceive(data, calc, body) {
   let totalReceive = data.total_receive !== undefined && data.total_receive !== null && data.total_receive !== ''
     ? r2(Number(data.total_receive)) : 0;
   if (Array.isArray(data.split_payments) && data.split_payments.length) {
-    const splitSum = r2(data.split_payments.reduce((s, l) => s + (Number(l.amount) || 0), 0));
-    if (body.total_receive === undefined || body.total_receive === null || body.total_receive === '') {
-      totalReceive = splitSum;
+    const splitSum = splitPaymentsSum(data.split_payments);
+    if (hasExplicitReceive && clientReceive !== null
+      && Math.abs(splitSum - clientReceive) > 0.009) {
+      fail(422, {
+        message: `Split payments Rs. ${splitSum.toFixed(2)} do not add up to the amount received Rs. ${clientReceive.toFixed(2)}.`,
+        errors: { split_payments: ['Split payments must add up to the amount received.'] },
+      });
     }
+    totalReceive = splitSum;
   }
   const invoiceType = data.invoice_type || 'debit';
   if (invoiceType === 'debit' && !(Array.isArray(data.split_payments) && data.split_payments.length)) {
@@ -716,16 +813,26 @@ async function resolveSaleReceiptLegs(conn, data, headerAccountId, receivedAmoun
   const legs = [];
   const split = Array.isArray(data.split_payments) && data.split_payments.length ? data.split_payments : null;
   if (split) {
+    const shapeErrors = {};
+    validateSplitPaymentsShape(data, shapeErrors);
+    if (Object.keys(shapeErrors).length) {
+      fail(422, { message: 'The given data was invalid.', errors: shapeErrors });
+    }
+    const splitSum = splitPaymentsSum(split);
+    if (Math.abs(splitSum - r2(Number(receivedAmount) || 0)) > 0.009) {
+      fail(422, {
+        message: `Split payments Rs. ${splitSum.toFixed(2)} do not add up to the amount received Rs. ${r2(Number(receivedAmount) || 0).toFixed(2)}.`,
+        errors: { split_payments: ['Split payments must add up to the amount received.'] },
+      });
+    }
     for (const leg of split) {
       const method = leg.payment_method || 'cash';
       const amt = r2(Number(leg.amount) || 0);
-      if (amt <= 0) continue;
       if (method === 'cash') {
         legs.push({ account: await resolveAccount(conn, leg.account_id || headerAccountId || null, 'cash'), amount: amt, method });
-      } else if (SETTLED_NONCASH_METHODS.includes(method)) {
+      } else {
         legs.push({ account: await resolveSalePaymentAccount(conn, leg.account_id || headerAccountId || null, method), amount: amt, method });
       }
-      // cheque / credit_note / anything else: no movement at receipt time.
     }
     return legs;
   }
@@ -1112,7 +1219,7 @@ router.get('/search', requirePerm('sale-invoice.view'), async (req, res, next) =
       [...params, perPage, offset]);
     const withCust = await attachCustomers(pool, rows);
     const out = withCust.map((inv) => ({
-      ...inv,
+      ...stripSaleIdempotency(inv),
       remaining: Math.max(Number(inv.total || 0) - Number(inv.total_receive || 0), 0),
       customer_name: inv.customer?.name ?? inv.customer_id ?? 'N/A',
     }));
@@ -1245,7 +1352,7 @@ router.get('/', requirePerm('sale-invoice.view'), async (req, res, next) => {
     const [rows] = await pool.query(
       `SELECT si.* FROM sale_invoices si${whereSql} ORDER BY si.id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset]);
-    const out = await attachCustomers(pool, rows);
+    const out = (await attachCustomers(pool, rows)).map(stripSaleIdempotency);
     res.json(paginate(req, Number(cnt.n), out, perPage, page));
   } catch (e) { next(e); }
 });
@@ -1255,7 +1362,7 @@ router.get('/:id', requirePerm('sale-invoice.view'), async (req, res, next) => {
   try {
     const inv = await loadInvoice(pool, req.params.id);
     if (!inv) return res.status(404).json({ message: 'Not found' });
-    res.json(serialize(inv));
+    res.json(serializeSaleInvoice(inv));
   } catch (e) { next(e); }
 });
 
@@ -1339,6 +1446,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const moneyReceive = resolveTotalReceive(data, calc, body);
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
+    validateSplitPaymentsSum(data, calc);
     // SQ5-BUG-01: bind the key to the canonical payload (hash of the
     // server-validated payload). Computed here — after calc + total_receive
     // are final — so every dedup point below compares the same value.
@@ -1441,7 +1549,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
             // checked before status, forever.
             return { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
           }
-          if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+          if (!idemHashMatches(row.idempotency_payload_hash, data, calc.items)) {
             // Same key, different payload: a key collision, not a retry —
             // 409 forever, including after reversal (correction 2).
             return { status: 409, body: idemMismatchBody(row) };
@@ -1468,7 +1576,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
           if (Number(tomb.user_id) !== Number(req.user.id) || Number(tomb.terminal_id || 0) !== idemScopeTerminal) {
             return { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
           }
-          if (tomb.payload_hash && tomb.payload_hash !== data.idempotency_payload_hash) {
+          if (!idemHashMatches(tomb.payload_hash, data, calc.items)) {
             let original = {};
             try { original = JSON.parse(tomb.response_body || '{}') || {}; } catch { /* ignore */ }
             return { status: 409, body: idemMismatchBody({
@@ -1773,7 +1881,7 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
                   result = { status: 409, body: { message: 'Idempotency key already used by another cashier or terminal. Use a new key for this sale.', already_posted: false, payload_mismatch: true } };
                   break;
                 }
-                if (row.idempotency_payload_hash && row.idempotency_payload_hash !== data.idempotency_payload_hash) {
+                if (!idemHashMatches(row.idempotency_payload_hash, data, calc.items)) {
                   result = { status: 409, body: idemMismatchBody(row) };
                   break;
                 }
@@ -1905,9 +2013,19 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
     data.items = calc.items;
     await prepareAdvanceTaxSale(data, body, calc, invoice);
     const hasExplicitReceive = body.total_receive !== undefined && body.total_receive !== null && body.total_receive !== '';
+    const allocatedPre = await getAllocatedAmountForInvoice(pool, 'sale_invoice', id);
     let moneyReceive;
-    if (Array.isArray(data.split_payments) && data.split_payments.length && !hasExplicitReceive) {
-      moneyReceive = r2(data.split_payments.reduce((s, l) => s + (Number(l.amount) || 0), 0));
+    if (Array.isArray(data.split_payments) && data.split_payments.length) {
+      const splitSum = splitPaymentsSum(data.split_payments);
+      // Edit forms may send total_receive including already-allocated
+      // settle payments; the split legs themselves are the direct money.
+      if (hasExplicitReceive
+        && Math.abs(r2(Number(body.total_receive)) - r2(splitSum + allocatedPre)) <= 0.009
+        && Math.abs(r2(Number(body.total_receive)) - splitSum) > 0.009) {
+        moneyReceive = splitSum;
+      } else {
+        moneyReceive = resolveTotalReceive(data, calc, body);
+      }
     } else {
       moneyReceive = resolveTotalReceive(data, calc, body);
     }
@@ -1937,6 +2055,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       && Number(data.customer_id) === Number(invoice.customer_id);
     await prepareLoyaltyReceive(data, body, calc, moneyReceive);
     await prepareInsuranceReceive(data, body, calc);
+    validateSplitPaymentsSum(data, calc, allocatedPre);
     data._clientTotal = (body.total !== undefined && body.total !== null && body.total !== '' && !Number.isNaN(Number(body.total)))
       ? r2(Number(body.total)) : null;
     data._cash_given = body.cash_given;
@@ -1962,7 +2081,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       }
       const allocated = await getAllocatedAmountForInvoice(conn, 'sale_invoice', id);
       const oldType = locked.invoice_type || 'debit';
-      const newType = data.invoice_type || oldType;
+      let newType = data.invoice_type || oldType;
       if (allocated > 0.009 && (newType !== 'credit' || Number(data.customer_id) !== Number(locked.customer_id))) {
         fail(422, { message: 'The given data was invalid.', errors: { invoice_type: ['Cannot change customer or convert a credit invoice with active payment/credit allocations to cash/debit. Detach or reverse payments first.'] } });
       }
@@ -2009,6 +2128,17 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         preAuthNo: data.insurance_pre_auth_no, claimNo: data.insurance_claim_no,
         userId: req.user.id,
       });
+      // Patient shortfall (approved < claim): the difference is patient
+      // receivable, so stored total_receive carries only the approved
+      // insurer share. applySaleInsurance synced the claim's shortfall;
+      // the invoice UPDATE below must not overwrite it back to full.
+      const patientShortfall = r2(Number(data._insurance?.patient_shortfall_amount || 0));
+      if (patientShortfall > 0) {
+        data.total_receive = r2(Number(data.total_receive || 0) - patientShortfall);
+        data._insurance_amount = r2(Number(data._insurance_amount || 0) - patientShortfall);
+        newType = 'credit';
+        data.invoice_type = 'credit';
+      }
       for (const ret of loyaltyReturnRows) {
         await loyalty.applyReturnLoyalty(conn, {
           returnId: ret.id, postedNumber: ret.posted_number,
@@ -2028,7 +2158,11 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       await conn.query('DELETE FROM sale_invoice_items WHERE sale_invoice_id = ?', [id]);
 
       let submittedReceive = r2(Number(data.total_receive ?? 0));
-      if (newType === 'credit' && allocated > 0 && submittedReceive < allocated) {
+      const isSplitPutEarly = Array.isArray(data.split_payments) && data.split_payments.length > 0;
+      if (allocated > 0 && (isSplitPutEarly
+        || (newType === 'credit' && submittedReceive < allocated))) {
+        // Split legs are the direct money; stored total_receive also
+        // carries the already-allocated settle payments.
         submittedReceive = r2(submittedReceive + allocated);
       }
       const [docCols] = await conn.query(
@@ -2071,11 +2205,57 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       } else {
         saleHeaderAccountId = data.account_id !== undefined ? data.account_id : locked.account_id;
       }
-      const newSaleLegs = (isSplitPut || newSaleMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newSaleMethod))
-        ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null,
-          Math.max(0, r2(submittedReceive - allocated - Number(data._loyalty_amount || 0)
-            - Number(data._insurance_amount || 0))))
-        : [];
+      const directReceiveTarget = Math.max(0, r2(submittedReceive - allocated
+        - Number(data._loyalty_amount || 0) - Number(data._insurance_amount || 0)));
+      // Cleared-cheque edit: a cheque that already cleared has real money
+      // in the log. Treating the edited cheque as "moves nothing" made
+      // every unchanged edit withdraw the cleared amount (and a later
+      // re-clear deposit it again). Target logic: staying on cheque
+      // keeps the cleared money as the target on its account — an
+      // unchanged edit is a zero delta, an amount edit adjusts by the
+      // difference, a pending cheque (no money in the log) stays at 0,
+      // and switching away from cheque still refunds the old money.
+      const oldSaleNet = r2([...oldSaleMoney.values()].reduce((sum, v) => sum + v, 0));
+      const isClearedChequeEdit = !isSplitPut && oldSaleMethod === 'cheque'
+        && newSaleMethod === 'cheque' && oldSaleNet > 0.009;
+      let newSaleLegs;
+      if (isClearedChequeEdit) {
+        let targetAmount = directReceiveTarget;
+        if (targetAmount <= 0.009
+          && Math.abs(submittedReceive - r2(Number(locked.total_receive || 0))) <= 0.009) {
+          targetAmount = oldSaleNet;
+        }
+        const oldPositive = [...oldSaleMoney.entries()]
+          .filter(([, v]) => v > 0.009).sort((a, b) => b[1] - a[1]);
+        const targetAccountId = data.account_id !== undefined && data.account_id
+          ? Number(data.account_id)
+          : (oldPositive[0] ? Number(oldPositive[0][0]) : (locked.account_id || null));
+        let targetAccount = null;
+        if (targetAccountId) {
+          const [[accRow]] = await conn.query(
+            'SELECT * FROM accounts WHERE id = ? LIMIT 1', [targetAccountId]);
+          targetAccount = accRow || null;
+          if (!targetAccount && data.account_id) {
+            fail(422, {
+              message: 'The selected account does not exist.',
+              errors: { account_id: ['The selected account does not exist.'] },
+            });
+          }
+          if (targetAccount && data.account_id && targetAccount.type !== 'bank') {
+            fail(422, {
+              message: 'A cheque must clear into a bank account.',
+              errors: { account_id: ['A cheque must clear into a bank account.'] },
+            });
+          }
+        }
+        newSaleLegs = targetAmount > 0.009 && targetAccountId
+          ? [{ account: targetAccount || { id: targetAccountId }, amount: targetAmount, method: 'cheque' }]
+          : [];
+      } else {
+        newSaleLegs = (isSplitPut || newSaleMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newSaleMethod))
+          ? await resolveSaleReceiptLegs(conn, data, saleHeaderAccountId || null, directReceiveTarget)
+          : [];
+      }
       const newSaleMoney = new Map(); // accountId -> { account, amount, method }
       for (const leg of newSaleLegs) {
         const cur = newSaleMoney.get(leg.account.id);
@@ -2098,9 +2278,12 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         // the stored id is the cheque's bank when the body names one,
         // else the previously stored one — the clearance route
         // (POST /:id/cheque-status) uses it.
-        storedSaleAccountId = data.account_id !== undefined
-          ? (data.account_id ? Number(data.account_id) : null)
-          : (locked.account_id ?? null);
+        const chequeLeg = isClearedChequeEdit ? newSaleLegs[0] : null;
+        storedSaleAccountId = chequeLeg
+          ? chequeLeg.account.id
+          : (data.account_id !== undefined
+            ? (data.account_id ? Number(data.account_id) : null)
+            : (locked.account_id ?? null));
       }
 
       const updSets = [
@@ -2376,7 +2559,7 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       });
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: {
-        message: 'Sale invoice reversed successfully.', invoice: serialize(fresh),
+        message: 'Sale invoice reversed successfully.', invoice: serializeSaleInvoice(fresh),
         loyalty: loyaltyReversal, insurance: insuranceCancellation,
       } };
     });
@@ -2458,7 +2641,7 @@ router.post('/:id/cheque-status', requirePerm('sale-invoice.update'), async (req
       await deposit(conn, clearAccount, clearAmount, 'sale_invoice', id, `Cheque sale ${locked.posted_number} cleared`, req.user.id);
       await conn.query('UPDATE sale_invoices SET account_id = ? WHERE id = ?', [clearAccount.id, id]);
       const fresh = await loadInvoice(conn, id);
-      return { status: 200, body: { message: 'Cheque cleared. The sale amount has been deposited into ' + clearAccount.name + '.', invoice: serialize(fresh) } };
+      return { status: 200, body: { message: 'Cheque cleared. The sale amount has been deposited into ' + clearAccount.name + '.', invoice: serializeSaleInvoice(fresh) } };
     });
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {

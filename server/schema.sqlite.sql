@@ -1119,6 +1119,10 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   payment_id INTEGER NULL,
   due_date TEXT NULL,
+  payment_method VARCHAR(32) NULL,
+  account_id INTEGER NULL,
+  treasury_posted_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  cash_effect INTEGER NOT NULL DEFAULT 0,
   CONSTRAINT customer_ledgers_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_ledgers_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL
 );
@@ -1154,6 +1158,10 @@ CREATE TABLE IF NOT EXISTS supplier_ledgers (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   payment_id INTEGER NULL,
   due_date TEXT NULL,
+  payment_method VARCHAR(32) NULL,
+  account_id INTEGER NULL,
+  treasury_posted_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
+  cash_effect INTEGER NOT NULL DEFAULT 0,
   CONSTRAINT supplier_ledgers_supplier_id_fk FOREIGN KEY (supplier_id) REFERENCES suppliers (id) ON DELETE CASCADE,
   CONSTRAINT supplier_ledgers_purchase_invoice_id_fk FOREIGN KEY (purchase_invoice_id) REFERENCES purchase_invoices (id) ON DELETE SET NULL
 );

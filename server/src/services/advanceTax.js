@@ -106,6 +106,7 @@ const DEPOSITS_TABLE_SQLITE = `CREATE TABLE IF NOT EXISTS advance_tax_deposits (
   cpr_no VARCHAR(100) NULL,
   account_id INTEGER NULL,
   notes TEXT NULL,
+  idempotency_key VARCHAR(191) NULL,
   created_by INTEGER NULL,
   terminal_id INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
@@ -118,6 +119,7 @@ const DEPOSITS_TABLE_MYSQL = `CREATE TABLE IF NOT EXISTS advance_tax_deposits (
   cpr_no VARCHAR(100) NULL,
   account_id INTEGER NULL,
   notes TEXT NULL,
+  idempotency_key VARCHAR(191) NULL,
   created_by INTEGER NULL,
   terminal_id INTEGER NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP
@@ -153,10 +155,19 @@ function ensureAdvanceTaxSchema() {
       await addColumns('purchase_returns', RETURN_COLUMNS);
       await pool.query(entriesTableSql(isSqlite));
       await pool.query(isSqlite ? DEPOSITS_TABLE_SQLITE : DEPOSITS_TABLE_MYSQL);
+      // Idempotency key column for deposit tables created before it.
+      try {
+        const [depCols] = await pool.query('SHOW COLUMNS FROM advance_tax_deposits');
+        if (!depCols.some((c) => c.Field === 'idempotency_key')) {
+          await pool.query(
+            'ALTER TABLE advance_tax_deposits ADD COLUMN idempotency_key VARCHAR(191) NULL');
+        }
+      } catch (_) { /* migrator backstop */ }
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_adv_tax_invoice ON advance_tax_entries (invoice_type, invoice_id)',
         'CREATE INDEX IF NOT EXISTS idx_adv_tax_direction_date ON advance_tax_entries (direction, entry_date)',
         'CREATE INDEX IF NOT EXISTS idx_adv_tax_party ON advance_tax_entries (party_type, party_id)',
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_adv_tax_deposits_idem ON advance_tax_deposits (idempotency_key)',
       ]) {
         try { await pool.query(isSqlite ? idx : idx.replace('IF NOT EXISTS ', '')); } catch (_) { /* exists */ }
       }

@@ -1011,8 +1011,22 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       const newPiMethod = data.payment_method || locked.payment_method || 'cash';
       const oldPiAccount = await resolveInvoiceMoneyAccount(conn, locked);
       const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
-      const newPiCash = (newPiMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newPiMethod))
+      // Cleared-cheque edit (mirror of the sale PUT): staying on cheque
+      // after clearance keeps the cleared money as the target — an
+      // unchanged edit is a zero delta instead of depositing the cleared
+      // amount back. A pending cheque (nothing in the log) stays at 0;
+      // switching away from cheque still returns the old money.
+      const isClearedChequeEdit = oldPiMethod === 'cheque' && newPiMethod === 'cheque'
+        && oldPiCash > 0.009;
+      let newPiCash = (newPiMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(newPiMethod))
         ? Math.max(0, r2(Number(data.total_paid ?? 0) - allocated)) : 0;
+      if (isClearedChequeEdit) {
+        newPiCash = Math.max(0, r2(Number(data.total_paid ?? 0) - allocated));
+        if (newPiCash <= 0.009
+          && Math.abs(r2(Number(data.total_paid ?? 0)) - r2(Number(locked.total_paid || 0))) <= 0.009) {
+          newPiCash = oldPiCash;
+        }
+      }
       let newPiAccount = null;
       let storedAccountId;
       if (newPiMethod === 'cash') {
@@ -1026,6 +1040,19 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
         } else {
           storedAccountId = newAccountId ? Number(newAccountId) : null;
         }
+      } else if (isClearedChequeEdit) {
+        if (data.account_id) {
+          const [accRows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1',
+            [Number(data.account_id)]);
+          if (!accRows.length) vfail({ account_id: ['The selected account does not exist.'] });
+          if (accRows[0].type !== 'bank') {
+            vfail({ account_id: ['A cheque must clear from a bank account.'] });
+          }
+          newPiAccount = accRows[0];
+        } else {
+          newPiAccount = oldPiAccount;
+        }
+        storedAccountId = newPiAccount.id;
       } else {
         // cheque (or any other method that moves no money at PI level)
         storedAccountId = data.account_id !== undefined

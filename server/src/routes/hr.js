@@ -2,12 +2,11 @@
 // App\Services\HrPayrollService.
 //
 // NOTES / deltas vs Laravel:
-// - Account / cash-drawer / expense effects are NOT ported: the `accounts`,
-//   `account_transactions`, `expenses` and `expense_categories` tables do not
-//   exist in this MySQL DB (same deferral as payments.js: "Financial-account /
-//   cash-drawer effects are deferred to Phase 3"). Advances and payroll pays
-//   still record the HR rows and update advance_balance; payroll items get
-//   expense_id NULL and account_id only when explicitly supplied.
+// - Advances, repayments and payroll pays post real treasury movements:
+//   the account is resolved strictly by payment method (cash = canonical
+//   Cash in Hand, wallet = mobile_wallet, non-cash = matching active
+//   account or the default matching one), stored on the HR row and
+//   returned to the client. Cheque money moves only once cleared.
 // - There is no `commissions` table in Laravel; commissions are computed on
 //   the fly from sale_invoices (salesman_id / user_id attribution).
 // - `canViewHr` / `authorizeManage` from the controller are ported with
@@ -17,7 +16,8 @@ const { pool } = require('../db');
 const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDate } = require('../helpers');
 const { authMiddleware, requirePerm, can } = require('../auth');
 const { checkStringLengths } = require('../crud');
-const { createSystemExpenseTx } = require('../services/expenseHelper');
+const { createSystemExpenseTx, normalizeChequeStatus } = require('../services/expenseHelper');
+const { resolveMethodAccount, normalizePaymentMethod, withdraw, deposit } = require('./accounts');
 const { vfail } = require('../services/invoiceCalc');
 const advanceTax = require('../services/advanceTax');
 
@@ -83,7 +83,7 @@ const EMP_NUMERIC = new Set([
 const EMP_ENUMS = {
   employment_type: ['full_time', 'part_time', 'commission_only', 'contract'],
   commission_type: ['none', 'net_sales_percent', 'gross_profit_percent', 'fixed_per_invoice'],
-  payment_method: ['cash', 'bank_transfer', 'wallet', 'cheque'],
+  payment_method: ['cash', 'bank_transfer', 'wallet', 'mobile_wallet', 'cheque'],
   status: ['active', 'on_leave', 'inactive'],
 };
 const ATT_STATUSES = ['present', 'absent', 'late', 'half_day', 'paid_leave', 'holiday'];
@@ -199,6 +199,7 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
     validationError(res, errors);
     return null;
   }
+  if (data.payment_method) data.payment_method = normalizePaymentMethod(data.payment_method);
   return data;
 }
 
@@ -339,10 +340,17 @@ async function loadRunWithItems(conn, runId) {
     const [emps] = await conn.query(`SELECT * FROM employees WHERE id IN (${empIds.map(() => '?').join(',')})`, empIds);
     for (const e of emps) empById.set(Number(e.id), { ...e, account: null });
   }
+  const accIds = [...new Set(items.map((i) => i.account_id).filter(Boolean).map(Number))];
+  const accById = new Map();
+  if (accIds.length) {
+    const [accs] = await conn.query(
+      `SELECT id, name, type, current_balance FROM accounts WHERE id IN (${accIds.map(() => '?').join(',')})`, accIds);
+    for (const a of accs) accById.set(Number(a.id), a);
+  }
   run.items = items.map((it) => ({
     ...it,
     employee: empById.get(Number(it.employee_id)) || null,
-    account: null,
+    account: it.account_id ? (accById.get(Number(it.account_id)) || null) : null,
   }));
   run.generated_by_user = null;
   if (run.generated_by) {
@@ -376,6 +384,44 @@ async function generateAdvanceNumber(conn, dateStr) {
   const prefix = 'ADV-' + String(dateStr).slice(0, 10).replace(/-/g, '') + '-';
   const [[c]] = await conn.query('SELECT COUNT(*) AS n FROM employee_advances WHERE advance_number LIKE ?', [prefix + '%']);
   return prefix + String(Number(c.n) + 1).padStart(3, '0');
+}
+
+const HR_PAYMENT_METHODS = ['cash', 'bank_transfer', 'wallet', 'mobile_wallet', 'cheque'];
+
+// Net treasury movement posted for an advance/repayment row (advance =
+// withdrawal out, repayment = deposit in), derived from the ledger so a
+// pending cheque (nothing posted) and a legacy row (nothing posted) both
+// read as unposted, and reversals move only what actually moved.
+async function advancePostedMovementTx(conn, advanceId) {
+  const [rows] = await conn.query(
+    `SELECT account_id,
+       COALESCE(SUM(CASE WHEN type = 'withdrawal' THEN amount ELSE 0 END), 0) AS withdrawn,
+       COALESCE(SUM(CASE WHEN type = 'deposit' THEN amount ELSE 0 END), 0) AS deposited
+     FROM account_transactions
+     WHERE reference_type = 'employee_advance' AND reference_id = ?
+     GROUP BY account_id`,
+    [advanceId]);
+  return rows
+    .map((r) => ({
+      account_id: r.account_id,
+      withdrawn: r2(Number(r.withdrawn)),
+      deposited: r2(Number(r.deposited)),
+      netOut: r2(Number(r.withdrawn) - Number(r.deposited)),
+    }))
+    .filter((r) => Math.abs(r.netOut) >= 0.005);
+}
+
+function advanceChequeStatus(adv, posted) {
+  if (!adv || normalizePaymentMethod(adv.payment_method) !== 'cheque') return null;
+  return posted && posted.length ? 'cleared' : 'pending';
+}
+
+async function loadAdvanceAccount(conn, accountId) {
+  if (!accountId) return null;
+  const [[acc]] = await conn.query(
+    'SELECT id, name, type, current_balance, is_active, is_default FROM accounts WHERE id = ? LIMIT 1',
+    [accountId]);
+  return acc || null;
 }
 
 // ---------- routes ----------
@@ -764,12 +810,28 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
         `SELECT id, employee_code, name, department, designation, advance_balance FROM employees WHERE id IN (${empIds.map(() => '?').join(',')})`, empIds);
       for (const e of emps) empById.set(Number(e.id), e);
     }
-    // No `accounts` table exists in this DB, so account is always null here.
-    res.json(serialize(rows.map((r) => ({
-      ...r,
-      employee: empById.get(Number(r.employee_id)) || null,
-      account: null,
-    }))));
+    const accIds = [...new Set(rows.map((r) => r.account_id).filter(Boolean).map(Number))];
+    const accById = new Map();
+    if (accIds.length) {
+      const [accs] = await pool.query(
+        `SELECT id, name, type, current_balance FROM accounts WHERE id IN (${accIds.map(() => '?').join(',')})`, accIds);
+      for (const a of accs) accById.set(Number(a.id), a);
+    }
+    const out = [];
+    for (const r of rows) {
+      const posted = await advancePostedMovementTx(pool, r.id);
+      const [[reversal]] = await pool.query(
+        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+        [`REVERSAL:${r.advance_number}`]);
+      out.push({
+        ...r,
+        employee: empById.get(Number(r.employee_id)) || null,
+        account: r.account_id ? (accById.get(Number(r.account_id)) || null) : null,
+        cheque_status: advanceChequeStatus(r, posted),
+        is_reversed: !!reversal,
+      });
+    }
+    res.json(serialize(out));
   } catch (e) { next(e); }
 });
 
@@ -786,8 +848,12 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
       errors.amount = ['The amount must be at least 0.01.'];
     }
     if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
-      && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
+      && !HR_PAYMENT_METHODS.includes(String(body.payment_method))) {
       errors.payment_method = ['The selected payment method is invalid.'];
+    }
+    if (body.cheque_status !== undefined && body.cheque_status !== null && body.cheque_status !== ''
+      && !['pending', 'cleared', 'bounced'].includes(String(body.cheque_status))) {
+      errors.cheque_status = ['The selected cheque status is invalid.'];
     }
     // SQ8-BUG-01 (sibling): `date` was stored verbatim with no validation
     // at all — 2026-02-30 landed in employee_advances (pre-fix probe row
@@ -809,30 +875,206 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
       if (type === 'repayment' && amt > currentBalance + 0.009) {
         vfail({ amount: [`Repayment amount (${amt}) cannot exceed employee's outstanding advance balance (${currentBalance}).`] });
       }
+      // Resolve the treasury account strictly by method BEFORE writing:
+      // cash forces canonical Cash in Hand (stale bank id ignored),
+      // wallet normalizes to mobile_wallet, non-cash needs a matching
+      // active account or the default matching one — never cash.
+      const paymentMethod = normalizePaymentMethod(body.payment_method || 'cash');
+      const account = await resolveMethodAccount(
+        conn, body.account_id ? Number(body.account_id) : null, paymentMethod);
+      const chequeStatus = normalizeChequeStatus(body.cheque_status, paymentMethod);
       const newBalance = type === 'advance' ? r2(currentBalance + amt) : r2(Math.max(0, currentBalance - amt));
       const advanceNumber = await generateAdvanceNumber(conn, dateStr);
-      const paymentMethod = body.payment_method || 'cash';
       const [ins] = await conn.query(
         `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
            payment_method, account_id, reference_number, description, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [advanceNumber, empId, type, amt, newBalance, dateStr, paymentMethod,
-         body.account_id ? Number(body.account_id) : null,
+         account.id,
          body.reference_number ?? null,
          body.description ?? (type === 'advance' ? `Salary advance to ${employee.name}` : `Advance repayment from ${employee.name}`),
          req.user?.id ?? null]);
       await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newBalance, empId]);
-      // NOTE: no account withdraw/deposit — the `accounts` table does not exist
-      // in this DB (deferred to Phase 3, same as payments.js).
+      // Treasury posting: an advance pays money OUT, a repayment brings
+      // it IN. A cheque moves nothing until cleared. Physical cash may
+      // go negative (no counter snag); non-cash keeps the guard, so an
+      // over-balance bank advance 422s and rolls the whole row back.
+      if (!(paymentMethod === 'cheque' && chequeStatus !== 'cleared')) {
+        if (type === 'advance') {
+          await withdraw(conn, account, amt, 'employee_advance', ins.insertId,
+            `Salary advance ${advanceNumber} to ${employee.name}`, req.user?.id ?? null,
+            { allowNegative: account.type === 'cash' });
+        } else {
+          await deposit(conn, account, amt, 'employee_advance', ins.insertId,
+            `Advance repayment ${advanceNumber} from ${employee.name}`, req.user?.id ?? null);
+        }
+      }
       const [rows] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [ins.insertId]);
       const adv = rows[0];
       adv.employee = { ...employee, advance_balance: newBalance };
-      adv.account = null;
+      adv.account = await loadAdvanceAccount(conn, account.id);
+      adv.cheque_status = paymentMethod === 'cheque' ? (chequeStatus || 'pending') : null;
+      adv.is_reversed = false;
       return adv;
     });
     res.status(201).json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { account_id: [e.message] });
+    next(e);
+  }
+});
+
+// POST /api/hr/advances/:id/reverse — undo a mistaken advance/repayment:
+// posts an audited reversal row (type 'reversal', reference
+// REVERSAL:<advance_number> so it can never run twice), restores the
+// employee advance balance and reverses whatever treasury movement
+// actually posted (pending cheque / legacy unposted rows move nothing).
+router.post('/hr/advances/:id/reverse', requireManageHr, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM employee_advances WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const original = rows[0];
+      if (!['advance', 'repayment'].includes(original.type)) {
+        vfail({ type: [`A ${original.type} entry cannot be reversed from here.`] });
+      }
+      const [[existingReversal]] = await conn.query(
+        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+        [`REVERSAL:${original.advance_number}`]);
+      if (existingReversal) {
+        vfail({ advance: [`Advance ${original.advance_number} has already been reversed.`] });
+      }
+      const [empRows] = await conn.query(
+        'SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [original.employee_id]);
+      if (!empRows.length) vfail({ employee_id: ['The selected employee id is invalid.'] });
+      const employee = empRows[0];
+      const amt = r2(toNum(original.amount));
+      const currentBalance = r2(toNum(employee.advance_balance));
+      // Reversing an advance removes it from the outstanding balance —
+      // refuse if repayments have already consumed it (balance would go
+      // negative); reversing a repayment restores the balance.
+      let newBalance;
+      if (original.type === 'advance') {
+        if (amt > currentBalance + 0.009) {
+          vfail({ amount: [`Cannot reverse advance ${original.advance_number}: outstanding balance (${currentBalance}) is less than the advance (${amt}).`] });
+        }
+        newBalance = r2(currentBalance - amt);
+      } else {
+        newBalance = r2(currentBalance + amt);
+      }
+      const dateStr = todayStr();
+      const advanceNumber = await generateAdvanceNumber(conn, dateStr);
+      const [ins] = await conn.query(
+        `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
+           payment_method, account_id, payroll_item_id, reference_number, description, created_by)
+         VALUES (?, ?, 'reversal', ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        [advanceNumber, original.employee_id, amt, newBalance, dateStr,
+         normalizePaymentMethod(original.payment_method), original.account_id || null,
+         `REVERSAL:${original.advance_number}`,
+         `Reversal of ${original.type} ${original.advance_number} (${employee.name})`,
+         req.user?.id ?? null]);
+      await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newBalance, employee.id]);
+      const posted = await advancePostedMovementTx(conn, original.id);
+      for (const move of posted) {
+        const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+        if (!acc) continue;
+        if (move.netOut > 0) {
+          await deposit(conn, acc, move.netOut, 'employee_advance', ins.insertId,
+            `Reversal of advance ${original.advance_number} from ${employee.name}`, req.user?.id ?? null);
+        } else if (move.netOut < 0) {
+          await withdraw(conn, acc, Math.abs(move.netOut), 'employee_advance', ins.insertId,
+            `Reversal of repayment ${original.advance_number} to ${employee.name}`, req.user?.id ?? null,
+            { allowNegative: acc.type === 'cash' });
+        }
+      }
+      const [fresh] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [ins.insertId]);
+      const reversal = fresh[0];
+      reversal.employee = { ...employee, advance_balance: newBalance };
+      reversal.account = await loadAdvanceAccount(conn, reversal.account_id);
+      reversal.cheque_status = null;
+      reversal.reversed_advance_id = original.id;
+      reversal.reversed_advance_number = original.advance_number;
+      return reversal;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.status(201).json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { advance: [e.message] });
+    next(e);
+  }
+});
+
+// POST /api/hr/advances/:id/cheque-status — clear a cheque advance /
+// repayment (posts the treasury movement on its recorded bank account)
+// or bounce it back to unposted.
+router.post('/hr/advances/:id/cheque-status', requireManageHr, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const target = String((req.body || {}).cheque_status || (req.body || {}).status || '').trim().toLowerCase();
+    if (!['pending', 'cleared', 'bounced'].includes(target)) {
+      return validationError(res, { cheque_status: ['The selected cheque status is invalid.'] });
+    }
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM employee_advances WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const adv = rows[0];
+      if (normalizePaymentMethod(adv.payment_method) !== 'cheque'
+        || !['advance', 'repayment'].includes(adv.type)) {
+        vfail({ cheque_status: ['Only cheque advances/repayments have a cheque status.'] });
+      }
+      const [[reversal]] = await conn.query(
+        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+        [`REVERSAL:${adv.advance_number}`]);
+      if (reversal) vfail({ cheque_status: ['A reversed entry cannot change cheque status.'] });
+      const posted = await advancePostedMovementTx(conn, adv.id);
+      const amt = r2(toNum(adv.amount));
+      const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [adv.employee_id]);
+      const employee = empRows[0] || {};
+      if (target === 'cleared' && !posted.length) {
+        const account = await resolveMethodAccount(
+          conn, (req.body || {}).account_id || adv.account_id || null, 'cheque');
+        if (Number(account.id) !== Number(adv.account_id)) {
+          await conn.query('UPDATE employee_advances SET account_id = ? WHERE id = ?', [account.id, adv.id]);
+          adv.account_id = account.id;
+        }
+        if (adv.type === 'advance') {
+          await withdraw(conn, account, amt, 'employee_advance', adv.id,
+            `Cheque advance ${adv.advance_number} cleared to ${employee.name || ''}`.trim(), req.user?.id ?? null);
+        } else {
+          await deposit(conn, account, amt, 'employee_advance', adv.id,
+            `Cheque repayment ${adv.advance_number} cleared from ${employee.name || ''}`.trim(), req.user?.id ?? null);
+        }
+      } else if (target !== 'cleared' && posted.length) {
+        for (const move of posted) {
+          const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+          if (!acc) continue;
+          if (move.netOut > 0) {
+            await deposit(conn, acc, move.netOut, 'employee_advance', adv.id,
+              `Cheque ${target}: reversal of advance ${adv.advance_number}`, req.user?.id ?? null);
+          } else if (move.netOut < 0) {
+            await withdraw(conn, acc, Math.abs(move.netOut), 'employee_advance', adv.id,
+              `Cheque ${target}: reversal of repayment ${adv.advance_number}`, req.user?.id ?? null);
+          }
+        }
+      }
+      const [fresh] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [adv.id]);
+      const out = fresh[0];
+      out.employee = employee.id ? employee : null;
+      out.account = await loadAdvanceAccount(conn, out.account_id);
+      out.cheque_status = advanceChequeStatus(out, await advancePostedMovementTx(conn, out.id));
+      out.is_reversed = false;
+      return out;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { cheque_status: [e.message] });
     next(e);
   }
 });
@@ -963,7 +1205,7 @@ router.post('/hr/payroll-runs/generate', requireManageHr, async (req, res, next)
           other_deduction: otherDeduction,
           total_deductions: totalDeductions,
           net_payable: netPayable,
-          payment_method: existingItem?.payment_method || employee.payment_method,
+          payment_method: normalizePaymentMethod(existingItem?.payment_method || employee.payment_method || 'cash'),
         };
         if (existingItem) {
           const sets = Object.keys(payload).map((f) => `${f} = ?`).join(', ');
@@ -1055,104 +1297,133 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
   }
 });
 
+// Pay one payslip inside an existing transaction. Shared by single-pay
+// and pay-all so both resolve/store the treasury account identically:
+// cash forces canonical Cash in Hand (a preselected bank id is ignored),
+// wallet normalizes to mobile_wallet, non-cash uses the explicit
+// matching active account or the default matching one — never cash.
+// A cheque salary records its bank account on the expense but withdraws
+// only once cleared (POST /expenses/:id/cheque-status).
+async function payPayrollItemTx(conn, itemId, body, userId) {
+  const [rows] = await conn.query(
+    'SELECT * FROM payroll_items WHERE id = ? LIMIT 1 FOR UPDATE', [itemId]);
+  if (!rows.length) return null;
+  const item = rows[0];
+  if (item.payment_status === 'paid') {
+    vfail({ payment_status: ['This payslip has already been paid.'] });
+  }
+  const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [item.employee_id]);
+  const employee = empRows[0];
+  const [[run]] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
+  const paymentMethod = normalizePaymentMethod(
+    body.payment_method || item.payment_method || employee?.payment_method || 'cash');
+  const paymentDate = body.date ? String(body.date).slice(0, 10) : todayStr();
+  const netSalary = r2(item.net_payable);
+  // Resolve first: a method/account mismatch (or no matching account)
+  // 422s before the advance deduction or any row is touched.
+  const account = netSalary > 0
+    ? await resolveMethodAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod)
+    : null;
+  // 1. Recover advance deduction from the employee's balance.
+  const advDeduct = r2(toNum(item.advance_deduction));
+  if (advDeduct > 0 && employee) {
+    const currentAdv = r2(toNum(employee.advance_balance));
+    const actualDeduct = Math.min(advDeduct, currentAdv);
+    if (actualDeduct > 0) {
+      const newAdvBalance = r2(Math.max(0, currentAdv - actualDeduct));
+      const advanceNumber = await generateAdvanceNumber(conn, paymentDate);
+      await conn.query(
+        `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
+           payment_method, payroll_item_id, reference_number, description, created_by)
+         VALUES (?, ?, 'payroll_deduction', ?, ?, ?, 'payroll_deduction', ?, ?, ?, ?)`,
+        [advanceNumber, employee.id, actualDeduct, newAdvBalance, paymentDate, item.id,
+         run?.run_number ?? null,
+         `Payroll advance deduction (${run?.period_month}) for ${employee.name}`,
+         userId ?? null]);
+      await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newAdvBalance, employee.id]);
+    }
+  }
+  // 2. Record operating Expense & treasury withdrawal (cash may go
+  //    negative; cheque pending withdraws nothing yet).
+  let expenseId = null;
+  const expenseResult = {};
+  if (netSalary > 0) {
+    expenseId = await createSystemExpenseTx(conn, {
+      categoryName: 'Staff Salaries & Payroll',
+      categoryDescription: 'Employee payroll & salary payouts',
+      amount: netSalary,
+      date: paymentDate,
+      paymentMethod,
+      accountId: account.id,
+      referenceNumber: run?.run_number ?? null,
+      payee: employee.name,
+      description: `Payroll (${run?.period_month || paymentDate.slice(0, 7)}) — ${employee.name}`,
+      userId: userId ?? null,
+      withdrawAccount: true,
+      chequeStatus: body.cheque_status || null,
+      result: expenseResult,
+    });
+  }
+  const resolvedAccountId = expenseResult.accountId ?? (account ? account.id : null);
+  await conn.query(
+    `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
+       expense_id = ?, paid_at = ? WHERE id = ?`,
+    [paymentMethod, resolvedAccountId, expenseId, nowDateTime(), item.id]);
+  await recalculateRunTotals(conn, item.payroll_run_id);
+  const [fresh] = await conn.query('SELECT * FROM payroll_items WHERE id = ? LIMIT 1', [item.id]);
+  const out = fresh[0];
+  const [freshEmp] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [item.employee_id]);
+  out.employee = freshEmp[0] || null;
+  const [freshRun] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
+  out.payroll_run = freshRun[0] || null;
+  out.account = await loadAdvanceAccount(conn, out.account_id);
+  if (expenseId) {
+    const [freshExp] = await conn.query(
+      'SELECT id, expense_number, amount, date, payment_method, account_id FROM expenses WHERE id = ? LIMIT 1',
+      [expenseId]);
+    out.expense = freshExp[0]
+      ? { ...freshExp[0], cheque_status: expenseResult.chequeStatus ?? null }
+      : null;
+  } else {
+    out.expense = null;
+  }
+  out.cheque_status = expenseResult.chequeStatus ?? null;
+  return out;
+}
+
+function validatePayBody(body, res) {
+  const errors = {};
+  if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
+    && !HR_PAYMENT_METHODS.includes(String(body.payment_method))) {
+    errors.payment_method = ['The selected payment method is invalid.'];
+  }
+  if (body.cheque_status !== undefined && body.cheque_status !== null && body.cheque_status !== ''
+    && !['pending', 'cleared', 'bounced'].includes(String(body.cheque_status))) {
+    errors.cheque_status = ['The selected cheque status is invalid.'];
+  }
+  // SQ8-BUG-01 (sibling): `date` was stored verbatim (advance rows +
+  // expense date) with no validation. Strict calendar check, before the
+  // item lookup, so an impossible date 422s even for a missing payslip.
+  if (body.date !== undefined && body.date !== null && body.date !== ''
+    && !isCalendarDate(String(body.date))) {
+    errors.date = ['The date is not a valid date.'];
+  }
+  if (Object.keys(errors).length) { validationError(res, errors); return false; }
+  return true;
+}
+
 // POST /api/hr/payroll-items/:id/pay
 router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const body = req.body || {};
-    const errors = {};
-    if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
-      && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
-      errors.payment_method = ['The selected payment method is invalid.'];
-    }
-    // SQ8-BUG-01 (sibling): `date` was stored verbatim (advance rows +
-    // expense date) with no validation. Strict calendar check, before the
-    // item lookup, so an impossible date 422s even for a missing payslip.
-    if (body.date !== undefined && body.date !== null && body.date !== ''
-      && !isCalendarDate(String(body.date))) {
-      errors.date = ['The date is not a valid date.'];
-    }
-    if (Object.keys(errors).length) return validationError(res, errors);
-    const result = await withTx(async (conn) => {
-      const [rows] = await conn.query(
-        'SELECT * FROM payroll_items WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
-      if (!rows.length) return null;
-      const item = rows[0];
-      if (item.payment_status === 'paid') {
-        vfail({ payment_status: ['This payslip has already been paid.'] });
-      }
-      const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [item.employee_id]);
-      const employee = empRows[0];
-      const [[run]] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
-      const paymentMethod = body.payment_method || item.payment_method || employee?.payment_method || 'cash';
-      const accountId = body.account_id ? Number(body.account_id) : null;
-      const paymentDate = body.date ? String(body.date).slice(0, 10) : todayStr();
-      // 1. Recover advance deduction from the employee's balance.
-      const advDeduct = r2(toNum(item.advance_deduction));
-      if (advDeduct > 0 && employee) {
-        const currentAdv = r2(toNum(employee.advance_balance));
-        const actualDeduct = Math.min(advDeduct, currentAdv);
-        if (actualDeduct > 0) {
-          const newAdvBalance = r2(Math.max(0, currentAdv - actualDeduct));
-          const advanceNumber = await generateAdvanceNumber(conn, paymentDate);
-          await conn.query(
-            `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
-               payment_method, payroll_item_id, reference_number, description, created_by)
-             VALUES (?, ?, 'payroll_deduction', ?, ?, ?, 'payroll_deduction', ?, ?, ?, ?)`,
-            [advanceNumber, employee.id, actualDeduct, newAdvBalance, paymentDate, item.id,
-             run?.run_number ?? null,
-             `Payroll advance deduction (${run?.period_month}) for ${employee.name}`,
-             req.user?.id ?? null]);
-          await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newAdvBalance, employee.id]);
-        }
-      }
-      // 2. Record operating Expense & treasury withdrawal.
-      const netSalary = r2(item.net_payable);
-      let expenseId = null;
-      if (netSalary > 0) {
-        expenseId = await createSystemExpenseTx(conn, {
-          categoryName: 'Staff Salaries & Payroll',
-          categoryDescription: 'Employee payroll & salary payouts',
-          amount: netSalary,
-          date: paymentDate,
-          paymentMethod,
-          accountId,
-          referenceNumber: run?.run_number ?? null,
-          payee: employee.name,
-          description: `Payroll (${run?.period_month || paymentDate.slice(0, 7)}) — ${employee.name}`,
-          userId: req.user?.id ?? null,
-          withdrawAccount: true,
-        });
-      }
-      await conn.query(
-        `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
-           expense_id = ?, paid_at = ? WHERE id = ?`,
-        [paymentMethod, accountId, expenseId, nowDateTime(), id]);
-      await recalculateRunTotals(conn, item.payroll_run_id);
-      const [fresh] = await conn.query('SELECT * FROM payroll_items WHERE id = ? LIMIT 1', [id]);
-      const out = fresh[0];
-      const [freshEmp] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [item.employee_id]);
-      out.employee = freshEmp[0] || null;
-      const [freshRun] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
-      out.payroll_run = freshRun[0] || null;
-      if (out.account_id) {
-        const [freshAcc] = await conn.query('SELECT id, name, type, current_balance FROM accounts WHERE id = ? LIMIT 1', [out.account_id]);
-        out.account = freshAcc[0] || null;
-      } else {
-        out.account = null;
-      }
-      if (expenseId) {
-        const [freshExp] = await conn.query('SELECT id, expense_number, amount, date FROM expenses WHERE id = ? LIMIT 1', [expenseId]);
-        out.expense = freshExp[0] || null;
-      } else {
-        out.expense = null;
-      }
-      return out;
-    });
+    if (!validatePayBody(body, res)) return;
+    const result = await withTx((conn) => payPayrollItemTx(conn, id, body, req.user?.id));
     if (!result) return res.status(404).json({ message: 'Not found' });
     res.json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { account_id: [e.message] });
     next(e);
   }
 });
@@ -1162,82 +1433,27 @@ router.post('/hr/payroll-runs/:id/pay-all', requireManageHr, async (req, res, ne
   try {
     const id = Number(req.params.id);
     const body = req.body || {};
-    const errors = {};
-    if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
-      && !['cash', 'bank_transfer', 'wallet', 'cheque'].includes(String(body.payment_method))) {
-      errors.payment_method = ['The selected payment method is invalid.'];
-    }
-    // SQ8-BUG-01 (sibling): `date` was stored verbatim on every paid item's
-    // advance rows + expense. Validated here, before the run lookup, so an
-    // impossible date 422s without touching any payslip.
-    if (body.date !== undefined && body.date !== null && body.date !== ''
-      && !isCalendarDate(String(body.date))) {
-      errors.date = ['The date is not a valid date.'];
-    }
-    if (Object.keys(errors).length) return validationError(res, errors);
+    if (!validatePayBody(body, res)) return;
     const [runRows] = await pool.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [id]);
     if (!runRows.length) return res.status(404).json({ message: 'Not found' });
     const [items] = await pool.query(
       "SELECT id FROM payroll_items WHERE payroll_run_id = ? AND payment_status != 'paid' ORDER BY id", [id]);
-    // Pay one by one in separate transactions, like Laravel's nested payPayrollItem calls.
+    // Pay one by one in separate transactions, like Laravel's nested
+    // payPayrollItem calls. When the body omits method/account, each
+    // payslip resolves its own method's default matching account.
     for (const it of items) {
-      // Reuse the same logic as the single-pay route via an internal call.
       await withTx(async (conn) => {
-        const [rows] = await conn.query('SELECT * FROM payroll_items WHERE id = ? LIMIT 1 FOR UPDATE', [it.id]);
+        const [rows] = await conn.query(
+          'SELECT payment_status FROM payroll_items WHERE id = ? LIMIT 1', [it.id]);
         if (!rows.length || rows[0].payment_status === 'paid') return;
-        const item = rows[0];
-        const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [item.employee_id]);
-        const employee = empRows[0];
-        const [[run]] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
-        const paymentMethod = body.payment_method || item.payment_method || employee?.payment_method || 'cash';
-        const accountId = body.account_id ? Number(body.account_id) : null;
-        const paymentDate = body.date ? String(body.date).slice(0, 10) : todayStr();
-        const advDeduct = r2(toNum(item.advance_deduction));
-        if (advDeduct > 0 && employee) {
-          const currentAdv = r2(toNum(employee.advance_balance));
-          const actualDeduct = Math.min(advDeduct, currentAdv);
-          if (actualDeduct > 0) {
-            const newAdvBalance = r2(Math.max(0, currentAdv - actualDeduct));
-            const advanceNumber = await generateAdvanceNumber(conn, paymentDate);
-            await conn.query(
-              `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
-                 payment_method, payroll_item_id, reference_number, description, created_by)
-               VALUES (?, ?, 'payroll_deduction', ?, ?, ?, 'payroll_deduction', ?, ?, ?, ?)`,
-              [advanceNumber, employee.id, actualDeduct, newAdvBalance, paymentDate, item.id,
-               run?.run_number ?? null,
-               `Payroll advance deduction (${run?.period_month}) for ${employee.name}`,
-               req.user?.id ?? null]);
-            await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newAdvBalance, employee.id]);
-          }
-        }
-        const netSalary = r2(item.net_payable);
-        let expenseId = null;
-        if (netSalary > 0) {
-          expenseId = await createSystemExpenseTx(conn, {
-            categoryName: 'Staff Salaries & Payroll',
-            categoryDescription: 'Employee payroll & salary payouts',
-            amount: netSalary,
-            date: paymentDate,
-            paymentMethod,
-            accountId,
-            referenceNumber: run?.run_number ?? null,
-            payee: employee.name,
-            description: `Payroll (${run?.period_month || paymentDate.slice(0, 7)}) — ${employee.name}`,
-            userId: req.user?.id ?? null,
-            withdrawAccount: true,
-          });
-        }
-        await conn.query(
-          `UPDATE payroll_items SET payment_status = 'paid', payment_method = ?, account_id = ?,
-             expense_id = ?, paid_at = ? WHERE id = ?`,
-          [paymentMethod, accountId, expenseId, nowDateTime(), item.id]);
-        await recalculateRunTotals(conn, item.payroll_run_id);
+        await payPayrollItemTx(conn, it.id, body, req.user?.id);
       });
     }
     const run = await loadRunWithItems(pool, id);
     res.json(serialize(run));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { account_id: [e.message] });
     next(e);
   }
 });

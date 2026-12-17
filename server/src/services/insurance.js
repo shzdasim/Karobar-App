@@ -51,6 +51,14 @@ const SALE_INVOICE_COLUMNS = [
   ['insurance_pre_auth_no', 'VARCHAR(100) NULL'],
   ['insurance_claim_no', 'VARCHAR(100) NULL'],
 ];
+const CLAIM_COLUMNS = [
+  ['patient_shortfall_amount', 'DECIMAL(15,2) NOT NULL DEFAULT 0'],
+];
+const CLAIM_PAYMENT_COLUMNS = [
+  ['cheque_status', 'VARCHAR(16) NULL'],
+  ['cleared_at', 'DATETIME NULL'],
+  ['reversed_at', 'DATETIME NULL'],
+];
 const SALE_RETURN_COLUMNS = [
   ['insurance_patient_amount', 'DECIMAL(15,2) NULL'],
   ['insurance_claim_reduction', 'DECIMAL(15,2) NULL'],
@@ -349,6 +357,8 @@ function ensureInsuranceSchema() {
           CONSTRAINT insurance_ledger_user_fk FOREIGN KEY (created_by) REFERENCES users (id) ON DELETE SET NULL
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       }
+      await addColumns('insurance_claims', CLAIM_COLUMNS);
+      await addColumns('insurance_claim_payments', CLAIM_PAYMENT_COLUMNS);
       await ensureActorEventsTable().catch(() => {});
     })().catch((e) => { schemaReady = null; throw e; });
   }
@@ -546,6 +556,83 @@ async function syncClaimLedger(conn, claim, { entryType, reason, saleReturnId = 
   return { delta, balance_after: row.balance_after };
 }
 
+// Patient shortfall: when the payer approves less than the claim (or
+// rejects it), the difference does not vanish — the patient owes it.
+// Stored sale total_receive includes the FULL insurer share, so the
+// shortfall is backed out of total_receive (remaining due then shows
+// exactly the patient receivable) and the customer invoice ledger is
+// synced to the same balance. patient_shortfall_amount on the claim is
+// the amount currently backed out, so every sync is a delta and
+// re-approval / reopening / returns restore it exactly.
+function patientShortfallFor(claim) {
+  const claimAmount = r2(Number(claim.claim_amount || 0));
+  if (claim.status === 'rejected') return claimAmount;
+  if (['approved', 'partially_paid', 'paid'].includes(claim.status)
+    && claim.approved_amount !== null && claim.approved_amount !== undefined) {
+    return Math.max(0, r2(claimAmount - Number(claim.approved_amount)));
+  }
+  return 0;
+}
+
+async function syncPatientShortfall(conn, claim, { userId = null, adjustInvoice = true } = {}) {
+  const desired = patientShortfallFor(claim);
+  const stored = r2(Number(claim.patient_shortfall_amount || 0));
+  const delta = r2(desired - stored);
+  if (delta === 0) return desired;
+  await conn.query(
+    'UPDATE insurance_claims SET patient_shortfall_amount = ? WHERE id = ?',
+    [desired, claim.id]);
+  claim.patient_shortfall_amount = desired;
+  if (!adjustInvoice || !claim.sale_invoice_id) return desired;
+  const [invRows] = await conn.query(
+    'SELECT * FROM sale_invoices WHERE id = ? LIMIT 1 FOR UPDATE', [claim.sale_invoice_id]);
+  const invoice = invRows[0];
+  if (!invoice || invoice.status === 'reversed') return desired;
+  const newReceive = Math.max(0, r2(Number(invoice.total_receive || 0) - delta));
+  const remainingDue = Math.max(0, r2(Number(invoice.total || 0) - newReceive));
+  await conn.query(
+    `UPDATE sale_invoices SET total_receive = ?,
+       invoice_type = CASE WHEN ? > 0 AND ? > 0 THEN 'credit' ELSE invoice_type END
+     WHERE id = ?`,
+    [newReceive, desired, remainingDue, invoice.id]);
+  // Customer ledger: the invoice row (created for credit sales, or here
+  // when a shortfall first makes a debit bill partly receivable) shows
+  // direct receipt and the balance still owed by the patient. Allocated
+  // settle payments have their own ledger rows, so they are excluded
+  // from total_received here to avoid double-counting.
+  const [[allocRow]] = await conn.query(
+    `SELECT COALESCE(SUM(pa.amount), 0) AS s FROM payment_allocations pa
+       JOIN payments p ON p.id = pa.payment_id
+      WHERE pa.invoice_type = 'sale_invoice' AND pa.invoice_id = ? AND p.status = 'posted'`,
+    [invoice.id]).catch(() => [[{ s: 0 }]]);
+  const allocated = r2(Number(allocRow?.s || 0));
+  const directReceived = Math.min(
+    Math.max(0, r2(newReceive - allocated)), r2(Number(invoice.total || 0)));
+  const [ledRows] = await conn.query(
+    `SELECT * FROM customer_ledgers
+      WHERE sale_invoice_id = ? AND entry_type = 'invoice' ORDER BY id ASC LIMIT 1`,
+    [invoice.id]);
+  if (ledRows.length) {
+    await conn.query(
+      `UPDATE customer_ledgers SET invoice_total = ?, total_received = ?,
+         balance_remaining = ? WHERE id = ?`,
+      [r2(Number(invoice.total || 0)), directReceived, remainingDue, ledRows[0].id]);
+  } else if (desired > 0 && remainingDue > 0) {
+    await conn.query(
+      `INSERT INTO customer_ledgers
+         (customer_id, sale_invoice_id, entry_type, is_manual, entry_date, due_date,
+          posted_number, invoice_total, total_received, balance_remaining,
+          credited_amount, payment_ref, description, created_by)
+       VALUES (?, ?, 'invoice', 0, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+      [invoice.customer_id, invoice.id, dateOnly(invoice.date),
+       dateOnly(invoice.due_date), invoice.posted_number,
+       r2(Number(invoice.total || 0)), directReceived, remainingDue,
+       `Sale invoice ${invoice.posted_number} (insurance shortfall Rs. ${desired.toFixed(2)} payable by patient)`,
+       userId]);
+  }
+  return desired;
+}
+
 async function loadClaimByInvoice(conn, invoiceId) {
   const [rows] = await conn.query(
     'SELECT * FROM insurance_claims WHERE sale_invoice_id = ? LIMIT 1', [invoiceId]);
@@ -585,12 +672,13 @@ async function applySaleInsurance(conn, {
       reason: `Insurance removed on edit of ${postedNumber || `sale #${invoiceId}`}`,
       userId,
     });
+    await syncPatientShortfall(conn, cancelled, { userId, adjustInvoice: false });
     await emitActorEvent(conn, {
       action: 'insurance_claim_cancelled', entityType: 'insurance_claim', entityId: existing.id,
       detail: { sale_invoice_id: invoiceId, posted_number: postedNumber, reason: 'insurance_removed_on_edit' },
     });
     return { claim_id: Number(existing.id), status: 'cancelled', claim_amount: 0,
-      patient_amount: 0, insurer_amount: 0 };
+      patient_amount: 0, insurer_amount: 0, patient_shortfall_amount: 0 };
   }
   const claimDate = dateOnly(date);
   let claim;
@@ -690,12 +778,14 @@ async function applySaleInsurance(conn, {
        split.annual_remaining, preAuthNo || null, claimNo || null,
        nowStr(), existing.id]);
     claim = await loadClaim(conn, existing.id);
+    var patientShortfall = 0;
     await syncClaimLedger(conn, claim, {
       entryType: 'claim_adjusted',
       reason: `Claim recalculated on edit of ${postedNumber || `sale #${invoiceId}`}`,
       userId,
       detail: { posted_number: postedNumber, returned_total: returned },
     });
+    patientShortfall = await syncPatientShortfall(conn, claim, { userId, adjustInvoice: false });
     await emitActorEvent(conn, {
       action: 'insurance_claim_adjusted', entityType: 'insurance_claim', entityId: claim.id,
       detail: {
@@ -707,6 +797,7 @@ async function applySaleInsurance(conn, {
   return {
     claim_id: Number(claim.id), status: claim.status,
     claim_amount: r2(Number(claim.claim_amount || 0)),
+    patient_shortfall_amount: r2(Number(patientShortfall || 0)),
     patient_amount: split.patient_amount, insurer_amount: split.insurer_amount,
     payer_id: split.payer_id, payer_name: split.payer_name,
     member_no: split.member_no, pre_auth_no: preAuthNo || null,
@@ -727,6 +818,7 @@ async function cancelClaimForInvoice(conn, { invoiceId, postedNumber = null, rea
     entryType: 'claim_cancelled', reason, userId,
     detail: { posted_number: postedNumber },
   });
+  await syncPatientShortfall(conn, cancelled, { userId, adjustInvoice: false });
   await emitActorEvent(conn, {
     action: 'insurance_claim_cancelled', entityType: 'insurance_claim', entityId: claim.id,
     detail: { sale_invoice_id: invoiceId, posted_number: postedNumber, reason },
@@ -828,6 +920,7 @@ async function syncClaimForReturn(conn, {
     userId,
     detail: { cumulative_returns: cumulative, remaining_total: after.total },
   });
+  const patientShortfall = await syncPatientShortfall(conn, fresh, { userId });
   await emitActorEvent(conn, {
     action: 'insurance_claim_return_adjustment', entityType: 'insurance_claim',
     entityId: claim.id,
@@ -842,6 +935,7 @@ async function syncClaimForReturn(conn, {
     claim_amount: after.insurer_amount,
     patient_amount: patientForReturn,
     claim_reduction: r2(Math.max(0, r2(Number(returnTotal || 0)) - patientForReturn)),
+    patient_shortfall_amount: patientShortfall,
     ledger_delta: delta,
   };
 }
@@ -909,6 +1003,7 @@ async function transitionClaim(conn, claim, { to, approvedAmount, rejectionReaso
       : `Claim ${from} -> ${to}`,
     userId,
   });
+  await syncPatientShortfall(conn, fresh, { userId });
   await emitActorEvent(conn, {
     action: `insurance_claim_${to}`, entityType: 'insurance_claim', entityId: claim.id,
     detail: {
@@ -954,6 +1049,7 @@ function serializeClaim(row) {
     claim_amount: claimAmount,
     approved_amount: approved,
     paid_amount: paid,
+    patient_shortfall_amount: r2(Number(row.patient_shortfall_amount || 0)),
     outstanding,
     aging_bucket: outstanding > 0 ? agingBucket(row.claim_date) : null,
     claim_date: dateOnly(row.claim_date),
@@ -980,6 +1076,8 @@ module.exports = {
   claimLedgerSum,
   insertLedger,
   syncClaimLedger,
+  patientShortfallFor,
+  syncPatientShortfall,
   loadClaimByInvoice,
   loadClaim,
   assertClaimNotPaid,

@@ -310,8 +310,10 @@ export default function RecordPaymentModal({
       }))
       .filter((a) => a.amount > 0);
 
-    const idempotencyKey = `pay-${partyType}-${partyId}-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-
+    // No explicit idempotency key: the axios interceptor mints a managed
+    // key per payment action (same key on an identical retry, fresh key
+    // when the amount/details change or after success/409). Minting a
+    // fresh key here on every submit defeated dedup on a lost response.
     try {
       setSubmitting(true);
       const res = await axios.post("/api/payments", {
@@ -327,7 +329,6 @@ export default function RecordPaymentModal({
         cheque_date: paymentMethod.value === "cheque" ? (chequeDate || paymentDate) : undefined,
         cheque_status: paymentMethod.value === "cheque" ? chequeStatus : undefined,
         notes: notes.trim() || null,
-        idempotency_key: idempotencyKey,
         allocations: payloadAllocations,
       });
 

@@ -50,6 +50,30 @@ const ATTENDANCE_STATUSES = [
   { value: "holiday", label: "Holiday / Off", badge: "bg-slate-500/15 text-slate-700 dark:text-slate-300 border-slate-500/30" },
 ];
 
+// HR payment methods normalize 'wallet' -> 'mobile_wallet' (the treasury
+// account type). The default account for a method is the active matching
+// account flagged is_default (cash = canonical Cash in Hand), else the
+// first active matching account — never the first treasury account, which is
+// typically a bank and preselected itself for cash salary/advances.
+const normalizeHrMethod = (m) => (m === "wallet" ? "mobile_wallet" : m || "cash");
+const HR_METHOD_ACCOUNT_TYPE = {
+  cash: "cash",
+  bank_transfer: "bank",
+  mobile_wallet: "mobile_wallet",
+  cheque: "bank",
+};
+function matchingTreasuryAccounts(accounts, method) {
+  const type = HR_METHOD_ACCOUNT_TYPE[normalizeHrMethod(method)];
+  if (!type) return [];
+  return (accounts || [])
+    .filter((a) => a.type === type && a.is_active)
+    .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || Number(a.id) - Number(b.id));
+}
+function defaultTreasuryAccountId(accounts, method) {
+  const match = matchingTreasuryAccounts(accounts, method)[0];
+  return match ? String(match.id) : "";
+}
+
 export default function HrPayrollCenter() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { isDark, theme } = useTheme();
@@ -403,7 +427,7 @@ export default function HrPayrollCenter() {
       commission_rate: String(emp.commission_rate ?? 0),
       monthly_sales_target: String(emp.monthly_sales_target ?? 0),
       target_bonus_amount: String(emp.target_bonus_amount ?? 0),
-      payment_method: emp.payment_method || "cash",
+      payment_method: normalizeHrMethod(emp.payment_method),
       bank_name: emp.bank_name || "",
       bank_account_number: emp.bank_account_number || "",
       status: emp.status || "active",
@@ -526,7 +550,7 @@ export default function HrPayrollCenter() {
 
   // Staff Advance / Repayment Modal Handlers
   const handleOpenAdvanceModal = (preselectedEmp = null, type = "advance") => {
-    const defAcc = treasuryAccounts[0]?.id ? String(treasuryAccounts[0].id) : "";
+    const defAcc = defaultTreasuryAccountId(treasuryAccounts, "cash");
     setAdvanceForm({
       employee_id: preselectedEmp ? String(preselectedEmp.id) : employees[0]?.id ? String(employees[0].id) : "",
       type,
@@ -564,11 +588,34 @@ export default function HrPayrollCenter() {
     } catch (err) {
       const msg =
         err?.response?.data?.errors?.amount?.[0] ||
+        err?.response?.data?.errors?.account_id?.[0] ||
         err?.response?.data?.message ||
         "Failed to record advance transaction.";
       toast.error(msg);
     } finally {
       setSavingAdvance(false);
+    }
+  };
+
+  const handleReverseAdvance = async (adv) => {
+    if (
+      !window.confirm(
+        `Reverse ${adv.type} ${adv.advance_number} (${fmtCurrency(adv.amount)})? This restores the advance balance and reverses the treasury movement.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await axios.post(`/api/hr/advances/${adv.id}/reverse`, {});
+      toast.success(`Reversed ${adv.advance_number}`);
+      await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.errors?.amount?.[0] ||
+          err?.response?.data?.errors?.advance?.[0] ||
+          err?.response?.data?.message ||
+          "Failed to reverse advance transaction."
+      );
     }
   };
 
@@ -1443,7 +1490,7 @@ export default function HrPayrollCenter() {
                     onClick={() => {
                       setPayForm({
                         payment_method: "cash",
-                        account_id: treasuryAccounts[0]?.id ? String(treasuryAccounts[0].id) : "",
+                        account_id: defaultTreasuryAccountId(treasuryAccounts, "cash"),
                         date: todayIso,
                       });
                       setPayAllRunModal(activePayrollRun);
@@ -1624,10 +1671,11 @@ export default function HrPayrollCenter() {
                                     type="button"
                                     onClick={() => {
                                       setPayForm({
-                                        payment_method: item.payment_method || "cash",
-                                        account_id: treasuryAccounts[0]?.id
-                                          ? String(treasuryAccounts[0].id)
-                                          : "",
+                                        payment_method: normalizeHrMethod(item.payment_method),
+                                        account_id: defaultTreasuryAccountId(
+                                          treasuryAccounts,
+                                          item.payment_method
+                                        ),
                                         date: todayIso,
                                       });
                                       setPayingPayslip(item);
@@ -1711,12 +1759,13 @@ export default function HrPayrollCenter() {
                     <th className="py-2 px-3 text-right">Amount</th>
                     <th className="py-2 px-3 text-right">Balance After</th>
                     <th className="py-2 px-3">Description</th>
+                    <th className="py-2 px-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                   {advances.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-6 text-center text-slate-400">
+                      <td colSpan={9} className="py-6 text-center text-slate-400">
                         No staff advance transactions recorded yet.
                       </td>
                     </tr>
@@ -1743,6 +1792,8 @@ export default function HrPayrollCenter() {
                               ? "Advance Disbursed"
                               : adv.type === "payroll_deduction"
                               ? "Payroll Recovery"
+                              : adv.type === "reversal"
+                              ? "Reversal"
                               : "Cash Repayment"}
                           </span>
                         </td>
@@ -1761,6 +1812,19 @@ export default function HrPayrollCenter() {
                           {fmtCurrency(adv.balance_after)}
                         </td>
                         <td className="py-2 px-3 text-slate-500">{adv.description}</td>
+                        <td className="py-2 px-3">
+                          {["advance", "repayment"].includes(adv.type) && !adv.is_reversed ? (
+                            <button
+                              type="button"
+                              onClick={() => handleReverseAdvance(adv)}
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                            >
+                              Reverse
+                            </button>
+                          ) : adv.is_reversed ? (
+                            <span className="text-[10px] uppercase font-bold text-slate-400">Reversed</span>
+                          ) : null}
+                        </td>
                       </tr>
                     ))
                   )}
@@ -2188,7 +2252,7 @@ export default function HrPayrollCenter() {
                   >
                     <option value="cash">Cash</option>
                     <option value="bank_transfer">Bank Transfer</option>
-                    <option value="wallet">Mobile Wallet (JazzCash / Easypaisa)</option>
+                    <option value="mobile_wallet">Mobile Wallet (JazzCash / Easypaisa)</option>
                     <option value="cheque">Cheque</option>
                   </select>
                 </div>
@@ -2314,13 +2378,17 @@ export default function HrPayrollCenter() {
                   <select
                     value={advanceForm.payment_method}
                     onChange={(e) =>
-                      setAdvanceForm((p) => ({ ...p, payment_method: e.target.value }))
+                      setAdvanceForm((p) => ({
+                        ...p,
+                        payment_method: e.target.value,
+                        account_id: defaultTreasuryAccountId(treasuryAccounts, e.target.value),
+                      }))
                     }
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
                     <option value="cash">Cash</option>
                     <option value="bank_transfer">Bank Transfer</option>
-                    <option value="wallet">Mobile Wallet</option>
+                    <option value="mobile_wallet">Mobile Wallet</option>
                     <option value="cheque">Cheque</option>
                   </select>
                 </div>
@@ -2331,8 +2399,8 @@ export default function HrPayrollCenter() {
                     onChange={(e) => setAdvanceForm((p) => ({ ...p, account_id: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
-                    <option value="">Default Account</option>
-                    {treasuryAccounts.map((acc) => (
+                    <option value="">Default Account for Method</option>
+                    {matchingTreasuryAccounts(treasuryAccounts, advanceForm.payment_method).map((acc) => (
                       <option key={acc.id} value={acc.id}>
                         {acc.name} ({fmtCurrency(acc.current_balance)})
                       </option>
@@ -2586,12 +2654,18 @@ export default function HrPayrollCenter() {
                 <label className="block font-semibold mb-1">Disbursement Method</label>
                 <select
                   value={payForm.payment_method}
-                  onChange={(e) => setPayForm((p) => ({ ...p, payment_method: e.target.value }))}
+                  onChange={(e) =>
+                    setPayForm((p) => ({
+                      ...p,
+                      payment_method: e.target.value,
+                      account_id: defaultTreasuryAccountId(treasuryAccounts, e.target.value),
+                    }))
+                  }
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 >
                   <option value="cash">Cash (Deducts from Cash in Hand / Drawer)</option>
                   <option value="bank_transfer">Bank Transfer</option>
-                  <option value="wallet">Mobile Wallet</option>
+                  <option value="mobile_wallet">Mobile Wallet</option>
                   <option value="cheque">Cheque</option>
                 </select>
               </div>
@@ -2603,8 +2677,8 @@ export default function HrPayrollCenter() {
                   onChange={(e) => setPayForm((p) => ({ ...p, account_id: e.target.value }))}
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 >
-                  <option value="">Default Account</option>
-                  {treasuryAccounts.map((acc) => (
+                  <option value="">Default Account for Method</option>
+                  {matchingTreasuryAccounts(treasuryAccounts, payForm.payment_method).map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name} ({fmtCurrency(acc.current_balance)})
                     </option>

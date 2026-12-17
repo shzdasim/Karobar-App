@@ -50,6 +50,7 @@ let supplierId;
 let productId;
 let adminToken;
 let cashierToken;
+let bankAccountId;
 
 function dbq(sql) {
   return execFileSync('sqlite3', [SQLITE_PATH, sql], { encoding: 'utf8' }).trim();
@@ -132,6 +133,12 @@ before(async () => {
        VALUES ('IDEM-A','TEST IDEM PRODUCT',10,100000,100,150,10,15,${catId},${brandId},'997');`);
   productId = Number(dbq("SELECT id FROM products WHERE product_code='IDEM-A';"));
   dbq("UPDATE accounts SET current_balance = 100000, opening_balance = 100000 WHERE type='cash' AND is_default=1;");
+  // Named bank with a small known balance: a huge bank_transfer
+  // expense against it must 422 on the overdraw guard (physical cash
+  // may go negative, a bank account may not).
+  dbq(`INSERT INTO accounts (name, type, opening_balance, current_balance, is_active, is_default)
+       VALUES ('TEST IDEM BANK','bank',1000,1000,1,0);`);
+  bankAccountId = Number(dbq("SELECT id FROM accounts WHERE name='TEST IDEM BANK';"));
   // Terminal registry contract (Phase 1 shape), disposable DB only.
   const hash = crypto.createHash('sha256').update(TERMINAL_SECRET).digest('hex');
   // Real Phase 1A registry table (created by migrate.js).
@@ -181,6 +188,22 @@ test('sale create (entity-column key): replay, mismatch 409, money/stock once, c
   assert.equal(cashBalance(), cash0 + 200, 'cash moved exactly once');
   assert.equal(stockQty(), stock0 - 20, 'stock moved exactly once');
   assert.equal(dbq("SELECT COUNT(*) FROM sale_invoices WHERE idempotency_key='idem-sale-1';"), '1');
+  // The create key + payload hash are server dedup state: GET by id,
+  // list and search must never hand them back to a client.
+  const got = await api(adminToken, `/api/sale-invoices/${first.json.id}`);
+  assert.equal(got.status, 200);
+  assert.equal(got.json.idempotency_key, undefined, 'GET by id strips idempotency_key');
+  assert.equal(got.json.idempotency_payload_hash, undefined, 'GET by id strips payload hash');
+  const list = await api(adminToken, `/api/sale-invoices?customer_id=${customerId}&per_page=50`);
+  const listed = list.json.data.find((r) => r.id === first.json.id);
+  assert.ok(listed, 'sale appears in list');
+  assert.equal(listed.idempotency_key, undefined, 'list strips idempotency_key');
+  assert.equal(listed.idempotency_payload_hash, undefined, 'list strips payload hash');
+  const search = await api(adminToken, `/api/sale-invoices/search?customer_id=${customerId}&per_page=50`);
+  const found = search.json.data.find((r) => r.id === first.json.id);
+  assert.ok(found, 'sale appears in search');
+  assert.equal(found.idempotency_key, undefined, 'search strips idempotency_key');
+  assert.equal(found.idempotency_payload_hash, undefined, 'search strips payload hash');
 });
 
 test('customer payment (header key) + supplier pay-all allocations: replay, mismatch, cash once', async () => {
@@ -379,9 +402,25 @@ test('no key: identical POSTs each create (documented behaviour preserved)', asy
 
 test('failed operation is not recorded: same key retries, even with corrected payload', async () => {
   const headers = { 'Idempotency-Key': 'idem-fail-1' };
-  const bad = await api(adminToken, '/api/expenses', { method: 'POST', body: expenseBody(99999999), headers });
+  // Huge bank_transfer against the NAMED small-balance bank: the
+  // overdraw guard 422s. (A huge CASH expense no longer fails —
+  // physical cash may go negative by design — and an unnamed
+  // bank_transfer would fall back to a default bank, so the named
+  // account is what makes this deterministic.)
+  const bad = await api(adminToken, '/api/expenses', {
+    method: 'POST', headers,
+    body: expenseBody(99999999, {
+      payment_method: 'bank_transfer', account_id: bankAccountId,
+      description: 'TEST IDEM FAIL HUGE',
+    }),
+  });
   assert.equal(bad.status, 422, JSON.stringify(bad.json).slice(0, 200));
+  assert.match(JSON.stringify(bad.json), /Insufficient balance/);
   assert.equal(dbq("SELECT COUNT(*) FROM idempotency_records WHERE idempotency_key='idem-fail-1';"), '0');
+  assert.equal(dbq("SELECT COUNT(*) FROM expenses WHERE description='TEST IDEM FAIL HUGE';"), '0',
+    'failed expense recorded nothing');
+  assert.equal(Number(dbq(`SELECT current_balance FROM accounts WHERE id=${bankAccountId};`)), 1000,
+    'named bank untouched by the failed expense');
   const good = await api(adminToken, '/api/expenses', { method: 'POST', body: expenseBody(20, { description: 'TEST IDEM FAIL RETRY' }), headers });
   assert.equal(good.status, 201, JSON.stringify(good.json).slice(0, 200));
   const replay = await api(adminToken, '/api/expenses', { method: 'POST', body: expenseBody(20, { description: 'TEST IDEM FAIL RETRY' }), headers });

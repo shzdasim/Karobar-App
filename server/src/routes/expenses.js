@@ -12,15 +12,16 @@ const { paginate, pageParams, validationError, serialize, todayStr, isCalendarDa
 const { authMiddleware, requirePerm } = require('../auth');
 const accounts = require('./accounts');
 const { checkStringLengths } = require('../crud');
-const { linkExpenseToOpenDrawerTx } = require('../services/expenseHelper');
+const { linkExpenseToOpenDrawerTx, expensePostedMovementTx, expenseChequeStatusTx, normalizeChequeStatus } = require('../services/expenseHelper');
 const { currentTerminalId } = require('../services/actorContext');
 
 const router = express.Router();
 router.use(authMiddleware);
 
-const { withTx, deposit, withdraw, getDefaultAccount } = accounts;
+const { withTx, deposit, withdraw, resolveMethodAccount, normalizePaymentMethod } = accounts;
 
-const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet', 'cheque', 'other'];
+const PAYMENT_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet', 'wallet', 'cheque', 'other'];
+const CHEQUE_STATUSES = ['pending', 'cleared', 'bounced'];
 const RECURRING_FREQUENCIES = ['weekly', 'monthly', 'yearly'];
 
 function boolify(row, fields) {
@@ -103,6 +104,10 @@ async function loadExpense(conn, id) {
   } else {
     expense.user = null;
   }
+  expense.cheque_status = await expenseChequeStatusTx(conn, expense);
+  const [[payrollLink]] = await conn.query(
+    'SELECT id FROM payroll_items WHERE expense_id = ? LIMIT 1', [expense.id]).catch(() => [[null]]);
+  expense.is_payroll_expense = !!payrollLink;
   if (expense.cash_drawer_session_id) {
     const [[sess]] = await conn.query('SELECT id, user_id, opened_at, status FROM cash_drawer_sessions WHERE id = ? LIMIT 1', [expense.cash_drawer_session_id]);
     expense.drawer_session = sess ? serialize(sess) : null;
@@ -118,35 +123,50 @@ async function createExpenseTx(conn, data, userId) {
   if (!(amount > 0)) throw Object.assign(new Error('Expense amount must be greater than zero.'), { status: 422 });
   const dateStr = (data.date || todayStr()).slice(0, 10);
   const expenseNumber = await generateExpenseNumber(conn, dateStr);
-  const paymentMethod = data.payment_method || 'cash';
+  const paymentMethod = normalizePaymentMethod(data.payment_method || 'cash');
   const [[category]] = await conn.query('SELECT * FROM expense_categories WHERE id = ? LIMIT 1', [data.expense_category_id]);
   if (!category) throw Object.assign(new Error('Expense category not found.'), { status: 404 });
-  let account = null;
-  if (data.account_id) {
-    const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [data.account_id]);
-    account = acc || null;
+  // Strict method<->account: cash forces canonical Cash in Hand (stale
+  // bank id in the form is ignored), non-cash must name a matching
+  // active account or fall back to the default matching one — never cash.
+  const account = await resolveMethodAccount(conn, data.account_id || null, paymentMethod);
+  const chequeStatus = normalizeChequeStatus(data.cheque_status, paymentMethod);
+  if (paymentMethod === 'cheque' && chequeStatus === null) {
+    throw Object.assign(new Error('The selected cheque status is invalid.'), {
+      status: 422, errors: { cheque_status: ['The selected cheque status is invalid.'] },
+    });
   }
-  if (!account) account = await getDefaultAccount(conn, paymentMethod);
   const isRecurring = !!(data.is_recurring === true || data.is_recurring === 'true' || data.is_recurring === 1 || data.is_recurring === '1');
   const [ins] = await conn.query(
     `INSERT INTO expenses (expense_number, expense_category_id, account_id, user_id, terminal_id, cash_drawer_session_id, amount, date, payment_method, reference_number, payee, description, receipt_path, is_recurring, recurring_frequency)
      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [expenseNumber, category.id, account ? account.id : null, userId || null, currentTerminalId(), amount, dateStr, paymentMethod,
+    [expenseNumber, category.id, account.id, userId || null, currentTerminalId(), amount, dateStr, paymentMethod,
      data.reference_number || null, data.payee || null, data.description || null, data.receipt_path || null,
      isRecurring ? 1 : 0, isRecurring ? (data.recurring_frequency || null) : null]
   );
-  if (account) {
+  // Cheque: bank account is recorded now, money moves only on clearing.
+  if (!(paymentMethod === 'cheque' && chequeStatus !== 'cleared')) {
     await withdraw(conn, account, amount, 'App\\Models\\Expense', ins.insertId,
-      `Expense: ${category.name} - ${expenseNumber}${data.payee ? ` (${data.payee})` : ''}`, userId);
+      `Expense: ${category.name} - ${expenseNumber}${data.payee ? ` (${data.payee})` : ''}`, userId,
+      // Physical cash may go negative (no snag at the counter); every
+      // non-cash account keeps the overdraw guard.
+      { allowNegative: account.type === 'cash' });
   }
   await linkExpenseToOpenDrawerTx(conn, {
     expenseId: ins.insertId,
-    amount,
     paymentMethod,
-    notes: `${category.name} - ${expenseNumber}${data.payee ? ` (${data.payee})` : ''}`,
-    userId,
   });
   return ins.insertId;
+}
+
+async function assertNotPayrollExpense(conn, expenseId) {
+  const [[link]] = await conn.query(
+    'SELECT id FROM payroll_items WHERE expense_id = ? LIMIT 1', [expenseId]).catch(() => [[null]]);
+  if (link) {
+    throw Object.assign(
+      new Error('This expense is a payroll salary payment and cannot be edited or deleted here. Reverse it from HR & Payroll instead.'),
+      { status: 422, errors: { expense: ['Payroll expenses cannot be edited or deleted from Expenses.'] } });
+  }
 }
 
 async function validateExpenseBody(b, res) {
@@ -165,6 +185,10 @@ async function validateExpenseBody(b, res) {
   if (!b.date) errors.date = ['The date field is required.'];
   else if (!isCalendarDate(String(b.date).slice(0, 10))) errors.date = ['The date is not a valid date.'];
   if (!PAYMENT_METHODS.includes(b.payment_method)) errors.payment_method = ['The selected payment method is invalid.'];
+  if (b.cheque_status !== undefined && b.cheque_status !== null && b.cheque_status !== ''
+    && !CHEQUE_STATUSES.includes(String(b.cheque_status))) {
+    errors.cheque_status = ['The selected cheque status is invalid.'];
+  }
   const isRecurring = !!(b.is_recurring === true || b.is_recurring === 'true' || b.is_recurring === 1 || b.is_recurring === '1');
   if (isRecurring && !RECURRING_FREQUENCIES.includes(b.recurring_frequency)) {
     errors.recurring_frequency = ['The recurring frequency field is required when is recurring is true.'];
@@ -266,7 +290,7 @@ router.post('/expenses/process-recurring', requirePerm('expense.create', 'expens
       created_expenses: created,
     });
   } catch (e) {
-    if (e.status === 422) return validationError(res, { amount: [e.message] });
+    if (e.status === 422) return validationError(res, e.errors || { amount: [e.message] });
     next(e);
   }
 });
@@ -328,10 +352,6 @@ router.post('/expenses', requirePerm('expense.create'), async (req, res, next) =
     if (!(await validateExpenseBody(b, res))) return;
     const [[cat]] = await pool.query('SELECT id FROM expense_categories WHERE id = ? LIMIT 1', [b.expense_category_id]);
     if (!cat) return validationError(res, { expense_category_id: ['The selected expense category id is invalid.'] });
-    if (b.account_id) {
-      const [[acc]] = await pool.query('SELECT id FROM accounts WHERE id = ? LIMIT 1', [b.account_id]);
-      if (!acc) return validationError(res, { account_id: ['The selected account id is invalid.'] });
-    }
     const id = await withTx(async (conn) => createExpenseTx(conn, {
       ...b,
       receipt_path: typeof b.receipt_path === 'string' ? b.receipt_path : null,
@@ -339,7 +359,7 @@ router.post('/expenses', requirePerm('expense.create'), async (req, res, next) =
     const expense = await loadExpense(pool, id);
     res.status(201).json({ message: 'Expense recorded successfully.', expense });
   } catch (e) {
-    if (e.status === 422) return validationError(res, { amount: [e.message] });
+    if (e.status === 422) return validationError(res, e.errors || { amount: [e.message] });
     if (e.status === 404) return res.status(404).json({ message: e.message });
     next(e);
   }
@@ -363,62 +383,132 @@ router.put('/expenses/:id', requirePerm('expense.update'), async (req, res, next
     if (!(await validateExpenseBody(b, res))) return;
     const [[cat]] = await pool.query('SELECT * FROM expense_categories WHERE id = ? LIMIT 1', [b.expense_category_id]);
     if (!cat) return validationError(res, { expense_category_id: ['The selected expense category id is invalid.'] });
-    if (b.account_id) {
-      const [[acc]] = await pool.query('SELECT id FROM accounts WHERE id = ? LIMIT 1', [b.account_id]);
-      if (!acc) return validationError(res, { account_id: ['The selected account id is invalid.'] });
-    }
     const isRecurring = !!(b.is_recurring === true || b.is_recurring === 'true' || b.is_recurring === 1 || b.is_recurring === '1');
     const removeReceipt = !!(b.remove_receipt === true || b.remove_receipt === 'true' || b.remove_receipt === 1 || b.remove_receipt === '1');
     await withTx(async (conn) => {
-      const oldAmount = Number(existing.amount);
-      const oldAccountId = existing.account_id;
+      const [[locked]] = await conn.query(
+        'SELECT * FROM expenses WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE', [existing.id]);
+      if (!locked) throw Object.assign(new Error('Not found'), { status: 404 });
+      // Payroll salary expenses are owned by HR: editing one here would
+      // desync the payslip, its advance deduction and the treasury.
+      await assertNotPayrollExpense(conn, locked.id);
       const newAmount = Math.round(Number(b.amount) * 100) / 100;
-      const newMethod = b.payment_method;
-      const newAccountId = b.account_id !== undefined ? (b.account_id || null) : oldAccountId;
-      let newAccount = null;
-      if (newAccountId) {
-        const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [newAccountId]);
-        newAccount = acc || null;
-      }
-      if (!newAccount) newAccount = await getDefaultAccount(conn, newMethod);
-      // 1. Unwind old financial effects.
-      if (oldAccountId) {
-        const [[oldAcc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [oldAccountId]);
-        if (oldAcc) {
-          await deposit(conn, oldAcc, oldAmount, 'App\\Models\\Expense', existing.id,
-            `Adjustment / Reversal of prior expense ${existing.expense_number}`, req.user.id);
-        }
-      } else if (existing.payment_method === 'cash') {
-        const defAcc = await getDefaultAccount(conn, 'cash');
-        if (defAcc) {
-          await deposit(conn, defAcc, oldAmount, 'App\\Models\\Expense', existing.id,
-            `Adjustment / Reversal of prior expense ${existing.expense_number}`, req.user.id);
+      const newMethod = normalizePaymentMethod(b.payment_method);
+      // Resolve the new account strictly BEFORE unwinding anything, so a
+      // mismatch 422s with the original movement untouched. An omitted
+      // account_id keeps the old account only when it still matches the
+      // (possibly changed) method; otherwise the default matching
+      // account applies. Cash always forces canonical Cash in Hand.
+      let candidateId = b.account_id !== undefined ? (b.account_id || null) : null;
+      if (b.account_id === undefined && locked.account_id && newMethod !== 'cash') {
+        const [[oldAcc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [locked.account_id]);
+        if (oldAcc && oldAcc.is_active && oldAcc.type === accounts.METHOD_TYPE_MAP[newMethod]) {
+          candidateId = oldAcc.id;
         }
       }
-      // 2. Update the expense row.
-      let receiptPath = existing.receipt_path;
+      const newAccount = await resolveMethodAccount(conn, candidateId, newMethod);
+      const oldChequeStatus = await expenseChequeStatusTx(conn, locked);
+      const chequeStatus = b.cheque_status !== undefined && b.cheque_status !== null && b.cheque_status !== ''
+        ? normalizeChequeStatus(b.cheque_status, newMethod)
+        : (newMethod === 'cheque'
+          ? (normalizePaymentMethod(locked.payment_method) === 'cheque' ? oldChequeStatus : 'pending')
+          : null);
+      if (newMethod === 'cheque' && chequeStatus === null) {
+        throw Object.assign(new Error('The selected cheque status is invalid.'), {
+          status: 422, errors: { cheque_status: ['The selected cheque status is invalid.'] },
+        });
+      }
+      // 1. Unwind only what actually posted (pending cheque: nothing;
+      //    legacy account-less cash with no ledger row: nothing).
+      const posted = await expensePostedMovementTx(conn, locked.id);
+      for (const move of posted) {
+        if (move.net <= 0) continue;
+        const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+        if (acc) {
+          await deposit(conn, acc, move.net, 'App\\Models\\Expense', locked.id,
+            `Adjustment / Reversal of prior expense ${locked.expense_number}`, req.user.id);
+        }
+      }
+      // 2. Update the expense row (drawer link re-derived below).
+      let receiptPath = locked.receipt_path;
       if (typeof b.receipt_path === 'string') receiptPath = b.receipt_path || null;
       else if (removeReceipt) receiptPath = null;
       await conn.query(
-        `UPDATE expenses SET expense_category_id = ?, account_id = ?, amount = ?, date = ?, payment_method = ?,
+        `UPDATE expenses SET expense_category_id = ?, account_id = ?, cash_drawer_session_id = NULL,
+           amount = ?, date = ?, payment_method = ?,
            reference_number = ?, payee = ?, description = ?, receipt_path = ?, is_recurring = ?, recurring_frequency = ? WHERE id = ?`,
-        [cat.id, newAccount ? newAccount.id : null, newAmount, String(b.date).slice(0, 10), newMethod,
-         b.reference_number !== undefined ? (b.reference_number || null) : existing.reference_number,
-         b.payee !== undefined ? (b.payee || null) : existing.payee,
-         b.description !== undefined ? (b.description || null) : existing.description,
-         receiptPath, isRecurring ? 1 : 0, isRecurring ? (b.recurring_frequency || existing.recurring_frequency) : null,
-         existing.id]
+        [cat.id, newAccount.id, newAmount, String(b.date).slice(0, 10), newMethod,
+         b.reference_number !== undefined ? (b.reference_number || null) : locked.reference_number,
+         b.payee !== undefined ? (b.payee || null) : locked.payee,
+         b.description !== undefined ? (b.description || null) : locked.description,
+         receiptPath, isRecurring ? 1 : 0, isRecurring ? (b.recurring_frequency || locked.recurring_frequency) : null,
+         locked.id]
       );
-      // 3. Apply new financial effects.
-      if (newAccount) {
-        await withdraw(conn, newAccount, newAmount, 'App\\Models\\Expense', existing.id,
-          `Expense: ${cat.name} - ${existing.expense_number}${b.payee ? ` (${b.payee})` : ''}`, req.user.id);
+      // 3. Apply new financial effects (cheque only once cleared).
+      if (!(newMethod === 'cheque' && chequeStatus !== 'cleared')) {
+        await withdraw(conn, newAccount, newAmount, 'App\\Models\\Expense', locked.id,
+          `Expense: ${cat.name} - ${locked.expense_number}${b.payee ? ` (${b.payee})` : ''}`, req.user.id,
+          { allowNegative: newAccount.type === 'cash' });
       }
+      await linkExpenseToOpenDrawerTx(conn, { expenseId: locked.id, paymentMethod: newMethod });
     });
     const expense = await loadExpense(pool, req.params.id);
     res.json({ message: 'Expense updated successfully.', expense });
   } catch (e) {
-    if (e.status === 422) return validationError(res, { amount: [e.message] });
+    if (e.status === 422) return validationError(res, e.errors || { amount: [e.message] });
+    if (e.status === 404) return res.status(404).json({ message: e.message });
+    next(e);
+  }
+});
+
+// POST /expenses/:id/cheque-status — clear (withdraw from the recorded
+// bank account) or bounce/un-clear (reverse a posted withdrawal) a
+// cheque expense, including a payroll cheque salary. Pending is the
+// default state at creation; no money moves until cleared.
+router.post('/expenses/:id/cheque-status', requirePerm('expense.update'), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const target = String(b.cheque_status || b.status || '').trim().toLowerCase();
+    if (!CHEQUE_STATUSES.includes(target)) {
+      return validationError(res, { cheque_status: ['The selected cheque status is invalid.'] });
+    }
+    await withTx(async (conn) => {
+      const [[locked]] = await conn.query(
+        'SELECT * FROM expenses WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE', [req.params.id]);
+      if (!locked) throw Object.assign(new Error('Not found'), { status: 404 });
+      if (normalizePaymentMethod(locked.payment_method) !== 'cheque') {
+        throw Object.assign(new Error('Only cheque expenses have a cheque status.'), {
+          status: 422, errors: { cheque_status: ['Only cheque expenses have a cheque status.'] },
+        });
+      }
+      const posted = await expensePostedMovementTx(conn, locked.id);
+      const postedNet = posted.reduce((sum, m) => sum + m.net, 0);
+      if (target === 'cleared' && postedNet < Number(locked.amount) - 0.005) {
+        const account = await resolveMethodAccount(
+          conn, b.account_id || locked.account_id || null, 'cheque');
+        if (Number(account.id) !== Number(locked.account_id)) {
+          await conn.query('UPDATE expenses SET account_id = ? WHERE id = ?', [account.id, locked.id]);
+        }
+        await withdraw(conn, account, Math.round((Number(locked.amount) - postedNet) * 100) / 100,
+          'App\\Models\\Expense', locked.id,
+          `Cheque cleared: expense ${locked.expense_number}${locked.payee ? ` (${locked.payee})` : ''}`,
+          req.user.id);
+      } else if (target !== 'cleared' && postedNet > 0.005) {
+        for (const move of posted) {
+          if (move.net <= 0) continue;
+          const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+          if (acc) {
+            await deposit(conn, acc, move.net, 'App\\Models\\Expense', locked.id,
+              `Cheque ${target}: reversal of expense ${locked.expense_number}`, req.user.id);
+          }
+        }
+      }
+    });
+    const expense = await loadExpense(pool, req.params.id);
+    res.json({ message: `Cheque marked ${target}.`, expense });
+  } catch (e) {
+    if (e.status === 422) return validationError(res, e.errors || { cheque_status: [e.message] });
+    if (e.status === 404) return res.status(404).json({ message: e.message });
     next(e);
   }
 });
@@ -429,21 +519,29 @@ router.delete('/expenses/:id', requirePerm('expense.delete'), async (req, res, n
     const [[existing]] = await pool.query('SELECT * FROM expenses WHERE id = ? AND deleted_at IS NULL LIMIT 1', [req.params.id]);
     if (!existing) return res.status(404).json({ message: 'Not found' });
     await withTx(async (conn) => {
-      let acc = null;
-      if (existing.account_id) {
-        const [[a]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [existing.account_id]);
-        acc = a || null;
-      } else if (existing.payment_method === 'cash') {
-        acc = await getDefaultAccount(conn, 'cash');
+      const [[locked]] = await conn.query(
+        'SELECT * FROM expenses WHERE id = ? AND deleted_at IS NULL LIMIT 1 FOR UPDATE', [existing.id]);
+      if (!locked) throw Object.assign(new Error('Not found'), { status: 404 });
+      await assertNotPayrollExpense(conn, locked.id);
+      // Reverse only the net amount that actually posted (pending
+      // cheque / never-posted legacy rows reverse nothing).
+      const posted = await expensePostedMovementTx(conn, locked.id);
+      for (const move of posted) {
+        if (move.net <= 0) continue;
+        const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+        if (acc) {
+          await deposit(conn, acc, move.net, 'App\\Models\\Expense', locked.id,
+            `Reversal of deleted expense ${locked.expense_number}`, req.user.id);
+        }
       }
-      if (acc) {
-        await deposit(conn, acc, Number(existing.amount), 'App\\Models\\Expense', existing.id,
-          `Reversal of deleted expense ${existing.expense_number}`, req.user.id);
-      }
-      await conn.query('UPDATE expenses SET deleted_at = NOW() WHERE id = ?', [existing.id]);
+      await conn.query('UPDATE expenses SET deleted_at = NOW() WHERE id = ?', [locked.id]);
     });
     res.json({ message: 'Expense deleted and financial balances reversed successfully.' });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status === 422) return validationError(res, e.errors || { expense: [e.message] });
+    if (e.status === 404) return res.status(404).json({ message: e.message });
+    next(e);
+  }
 });
 
 // ---- Expense categories ----

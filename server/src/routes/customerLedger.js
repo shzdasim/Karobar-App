@@ -12,6 +12,7 @@ const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const custLedgerScope = (q) => `print:customer_ledger:${Number(q.customer_id)||0}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:from=${q.from||''}:to=${q.to||''}`;
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
+const { deposit, withdraw, syncCashDrawer } = require('./accounts');
 
 const router = express.Router();
 
@@ -30,6 +31,193 @@ async function allocatedByInvoice(conn, invoiceType, ids) {
   const map = {};
   for (const r of rows) map[Number(r.invoice_id)] = Number(r.total);
   return map;
+}
+
+// ---- Manual-ledger treasury effect (2026-12-17) ----
+// A NEW manual/payment row moves real money by default: the money amount
+// (total_received + credited_amount) is deposited into Cash in Hand for
+// cash, or into the explicitly named account for a settled non-cash method
+// (the account type must match the method — no default-bank guessing, same
+// contract as payments). cash_effect=false marks a HISTORICAL row: it is
+// recorded on the statement but moves nothing. treasury_posted_amount is
+// the amount that has actually been posted to the account; it is the
+// single source of truth for edit/delete reversals, so pre-existing rows
+// (cash_effect=0, treasury_posted_amount=0 from the migration) can be
+// edited or deleted without inventing a phantom movement — money only
+// moves for them if cash_effect is explicitly turned on, which posts the
+// full current amount. Cheque is deliberately not a manual method: a
+// cheque has a clearance lifecycle a manual row cannot represent, so
+// cheques go through Record Payment / settle-invoice instead.
+const MANUAL_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet', 'other'];
+const METHOD_ACCOUNT_TYPE = {
+  cash: 'cash', bank_transfer: 'bank', card: 'card',
+  mobile_wallet: 'mobile_wallet', other: 'other',
+};
+
+let ledgerColumnsReady = null;
+function ensureLedgerColumns() {
+  if (!ledgerColumnsReady) {
+    ledgerColumnsReady = (async () => {
+      const defs = {
+        payment_method: 'VARCHAR(32) NULL',
+        account_id: 'BIGINT UNSIGNED NULL',
+        treasury_posted_amount: 'DECIMAL(15,2) NOT NULL DEFAULT 0',
+        cash_effect: 'TINYINT(1) NOT NULL DEFAULT 0',
+      };
+      for (const [col, def] of Object.entries(defs)) {
+        try {
+          await pool.query(`ALTER TABLE customer_ledgers ADD COLUMN ${col} ${def}`);
+        } catch (e) {
+          if (e.errno === 1060 || /duplicate column|already exists/i.test(String(e.message || ''))) continue;
+          throw e;
+        }
+      }
+    })().catch((e) => { ledgerColumnsReady = null; throw e; });
+  }
+  return ledgerColumnsReady;
+}
+
+function parseCashEffect(v, fallback) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (v === true || v === 1 || v === '1' || v === 'true') return true;
+  if (v === false || v === 0 || v === '0' || v === 'false') return false;
+  return null;
+}
+
+function validateManualMoney(data, errors, prefix = '') {
+  for (const field of ['invoice_total', 'total_received', 'credited_amount']) {
+    const v = data[field];
+    if (v === undefined || v === null || v === '') continue;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) {
+      errors[prefix + field] = [`The ${field.replace(/_/g, ' ')} must be a number greater than or equal to 0.`];
+    }
+  }
+  if (data.payment_method !== undefined && data.payment_method !== null && data.payment_method !== ''
+      && !MANUAL_METHODS.includes(data.payment_method)) {
+    errors[prefix + 'payment_method'] = ['The selected payment method is invalid.'];
+  }
+  if (parseCashEffect(data.cash_effect, true) === null) {
+    errors[prefix + 'cash_effect'] = ['The cash effect field must be true or false.'];
+  }
+  if (data.account_id !== undefined && data.account_id !== null && data.account_id !== '') {
+    const n = Number(data.account_id);
+    if (!Number.isInteger(n) || n <= 0) {
+      errors[prefix + 'account_id'] = ['The selected account is invalid.'];
+    }
+  }
+}
+
+function manualMoneyError(field, message) {
+  return Object.assign(new Error(message), {
+    status: 422, body: { message, errors: { [field]: [message] } },
+  });
+}
+
+async function resolveManualAccount(conn, method, accountId, required, allowInactiveId = null) {
+  if (accountId) {
+    const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+    if (!rows.length) throw manualMoneyError('account_id', `The selected account (${accountId}) does not exist.`);
+    const account = rows[0];
+    if (account.type !== METHOD_ACCOUNT_TYPE[method]) {
+      throw manualMoneyError('account_id',
+        `The selected account (${account.name}) does not match the ${method.replace(/_/g, ' ')} payment method. Please select a ${METHOD_ACCOUNT_TYPE[method].replace(/_/g, ' ')} account.`);
+    }
+    if (!account.is_active && Number(account.id) !== Number(allowInactiveId || 0)) {
+      throw manualMoneyError('account_id', `The selected account (${account.name}) is inactive.`);
+    }
+    return account;
+  }
+  if (method === 'cash') return syncCashDrawer(conn);
+  if (required) {
+    throw manualMoneyError('account_id',
+      `A ${method.replace(/_/g, ' ')} ledger entry must name the account it is received into. Please select the account.`);
+  }
+  return null;
+}
+
+function isManualMoneyRow(row) {
+  return Boolean(row && row.is_manual && !row.payment_id
+    && ['manual', 'payment'].includes(row.entry_type));
+}
+
+// Post one signed treasury delta for a customer ledger row: positive
+// deposits (money received), negative withdraws (edit-down / reversal).
+// Cash reversals may take Cash in Hand negative (no snag at the counter —
+// the row being corrected is the proof the money was counted); non-cash
+// accounts keep the overdraw guard.
+async function postTreasuryDelta(conn, account, delta, rowId, userId, what) {
+  const amt = r2(Math.abs(delta));
+  if (!(amt > 0)) return;
+  if (!account) throw manualMoneyError('account_id', 'The account for this ledger entry could not be resolved.');
+  const desc = `Customer ledger #${rowId} ${what}`;
+  try {
+    if (delta > 0) {
+      await deposit(conn, account, amt, 'customer_ledger', rowId, desc, userId);
+    } else {
+      await withdraw(conn, account, amt, 'customer_ledger', rowId, desc, userId,
+        { allowNegative: account.type === 'cash' });
+    }
+  } catch (e) {
+    if (e.status === 422 && !e.body) throw manualMoneyError('account_id', e.message);
+    throw e;
+  }
+}
+
+async function reversePostedTreasury(conn, row, userId) {
+  const posted = r2(Number(row.treasury_posted_amount || 0));
+  if (!(posted > 0)) return;
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [row.account_id]);
+  if (!rows.length) {
+    throw manualMoneyError('account_id',
+      `Ledger row #${row.id} posted ${posted.toFixed(2)} to a missing account and cannot be reversed automatically.`);
+  }
+  await postTreasuryDelta(conn, rows[0], -posted, row.id, userId, 'treasury reversal');
+}
+
+// Reconcile a manual row's treasury posting to its new state. Same
+// account+method: only the delta moves. Method/account change or
+// cash_effect turned off: the old posting is reversed in full and the new
+// amount reposted. Absent input fields preserve the stored state, so an
+// old client (or a plain amount edit of a historical row) never posts.
+async function reconcileManualTreasury(conn, row, input, moneyAmount, userId) {
+  const has = (k) => Object.prototype.hasOwnProperty.call(input, k)
+    && input[k] !== undefined && input[k] !== '';
+  const method = has('payment_method') ? input.payment_method : (row.payment_method || 'cash');
+  const cashEffect = has('cash_effect')
+    ? parseCashEffect(input.cash_effect, Boolean(row.cash_effect))
+    : Boolean(Number(row.cash_effect || 0));
+  let accountIdInput = has('account_id') ? input.account_id : row.account_id;
+  if (has('payment_method') && method !== (row.payment_method || 'cash') && !has('account_id')) {
+    accountIdInput = null;
+  }
+  const desired = cashEffect ? r2(moneyAmount) : 0;
+  const required = cashEffect && desired > 0 && method !== 'cash';
+  let account = null;
+  if (accountIdInput || method === 'cash' || required) {
+    account = await resolveManualAccount(conn, method, accountIdInput || null, required, row.account_id);
+  }
+  const oldPosted = r2(Number(row.treasury_posted_amount || 0));
+  const accountChanged = cashEffect && Number(account?.id || 0) !== Number(row.account_id || 0);
+  const methodChanged = method !== (row.payment_method || 'cash');
+  if (oldPosted > 0 && (!cashEffect || accountChanged || methodChanged)) {
+    await reversePostedTreasury(conn, row, userId);
+    if (cashEffect && desired > 0) {
+      await postTreasuryDelta(conn, account, desired, row.id, userId, 'manual receipt');
+    }
+  } else {
+    const delta = r2(desired - oldPosted);
+    if (delta !== 0) {
+      await postTreasuryDelta(conn, account, delta, row.id, userId,
+        delta > 0 ? 'manual receipt' : 'treasury reversal');
+    }
+  }
+  return {
+    payment_method: method,
+    account_id: account ? account.id : (accountIdInput || null),
+    treasury_posted_amount: desired,
+    cash_effect: cashEffect ? 1 : 0,
+  };
 }
 
 async function calculateOpeningBalance(conn, customerId, from) {
@@ -92,6 +280,7 @@ async function buildLedgerView(conn, customerId, from, to) {
       invoice_settled: r2(invoiceSettled), invoice_due: r2(invoiceDue),
       _cash_balance_remaining: r2(Math.max(total - cashReceivedOnInv, 0)),
       _cash_received: r2(cashReceivedOnInv),
+      payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: false,
       description: 'Sale Invoice ' + (inv.posted_number ?? ''),
     };
   });
@@ -109,6 +298,9 @@ async function buildLedgerView(conn, customerId, from, to) {
       invoice_total: invTotal, total_received: invRecv,
       credited_amount: Number(r.credited_amount || 0), payment_ref: r.payment_ref ?? null,
       balance_remaining: r2(balRemain), description: r.description ?? null,
+      payment_method: r.payment_method ?? null, account_id: r.account_id ?? null,
+      treasury_posted_amount: r2(Number(r.treasury_posted_amount || 0)),
+      cash_effect: Boolean(Number(r.cash_effect || 0)),
     };
   });
   const all = [...invoiceRows, ...mp].sort((a, b) => {
@@ -176,6 +368,7 @@ router.get('/print', requireSignedOrBearer((req) => custLedgerScope(req.query)),
       : `${cal.pageCss}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;font-weight:600;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#000;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border:1px solid #000;padding:6px 8px;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}th{background:#000;color:#fff;font-weight:800;text-align:left}h1{font-size:21px;font-weight:800}h2{font-size:15px;font-weight:800;color:#000}.summary{margin:12px 0;font-size:15px;font-weight:700}b,strong{font-weight:800}${cal.contrastCss}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
+    await ensureLedgerColumns();
     const { data, summary } = await buildLedgerView(pool, customerId, from, to);
     const rowsHtml = data.map((r) => `<tr>
       <td>${esc(r.entry_date)}</td><td>${esc(r.posted_number || '')}</td>
@@ -211,6 +404,7 @@ router.get('/', requirePerm('customer-ledger.view'), async (req, res, next) => {
         summary: { opening_balance: 0, total_invoiced: 0, received_on_invoice: 0, payments_credited: 0, net_balance: 0 },
       });
     }
+    await ensureLedgerColumns();
     const view = await buildLedgerView(pool, customerId, req.query.from || null, req.query.to || null);
     res.json(serialize(view));
   } catch (e) { next(e); }
@@ -242,7 +436,9 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
     // Same strict calendar contract.
     else if (!isCalendarDate(String(data.entry_date).slice(0, 10))) errors.entry_date = ['The entry date is not a valid date.'];
     if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
+    validateManualMoney(data, errors);
     if (Object.keys(errors).length) return validationError(res, errors);
+    await ensureLedgerColumns();
     if (await checkStringLengths(res, 'customer_ledgers', { description: data.description, payment_ref: data.payment_ref, posted_number: data.posted_number })) return;
     const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [data.customer_id]);
     if (!cRows.length) return res.status(404).json({ message: 'Not found' });
@@ -251,18 +447,46 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
       return res.status(422).json({ message: walkInMsg, errors: { customer_id: [walkInMsg] } });
     }
     const type = data.entry_type || (data.credited_amount ? 'payment' : 'manual');
-    const invoiceTotal = Number(data.invoice_total ?? 0);
-    const totalReceived = Number(data.total_received ?? 0);
-    const [ins] = await pool.query(
-      `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_date, entry_type, is_manual, posted_number,
-         invoice_total, total_received, balance_remaining, credited_amount, payment_ref, description, created_by)
-       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [data.customer_id, data.sale_invoice_id || null, String(data.entry_date).slice(0, 10), type,
-       data.posted_number ?? null, invoiceTotal, totalReceived, Math.max(invoiceTotal - totalReceived, 0),
-       Number(data.credited_amount ?? 0), data.payment_ref ?? null, data.description ?? null, req.user.id]);
-    const [rows] = await pool.query('SELECT * FROM customer_ledgers WHERE id = ? LIMIT 1', [ins.insertId]);
+    const invoiceTotal = r2(Number(data.invoice_total ?? 0));
+    const totalReceived = r2(Number(data.total_received ?? 0));
+    const credited = r2(Number(data.credited_amount ?? 0));
+    // New rows move money by default (cash_effect defaults ON); an
+    // explicit cash_effect=false is a historical row and moves nothing.
+    const moneyAmount = r2(totalReceived + credited);
+    const conn = await pool.getConnection();
+    let rowId;
+    try {
+      await conn.beginTransaction();
+      const [ins] = await conn.query(
+        `INSERT INTO customer_ledgers (customer_id, sale_invoice_id, entry_date, entry_type, is_manual, posted_number,
+           invoice_total, total_received, balance_remaining, credited_amount, payment_ref, description, created_by)
+         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.customer_id, data.sale_invoice_id || null, String(data.entry_date).slice(0, 10), type,
+         data.posted_number ?? null, invoiceTotal, totalReceived, Math.max(invoiceTotal - totalReceived, 0),
+         credited, data.payment_ref ?? null, data.description ?? null, req.user.id]);
+      rowId = ins.insertId;
+      const treasury = await reconcileManualTreasury(conn,
+        { id: rowId, payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: 0 },
+        { ...data, cash_effect: parseCashEffect(data.cash_effect, true) },
+        moneyAmount, req.user.id);
+      await conn.query(
+        `UPDATE customer_ledgers SET payment_method = ?, account_id = ?,
+           treasury_posted_amount = ?, cash_effect = ? WHERE id = ?`,
+        [treasury.payment_method, treasury.account_id, treasury.treasury_posted_amount,
+         treasury.cash_effect, rowId]);
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    const [rows] = await pool.query('SELECT * FROM customer_ledgers WHERE id = ? LIMIT 1', [rowId]);
     return res.status(201).json({ status: 'ok', row: serialize(rows[0]) });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 
 // PUT /api/customer-ledger/bulk
@@ -280,13 +504,14 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
       else if (!isCalendarDate(String(r.entry_date).slice(0, 10))) errors[`rows.${i}.entry_date`] = ['The rows.' + i + '.entry date is not a valid date.'];
     });
     if (Object.keys(errors).length) return validationError(res, errors);
+    await ensureLedgerColumns();
     for (const r of rows) {
       if (await checkStringLengths(res, 'customer_ledgers', { description: r.description, posted_number: r.posted_number, payment_ref: r.payment_ref })) return;
     }
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
         const [found] = await conn.query('SELECT * FROM customer_ledgers WHERE id = ? FOR UPDATE', [r.id]);
         const row = found[0];
         if (!row) continue;
@@ -302,13 +527,29 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
           description: r.description ?? null,
         };
         if (row.entry_type === 'manual' && !isSystemLinked) {
-          updates.invoice_total = Number(r.invoice_total ?? 0);
-          updates.total_received = Number(r.total_received ?? 0);
+          updates.invoice_total = r2(Number(r.invoice_total ?? 0));
+          updates.total_received = r2(Number(r.total_received ?? 0));
           updates.balance_remaining = Math.max(updates.invoice_total - updates.total_received, 0);
         }
         if ((row.entry_type === 'payment' || row.is_manual) && !isSystemLinked) {
-          updates.credited_amount = Number(r.credited_amount ?? 0);
+          updates.credited_amount = r2(Number(r.credited_amount ?? 0));
           updates.payment_ref = r.payment_ref ?? null;
+        }
+        if (isManualMoneyRow(row)) {
+          const rowErrors = {};
+          validateManualMoney(r, rowErrors, `rows.${i}.`);
+          if (Object.keys(rowErrors).length) {
+            const e = new Error('The given data was invalid.');
+            e.status = 422; e.body = { message: e.message, errors: rowErrors };
+            throw e;
+          }
+          const moneyAmount = r2(
+            Number(updates.total_received ?? row.total_received ?? 0)
+            + Number(updates.credited_amount ?? row.credited_amount ?? 0));
+          Object.assign(updates, await reconcileManualTreasury(conn, row, r, moneyAmount, req.user.id));
+        } else if (parseCashEffect(r.cash_effect, false) === true) {
+          throw manualMoneyError(`rows.${i}.cash_effect`,
+            'Cash effect can only be applied to a manual ledger row, not a system invoice/payment row.');
         }
         const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
         await conn.query(`UPDATE customer_ledgers SET ${sets} WHERE id = ?`, [...Object.values(updates), r.id]);
@@ -330,32 +571,41 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
 // DELETE /api/customer-ledger/:id
 router.delete('/:id', requirePerm('customer-ledger.delete'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM customer_ledgers WHERE id = ? LIMIT 1', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ message: 'Not found' });
-    const row = rows[0];
-    if (row.entry_type === 'invoice' && !row.is_manual) {
-      return res.status(422).json({ message: 'Cannot delete invoice row' });
-    }
-    if (row.payment_id) {
-      const [pRows] = await pool.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [row.payment_id]);
-      const payment = pRows[0];
-      if (payment && payment.status !== 'reversed') {
-        const conn = await pool.getConnection();
-        try {
-          await conn.beginTransaction();
+    await ensureLedgerColumns();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query('SELECT * FROM customer_ledgers WHERE id = ? FOR UPDATE', [req.params.id]);
+      if (!rows.length) {
+        await conn.rollback();
+        return res.status(404).json({ message: 'Not found' });
+      }
+      const row = rows[0];
+      if (row.entry_type === 'invoice' && !row.is_manual) {
+        await conn.rollback();
+        return res.status(422).json({ message: 'Cannot delete invoice row' });
+      }
+      if (row.payment_id) {
+        const [pRows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [row.payment_id]);
+        const payment = pRows[0];
+        if (payment && payment.status !== 'reversed') {
           await reversePayment(conn, payment, 'Deleted from Customer Ledger', req.user);
           await conn.commit();
-        } catch (e) {
-          await conn.rollback().catch(() => {});
-          throw e;
-        } finally {
-          conn.release();
+          return res.json({ status: 'ok' });
         }
-        return res.json({ status: 'ok' });
       }
+      // Reverse exactly what was posted (0 for historical / pre-existing
+      // rows, so deleting those moves nothing), then delete the row.
+      await reversePostedTreasury(conn, row, req.user.id);
+      await conn.query('DELETE FROM customer_ledgers WHERE id = ?', [row.id]);
+      await conn.commit();
+      res.json({ status: 'ok' });
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
     }
-    await pool.query('DELETE FROM customer_ledgers WHERE id = ?', [row.id]);
-    res.json({ status: 'ok' });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
@@ -369,8 +619,22 @@ router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, 
     if (!customerId) return validationError(res, { customer_id: ['The customer id field is required.'] });
     const [cRows] = await pool.query('SELECT * FROM customers WHERE id = ? LIMIT 1', [customerId]);
     if (!cRows.length) return res.status(404).json({ message: 'Not found' });
+    await ensureLedgerColumns();
     if (isWalkInName(cRows[0].name)) {
-      await pool.query('DELETE FROM customer_ledgers WHERE customer_id = ?', [customerId]);
+      const wConn = await pool.getConnection();
+      try {
+        await wConn.beginTransaction();
+        const [doomed] = await wConn.query(
+          'SELECT * FROM customer_ledgers WHERE customer_id = ? FOR UPDATE', [customerId]);
+        for (const row of doomed) await reversePostedTreasury(wConn, row, req.user.id);
+        await wConn.query('DELETE FROM customer_ledgers WHERE customer_id = ?', [customerId]);
+        await wConn.commit();
+      } catch (e) {
+        await wConn.rollback().catch(() => {});
+        throw e;
+      } finally {
+        wConn.release();
+      }
       return res.json({ status: 'ok' });
     }
     const conn = await pool.getConnection();
@@ -380,6 +644,10 @@ router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, 
         "SELECT id FROM sale_invoices WHERE customer_id = ? AND status = 'reversed'", [customerId]);
       const revIds = reversed.map((r) => r.id);
       if (revIds.length) {
+        const [doomed] = await conn.query(
+          `SELECT * FROM customer_ledgers WHERE customer_id = ? AND sale_invoice_id IN (${revIds.map(() => '?').join(',')}) FOR UPDATE`,
+          [customerId, ...revIds]);
+        for (const row of doomed) await reversePostedTreasury(conn, row, req.user.id);
         await conn.query(
           `DELETE FROM customer_ledgers WHERE customer_id = ? AND sale_invoice_id IN (${revIds.map(() => '?').join(',')})`,
           [customerId, ...revIds]);
@@ -432,6 +700,10 @@ router.post('/rebuild', requirePerm('customer-ledger.update'), async (req, res, 
                `Inv #${inv.posted_number ?? ''}`, 'Payment received on invoice ' + (inv.posted_number ?? ''), req.user.id]);
           }
         } else {
+          const [doomed] = await conn.query(
+            "SELECT * FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment' AND is_manual = 0 AND payment_id IS NULL FOR UPDATE",
+            [customerId, `Inv #${inv.posted_number ?? ''}`]);
+          for (const row of doomed) await reversePostedTreasury(conn, row, req.user.id);
           await conn.query(
             "DELETE FROM customer_ledgers WHERE customer_id = ? AND payment_ref = ? AND entry_type = 'payment' AND is_manual = 0 AND payment_id IS NULL",
             [customerId, `Inv #${inv.posted_number ?? ''}`]);

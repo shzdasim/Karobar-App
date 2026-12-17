@@ -111,7 +111,7 @@ export default function HomeUseQuickIssue({ open, onClose, initialProduct = null
           pack_qty: Number(l.pack_qty) || 0,
           unit_qty: Number(l.unit_qty) || 0,
         })),
-      }, { headers: { "Idempotency-Key": `home-use-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` } });
+      }); // managed Idempotency-Key attached by the axios interceptor
       toast.success(`${r.data.posted_number} saved — ${formatRs(r.data.total_cost)} at cost to ${r.data.category_name}`);
       onSaved?.(r.data);
       onClose?.();

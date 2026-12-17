@@ -83,17 +83,23 @@ export default function ZakatReport() {
   const [captureDate, setCaptureDate] = useState(today());
   const [manual, setManual] = useState([]);
   const [draftForm, setDraftForm] = useState(null);
+  const [accounts, setAccounts] = useState([]);
   const [payForm, setPayForm] = useState({
-    amount: "", payment_date: today(), recipient: "", method: "cash", reference: "",
+    amount: "", payment_date: today(), recipient: "", method: "cash",
+    reference: "", account_id: "",
   });
 
   const load = useCallback(async (selectId) => {
     setLoading(true);
     try {
-      const [list, hist] = await Promise.all([
+      const [list, hist, accs] = await Promise.all([
         axios.get("/api/zakat/snapshots"),
         axios.get("/api/zakat/history"),
+        // Account picker for bank/bank_deducted/other payments; a
+        // failure here must not block the snapshot itself.
+        axios.get("/api/accounts?active_only=1").catch(() => null),
       ]);
+      setAccounts(Array.isArray(accs?.data?.accounts) ? accs.data.accounts : []);
       setEnabled(Boolean(list.data?.enabled));
       const rows = Array.isArray(list.data?.data) ? list.data.data : [];
       setSnapshots(rows);
@@ -175,17 +181,55 @@ export default function ZakatReport() {
     await load();
   }, "Draft deleted");
 
-  const addPayment = () => act(async () => {
-    await axios.post(`/api/zakat/snapshots/${selected.id}/payments`, {
-      amount: Number(payForm.amount) || 0,
-      payment_date: payForm.payment_date,
-      recipient: payForm.recipient || null,
-      method: payForm.method,
-      reference: payForm.reference || null,
-    });
-    setPayForm({ amount: "", payment_date: today(), recipient: "", method: "cash", reference: "" });
-    await load(selected.id);
-  }, "Zakat payment recorded");
+  // bank / bank_deducted must name the bank account they move (the
+  // server 422s unnamed); other may name any account or record only.
+  // Cash always moves Cash in Hand and advance moves nothing, so a
+  // stale account_id is never sent for those.
+  const needsAccount = ["bank", "bank_deducted", "other"].includes(payForm.method);
+  const accountOptions = accounts
+    .filter((a) => a.is_active
+      && (payForm.method === "other" || a.type === "bank"))
+    .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default)
+      || String(a.name).localeCompare(String(b.name)));
+  const accountName = (id) => accounts.find((a) => Number(a.id) === Number(id))?.name || null;
+  const changePayMethod = (method) => {
+    // Pre-select the default (else first) bank so the account that
+    // will be charged is visible before recording; other starts
+    // unselected (record-only) unless the user picks an account.
+    let accountId = "";
+    if (method === "bank" || method === "bank_deducted") {
+      const banks = accounts
+        .filter((a) => a.is_active && a.type === "bank")
+        .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default)
+          || String(a.name).localeCompare(String(b.name)));
+      accountId = banks[0] ? String(banks[0].id) : "";
+    }
+    setPayForm({ ...payForm, method, account_id: accountId });
+  };
+
+  const addPayment = () => {
+    if ((payForm.method === "bank" || payForm.method === "bank_deducted")
+      && !payForm.account_id) {
+      toast.error("Select the bank account this zakat payment is paid from");
+      return;
+    }
+    return act(async () => {
+      await axios.post(`/api/zakat/snapshots/${selected.id}/payments`, {
+        amount: Number(payForm.amount) || 0,
+        payment_date: payForm.payment_date,
+        recipient: payForm.recipient || null,
+        method: payForm.method,
+        reference: payForm.reference || null,
+        account_id: needsAccount && payForm.account_id
+          ? Number(payForm.account_id) : null,
+      });
+      setPayForm({
+        amount: "", payment_date: today(), recipient: "", method: "cash",
+        reference: "", account_id: "",
+      });
+      await load(selected.id);
+    }, "Zakat payment recorded");
+  };
 
   const deletePayment = (pid) => act(async () => {
     await axios.delete(`/api/zakat/snapshots/${selected.id}/payments/${pid}`);
@@ -431,7 +475,11 @@ export default function ZakatReport() {
                         <tr key={p.id} className="border-b border-gray-100 dark:border-slate-800 text-gray-800 dark:text-slate-200">
                           <td className="py-1.5 pr-2">{fmtDate(p.payment_date)}</td>
                           <td className="py-1.5 pr-2">{p.recipient || "—"}</td>
-                          <td className="py-1.5 pr-2">{p.method}</td>
+                          <td className="py-1.5 pr-2">{p.method}
+                            {p.account_id && accountName(p.account_id)
+                              ? <span className="block text-[11px] text-gray-500 dark:text-slate-400">{accountName(p.account_id)}</span>
+                              : null}
+                          </td>
                           <td className="py-1.5 pr-2 text-right font-mono">{fmtRs(p.amount)}</td>
                           <td className="py-1.5 text-right">
                             <button type="button" className={btnGhost} disabled={saving}
@@ -446,7 +494,7 @@ export default function ZakatReport() {
               <div className="flex flex-wrap items-end gap-2">
                 <div>
                   <label className={labelClass} htmlFor="zakat-pay-amount">Amount</label>
-                  <input id="zakat-pay-amount" type="number" min="0" step="0.01"
+                  <input id="zakat-pay-amount" type="number" min="0" step="0.01" max={s.remaining}
                     className={`${inputClass} w-36`} value={payForm.amount}
                     onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })} />
                 </div>
@@ -465,7 +513,7 @@ export default function ZakatReport() {
                 <div>
                   <label className={labelClass} htmlFor="zakat-pay-method">Method</label>
                   <select id="zakat-pay-method" className={inputClass} value={payForm.method}
-                    onChange={(e) => setPayForm({ ...payForm, method: e.target.value })}>
+                    onChange={(e) => changePayMethod(e.target.value)}>
                     <option value="cash">Cash</option>
                     <option value="bank">Bank transfer</option>
                     <option value="bank_deducted">Bank-deducted credit</option>
@@ -473,6 +521,32 @@ export default function ZakatReport() {
                     <option value="other">Other</option>
                   </select>
                 </div>
+                {needsAccount && (
+                  <div>
+                    <label className={labelClass} htmlFor="zakat-pay-account">
+                      {payForm.method === "other" ? "Account (optional)" : "Bank account"}
+                    </label>
+                    <select id="zakat-pay-account" className={`${inputClass} w-56`}
+                      value={payForm.account_id}
+                      onChange={(e) => setPayForm({ ...payForm, account_id: e.target.value })}>
+                      <option value="">
+                        {payForm.method === "other"
+                          ? "No account (record only)"
+                          : "Select bank account"}
+                      </option>
+                      {accountOptions.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.type}) — {fmtRs(a.current_balance)}
+                        </option>
+                      ))}
+                    </select>
+                    {payForm.method !== "other" && accountOptions.length === 0 && (
+                      <p className="mt-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                        No active bank account — create one in Accounts first.
+                      </p>
+                    )}
+                  </div>
+                )}
                 <button type="button" className={btnPrimary} disabled={saving} onClick={addPayment}>
                   Record payment
                 </button>

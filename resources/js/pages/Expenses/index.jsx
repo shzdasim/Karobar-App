@@ -36,6 +36,31 @@ const PAYMENT_METHODS = [
   { value: "other", label: "Other" },
 ];
 
+// Method -> treasury account type. The default account for a method is
+// the active matching account flagged is_default (for cash: canonical
+// Cash in Hand), else the first active matching account — never an
+// account of another type (a cash expense must not preselect a bank).
+const METHOD_ACCOUNT_TYPE = {
+  cash: "cash",
+  bank_transfer: "bank",
+  card: "card",
+  mobile_wallet: "mobile_wallet",
+  wallet: "mobile_wallet",
+  cheque: "bank",
+  other: "other",
+};
+function matchingAccountsFor(accounts, method) {
+  const type = METHOD_ACCOUNT_TYPE[method === "wallet" ? "mobile_wallet" : method];
+  if (!type) return [];
+  return (accounts || [])
+    .filter((a) => a.type === type && a.is_active)
+    .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || Number(a.id) - Number(b.id));
+}
+function defaultAccountIdFor(accounts, method) {
+  const match = matchingAccountsFor(accounts, method)[0];
+  return match ? String(match.id) : "";
+}
+
 const RECURRING_FREQUENCIES = [
   { value: "weekly", label: "Weekly (Every 7 Days)" },
   { value: "monthly", label: "Monthly (Same Day Next Month)" },
@@ -132,6 +157,7 @@ export default function ExpensesIndex() {
     date: new Date().toISOString().slice(0, 10),
     payment_method: "cash",
     account_id: "",
+    cheque_status: "pending",
     reference_number: "",
     payee: "",
     description: "",
@@ -249,12 +275,12 @@ export default function ExpensesIndex() {
   const modalAccountOptions = useMemo(
     () => [
       { value: "", label: "Default Account for Method" },
-      ...accounts.map((a) => ({
+      ...matchingAccountsFor(accounts, form.payment_method).map((a) => ({
         value: String(a.id),
         label: `${a.name} (${a.type}) • Bal: ${formatCurrency(a.current_balance)}`,
       })),
     ],
-    [accounts, formatCurrency]
+    [accounts, formatCurrency, form.payment_method]
   );
 
   // Fetch initial data
@@ -327,7 +353,8 @@ export default function ExpensesIndex() {
       amount: "",
       date: new Date().toISOString().slice(0, 10),
       payment_method: "cash",
-      account_id: accounts.find((a) => a.type === "bank")?.id ? String(accounts.find((a) => a.type === "bank")?.id) : "",
+      account_id: defaultAccountIdFor(accounts, "cash"),
+      cheque_status: "pending",
       reference_number: "",
       payee: "",
       description: "",
@@ -345,8 +372,13 @@ export default function ExpensesIndex() {
       expense_category_id: String(exp.expense_category_id),
       amount: exp.amount,
       date: exp.date,
-      payment_method: exp.payment_method,
-      account_id: exp.account_id ? String(exp.account_id) : "",
+      payment_method: exp.payment_method === "wallet" ? "mobile_wallet" : exp.payment_method,
+      account_id: matchingAccountsFor(accounts, exp.payment_method).some(
+        (a) => String(a.id) === String(exp.account_id)
+      )
+        ? String(exp.account_id)
+        : defaultAccountIdFor(accounts, exp.payment_method),
+      cheque_status: exp.cheque_status || "pending",
       reference_number: exp.reference_number || "",
       payee: exp.payee || "",
       description: exp.description || "",
@@ -373,6 +405,7 @@ export default function ExpensesIndex() {
       payload.append("date", form.date);
       payload.append("payment_method", form.payment_method);
       if (form.account_id) payload.append("account_id", form.account_id);
+      if (form.payment_method === "cheque") payload.append("cheque_status", form.cheque_status || "pending");
       payload.append("reference_number", form.reference_number || "");
       payload.append("payee", form.payee || "");
       payload.append("description", form.description || "");
@@ -813,6 +846,16 @@ export default function ExpensesIndex() {
                           {exp.account.name}
                         </div>
                       )}
+                      {exp.cheque_status && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 font-mono">
+                          Cheque {exp.cheque_status}
+                        </span>
+                      )}
+                      {exp.is_payroll_expense && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-950/30 dark:text-indigo-400 font-mono">
+                          Payroll
+                        </span>
+                      )}
                     </td>
 
                     {/* Amount */}
@@ -839,8 +882,9 @@ export default function ExpensesIndex() {
                         <button
                           type="button"
                           onClick={() => openEditModal(exp)}
-                          className="p-1.5 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30 transition"
-                          title="Edit"
+                          disabled={exp.is_payroll_expense}
+                          className="p-1.5 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30 transition disabled:opacity-30 disabled:cursor-not-allowed"
+                          title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Edit"}
                           aria-label={`Edit ${exp.expense_number}`}
                         >
                           <PencilSquareIcon className="w-4 h-4" />
@@ -848,8 +892,9 @@ export default function ExpensesIndex() {
                         <button
                           type="button"
                           onClick={() => handleDelete(exp)}
-                          className="p-1.5 text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition"
-                          title="Delete"
+                          disabled={exp.is_payroll_expense}
+                          className="p-1.5 text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition disabled:opacity-30 disabled:cursor-not-allowed"
+                          title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Delete"}
                           aria-label={`Delete ${exp.expense_number}`}
                         >
                           <TrashIcon className="w-4 h-4" />
@@ -978,7 +1023,15 @@ export default function ExpensesIndex() {
                   <Select
                     options={PAYMENT_METHODS}
                     value={PAYMENT_METHODS.find((m) => m.value === form.payment_method) || PAYMENT_METHODS[0]}
-                    onChange={(opt) => setForm({ ...form, payment_method: opt?.value || "cash" })}
+                    onChange={(opt) => {
+                      const method = opt?.value || "cash";
+                      setForm({
+                        ...form,
+                        payment_method: method,
+                        account_id: defaultAccountIdFor(accounts, method),
+                        cheque_status: "pending",
+                      });
+                    }}
                     styles={selectStyles}
                     isSearchable={false}
                     menuPortalTarget={typeof document !== "undefined" ? document.body : null}
@@ -1013,6 +1066,32 @@ export default function ExpensesIndex() {
                     styles={selectStyles}
                     isSearchable
                     placeholder="Default Account for Method"
+                    menuPortalTarget={typeof document !== "undefined" ? document.body : null}
+                  />
+                </div>
+              )}
+
+              {form.payment_method === "cheque" && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-700 dark:text-slate-300 mb-1">
+                    Cheque Status
+                  </label>
+                  <Select
+                    options={[
+                      { value: "pending", label: "Pending — no money moves until cleared" },
+                      { value: "cleared", label: "Cleared — withdraw from bank now" },
+                      { value: "bounced", label: "Bounced — no money moves" },
+                    ]}
+                    value={
+                      [
+                        { value: "pending", label: "Pending — no money moves until cleared" },
+                        { value: "cleared", label: "Cleared — withdraw from bank now" },
+                        { value: "bounced", label: "Bounced — no money moves" },
+                      ].find((o) => o.value === form.cheque_status) || null
+                    }
+                    onChange={(opt) => setForm({ ...form, cheque_status: opt?.value || "pending" })}
+                    styles={selectStyles}
+                    isSearchable={false}
                     menuPortalTarget={typeof document !== "undefined" ? document.body : null}
                   />
                 </div>

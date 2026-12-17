@@ -22,8 +22,28 @@ export const PAYMENT_METHOD_OPTIONS = [
   { value: "cheque", label: "Cheque" },
 ];
 
+// Default account for a method: active accounts of the matching type,
+// the configured default (is_default) first — for cash that is the
+// canonical Cash in Hand (Drawer). Never an account of another type.
+export function defaultAccountForMethod(accounts, method) {
+  const normalized = method === "wallet" ? "mobile_wallet" : method || "cash";
+  const type = {
+    cash: "cash",
+    bank_transfer: "bank",
+    card: "card",
+    mobile_wallet: "mobile_wallet",
+    cheque: "bank",
+    other: "other",
+  }[normalized];
+  if (!type) return null;
+  const matching = (accounts || [])
+    .filter((a) => a.type === type && a.is_active)
+    .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || Number(a.id) - Number(b.id));
+  return matching[0] || null;
+}
+
 export default function PaymentAccountSelector({
-  paymentMethod = "cash",
+  paymentMethod: rawPaymentMethod = "cash",
   accountId = null,
   onChange,
   layout = "compact", // "compact" (retail sidebar) | "row" (wholesale/purchase forms)
@@ -32,6 +52,7 @@ export default function PaymentAccountSelector({
 }) {
   const { formatCurrency } = useCurrency();
   const { isDark, theme } = useTheme();
+  const paymentMethod = rawPaymentMethod === "wallet" ? "mobile_wallet" : rawPaymentMethod || "cash";
 
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -74,35 +95,35 @@ export default function PaymentAccountSelector({
 
   // Accounts matching the current payment method
   const matchingAccounts = useMemo(() => {
-    const targetType = methodToType[paymentMethod] || "cash";
-    return accounts.filter((a) => a.type === targetType && a.is_active);
+    const targetType = methodToType[paymentMethod];
+    if (!targetType) return [];
+    return accounts
+      .filter((a) => a.type === targetType && a.is_active)
+      .sort((a, b) => Number(!!b.is_default) - Number(!!a.is_default) || Number(a.id) - Number(b.id));
   }, [accounts, paymentMethod, methodToType]);
 
   // Selected account object
   const selectedAccount = useMemo(() => {
     if (accountId) {
-      const found = accounts.find((a) => a.id === Number(accountId));
+      const found = matchingAccounts.find((a) => a.id === Number(accountId));
       if (found) return found;
     }
-    // Fallback: first matching account or default
-    if (matchingAccounts.length > 0) {
-      return matchingAccounts[0];
-    }
-    return accounts.find((a) => a.is_default) || accounts[0] || null;
-  }, [accountId, accounts, matchingAccounts]);
+    // Fallback is only ever a matching account (default first) — a stale
+    // bank id on a cash payment must not display/charge the bank.
+    return matchingAccounts[0] || null;
+  }, [accountId, matchingAccounts]);
 
   // Auto-bind account_id when accounts load or method changes if not already set or invalid
   useEffect(() => {
-    if (matchingAccounts.length > 0) {
-      const currentValid = matchingAccounts.some((a) => a.id === Number(accountId));
-      if (!currentValid && onChange) {
-        onChange({
-          payment_method: paymentMethod,
-          account_id: matchingAccounts[0].id,
-        });
-      }
+    if (!onChange || accounts.length === 0) return;
+    const currentValid = matchingAccounts.some((a) => a.id === Number(accountId));
+    if (!currentValid && (matchingAccounts.length > 0 || accountId)) {
+      onChange({
+        payment_method: paymentMethod,
+        account_id: matchingAccounts[0]?.id ?? null,
+      });
     }
-  }, [paymentMethod, matchingAccounts, accountId, onChange]);
+  }, [paymentMethod, matchingAccounts, accountId, onChange, accounts.length]);
 
   const isSmall = layout === "compact" || layout === "inline";
 
@@ -174,9 +195,7 @@ export default function PaymentAccountSelector({
 
   const handleMethodChange = (opt) => {
     const newMethod = opt?.value || "cash";
-    const targetType = methodToType[newMethod] || "cash";
-    const matched = accounts.filter((a) => a.type === targetType && a.is_active);
-    const newAccountId = matched.length > 0 ? matched[0].id : null;
+    const newAccountId = defaultAccountForMethod(accounts, newMethod)?.id ?? null;
 
     if (onChange) {
       onChange({
@@ -192,7 +211,8 @@ export default function PaymentAccountSelector({
 
     let derivedMethod = paymentMethod;
     if (acc.type === "cash") derivedMethod = "cash";
-    else if (acc.type === "bank") derivedMethod = "bank_transfer";
+    // Picking a bank account for a cheque keeps it a cheque.
+    else if (acc.type === "bank") derivedMethod = paymentMethod === "cheque" ? "cheque" : "bank_transfer";
     else if (acc.type === "card") derivedMethod = "card";
     else if (acc.type === "mobile_wallet") derivedMethod = "mobile_wallet";
 
@@ -417,9 +437,8 @@ export default function PaymentAccountSelector({
 
             <div>
               <Select
-                options={accountOptions.length > 0 ? accountOptions : [
-                  { value: selectedAccount?.id || 1, label: selectedAccount?.name || "Default Account" }
-                ]}
+                options={accountOptions}
+                placeholder="No matching account"
                 value={accountOptions.find((o) => o.value === selectedAccount?.id) || null}
                 onChange={handleAccountChange}
                 formatOptionLabel={formatAccountOptionLabel}
