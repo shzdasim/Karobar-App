@@ -3238,7 +3238,7 @@ export default function SpotlightTourOverlay({
           {/* Corner Step Pill */}
           <div
             dir="ltr"
-            className="absolute -top-3.5 left-3 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md flex items-center gap-1 whitespace-nowrap"
+            className="absolute -top-3.5 left-3 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-gradient-to-r from-cyan-700 to-blue-700 text-white shadow-md flex items-center gap-1 whitespace-nowrap"
           >
             <span>#{stepIndex + 1}</span>
             <span>•</span>
@@ -3326,7 +3326,7 @@ export default function SpotlightTourOverlay({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap" dir="ltr">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-cyan-500 to-blue-600 text-white">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-cyan-700 to-blue-700 text-white">
                     {isUr
                       ? `مرحلہ ${stepIndex + 1} از ${totalSteps}`
                       : `Step ${stepIndex + 1} of ${totalSteps}`}
@@ -3373,7 +3373,7 @@ export default function SpotlightTourOverlay({
                 title={`Step ${idx + 1}: ${st.title?.en || ""}`}
                 className={`h-1.5 flex-1 rounded-full transition-all cursor-pointer ${
                   idx === stepIndex
-                    ? "bg-gradient-to-r from-cyan-500 to-blue-600"
+                    ? "bg-gradient-to-r from-cyan-700 to-blue-700"
                     : idx < stepIndex
                     ? "bg-emerald-500"
                     : isDark
@@ -3411,7 +3411,7 @@ export default function SpotlightTourOverlay({
               <button
                 type="button"
                 onClick={() => handleRouteNav?.(currentStep.screen)}
-                className="w-full py-2 px-3 rounded-xl text-xs font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2 px-3 rounded-xl text-xs font-extrabold bg-gradient-to-r from-cyan-700 to-blue-700 hover:from-cyan-800 hover:to-blue-800 text-white shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <span>
                   {isUr
@@ -3528,7 +3528,7 @@ export default function SpotlightTourOverlay({
                   ref={primaryNextBtnRef}
                   type="button"
                   onClick={() => onStepChange(stepIndex + 1)}
-                  className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-2xs transition-all cursor-pointer active:scale-95"
+                  className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-2xs transition-all cursor-pointer active:scale-95"
                 >
                   {isUr ? "اگلا مرحلہ →" : "Next Step →"}
                 </button>
@@ -3537,7 +3537,7 @@ export default function SpotlightTourOverlay({
                   ref={primaryNextBtnRef}
                   type="button"
                   onClick={onCloseTour}
-                  className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-2xs transition-all cursor-pointer active:scale-95"
+                  className="px-3 py-1 rounded-xl text-xs font-extrabold bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-800 hover:to-teal-800 text-white shadow-2xs transition-all cursor-pointer active:scale-95"
                 >
                   {isUr ? "✓ ٹور مکمل" : "✓ Finish Tour"}
                 </button>

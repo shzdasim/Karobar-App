@@ -449,6 +449,19 @@ function applyThemeCssVariables(targetTheme, darkFlag) {
   root.style.setProperty('--btn-primary-hover', brand.hover);
   root.style.setProperty('--btn-primary-active', brand.active);
   root.style.setProperty('--btn-primary-ink', brand.ink);
+  // Saturated-fill ink pair: ALWAYS (re)set the on-*/button-text inks from
+  // this theme's own colours. Windows dark / Glass set black/white inline
+  // below; without this, switching to Apothecary/Neumorphism kept the stale
+  // black ink on saturated blue/teal fills (Malik photo, 2026-12-17).
+  root.style.setProperty('--color-button-text', brand.ink);
+  root.style.setProperty('--color-on-primary', brand.ink);
+  root.style.setProperty('--color-on-accent', brand.ink);
+  root.style.setProperty('--color-on-secondary', getButtonTextColor(targetTheme.secondary_color));
+  root.style.setProperty('--color-on-tertiary', getButtonTextColor(targetTheme.tertiary_color));
+  root.style.setProperty('--color-on-success', getButtonTextColor(targetTheme.success_color));
+  root.style.setProperty('--color-on-warning', getButtonTextColor(targetTheme.warning_color));
+  root.style.setProperty('--color-on-error', getButtonTextColor(targetTheme.danger_color));
+  root.style.setProperty('--color-on-info', getButtonTextColor(targetTheme.tertiary_color));
   if (themeKey === 'windows') {
     // Malik's button-text rule: ink shifts by bg — accent #0067C0 ->
     // white ink (light); accent #4CC2FF -> black ink (dark). Inline vars

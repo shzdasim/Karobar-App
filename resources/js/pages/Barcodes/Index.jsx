@@ -417,7 +417,7 @@ export default function BarcodeIndex() {
         borderRadius: "0.55rem",
         backgroundColor: isDark ? "rgba(30, 41, 59, 0.9)" : "#ffffff",
         borderColor: state.isFocused
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : isDark
           ? "rgba(51, 65, 85, 0.8)"
           : "rgba(209, 213, 219, 0.8)",
@@ -474,13 +474,13 @@ export default function BarcodeIndex() {
       option: (base, state) => ({
         ...base,
         backgroundColor: state.isSelected
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "rgba(51, 65, 85, 0.7)"
             : "rgba(239, 246, 255, 1)"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#1e293b",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#1e293b",
         fontSize: "0.72rem",
         cursor: "pointer",
         padding: "7px 10px",
@@ -1340,7 +1340,7 @@ export default function BarcodeIndex() {
         borderRadius: "0.75rem",
         backgroundColor: isDark ? "rgba(30, 41, 59, 0.85)" : "#ffffff",
         borderColor: state.isFocused
-          ? theme?.primary_color || "#3b82f6"
+          ? "var(--btn-primary-bg)"
           : isDark
           ? "rgba(51, 65, 85, 0.8)"
           : "rgba(209, 213, 219, 0.8)",
@@ -1364,13 +1364,13 @@ export default function BarcodeIndex() {
       option: (base, state) => ({
         ...base,
         backgroundColor: state.isSelected
-          ? theme?.primary_color || "#3b82f6"
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "rgba(51, 65, 85, 0.7)"
             : "rgba(239, 246, 255, 1)"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#1e293b",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#1e293b",
         fontSize: "0.8125rem",
         cursor: "pointer",
         padding: "8px 12px",

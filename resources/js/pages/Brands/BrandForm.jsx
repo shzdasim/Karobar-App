@@ -1,8 +1,11 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect, useRef } from "react";
 import { CheckCircleIcon, ArrowPathIcon, PhotoIcon } from "@heroicons/react/24/solid";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { ExpiryReturnPolicyFields } from "@/components/ExpiryReturnPolicyFields.jsx";
 import { useTheme } from "@/context/ThemeContext";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 export default function BrandForm({
   initialData = null,
@@ -61,7 +64,7 @@ export default function BrandForm({
   // Alt+S shortcut
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       }
@@ -87,6 +90,14 @@ export default function BrandForm({
     );
   };
 
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? "brand-edit-" + initialData.id : "brand-create",
+    label: initialData?.id ? "Edit Brand" : "New Brand",
+    value: form,
+    setValue: setForm,
+    baselineKey: String(initialData?.id || "create"),
+  });
+
   const handleSubmit = (e) => {
     if (e?.preventDefault) e.preventDefault();
     if (saving) return;
@@ -101,12 +112,13 @@ export default function BrandForm({
       fd.append("image", form.image);
     }
 
-    onSubmit?.(fd, form);
+    guard.allowLeave(); onSubmit?.(fd, form);
   };
 
   return (
     <GlassCard className="p-5">
       <form id="brand-form" onSubmit={handleSubmit} className="space-y-5">
+        <DraftRecoveryBanner guard={guard} />
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start [&>*]:min-w-0">
           <div className="md:col-span-2 min-w-0">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">

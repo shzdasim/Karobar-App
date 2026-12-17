@@ -1,3 +1,5 @@
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -105,6 +107,7 @@ export default function ProductBatchWorkbench() {
 
   // Batch Editor Form State (Add / Edit)
   const [editingBatchId, setEditingBatchId] = useState(null);
+  useDirtyFormGuard({ id: editingBatchId ? `batch-edit-${editingBatchId}` : "batch-create", label: editingBatchId ? "Edit Batch" : "New Batch", value: batchForm, setValue: setBatchForm, baselineKey: String(editingBatchId || "create") });
   const [savingBatch, setSavingBatch] = useState(false);
   const [batchForm, setBatchForm] = useState({
     batch_number: "",
@@ -636,13 +639,13 @@ export default function ProductBatchWorkbench() {
   useEffect(() => {
     const onKeyDown = (e) => {
       // Alt + S -> Save / Update Batch
-      if (e.altKey && (e.key === "s" || e.key === "S")) {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSaveBatch();
         return;
       }
       // Alt + F or F2 -> Focus Product Search Input
-      if ((e.altKey && (e.key === "f" || e.key === "F")) || e.key === "F2") {
+      if ((isAltOrCtrlKey(e, "f")) || e.key === "F2") {
         e.preventDefault();
         setProductDropdownOpen(true);
         productSearchInputRef.current?.focus();
@@ -650,14 +653,14 @@ export default function ProductBatchWorkbench() {
         return;
       }
       // Alt + B -> Focus Batch Number Input
-      if (e.altKey && (e.key === "b" || e.key === "B")) {
+      if (isAltOrCtrlKey(e, "b")) {
         e.preventDefault();
         batchNumberRef.current?.focus();
         batchNumberRef.current?.select?.();
         return;
       }
       // Alt + N -> Reset to New Batch Mode
-      if (e.altKey && (e.key === "n" || e.key === "N")) {
+      if (isAltOrCtrlKey(e, "n")) {
         e.preventDefault();
         handleResetToNewBatch(true);
         return;
@@ -758,13 +761,13 @@ export default function ProductBatchWorkbench() {
         ...base,
         fontSize: "0.8125rem",
         backgroundColor: state.isSelected
-          ? themeColors.primary
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "#1e293b"
             : "#eff6ff"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#0f172a",
         cursor: "pointer",
       }),
     }),

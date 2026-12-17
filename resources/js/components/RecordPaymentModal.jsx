@@ -86,7 +86,7 @@ export default function RecordPaymentModal({
       borderRadius: 12,
       backgroundColor: isDark ? "rgba(30, 41, 59, 0.85)" : "#ffffff",
       borderColor: state.isFocused
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : (isDark ? "rgba(71, 85, 105, 0.7)" : "rgba(209, 213, 219, 0.8)"),
       boxShadow: state.isFocused
         ? `0 0 0 2px ${theme?.primary_color || "#3b82f6"}33`
@@ -111,11 +111,11 @@ export default function RecordPaymentModal({
       ...base,
       minHeight: 38,
       backgroundColor: state.isSelected
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : state.isFocused
         ? (isDark ? "rgba(51, 65, 85, 0.8)" : "rgba(239, 246, 255, 1)")
         : "transparent",
-      color: state.isSelected ? "#ffffff" : (isDark ? "#f8fafc" : "#1e293b"),
+      color: state.isSelected ? "var(--btn-primary-ink)" : (isDark ? "#f8fafc" : "#1e293b"),
       cursor: "pointer",
       fontSize: "14px",
     }),

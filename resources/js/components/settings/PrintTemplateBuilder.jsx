@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 // Custom template BUILDER (2026-12-13, Malik): left = grouped options,
 // centre = LIVE preview (the exact server HTML that prints, re-rendered
 // on every change via unsaved template_def), right = drag-and-drop
@@ -75,6 +77,13 @@ export default function PrintTemplateBuilder({ editor, setEditor, onSave, onClos
   const opts = { ...defaultOptionsForBase(editor.base), ...editor.options };
   const dims = opts.dimensions || {};
   const dirty = JSON.stringify(editor) !== initial.current;
+  const guard = useDirtyFormGuard({
+    id: "print-template-builder",
+    label: "Print Template Builder",
+    dirty,
+    getSnapshot: () => editor,
+    restore: (snap) => { if (snap) setEditor(snap); },
+  });
 
   const setOpt = (key, value) => setEditor({ ...editor, options: { ...opts, [key]: value } });
   const setDims = (patch) => setOpt("dimensions", { ...dims, ...patch });

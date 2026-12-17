@@ -12,6 +12,7 @@ import {
   Squares2X2Icon,
 } from "@heroicons/react/24/solid";
 import { GlassCard, GlassInput, GlassToolbar, GlassBtn } from "@/components/Glass";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 /* ─────────────── Helpers ─────────────── */
 function fmtMoney(v) {
@@ -238,7 +239,7 @@ export default function ProductSearch({ navigationStyle = "sidebar" }) {
   // Focus shortcut: Alt+/
   useEffect(() => {
     const onKey = (e) => {
-      if (e.altKey && (e.key === "/" || e.code === "Slash")) {
+      if (hasShortcutModifier(e) && (e.key === "/" || e.code === "Slash")) {
         e.preventDefault();
         inputRef.current?.focus();
         setPanelOpen(true);

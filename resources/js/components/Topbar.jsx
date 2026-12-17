@@ -1066,7 +1066,7 @@ export default function Topbar({
                 <span
                   className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white"
                   style={{
-                    background: 'linear-gradient(to bottom right, #ef4444, #dc2626)',
+                    background: 'linear-gradient(to bottom right, #dc2626, #b91c1c)',
                     boxShadow: '0 2px 6px rgba(239,68,68,0.5)',
                   }}
                 >
@@ -1115,7 +1115,7 @@ export default function Topbar({
                   <span
                     className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white"
                     style={{
-                      background: 'linear-gradient(to bottom right, #ef4444, #dc2626)',
+                      background: 'linear-gradient(to bottom right, #dc2626, #b91c1c)',
                       boxShadow: '0 2px 6px rgba(239,68,68,0.5)',
                     }}
                   >
