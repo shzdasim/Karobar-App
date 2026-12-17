@@ -280,6 +280,13 @@ router.post('/stock-disposals', requirePerm('stock-disposal.create'), async (req
             'SELECT * FROM batches WHERE product_id = ? AND batch_number = ? FOR UPDATE', [product.id, batchNumber]);
           batch = bRows[0] || null;
         }
+        // Audit 2026-12-17: a named batch that does not exist silently
+        // fell back to disposing UNBATCHED stock (and stored the phantom
+        // batch number), so the wrong pool shrank.
+        if (!batch && (row.batch_id || batchNumber !== null)) {
+          fail422(`Batch '${batchNumber || row.batch_id}' was not found for '${product.name}'.`,
+            { [`items.${idx}.batch_number`]: [`Batch '${batchNumber || row.batch_id}' was not found for '${product.name}'.`] });
+        }
         if (batch) {
           const alreadyUsed = batchUsed.get(Number(batch.id)) || 0;
           previousQty = Math.max(0, Number(batch.quantity || 0) - alreadyUsed);

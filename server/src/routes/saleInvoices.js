@@ -501,6 +501,11 @@ async function validateSalePayload(conn, body, isUpdate, invoiceId) {
   if (b.invoice_type && !['credit', 'debit'].includes(b.invoice_type)) {
     errors.invoice_type = ['The selected invoice type is invalid.'];
   }
+  // Audit 2026-12-17: a negative/NaN amount received saved verbatim.
+  if (b.total_receive !== undefined && b.total_receive !== null && b.total_receive !== ''
+    && (!Number.isFinite(Number(b.total_receive)) || Number(b.total_receive) < 0)) {
+    errors.total_receive = ['The total receive must be at least 0.'];
+  }
   if (b.payment_method && !['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(b.payment_method)) {
     errors.payment_method = ['The selected payment method is invalid.'];
   }
@@ -1251,6 +1256,15 @@ router.put('/:saleInvoice/meta', requirePerm('report.sale-detail.edit'), async (
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
     const inv = rows[0];
     if (inv.status === 'cancelled') return res.status(403).json({ message: 'Cancelled invoice cannot be edited' });
+    // Audit 2026-12-17: meta edits landed on reversed invoices (the void
+    // record changed after reversal); a bogus doctor_id FK-500'd.
+    if (inv.status === 'reversed') {
+      return res.status(422).json({ message: 'Reversed invoice cannot be edited' });
+    }
+    if (req.body?.doctor_id) {
+      const [docRows] = await pool.query('SELECT id FROM doctors WHERE id = ? LIMIT 1', [req.body.doctor_id]).catch(() => [[]]);
+      if (!docRows.length) return validationError(res, { doctor_id: ['The selected doctor id is invalid.'] });
+    }
     // R14-BUG-01 (sibling): the meta endpoint writes the doctor/patient
     // header fields with no length check — 300 chars 500'd.
     if (await checkStringLengths(res, 'sale_invoices', {
@@ -2709,7 +2723,10 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
             : `Sale ${locked.posted_number} deleted`;
           await withdraw(conn, delRow, amt, 'sale_invoice_deletion', id, desc, req.user.id);
         }
-        if ((locked.invoice_type || 'debit') === 'credit') {
+        // Audit 2026-12-17: mode=credit on a cash (debit) sale kept the
+        // money (no withdraw) but recorded no store credit, because the
+        // ledger insert lived inside the credit-invoice branch only.
+        if ((locked.invoice_type || 'debit') === 'credit' || mode === 'credit') {
           // Store credit is money the shop kept; loyalty tender is
           // restored as points below, never converted to credit.
           const received = r2(Number(locked.total_receive || 0)

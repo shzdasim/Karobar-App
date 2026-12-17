@@ -232,6 +232,11 @@ router.post('/', requirePerm('sale-invoice.create', 'purchase-invoice.create'), 
       if (Number(draft.user_id) !== Number(req.user.id) && !isAdmin(req.user)) {
         return res.status(403).json({ message: 'Unauthorized draft access' });
       }
+      // Audit 2026-12-17: POST-by-uuid rewrote a POSTED draft's payload
+      // (PUT already refused); the held record must stay as posted.
+      if (draft.status !== 'draft') {
+        return res.status(422).json({ message: `Draft cannot be updated because its status is ${draft.status}.` });
+      }
       // Redirect to update: same payload, version bump.
       parsePayload(draft);
       const partyName = await extractPartyName(pool, draft.type, payload);

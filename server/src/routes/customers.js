@@ -88,7 +88,17 @@ const crud = makeCrud({
   exportHeaders: ['name', 'email', 'phone', 'address', 'credit_limit', 'credit_days', 'credit_status', 'tax_number', 'tax_status'],
   exportRow: (c) => [c.name, c.email, c.phone, c.address, c.credit_limit, c.credit_days, c.credit_status, c.tax_number, c.tax_status],
   beforeStore: async (b, data) => {
-    if (!data.name) return false;
+    // Audit 2026-12-17: whitespace-only names saved; crud unique check is
+    // case-sensitive on SQLite so case-variant duplicates slipped through.
+    if (!data.name || !String(data.name).trim()) return { __validationErrors: { name: ['The name field is required.'] } };
+    data.name = String(data.name).trim();
+    if (data.email) data.email = String(data.email).trim();
+    const [dupName] = await pool.query('SELECT id FROM customers WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1', [data.name]);
+    if (dupName.length) return { __validationErrors: { name: ['The name has already been taken.'] } };
+    if (data.email) {
+      const [dupEmail] = await pool.query('SELECT id FROM customers WHERE LOWER(TRIM(email)) = LOWER(?) LIMIT 1', [data.email]);
+      if (dupEmail.length) return { __validationErrors: { email: ['The email has already been taken.'] } };
+    }
     // SWEEP2-A1-BUG-10: malformed email / negative credit_limit were stored
     // verbatim. Field-specific 422 via the crud hook contract.
     const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data) };
@@ -96,7 +106,18 @@ const crud = makeCrud({
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
     return data;
   },
-  beforeUpdate: async (b, data) => {
+  beforeUpdate: async (b, data, existing) => {
+    if (b.name !== undefined) {
+      if (!b.name || !String(b.name).trim()) return { __validationErrors: { name: ['The name field is required.'] } };
+      data.name = String(b.name).trim();
+      const [dupName] = await pool.query('SELECT id FROM customers WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? LIMIT 1', [data.name, existing.id]);
+      if (dupName.length) return { __validationErrors: { name: ['The name has already been taken.'] } };
+    }
+    if (data.email) {
+      data.email = String(data.email).trim();
+      const [dupEmail] = await pool.query('SELECT id FROM customers WHERE LOWER(TRIM(email)) = LOWER(?) AND id != ? LIMIT 1', [data.email, existing.id]);
+      if (dupEmail.length) return { __validationErrors: { email: ['The email has already been taken.'] } };
+    }
     const errors = { ...validatePartyContact(data), ...validateClinicalCustomerFields(data), ...validateChannelCustomerFields(data) };
     if (Object.keys(errors).length) return { __validationErrors: errors };
     if (data.is_regular !== undefined) data.is_regular = data.is_regular ? 1 : 0;
@@ -110,6 +131,18 @@ const crud = makeCrud({
     // ledger history. Block the delete while ledger rows exist.
     const [[l]] = await pool.query('SELECT COUNT(*) AS n FROM customer_ledgers WHERE customer_id = ?', [customer.id]);
     if (Number(l.n) > 0) return 'Cannot delete: customer has ledger entries.';
+    // Audit 2026-12-17: sale_returns.customer_id is ON DELETE CASCADE — a
+    // customer whose only history is a cash-refund return (no invoice, no
+    // ledger row) deleted cleanly and took the return + its stock/cash
+    // history with it. Loyalty points and insurance policies cascade too.
+    const [[sr]] = await pool.query('SELECT COUNT(*) AS n FROM sale_returns WHERE customer_id = ?', [customer.id]);
+    if (Number(sr.n) > 0) return 'Cannot delete: customer has sale returns.';
+    for (const [table, label] of [['loyalty_ledger', 'loyalty history'], ['customer_insurance_policies', 'insurance policies']]) {
+      try {
+        const [[x]] = await pool.query(`SELECT COUNT(*) AS n FROM ${table} WHERE customer_id = ?`, [customer.id]);
+        if (Number(x.n) > 0) return `Cannot delete: customer has ${label}.`;
+      } catch { /* table absent on an unmigrated DB: nothing to cascade */ }
+    }
     return null;
   },
 });

@@ -357,7 +357,7 @@ async function validatePurchasePayload(conn, body, isUpdate, invoiceId) {
     } else if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(b.receipt_key))) {
       errors.receipt_key = ['The receipt key must be a valid UUID.'];
     } else {
-      const [dup] = await conn.query('SELECT id FROM purchase_invoices WHERE receipt_key = ? LIMIT 1', [b.receipt_key]);
+      const [dup] = isUpdate ? await conn.query('SELECT id FROM purchase_invoices WHERE receipt_key = ? AND id != ? LIMIT 1', [b.receipt_key, invoiceId]) : await conn.query('SELECT id FROM purchase_invoices WHERE receipt_key = ? LIMIT 1', [b.receipt_key]);
       if (dup.length) errors.receipt_key = ['This receipt has already been saved. Open the Purchase Order to review its invoices.'];
     }
   }
@@ -893,6 +893,16 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       && !isCalendarDate(String(data.due_date).slice(0, 10))) {
       return res.status(422).json({ message: 'The given data was invalid.', errors: { due_date: ['The due_date is not a valid date (expected YYYY-MM-DD).'] } });
     }
+    // Editing a PO-generated purchase invoice: receipt identity is the
+    // stored row's, whatever the form resends (City form resends both).
+    // Never validate the invoice against itself / a stale PO link.
+    if (invoice.purchase_order_id) {
+      data.purchase_order_id = invoice.purchase_order_id;
+      if (invoice.receipt_key) data.receipt_key = invoice.receipt_key;
+    } else {
+      delete data.purchase_order_id;
+      delete data.receipt_key;
+    }
     await validatePurchasePayload(pool, data, true, id);
     const calc = await calculateAndValidatePurchase(data, req.user);
     data.invoice_amount = calc.invoice_amount;
@@ -919,8 +929,18 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       if (locked.purchase_order_id) {
         const [oRows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? FOR UPDATE', [locked.purchase_order_id]);
         const order = oRows[0];
-        if (order && !['ordered', 'partially_received'].includes(order.status)) {
+        if (order && !['ordered', 'partially_received', 'received'].includes(order.status)) {
           vfail({ purchase_order_id: ['This Purchase Order cannot be received.'] });
+        }
+        // Extra products added while editing stay unlinked (NULL); a link
+        // that is stale or for another product becomes an extra row
+        // instead of blocking the save.
+        const [poItemRows] = await conn.query('SELECT id, product_id FROM purchase_order_items WHERE purchase_order_id = ?', [locked.purchase_order_id]);
+        const poItemById = new Map(poItemRows.map((r) => [Number(r.id), r]));
+        for (const row of data.items) {
+          if (!row.purchase_order_item_id) continue;
+          const line = poItemById.get(Number(row.purchase_order_item_id));
+          if (!line || Number(line.product_id) !== Number(row.product_id)) row.purchase_order_item_id = null;
         }
       } else {
         for (const row of data.items) delete row.purchase_order_item_id;
