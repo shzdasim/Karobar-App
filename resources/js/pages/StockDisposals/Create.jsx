@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import React, { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -76,7 +79,7 @@ export default function CreateStockDisposal() {
       borderRadius: "0.75rem",
       backgroundColor: isDark ? "#1e293b" : "#ffffff",
       borderColor: state.isFocused
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : (isDark ? "#475569" : "#d1d5db"),
       boxShadow: "none",
       fontSize: "0.8125rem",
@@ -97,11 +100,11 @@ export default function CreateStockDisposal() {
     option: (base, state) => ({
       ...base,
       backgroundColor: state.isSelected
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : state.isFocused
         ? (isDark ? "#334155" : "#f1f5f9")
         : "transparent",
-      color: state.isSelected ? "#ffffff" : (isDark ? "#f8fafc" : "#111827"),
+      color: state.isSelected ? "var(--btn-primary-ink)" : (isDark ? "#f8fafc" : "#111827"),
       fontSize: "0.8125rem",
       cursor: "pointer",
     }),
@@ -389,6 +392,14 @@ export default function CreateStockDisposal() {
     });
   };
 
+  const guard = useDirtyFormGuard({
+    id: "stock-disposal-create",
+    label: "Stock Disposal Voucher",
+    dirty: invoiceFormDirty(form, null) || Boolean(form.witness_name?.trim()),
+    getSnapshot: () => form,
+    restore: (snap) => { if (snap) setForm(snap); },
+  });
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     const validItems = form.items.filter((it) => it.product_id && parseFloat(it.dispose_qty || 0) > 0);
@@ -419,6 +430,7 @@ export default function CreateStockDisposal() {
       };
 
       const { data } = await axios.post("/api/stock-disposals", payload);
+      guard.allowLeave();
       toast.success(data?.message || "Saved successfully");
       navigate("/stock-disposals");
     } catch (err) {
@@ -456,6 +468,7 @@ export default function CreateStockDisposal() {
       />
 
       <form onSubmit={handleSubmit} className="space-y-5">
+        <DraftRecoveryBanner guard={guard} />
         {/* Step 1: Action Mode Selector */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <button

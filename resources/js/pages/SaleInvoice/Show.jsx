@@ -4,6 +4,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { MagnifyingGlassIcon, PrinterIcon, PencilSquareIcon, TrashIcon, PlusIcon, ArrowLeftIcon, ClockIcon, ArrowUturnLeftIcon, BanknotesIcon, ShareIcon, SparklesIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
+import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 // permissions
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
@@ -24,12 +25,18 @@ import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
@@ -402,7 +409,7 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
         handlePrint();
         return;
       }
-      if (!e.altKey) return;
+      if (!hasShortcutModifier(e)) return;
       const k = (e.key || "").toLowerCase();
       if (k === "b" || e.code === "KeyB") { e.preventDefault(); navigate(-1); }
       // Alt+P = global product search; print is Ctrl+P only.

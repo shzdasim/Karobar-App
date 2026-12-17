@@ -30,6 +30,7 @@ import {
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput } from "@/components/Glass.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const PAGE_SIZE_OPTIONS = [
   { value: 10, label: "10 per page" },
@@ -85,7 +86,7 @@ export default function SuppliersIndex() {
     const onKeyDown = (e) => {
       const tag = (e.target?.tagName || "").toLowerCase();
       if (["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable) return;
-      if (e.altKey && (e.key || "").toLowerCase() === "n") {
+      if (isAltOrCtrlKey(e, "n")) {
         if (!can.create) return;
         e.preventDefault();
         navigate("/suppliers/create");

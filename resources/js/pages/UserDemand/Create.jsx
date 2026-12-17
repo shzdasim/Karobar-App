@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
@@ -11,6 +14,7 @@ import {
 import { usePermissions } from "@/api/usePermissions.js";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import CustomerSearch from "@/components/CustomerSearch.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const entryFields = ["requested_quantity", "notes"];
 const newItem = () => ({
@@ -34,6 +38,13 @@ export default function CreateUserDemand() {
   const [saving, setSaving] = useState(false);
   const [pendingFocus, setPendingFocus] = useState(null);
 
+  const guard = useDirtyFormGuard({
+    id: "user-demand-create",
+    label: "New User Demand",
+    dirty: items.some((it) => it?.product_id || String(it?.requested_name || "").trim()),
+    getSnapshot: () => ({ items, customer }),
+    restore: (snap) => { if (!snap) return; if (Array.isArray(snap.items)) setItems(snap.items); setCustomer(snap.customer || null); },
+  });
   const inFlight = useRef(false);
   const focusedOnce = useRef(false);
   const processedPrefillIds = useRef(new Set());
@@ -305,7 +316,7 @@ export default function CreateUserDemand() {
           : `${payloadItems.length} user demands created!`
       );
       window.dispatchEvent(new CustomEvent("notifications-changed"));
-      navigate("/user-demands");
+      guard.allowLeave(); navigate("/user-demands");
     } catch (err) {
       const d = err?.response?.data;
       const msg =
@@ -369,10 +380,10 @@ export default function CreateUserDemand() {
   useEffect(() => {
     if (!canCreate) return;
     const onShortcut = (event) => {
-      if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "s") {
+      if (isAltOrCtrlKey(event, "s")) {
         event.preventDefault();
         if (!customerSearchOpen && !inFlight.current) save();
-      } else if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "c") {
+      } else if (isAltOrCtrlKey(event, "c", { notTyping: true })) {
         event.preventDefault();
         navigate("/user-demands");
       }
@@ -396,6 +407,7 @@ export default function CreateUserDemand() {
 
   return (
     <div className="purchase-entry-page space-y-4 purchase-order-documents">
+      <DraftRecoveryBanner guard={guard} />
       <div className="purchase-entry g-card overflow-hidden space-y-4 purchase-order-entry">
         {/* Header */}
         <div className="purchase-entry-header purchase-entry-banner flex flex-wrap justify-between gap-3 items-center px-5 py-4">

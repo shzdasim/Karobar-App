@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import Select from "react-select";
 import { CheckCircleIcon, ArrowPathIcon } from "@heroicons/react/24/solid";
@@ -8,6 +10,7 @@ import {
 } from "@/components/ExpiryReturnPolicyFields.jsx";
 import { useTheme } from "@/context/ThemeContext";
 import { ATL_STATUSES } from "@/utils/advanceTax.js";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const TAX_STATUS_OPTIONS = [
   { value: "unregistered", label: "Unregistered" },
@@ -96,7 +99,7 @@ export default function SupplierForm({
   // Alt+S shortcut
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       }
@@ -105,15 +108,24 @@ export default function SupplierForm({
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? "supplier-edit-" + initialData.id : "supplier-create",
+    label: initialData?.id ? "Edit Supplier" : "New Supplier",
+    value: form,
+    setValue: setForm,
+    baselineKey: String(initialData?.id || "create"),
+  });
+
   const handleSubmit = (e) => {
     if (e?.preventDefault) e.preventDefault();
     if (saving) return;
-    onSubmit?.(form);
+    guard.allowLeave(); onSubmit?.(form);
   };
 
   return (
     <GlassCard className="p-5">
       <form id="supplier-form" onSubmit={handleSubmit} className="space-y-5">
+        <DraftRecoveryBanner guard={guard} />
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">

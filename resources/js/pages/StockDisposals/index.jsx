@@ -96,7 +96,7 @@ export default function StockDisposalsIndex() {
       borderRadius: "0.75rem",
       backgroundColor: isDark ? "#1e293b" : "#ffffff",
       borderColor: state.isFocused
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : (isDark ? "#475569" : "#d1d5db"),
       boxShadow: "none",
       fontSize: "0.8125rem",
@@ -117,11 +117,11 @@ export default function StockDisposalsIndex() {
     option: (base, state) => ({
       ...base,
       backgroundColor: state.isSelected
-        ? (theme?.primary_color || "#3b82f6")
+        ? "var(--btn-primary-bg)"
         : state.isFocused
         ? (isDark ? "#334155" : "#f1f5f9")
         : "transparent",
-      color: state.isSelected ? "#ffffff" : (isDark ? "#f8fafc" : "#111827"),
+      color: state.isSelected ? "var(--btn-primary-ink)" : (isDark ? "#f8fafc" : "#111827"),
       fontSize: "0.8125rem",
       cursor: "pointer",
     }),

@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // src/pages/roles/RoleForm.jsx
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listAllPermissions } from "@/api/roles";
@@ -11,12 +14,18 @@ import {
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 export default function RoleForm({ onSubmit, initial, submitting, serverError }) {
@@ -174,9 +183,17 @@ export default function RoleForm({ onSubmit, initial, submitting, serverError })
     });
   };
 
+  const guard = useDirtyFormGuard({
+    id: initial?.id ? `role-edit-${initial.id}` : "role-create",
+    label: initial?.id ? "Edit Role" : "New Role",
+    value: { name, selected: Array.from(selected).sort() },
+    setValue: (snap) => { if (!snap) return; setName(snap.name || ""); setSelected(new Set(snap.selected || [])); },
+    baselineKey: String(initial?.id || "create"),
+  });
+
   const submit = (e) => {
     e.preventDefault();
-    onSubmit({
+    guard.allowLeave(); onSubmit({
       name: norm(name),
       permissions: Array.from(selected),
     });
@@ -185,7 +202,7 @@ export default function RoleForm({ onSubmit, initial, submitting, serverError })
   // Alt+S => submit
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         formRef.current?.requestSubmit();
       }
@@ -317,6 +334,7 @@ export default function RoleForm({ onSubmit, initial, submitting, serverError })
         </div>
 
         <form ref={formRef} onSubmit={submit} className="people-form">
+          <DraftRecoveryBanner guard={guard} />
           {/* Role name */}
           <div className="people-fields">
             <div className="people-field">

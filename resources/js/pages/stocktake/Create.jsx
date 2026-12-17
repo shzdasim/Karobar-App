@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 // resources/js/pages/stocktake/Create.jsx
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -167,6 +169,18 @@ export default function CreateStocktake() {
     return [];
   }, [scopeType, categories, brands, suppliers]);
 
+  const guard = useDirtyFormGuard({
+    id: "stocktake-create",
+    label: "New Stocktake Session",
+    value: { sessionType, isBlind, scopeType, scopeId, notes, referenceNo },
+    setValue: (snap) => {
+      if (!snap) return;
+      setSessionType(snap.sessionType || "full"); setIsBlind(snap.isBlind !== false);
+      setScopeType(snap.scopeType || "category"); setScopeId(snap.scopeId ?? null);
+      setNotes(snap.notes || ""); setReferenceNo(snap.referenceNo || "");
+    },
+  });
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (sessionType === "cycle" && !scopeId) {
@@ -183,7 +197,7 @@ export default function CreateStocktake() {
       };
       const { data } = await axios.post("/api/stocktake-sessions", payload);
       toast.success(`Session ${data.reference_no} created`);
-      navigate(`/stocktake-sessions/${data.id}`);
+      guard.allowLeave(); navigate(`/stocktake-sessions/${data.id}`);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to create session");
     } finally {
@@ -201,6 +215,7 @@ export default function CreateStocktake() {
 
   return (
     <div className="max-w-2xl mx-auto space-y-5 px-1">
+      <DraftRecoveryBanner guard={guard} />
       {/* Header */}
       <div className="flex items-center gap-3">
         <button
