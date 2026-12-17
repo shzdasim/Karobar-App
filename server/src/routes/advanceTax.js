@@ -178,7 +178,46 @@ router.post('/advance-tax/deposits', requirePerm(...MANAGE_PERMS), async (req, r
     }
     const challanNo = String(b.challan_no || '').trim().slice(0, 100) || null;
     const cprNo = String(b.cpr_no || '').trim().slice(0, 100) || null;
+    const notes = String(b.notes || '').slice(0, 500) || null;
+    const idemKey = b.idempotency_key || req.headers['idempotency-key'] || null;
+    if (b.account_id !== undefined && b.account_id !== null && b.account_id !== ''
+      && (!Number.isInteger(Number(b.account_id)) || Number(b.account_id) <= 0)) {
+      return res.status(422).json({
+        message: 'The selected account id is invalid.',
+        errors: { account_id: ['The selected account id is invalid.'] },
+      });
+    }
     const out = await withTx(async (conn) => {
+      if (idemKey) {
+        const [existing] = await conn.query(
+          'SELECT * FROM advance_tax_deposits WHERE idempotency_key = ? LIMIT 1',
+          [String(idemKey).slice(0, 191)]);
+        if (existing.length) {
+          const ex = existing[0];
+          const mismatch = r2(Number(ex.amount)) !== amount
+            || String(ex.deposit_date).slice(0, 10) !== depositDate
+            || (ex.challan_no || null) !== challanNo
+            || (ex.cpr_no || null) !== cprNo
+            || (ex.notes || null) !== notes
+            || (b.account_id && Number(ex.account_id || 0) !== Number(b.account_id));
+          if (mismatch) {
+            fail(409, {
+              message: 'Idempotency key already used with a different advance tax deposit.',
+              already_posted: true, payload_mismatch: true, id: Number(ex.id),
+            });
+          }
+          const [[balRow]] = await conn.query(
+            `SELECT COALESCE(SUM(amount - COALESCE(deposited_amount, 0)), 0) AS payable
+               FROM advance_tax_entries WHERE direction = 'collected'`);
+          return {
+            id: Number(ex.id), deposit_date: String(ex.deposit_date).slice(0, 10),
+            amount: r2(Number(ex.amount)), challan_no: ex.challan_no,
+            cpr_no: ex.cpr_no, account_id: ex.account_id ? Number(ex.account_id) : null,
+            allocations: [], payable_after: r2(Number(balRow?.payable || 0)),
+            _replay: true,
+          };
+        }
+      }
       const [allCollected] = await conn.query(
         `SELECT * FROM advance_tax_entries
          WHERE direction = 'collected'
@@ -213,7 +252,23 @@ router.post('/advance-tax/deposits', requirePerm(...MANAGE_PERMS), async (req, r
           errors: { amount: ['Exceeds payable balance.'] },
         });
       }
-      const account = await resolveAccount(conn, b.account_id, 'cash');
+      // A named account must exist and be active — resolveAccount's
+      // fallback used to charge Cash in Hand for a typo'd account_id.
+      // Omitting account_id keeps the UI contract: Cash in Hand.
+      let account = null;
+      if (b.account_id) {
+        const [accRows] = await conn.query(
+          'SELECT * FROM accounts WHERE id = ? LIMIT 1', [Number(b.account_id)]);
+        account = accRows[0] || null;
+        if (!account || !account.is_active) {
+          fail(422, {
+            message: account ? 'The selected account is inactive.' : 'The selected account does not exist.',
+            errors: { account_id: [account ? 'The selected account is inactive.' : 'The selected account does not exist.'] },
+          });
+        }
+      } else {
+        account = await resolveAccount(conn, null, 'cash');
+      }
       if (!account) {
         fail(422, {
           message: 'No account available for the FBR deposit. Create/select an account first.',
@@ -222,10 +277,12 @@ router.post('/advance-tax/deposits', requirePerm(...MANAGE_PERMS), async (req, r
       }
       const [ins] = await conn.query(
         `INSERT INTO advance_tax_deposits
-           (deposit_date, amount, challan_no, cpr_no, account_id, notes, created_by, terminal_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [depositDate, amount, challanNo, cprNo, account.id,
-          String(b.notes || '').slice(0, 500) || null, req.user.id, currentTerminalId()]);
+           (deposit_date, amount, challan_no, cpr_no, account_id, notes,
+            idempotency_key, created_by, terminal_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [depositDate, amount, challanNo, cprNo, account.id, notes,
+          idemKey ? String(idemKey).slice(0, 191) : null,
+          req.user.id, currentTerminalId()]);
       const depositId = ins.insertId;
       await withdraw(conn, account, amount, 'advance_tax_deposit', depositId,
         `Advance tax 236H deposited to FBR${challanNo ? ` (challan ${challanNo})` : ''}`,
@@ -257,7 +314,12 @@ router.post('/advance-tax/deposits', requirePerm(...MANAGE_PERMS), async (req, r
         allocations, payable_after: r2(payable - amount),
       };
     });
-    res.status(201).json({ message: 'Advance tax deposit recorded', data: out });
+    const { _replay, ...depositOut } = out;
+    res.status(_replay ? 200 : 201).json({
+      message: _replay ? 'Advance tax deposit already recorded' : 'Advance tax deposit recorded',
+      ...(_replay ? { already_posted: true } : {}),
+      data: depositOut,
+    });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     if (e.status === 422) return res.status(422).json({ message: e.message });
@@ -275,7 +337,7 @@ router.get('/advance-tax/deposits', requirePerm(...READ_PERMS), async (req, res,
         deposit_date: r.deposit_date ? String(r.deposit_date).slice(0, 10) : null,
         amount: r2(r.amount), challan_no: r.challan_no, cpr_no: r.cpr_no,
         account_id: r.account_id === null ? null : Number(r.account_id),
-        notes: r.notes,
+        notes: r.notes, idempotency_key: r.idempotency_key || null,
       })),
     });
   } catch (e) { next(e); }

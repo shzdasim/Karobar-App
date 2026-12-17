@@ -32,6 +32,38 @@ const { currentTerminalId } = require('./actorContext');
 // same payment. Computed from the server-normalised values (the same
 // normalisation the INSERT below applies), never from client totals.
 // Stored in payments.idempotency_payload_hash at insert.
+// Duplicate allocation rows for one invoice are ONE allocation of their
+// sum. Validating each row against the invoice's original due balance
+// let [60, 60] pass against a 100 due (and the stale-snapshot paid
+// update then hid half of it). Aggregate first, validate the total.
+function aggregateAllocations(allocationsInput) {
+  const byInvoice = new Map();
+  for (const alloc of Array.isArray(allocationsInput) ? allocationsInput : []) {
+    const rawAmount = alloc?.amount;
+    if (rawAmount === undefined || rawAmount === null || rawAmount === '') continue;
+    const amount = Number(rawAmount);
+    if (!Number.isFinite(amount) || amount < 0) {
+      vfail({ allocations: 'Allocation amount must be a non-negative number.' });
+    }
+    const allocAmount = r2(amount);
+    if (allocAmount <= 0) continue;
+    const invoiceId = Number(alloc?.invoice_id);
+    if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
+      vfail({ allocations: 'Allocation invoice id is invalid.' });
+    }
+    byInvoice.set(invoiceId, r2((byInvoice.get(invoiceId) || 0) + allocAmount));
+  }
+  return byInvoice;
+}
+
+// An uncleared cheque is not spendable credit: its unapplied remainder
+// must not fund another invoice until the cheque clears (a bounce would
+// reverse money already consumed elsewhere). Direct allocation of a
+// cheque payment at record time is unchanged — bounce reverses it.
+function isUnclearedCheque(payment) {
+  return payment?.payment_method === 'cheque' && payment?.cheque_status !== 'cleared';
+}
+
 function paymentPayloadHash(partyType, partyId, data) {
   const payMethod = data.payment_method || 'cash';
   const isCheque = payMethod === 'cheque';
@@ -49,13 +81,12 @@ function paymentPayloadHash(partyType, partyId, data) {
     cheque_date: isCheque ? (chequeDateRaw || paymentDate) : null,
     cheque_status: chequeStatusFor(data),
     account_id: data.account_id ? Number(data.account_id) : null,
-    allocations: (Array.isArray(data.allocations) ? data.allocations : [])
-      .map((a) => ({
+    allocations: [...aggregateAllocations(data.allocations).entries()]
+      .map(([invoiceId, amount]) => ({
         invoice_type: partyType === 'customer' ? 'sale_invoice' : 'purchase_invoice',
-        invoice_id: Number(a?.invoice_id) || 0,
-        amount: r2(Number(a?.amount) || 0),
+        invoice_id: invoiceId,
+        amount,
       }))
-      .filter((a) => a.amount > 0 && a.invoice_id > 0)
       .sort((a, b) => a.invoice_id - b.invoice_id),
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
@@ -221,22 +252,9 @@ async function recordPayment(conn, partyType, partyId, data, user) {
   const partyCol = isCustomer ? 'customer_id' : 'supplier_id';
   const partyNameCol = isCustomer ? 'posted_number' : 'posted_number';
 
-  const allocationsInput = Array.isArray(data.allocations) ? data.allocations : [];
   let totalAllocated = 0;
   const allocationsToCreate = [];
-  for (const alloc of allocationsInput) {
-    const allocAmount = r2(Number(alloc.amount) || 0);
-    if (allocAmount <= 0) continue;
-    const invoiceId = Number(alloc.invoice_id);
-    // R17-BUG-03 (sibling): Number(undefined/'abc') is NaN, and
-    // NaN <= 0 is false, so a missing or non-numeric invoice_id slipped
-    // past the guard below and reached the query as NaN -> 500
-    // "Unknown column 'NaN'". The POST /api/payments route
-    // pre-validates this, but settle paths call recordPayment directly,
-    // so guard here too.
-    if (!Number.isFinite(invoiceId) || invoiceId <= 0) {
-      vfail({ allocations: 'Allocation invoice id is invalid.' });
-    }
+  for (const [invoiceId, allocAmount] of aggregateAllocations(data.allocations)) {
     const [invRows] = await conn.query(
       `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, partyId]);
     const invoice = invRows[0];
@@ -409,6 +427,9 @@ async function allocatePayment(conn, payment, allocationsInput, user) {
   if (locked.status !== 'posted') {
     vfail({ payment: 'Only posted payments or credit notes can be allocated.' });
   }
+  if (isUnclearedCheque(locked)) {
+    vfail({ payment: 'This cheque has not cleared yet, so its unapplied amount cannot be allocated. Clear the cheque first.' });
+  }
   const availableUnapplied = r2(Number(locked.unapplied_amount || 0));
   if (availableUnapplied <= 0.001) {
     vfail({ payment: 'This payment has no unapplied credit remaining to allocate.' });
@@ -422,20 +443,7 @@ async function allocatePayment(conn, payment, allocationsInput, user) {
 
   let totalNewAllocated = 0;
   const toApply = [];
-  for (const alloc of allocationsInput) {
-    const allocAmount = r2(Number(alloc.amount) || 0);
-    if (allocAmount <= 0) continue;
-    const invoiceId = Number(alloc.invoice_id);
-    // R17-BUG-03: Number(undefined/'abc') is NaN, and NaN <= 0 is false,
-    // so a missing or non-numeric invoice_id slipped past the guard and
-    // reached the query as NaN -> 500 "Unknown column 'NaN' in 'where
-    // clause'". Reject it with a 422 before the query. (A zero/negative
-    // id still skips, as before — it surfaces as the "valid allocation
-    // amount" 422 below when nothing else allocates.)
-    if (!Number.isFinite(invoiceId)) {
-      vfail({ allocations: 'Allocation invoice id is invalid.' });
-    }
-    if (invoiceId <= 0) continue;
+  for (const [invoiceId, allocAmount] of aggregateAllocations(allocationsInput)) {
     const [invRows] = await conn.query(
       `SELECT * FROM ${invTable} WHERE id = ? AND ${partyCol} = ? FOR UPDATE`, [invoiceId, locked.party_id]);
     const invoice = invRows[0];
@@ -489,20 +497,15 @@ async function allocatePayment(conn, payment, allocationsInput, user) {
 async function applyPartyCredits(conn, partyType, partyId, allocationsInput, user) {
   const [credits] = await conn.query(
     `SELECT * FROM payments WHERE party_type = ? AND party_id = ? AND status = 'posted' AND unapplied_amount > 0
+       AND NOT (payment_method = 'cheque' AND COALESCE(cheque_status, 'pending') <> 'cleared')
      ORDER BY payment_date ASC, id ASC FOR UPDATE`, [partyType, partyId]);
   const totalAvailable = r2(credits.reduce((s, c) => s + Number(c.unapplied_amount || 0), 0));
   if (totalAvailable <= 0.001) {
     vfail({ credits: 'No unapplied payments or credit notes are available for this party.' });
   }
-  const invoiceBuckets = new Map();
+  const invoiceBuckets = aggregateAllocations(allocationsInput);
   let totalRequested = 0;
-  for (const alloc of allocationsInput) {
-    const invId = Number(alloc.invoice_id) || 0;
-    const amt = r2(Number(alloc.amount) || 0);
-    if (invId <= 0 || amt <= 0) continue;
-    invoiceBuckets.set(invId, r2((invoiceBuckets.get(invId) || 0) + amt));
-    totalRequested = r2(totalRequested + amt);
-  }
+  for (const amt of invoiceBuckets.values()) totalRequested = r2(totalRequested + amt);
   if (totalRequested <= 0) {
     vfail({ allocations: 'Please specify at least one invoice allocation amount greater than zero.' });
   }

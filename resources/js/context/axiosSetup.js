@@ -1,6 +1,6 @@
 import axios from "axios";
 import { saveLastVisitedPath } from "../utils/lastVisitedPage.js";
-import { attachIdempotencyKey, clearIdempotencySlotOnSuccess } from "../utils/idempotency.js";
+import { attachIdempotencyKey, clearIdempotencySlotOnSuccess, clearIdempotencySlotOnConflict } from "../utils/idempotency.js";
 
 const inflightGetMap = new Map();
 const responseCacheMap = new Map();
@@ -298,6 +298,12 @@ export function initAxiosAuth() {
     (err) => {
       const status = err?.response?.status;
       const url = err?.config?.url || "";
+      // A 409 means the idempotency key is bound to a different/completed
+      // payload server-side: poison it so the next save attempt mints a
+      // fresh key instead of 409ing forever (utils/idempotency.js).
+      if (status === 409) {
+        try { clearIdempotencySlotOnConflict(err?.config); } catch { /* ignore */ }
+      }
 
       // Only handle license errors from actual license-protected endpoints
       // Don't redirect for /license/status - let the LicenseContext handle it

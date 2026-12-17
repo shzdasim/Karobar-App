@@ -12,6 +12,7 @@ const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const suppLedgerScope = (q) => `print:supplier_ledger:${Number(q.supplier_id)||0}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:from=${q.from||''}:to=${q.to||''}`;
 const { checkStringLengths } = require('../crud');
 const { recordPayment, reversePayment, applyPartyCredits } = require('../services/payments');
+const { deposit, withdraw, syncCashDrawer } = require('./accounts');
 
 const router = express.Router();
 
@@ -28,6 +29,193 @@ async function allocatedByInvoice(conn, invoiceType, ids) {
   const map = {};
   for (const r of rows) map[Number(r.invoice_id)] = Number(r.total);
   return map;
+}
+
+// ---- Manual-ledger treasury effect (2026-12-17) ----
+// A NEW manual/payment row moves real money by default: the money amount
+// (total_paid + debited_amount) is withdrawn from Cash in Hand for cash
+// (allowNegative — a supplier cash payment must not snag at the counter
+// when the drawer is low, Malik 2026-12-12), or from the explicitly named
+// account for a settled non-cash method (the account type must match the
+// method — no default-bank guessing, same contract as payments, and the
+// non-cash overdraw guard stays). cash_effect=false marks a HISTORICAL
+// row: recorded on the statement, moves nothing. treasury_posted_amount
+// is the amount actually posted; it is the single source of truth for
+// edit/delete reversals, so pre-existing rows (cash_effect=0,
+// treasury_posted_amount=0 from the migration) can be edited or deleted
+// without a phantom movement — money only moves for them if cash_effect
+// is explicitly turned on, which posts the full current amount. Cheque
+// is deliberately not a manual method (clearance lifecycle); cheques go
+// through Record Payment / settle-invoice. Invoice rows synced from a
+// purchase invoice never post here — the PI already moved that money.
+const MANUAL_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet', 'other'];
+const METHOD_ACCOUNT_TYPE = {
+  cash: 'cash', bank_transfer: 'bank', card: 'card',
+  mobile_wallet: 'mobile_wallet', other: 'other',
+};
+
+let ledgerColumnsReady = null;
+function ensureLedgerColumns() {
+  if (!ledgerColumnsReady) {
+    ledgerColumnsReady = (async () => {
+      const defs = {
+        payment_method: 'VARCHAR(32) NULL',
+        account_id: 'BIGINT UNSIGNED NULL',
+        treasury_posted_amount: 'DECIMAL(15,2) NOT NULL DEFAULT 0',
+        cash_effect: 'TINYINT(1) NOT NULL DEFAULT 0',
+      };
+      for (const [col, def] of Object.entries(defs)) {
+        try {
+          await pool.query(`ALTER TABLE supplier_ledgers ADD COLUMN ${col} ${def}`);
+        } catch (e) {
+          if (e.errno === 1060 || /duplicate column|already exists/i.test(String(e.message || ''))) continue;
+          throw e;
+        }
+      }
+    })().catch((e) => { ledgerColumnsReady = null; throw e; });
+  }
+  return ledgerColumnsReady;
+}
+
+function parseCashEffect(v, fallback) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (v === true || v === 1 || v === '1' || v === 'true') return true;
+  if (v === false || v === 0 || v === '0' || v === 'false') return false;
+  return null;
+}
+
+function validateManualMoney(data, errors, prefix = '') {
+  for (const field of ['invoice_total', 'total_paid', 'debited_amount']) {
+    const v = data[field];
+    if (v === undefined || v === null || v === '') continue;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) {
+      errors[prefix + field] = [`The ${field.replace(/_/g, ' ')} must be a number greater than or equal to 0.`];
+    }
+  }
+  if (data.payment_method !== undefined && data.payment_method !== null && data.payment_method !== ''
+      && !MANUAL_METHODS.includes(data.payment_method)) {
+    errors[prefix + 'payment_method'] = ['The selected payment method is invalid.'];
+  }
+  if (parseCashEffect(data.cash_effect, true) === null) {
+    errors[prefix + 'cash_effect'] = ['The cash effect field must be true or false.'];
+  }
+  if (data.account_id !== undefined && data.account_id !== null && data.account_id !== '') {
+    const n = Number(data.account_id);
+    if (!Number.isInteger(n) || n <= 0) {
+      errors[prefix + 'account_id'] = ['The selected account is invalid.'];
+    }
+  }
+}
+
+function manualMoneyError(field, message) {
+  return Object.assign(new Error(message), {
+    status: 422, body: { message, errors: { [field]: [message] } },
+  });
+}
+
+async function resolveManualAccount(conn, method, accountId, required, allowInactiveId = null) {
+  if (accountId) {
+    const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+    if (!rows.length) throw manualMoneyError('account_id', `The selected account (${accountId}) does not exist.`);
+    const account = rows[0];
+    if (account.type !== METHOD_ACCOUNT_TYPE[method]) {
+      throw manualMoneyError('account_id',
+        `The selected account (${account.name}) does not match the ${method.replace(/_/g, ' ')} payment method. Please select a ${METHOD_ACCOUNT_TYPE[method].replace(/_/g, ' ')} account.`);
+    }
+    if (!account.is_active && Number(account.id) !== Number(allowInactiveId || 0)) {
+      throw manualMoneyError('account_id', `The selected account (${account.name}) is inactive.`);
+    }
+    return account;
+  }
+  if (method === 'cash') return syncCashDrawer(conn);
+  if (required) {
+    throw manualMoneyError('account_id',
+      `A ${method.replace(/_/g, ' ')} ledger entry must name the account it is paid from. Please select the account.`);
+  }
+  return null;
+}
+
+function isManualMoneyRow(row) {
+  return Boolean(row && row.is_manual && !row.payment_id
+    && ['manual', 'payment'].includes(row.entry_type));
+}
+
+// Post one signed treasury delta for a supplier ledger row: positive
+// withdraws (money paid out; cash may go negative, non-cash keeps the
+// guard), negative deposits back (edit-down / reversal).
+async function postTreasuryDelta(conn, account, delta, rowId, userId, what) {
+  const amt = r2(Math.abs(delta));
+  if (!(amt > 0)) return;
+  if (!account) throw manualMoneyError('account_id', 'The account for this ledger entry could not be resolved.');
+  const desc = `Supplier ledger #${rowId} ${what}`;
+  try {
+    if (delta > 0) {
+      await withdraw(conn, account, amt, 'supplier_ledger', rowId, desc, userId,
+        { allowNegative: account.type === 'cash' });
+    } else {
+      await deposit(conn, account, amt, 'supplier_ledger', rowId, desc, userId);
+    }
+  } catch (e) {
+    if (e.status === 422 && !e.body) throw manualMoneyError('account_id', e.message);
+    throw e;
+  }
+}
+
+async function reversePostedTreasury(conn, row, userId) {
+  const posted = r2(Number(row.treasury_posted_amount || 0));
+  if (!(posted > 0)) return;
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [row.account_id]);
+  if (!rows.length) {
+    throw manualMoneyError('account_id',
+      `Ledger row #${row.id} posted ${posted.toFixed(2)} to a missing account and cannot be reversed automatically.`);
+  }
+  await postTreasuryDelta(conn, rows[0], -posted, row.id, userId, 'treasury reversal');
+}
+
+// Reconcile a manual row's treasury posting to its new state. Same
+// account+method: only the delta moves. Method/account change or
+// cash_effect turned off: the old posting is reversed in full and the new
+// amount reposted. Absent input fields preserve the stored state, so an
+// old client (or a plain amount edit of a historical row) never posts.
+async function reconcileManualTreasury(conn, row, input, moneyAmount, userId) {
+  const has = (k) => Object.prototype.hasOwnProperty.call(input, k)
+    && input[k] !== undefined && input[k] !== '';
+  const method = has('payment_method') ? input.payment_method : (row.payment_method || 'cash');
+  const cashEffect = has('cash_effect')
+    ? parseCashEffect(input.cash_effect, Boolean(row.cash_effect))
+    : Boolean(Number(row.cash_effect || 0));
+  let accountIdInput = has('account_id') ? input.account_id : row.account_id;
+  if (has('payment_method') && method !== (row.payment_method || 'cash') && !has('account_id')) {
+    accountIdInput = null;
+  }
+  const desired = cashEffect ? r2(moneyAmount) : 0;
+  const required = cashEffect && desired > 0 && method !== 'cash';
+  let account = null;
+  if (accountIdInput || method === 'cash' || required) {
+    account = await resolveManualAccount(conn, method, accountIdInput || null, required, row.account_id);
+  }
+  const oldPosted = r2(Number(row.treasury_posted_amount || 0));
+  const accountChanged = cashEffect && Number(account?.id || 0) !== Number(row.account_id || 0);
+  const methodChanged = method !== (row.payment_method || 'cash');
+  if (oldPosted > 0 && (!cashEffect || accountChanged || methodChanged)) {
+    await reversePostedTreasury(conn, row, userId);
+    if (cashEffect && desired > 0) {
+      await postTreasuryDelta(conn, account, desired, row.id, userId, 'manual payment');
+    }
+  } else {
+    const delta = r2(desired - oldPosted);
+    if (delta !== 0) {
+      await postTreasuryDelta(conn, account, delta, row.id, userId,
+        delta > 0 ? 'manual payment' : 'treasury reversal');
+    }
+  }
+  return {
+    payment_method: method,
+    account_id: account ? account.id : (accountIdInput || null),
+    treasury_posted_amount: desired,
+    cash_effect: cashEffect ? 1 : 0,
+  };
 }
 
 async function calculateOpeningBalance(conn, supplierId, from) {
@@ -74,7 +262,13 @@ async function buildSupplierView(conn, supplierId, from, to) {
     invoicesById = new Map(invRows.map((i) => [Number(i.id), i]));
   }
   const out = rows.map((row) => {
-    const r = { ...row, purchase_invoice: null };
+    const r = {
+      ...row, purchase_invoice: null,
+      payment_method: row.payment_method ?? null,
+      account_id: row.account_id ?? null,
+      treasury_posted_amount: r2(Number(row.treasury_posted_amount || 0)),
+      cash_effect: Boolean(Number(row.cash_effect || 0)),
+    };
     const inv = row.purchase_invoice_id ? invoicesById.get(Number(row.purchase_invoice_id)) : null;
     if (inv) {
       r.purchase_invoice = { ...inv };
@@ -140,6 +334,7 @@ router.get('/print', requireSignedOrBearer((req) => suppLedgerScope(req.query)),
       : `${cal.pageCss}*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;}body{font-family:Arial,sans-serif;font-weight:600;margin:0 0 0 ${cal.leftOffsetMm}mm;width:${cal.widthCss};max-width:100%;padding:${cal.marginTopMm}mm 2px ${cal.marginBottomMm}mm 2px;color:#000;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border:1px solid #000;padding:6px 8px;font-size:${(14 * cal.fontScale / 100).toFixed(1)}px}th{background:#000;color:#fff;font-weight:800;text-align:left}h1{font-size:21px;font-weight:800}h2{font-size:15px;font-weight:800;color:#000}.summary{margin:12px 0;font-size:15px;font-weight:700}b,strong{font-weight:800}${cal.contrastCss}`;
     const from = req.query.from || null;
     const to = req.query.to || null;
+    await ensureLedgerColumns();
     const { data, summary } = await buildSupplierView(pool, supplierId, from, to);
     let balance = summary.opening_balance;
     const rowsHtml = data.map((r) => {
@@ -180,6 +375,7 @@ router.get('/', requirePerm('supplier-ledger.view'), async (req, res, next) => {
     const supplierId = Number(req.query.supplier_id);
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [supplierId]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
+    await ensureLedgerColumns();
     const view = await buildSupplierView(pool, supplierId, req.query.from || null, req.query.to || null);
     res.json(serialize(view));
   } catch (e) { next(e); }
@@ -211,28 +407,61 @@ router.post('/', requirePerm('supplier-ledger.create'), async (req, res, next) =
     // Same strict calendar contract.
     else if (!isCalendarDate(String(data.entry_date).slice(0, 10))) errors.entry_date = ['The entry date is not a valid date.'];
     if (data.entry_type && !['payment', 'manual'].includes(data.entry_type)) errors.entry_type = ['The selected entry type is invalid.'];
+    validateManualMoney(data, errors);
     if (Object.keys(errors).length) return validationError(res, errors);
+    await ensureLedgerColumns();
     if (await checkStringLengths(res, 'supplier_ledgers', { description: data.description, payment_ref: data.payment_ref, posted_number: data.posted_number, invoice_number: data.invoice_number })) return;
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [data.supplier_id]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
     const isPayment = data.entry_type === 'payment'
       || (Number(data.debited_amount ?? 0) > 0 && !data.purchase_invoice_id);
     const entryType = isPayment ? 'payment' : (data.purchase_invoice_id ? 'invoice' : 'manual');
-    const invoiceTotal = Number(data.invoice_total ?? 0);
-    const totalPaid = Number(data.total_paid ?? 0);
+    const invoiceTotal = r2(Number(data.invoice_total ?? 0));
+    const totalPaid = r2(Number(data.total_paid ?? 0));
+    const debited = r2(Number(data.debited_amount ?? 0));
     const credit = Math.max(0, r2(invoiceTotal - totalPaid));
-    const [ins] = await pool.query(
-      `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, entry_date, description,
-         posted_number, invoice_number, invoice_total, total_paid, debited_amount, payment_ref,
-         credit_remaining, is_manual, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [data.supplier_id, data.purchase_invoice_id || null, entryType, String(data.entry_date).slice(0, 10),
-       data.description ?? null, data.posted_number ?? null, data.invoice_number ?? null,
-       invoiceTotal, totalPaid, Number(data.debited_amount ?? 0), data.payment_ref ?? null,
-       credit, entryType !== 'invoice', req.user.id]);
-    const [rows] = await pool.query('SELECT * FROM supplier_ledgers WHERE id = ? LIMIT 1', [ins.insertId]);
+    // New manual/payment rows move money by default (cash_effect defaults
+    // ON); explicit cash_effect=false is historical. An invoice-linked
+    // row never posts here — the purchase invoice already moved the money.
+    const moneyAmount = r2(totalPaid + debited);
+    const conn = await pool.getConnection();
+    let rowId;
+    try {
+      await conn.beginTransaction();
+      const [ins] = await conn.query(
+        `INSERT INTO supplier_ledgers (supplier_id, purchase_invoice_id, entry_type, entry_date, description,
+           posted_number, invoice_number, invoice_total, total_paid, debited_amount, payment_ref,
+           credit_remaining, is_manual, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.supplier_id, data.purchase_invoice_id || null, entryType, String(data.entry_date).slice(0, 10),
+         data.description ?? null, data.posted_number ?? null, data.invoice_number ?? null,
+         invoiceTotal, totalPaid, debited, data.payment_ref ?? null,
+         credit, entryType !== 'invoice', req.user.id]);
+      rowId = ins.insertId;
+      if (entryType !== 'invoice') {
+        const treasury = await reconcileManualTreasury(conn,
+          { id: rowId, payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: 0 },
+          { ...data, cash_effect: parseCashEffect(data.cash_effect, true) },
+          moneyAmount, req.user.id);
+        await conn.query(
+          `UPDATE supplier_ledgers SET payment_method = ?, account_id = ?,
+             treasury_posted_amount = ?, cash_effect = ? WHERE id = ?`,
+          [treasury.payment_method, treasury.account_id, treasury.treasury_posted_amount,
+           treasury.cash_effect, rowId]);
+      }
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
+    }
+    const [rows] = await pool.query('SELECT * FROM supplier_ledgers WHERE id = ? LIMIT 1', [rowId]);
     return res.status(201).json({ data: serialize(rows[0]) });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 
 // PUT /api/supplier-ledger/bulk
@@ -252,28 +481,48 @@ router.put('/bulk', requirePerm('supplier-ledger.update'), async (req, res, next
       if (!r || r.total_paid === undefined || r.total_paid === null) errors[`rows.${i}.total_paid`] = ['The rows.' + i + '.total paid field is required.'];
     });
     if (Object.keys(errors).length) return validationError(res, errors);
+    await ensureLedgerColumns();
     for (const r of rows) {
       if (await checkStringLengths(res, 'supplier_ledgers', { description: r.description, posted_number: r.posted_number, invoice_number: r.invoice_number, payment_ref: r.payment_ref })) return;
     }
     const conn = await pool.getConnection();
     try {
       await conn.beginTransaction();
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
         const [found] = await conn.query('SELECT * FROM supplier_ledgers WHERE id = ? FOR UPDATE', [r.id]);
         const row = found[0];
         if (!row) continue;
         const isSystemLinked = Boolean(row.payment_id);
         const isSystemInvoice = row.entry_type === 'invoice' && !row.is_manual;
-        const invTotal = (isSystemInvoice || isSystemLinked) ? Number(row.invoice_total) : Number(r.invoice_total ?? 0);
-        const totalPaid = (isSystemInvoice || isSystemLinked) ? Number(row.total_paid) : Number(r.total_paid ?? 0);
-        const debited = isSystemLinked ? Number(row.debited_amount) : Number(r.debited_amount ?? 0);
+        const invTotal = (isSystemInvoice || isSystemLinked) ? Number(row.invoice_total) : r2(Number(r.invoice_total ?? 0));
+        const totalPaid = (isSystemInvoice || isSystemLinked) ? Number(row.total_paid) : r2(Number(r.total_paid ?? 0));
+        const debited = isSystemLinked ? Number(row.debited_amount) : r2(Number(r.debited_amount ?? 0));
         const credit = Math.max(0, r2(invTotal - totalPaid));
+        let treasury = null;
+        if (isManualMoneyRow(row)) {
+          const rowErrors = {};
+          validateManualMoney(r, rowErrors, `rows.${i}.`);
+          if (Object.keys(rowErrors).length) {
+            const e = new Error('The given data was invalid.');
+            e.status = 422; e.body = { message: e.message, errors: rowErrors };
+            throw e;
+          }
+          treasury = await reconcileManualTreasury(conn, row, r, r2(totalPaid + debited), req.user.id);
+        } else if (parseCashEffect(r.cash_effect, false) === true) {
+          throw manualMoneyError(`rows.${i}.cash_effect`,
+            'Cash effect can only be applied to a manual ledger row, not a system invoice/payment row.');
+        }
         await conn.query(
           `UPDATE supplier_ledgers SET entry_date = ?, description = ?, posted_number = ?, invoice_number = ?,
-             invoice_total = ?, total_paid = ?, debited_amount = ?, payment_ref = ?, credit_remaining = ? WHERE id = ?`,
+             invoice_total = ?, total_paid = ?, debited_amount = ?, payment_ref = ?, credit_remaining = ?,
+             payment_method = ?, account_id = ?, treasury_posted_amount = ?, cash_effect = ? WHERE id = ?`,
           [String(r.entry_date).slice(0, 10), r.description ?? null, r.posted_number ?? null,
            r.invoice_number ?? null, invTotal, totalPaid, debited,
-           isSystemLinked ? row.payment_ref : (r.payment_ref ?? null), credit, r.id]);
+           isSystemLinked ? row.payment_ref : (r.payment_ref ?? null), credit,
+           treasury ? treasury.payment_method : (row.payment_method ?? null),
+           treasury ? treasury.account_id : (row.account_id ?? null),
+           treasury ? treasury.treasury_posted_amount : Number(row.treasury_posted_amount || 0),
+           treasury ? treasury.cash_effect : Number(row.cash_effect || 0), r.id]);
       }
       await conn.commit();
     } catch (e) {
@@ -283,38 +532,50 @@ router.put('/bulk', requirePerm('supplier-ledger.update'), async (req, res, next
       conn.release();
     }
     res.json({ status: 'ok' });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    next(e);
+  }
 });
 
 // DELETE /api/supplier-ledger/:id
 router.delete('/:id', requirePerm('supplier-ledger.delete'), async (req, res, next) => {
   try {
-    const [rows] = await pool.query('SELECT * FROM supplier_ledgers WHERE id = ? LIMIT 1', [req.params.id]);
-    if (!rows.length) return res.status(404).json({ message: 'Not found' });
-    const row = rows[0];
-    if (!row.is_manual && row.entry_type === 'invoice') {
-      return res.status(422).json({ message: 'Cannot delete auto-synced invoice row.' });
-    }
-    if (row.payment_id) {
-      const [pRows] = await pool.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [row.payment_id]);
-      const payment = pRows[0];
-      if (payment && payment.status !== 'reversed') {
-        const conn = await pool.getConnection();
-        try {
-          await conn.beginTransaction();
+    await ensureLedgerColumns();
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query('SELECT * FROM supplier_ledgers WHERE id = ? FOR UPDATE', [req.params.id]);
+      if (!rows.length) {
+        await conn.rollback();
+        return res.status(404).json({ message: 'Not found' });
+      }
+      const row = rows[0];
+      if (!row.is_manual && row.entry_type === 'invoice') {
+        await conn.rollback();
+        return res.status(422).json({ message: 'Cannot delete auto-synced invoice row.' });
+      }
+      if (row.payment_id) {
+        const [pRows] = await conn.query('SELECT * FROM payments WHERE id = ? LIMIT 1', [row.payment_id]);
+        const payment = pRows[0];
+        if (payment && payment.status !== 'reversed') {
           await reversePayment(conn, payment, 'Deleted from Supplier Ledger', req.user);
           await conn.commit();
-        } catch (e) {
-          await conn.rollback().catch(() => {});
-          throw e;
-        } finally {
-          conn.release();
+          return res.json({ status: 'ok' });
         }
-        return res.json({ status: 'ok' });
       }
+      // Reverse exactly what was posted (0 for historical / pre-existing
+      // rows, so deleting those moves nothing), then delete the row.
+      await reversePostedTreasury(conn, row, req.user.id);
+      await conn.query('DELETE FROM supplier_ledgers WHERE id = ?', [row.id]);
+      await conn.commit();
+      res.json({ status: 'ok' });
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
     }
-    await pool.query('DELETE FROM supplier_ledgers WHERE id = ?', [row.id]);
-    res.json({ status: 'ok' });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
@@ -328,6 +589,7 @@ router.post('/rebuild', requirePerm('supplier-ledger.update'), async (req, res, 
     if (!supplierId) return validationError(res, { supplier_id: ['The supplier id field is required.'] });
     const [sRows] = await pool.query('SELECT * FROM suppliers WHERE id = ? LIMIT 1', [supplierId]);
     if (!sRows.length) return res.status(404).json({ message: 'Not found' });
+    await ensureLedgerColumns();
     const conn = await pool.getConnection();
     let count = 0;
     try {
@@ -336,6 +598,10 @@ router.post('/rebuild', requirePerm('supplier-ledger.update'), async (req, res, 
         "SELECT id FROM purchase_invoices WHERE supplier_id = ? AND status = 'reversed'", [supplierId]);
       const revIds = reversed.map((r) => r.id);
       if (revIds.length) {
+        const [doomed] = await conn.query(
+          `SELECT * FROM supplier_ledgers WHERE supplier_id = ? AND purchase_invoice_id IN (${revIds.map(() => '?').join(',')}) FOR UPDATE`,
+          [supplierId, ...revIds]);
+        for (const row of doomed) await reversePostedTreasury(conn, row, req.user.id);
         await conn.query(
           `DELETE FROM supplier_ledgers WHERE supplier_id = ? AND purchase_invoice_id IN (${revIds.map(() => '?').join(',')})`,
           [supplierId, ...revIds]);
@@ -376,6 +642,10 @@ router.post('/rebuild', requirePerm('supplier-ledger.update'), async (req, res, 
              inv.invoice_number, invTotal, paidOnInv, credit, req.user.id]);
         }
         if (inv.posted_number) {
+          const [doomed] = await conn.query(
+            "SELECT * FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment' AND payment_id IS NULL FOR UPDATE",
+            [supplierId, 'Inv #' + inv.posted_number]);
+          for (const row of doomed) await reversePostedTreasury(conn, row, req.user.id);
           await conn.query(
             "DELETE FROM supplier_ledgers WHERE supplier_id = ? AND payment_ref = ? AND entry_type = 'payment' AND payment_id IS NULL",
             [supplierId, 'Inv #' + inv.posted_number]);

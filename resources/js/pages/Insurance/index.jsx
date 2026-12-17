@@ -155,7 +155,7 @@ export default function InsurancePage() {
           account_id: actionForm.account_id ? Number(actionForm.account_id) : undefined,
           payment_date: actionForm.payment_date || undefined,
           reference: actionForm.reference || undefined,
-          idempotency_key: actionForm.idempotency_key,
+          // managed Idempotency-Key attached by the axios interceptor
         });
         toast.success(data.message || "Insurer payment recorded");
       } else {
@@ -190,7 +190,6 @@ export default function InsurancePage() {
         || accounts.find((a) => a.type === "bank")?.id || "",
       payment_date: new Date().toISOString().slice(0, 10),
       reference: "", rejection_reason: "", claim_no: claim.claim_no || "",
-      idempotency_key: `ins-pay-${claim.id}-${Date.now()}`,
     });
   };
 

@@ -59,6 +59,35 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 // A row that has not been persisted to the backend yet (no id)
 const isPendingRow = (r) => r.id === undefined || r.id === null;
 
+// Manual-row treasury controls (2026-12-17): a new manual/payment row
+// moves real money by default — cash into/out of Cash in Hand, a settled
+// non-cash method only on the explicitly selected matching account.
+// "Historical" (cash_effect=false) records the row without moving money;
+// existing rows load with cash_effect as stored (pre-existing rows are
+// historical until explicitly switched on), so a plain save never posts
+// a phantom movement for them.
+const MANUAL_METHODS = [
+  { value: "cash", label: "Cash" },
+  { value: "bank_transfer", label: "Bank transfer" },
+  { value: "card", label: "Card" },
+  { value: "mobile_wallet", label: "Mobile wallet" },
+  { value: "other", label: "Other" },
+];
+const METHOD_ACCOUNT_TYPE = {
+  cash: "cash", bank_transfer: "bank", card: "card",
+  mobile_wallet: "mobile_wallet", other: "other",
+};
+const isManualMoneyRow = (r) =>
+  (r.entry_type === "manual" || r.entry_type === "payment") && r.is_manual && !r.payment_id;
+const moneyFieldsOf = (r) =>
+  isManualMoneyRow(r)
+    ? {
+        payment_method: r.payment_method || "cash",
+        account_id: r.account_id || null,
+        cash_effect: r.cash_effect !== false && r.cash_effect !== 0 && r.cash_effect !== "0",
+      }
+    : {};
+
 /* =========================
    Customer Ledger Page (Modernized)
    ========================= */
@@ -86,6 +115,8 @@ const [customers, setCustomers] = useState([]);
     payments_credited: 0,
     net_balance: 0,
   });
+
+  const [accounts, setAccounts] = useState([]);
 
   // Payment modals state
   const [recordPaymentOpen, setRecordPaymentOpen] = useState(false);
@@ -242,6 +273,20 @@ const [customers, setCustomers] = useState([]);
     })();
   }, [permsLoading, can.view]);
 
+  useEffect(() => {
+    if (permsLoading || !can.view) return;
+    (async () => {
+      try {
+        const { data } = await axios.get("/api/accounts");
+        setAccounts(Array.isArray(data?.accounts) ? data.accounts.filter((a) => a.is_active) : []);
+      } catch {
+        // Cash still works (server resolves Cash in Hand); non-cash rows
+        // will ask for an account on save.
+        setAccounts([]);
+      }
+    })();
+  }, [permsLoading, can.view]);
+
   const fetchData = async (overrideFrom = fromDate, overrideTo = toDate) => {
     if (!can.view) return toast.error("You don't have permission to view customer ledger.");
     if (!customerId) return toast.error("Select a customer first");
@@ -259,6 +304,10 @@ const [customers, setCustomers] = useState([]);
       const clean = (data.data || []).map((r) => {
         const c = { ...r };
         Object.keys(c).forEach((k) => k.endsWith("_input") && delete c[k]);
+        c.payment_method = c.payment_method || "cash";
+        c.account_id = c.account_id || null;
+        c.cash_effect = c.cash_effect === true || c.cash_effect === 1 || c.cash_effect === "1";
+        c.treasury_posted_amount = Number(c.treasury_posted_amount || 0);
         return c;
       });
       setRows(clean);
@@ -323,7 +372,8 @@ const [customers, setCustomers] = useState([]);
       const r = { ...next[idx] };
       const raw = r[`${field}_input`];
       const parsed = raw === undefined || String(raw).trim() === "" ? 0 : parseFloat(String(raw).replace(/,/g, ""));
-      r[field] = Number.isFinite(parsed) ? Number(parsed) : 0;
+      if (Number.isFinite(parsed) && parsed < 0) toast.error("Ledger amounts cannot be negative");
+      r[field] = Number.isFinite(parsed) ? Math.max(0, Number(parsed)) : 0;
       delete r[`${field}_input`];
 
       if (["invoice", "manual"].includes(r.entry_type)) {
@@ -374,6 +424,10 @@ const [customers, setCustomers] = useState([]);
         total_received: 0,
         balance_remaining: 0,
         is_manual: true,
+        payment_method: "cash",
+        account_id: null,
+        cash_effect: true,
+        treasury_posted_amount: 0,
       },
       ...prev,
     ]);
@@ -395,6 +449,10 @@ const [customers, setCustomers] = useState([]);
         payment_ref: "",
         description: "",
         is_manual: true,
+        payment_method: "cash",
+        account_id: null,
+        cash_effect: true,
+        treasury_posted_amount: 0,
       },
       ...prev,
     ]);
@@ -423,6 +481,7 @@ const [customers, setCustomers] = useState([]);
           credited_amount: n.credited_amount || 0,
           payment_ref: n.payment_ref,
           sale_invoice_id: n.sale_invoice_id || null,
+          ...moneyFieldsOf(n),
         };
         await axios.post("/api/customer-ledger", payload);
       }
@@ -437,14 +496,29 @@ const [customers, setCustomers] = useState([]);
             total_received: u.total_received || 0,
             credited_amount: u.credited_amount || 0,
             payment_ref: u.payment_ref,
+            ...moneyFieldsOf(u),
           })),
         });
       }
       toast.success("Ledger saved");
+      window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
+      window.dispatchEvent(new CustomEvent("accounts-changed"));
+      try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
+      try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
       await fetchData();
     } catch (e) {
       toast.error(e?.response?.data?.message || "Save failed");
     }
+  };
+
+  // Changing the method clears the account: cash falls back to Cash in
+  // Hand on the server, a non-cash method must name its matching account.
+  const handleMethodChange = (idx, method) => {
+    setRows((prev) => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], payment_method: method, account_id: null };
+      return next;
+    });
   };
 
   // ---------- delete (secure) ----------
@@ -994,6 +1068,7 @@ return (
                 <th className="px-2 py-2 w-24 text-right font-semibold">Payment</th>
                 <th className="px-2 py-2 w-24 text-right font-semibold">Balance</th>
                 <th className="px-2 py-2 w-28 text-right font-semibold">Running</th>
+                <th className="px-2 py-2 w-44 font-semibold">Money / Account</th>
                 <th className="px-2 py-2 w-12 text-center font-semibold">Del</th>
               </tr>
 
@@ -1013,13 +1088,14 @@ return (
                     Due {fmt(overallRunning)}
                   </td>
                   <td className="px-2 py-2" />
+                  <td className="px-2 py-2" />
                 </tr>
               )}
             </thead>
             <tbody>
               {!customerId && (
                 <tr>
-                  <td colSpan={11} className={`px-2 py-14 text-center ${isDark ? "text-slate-400" : "text-gray-500"}`}>
+                  <td colSpan={12} className={`px-2 py-14 text-center ${isDark ? "text-slate-400" : "text-gray-500"}`}>
                     <div className="flex flex-col items-center gap-2">
                       <UserIcon className="w-8 h-8 text-gray-400" />
                       <p className="text-sm">Select a customer to view the ledger</p>
@@ -1035,7 +1111,7 @@ return (
                     const isPayment = r.entry_type === "payment";
                     const isManual = r.entry_type === "manual";
                     const pending = isPendingRow(r);
-                    const editable = !isInvoice && !isPayment;
+                    const editable = isManualMoneyRow(r);
                     // Invoice rows are generated from sales and payment rows come from Payment Vouchers
                     const locked = (isInvoice && !r.is_manual) || Boolean(r.payment_id);
                     const invoiceDue = Number(r.invoice_due ?? r.balance_remaining ?? 0);
@@ -1186,7 +1262,17 @@ return (
 
                         {/* Payment */}
                         <td className="px-2 py-1.5 text-right">
-                          {isPayment ? (
+                          {isPayment && editable ? (
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={getInput(r, "credited_amount")}
+                              onChange={(e) => setInput(r.__i, "credited_amount", e.target.value)}
+                              onBlur={() => commitNumber(r.__i, "credited_amount")}
+                              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                              className={cellInput}
+                            />
+                          ) : isPayment ? (
                             <span className="font-semibold px-1.5 py-1 inline-block" style={{ color: themeColors.emerald }}>
                               {fmt(r.credited_amount ?? 0)}
                             </span>
@@ -1210,6 +1296,59 @@ return (
                           <span style={{ color: Number(r.running_balance || 0) > 0 ? themeColors.danger : themeColors.emerald }}>
                             {fmt(r.running_balance ?? 0)}
                           </span>
+                        </td>
+
+                        {/* Money / account / historical (manual rows) */}
+                        <td className="px-2 py-1.5">
+                          {editable ? (
+                            <div className="flex flex-col gap-1">
+                              <div className="flex gap-1">
+                                <select
+                                  value={r.payment_method || "cash"}
+                                  onChange={(e) => handleMethodChange(r.__i, e.target.value)}
+                                  aria-label="Payment method"
+                                  title="How this money was received"
+                                  className={`w-[86px] text-[11px] rounded-md border px-1 py-1 focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-100 focus:ring-slate-500" : "border-gray-200 bg-white text-gray-800 focus:ring-gray-300"}`}
+                                >
+                                  {MANUAL_METHODS.map((m) => (
+                                    <option key={m.value} value={m.value}>{m.label}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  value={r.account_id || ""}
+                                  onChange={(e) => handleField(r.__i, "account_id", e.target.value ? Number(e.target.value) : null)}
+                                  aria-label="Account"
+                                  title={(r.payment_method || "cash") === "cash" ? "Cash in Hand unless another cash account is chosen" : "The account this money is received into — required for non-cash"}
+                                  className={`flex-1 min-w-0 text-[11px] rounded-md border px-1 py-1 focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-100 focus:ring-slate-500" : "border-gray-200 bg-white text-gray-800 focus:ring-gray-300"}`}
+                                >
+                                  {(r.payment_method || "cash") === "cash" ? (
+                                    <option value="">Cash in Hand</option>
+                                  ) : (
+                                    <option value="">Select account…</option>
+                                  )}
+                                  {accounts
+                                    .filter((a) => a.type === METHOD_ACCOUNT_TYPE[r.payment_method || "cash"])
+                                    .map((a) => (
+                                      <option key={a.id} value={a.id}>{a.name}</option>
+                                    ))}
+                                </select>
+                              </div>
+                              <label
+                                className="inline-flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400 cursor-pointer"
+                                title="Historical rows are recorded on the statement only and move no money. Unchecked (default for new rows) posts to the account above."
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={r.cash_effect === false}
+                                  onChange={(e) => handleField(r.__i, "cash_effect", !e.target.checked)}
+                                  className="h-3 w-3"
+                                />
+                                Historical (no cash effect)
+                              </label>
+                            </div>
+                          ) : (
+                            <span className="text-gray-300 dark:text-slate-600">—</span>
+                          )}
                         </td>
 
                         {/* Delete (invoice rows are locked) */}
@@ -1236,11 +1375,11 @@ return (
               )}
 
               {customerId && loadingLedger && rows.length === 0 && (
-                <tr><td colSpan={11} className="px-2 py-14 text-center text-sm text-slate-400" role="status">Loading ledger…</td></tr>
+                <tr><td colSpan={12} className="px-2 py-14 text-center text-sm text-slate-400" role="status">Loading ledger…</td></tr>
               )}
               {customerId && !loadingLedger && rows.length === 0 && (
                 <tr>
-                  <td colSpan={11} className={`px-2 py-14 text-center ${isDark ? "text-slate-400" : "text-gray-500"}`}>
+                  <td colSpan={12} className={`px-2 py-14 text-center ${isDark ? "text-slate-400" : "text-gray-500"}`}>
                     <div className="flex flex-col items-center gap-2">
                       <UserIcon className="w-8 h-8 text-gray-400" />
                       <p className="text-sm">

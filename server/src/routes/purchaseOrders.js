@@ -25,7 +25,8 @@ const { signedUrl, requireSignedOrBearer } = require('../services/signedUrls');
 const poPrintScope = (id, q) => `print:purchase_order:${id}:type=${String(q.type||'a4').toLowerCase()==='thermal'?'thermal':'a4'}:template=${String(q.template||'standard').toLowerCase()}`;
 const { currentTerminalId } = require('../services/actorContext');
 const { vfail, calculateAndValidatePurchase } = require('../services/invoiceCalc');
-const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
+const { withdraw, resolvePurchasePaymentAccount, piMethodLabel, SETTLED_NONCASH_METHODS, METHOD_TYPE_MAP } = require('../routes/accounts');
+const advanceTax = require('../services/advanceTax');
 const { applyPurchaseChanges, syncProductSupplierLinks, fulfillUserDemands, bulkInsert, toNum } = require('../services/stock');
 
 const router = express.Router();
@@ -663,6 +664,18 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       && !isCalendarDate(String(body.posted_date).slice(0, 10))) {
       vfail({ posted_date: ['The posted date is not a valid date.'] });
     }
+    // Method/account validation reuses the direct purchase-invoice
+    // contract: an unknown method used to be stored verbatim with
+    // total_paid = total and no money movement at all.
+    const receiveMethod = body.payment_method || 'cash';
+    if (!['cash', 'card', 'bank_transfer', 'cheque', 'mobile_wallet', 'other'].includes(receiveMethod)) {
+      return validationError(res, { payment_method: ['The selected payment method is invalid.'] });
+    }
+    if (body.account_id !== undefined && body.account_id !== null && body.account_id !== ''
+      && (!Number.isInteger(Number(body.account_id)) || Number(body.account_id) <= 0)) {
+      return validationError(res, { account_id: ['The selected account id is invalid.'] });
+    }
+    await advanceTax.ensureAdvanceTaxSchema().catch(() => {});
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query('SELECT * FROM purchase_orders WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!rows.length) return null;
@@ -694,7 +707,13 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
             want.set(pid, cur);
           }
           const got = new Map(dupItems.map((r) => [Number(r.product_id), { qty: Number(r.qty), bonus: Number(r.bonus) }]));
-          const mismatch = want.size !== got.size || [...want.entries()].some(([pid, w]) => {
+          const tenderMismatch = (dup.payment_method || 'cash') !== receiveMethod
+            || (body.account_id !== undefined && body.account_id !== null && body.account_id !== ''
+              && Number(dup.account_id || 0) !== Number(body.account_id))
+            || (body.advance_tax_amount !== undefined && body.advance_tax_amount !== null
+              && body.advance_tax_amount !== ''
+              && Math.abs(r2(Number(dup.advance_tax_amount || 0)) - r2(Number(body.advance_tax_amount))) > 0.009);
+          const mismatch = tenderMismatch || want.size !== got.size || [...want.entries()].some(([pid, w]) => {
             const g = got.get(pid);
             return !g || g.qty !== w.qty || g.bonus !== w.bonus;
           });
@@ -789,18 +808,60 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       // SWEEP2-A3-BUG-01: use the client-supplied key when present; mint
       // one only when the client did not send one (backwards compatible).
       const receiptKey = clientKey || crypto.randomUUID();
-      const paymentMethod = body.payment_method || 'cash';
+      const paymentMethod = receiveMethod;
+      // Named account must exist, be active and match the method type
+      // (cash->cash, bank_transfer/cheque->bank, card->card,
+      // mobile_wallet->mobile_wallet, other->other). A settled non-cash
+      // receipt must name one; cash may omit it (drawer); a cheque may
+      // omit it (clearance names/defaults the bank later).
+      let receiveAccount = null;
+      if (body.account_id) {
+        const [accRows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1',
+          [Number(body.account_id)]);
+        receiveAccount = accRows[0] || null;
+        if (!receiveAccount) vfail({ account_id: ['The selected account does not exist.'] });
+        if (!receiveAccount.is_active) vfail({ account_id: ['The selected account is inactive.'] });
+        const expectedType = METHOD_TYPE_MAP[paymentMethod];
+        if (expectedType && receiveAccount.type !== expectedType) {
+          vfail({ account_id: [`A ${piMethodLabel(paymentMethod).toLowerCase()} receipt must move a ${expectedType.replace(/_/g, ' ')} account, not ${receiveAccount.name} (${receiveAccount.type}).`] });
+        }
+      } else if (SETTLED_NONCASH_METHODS.includes(paymentMethod)) {
+        vfail({ account_id: [`A ${piMethodLabel(paymentMethod).toLowerCase()} receipt must name the account it is paid from. Please select the account.`] });
+      }
+      // Advance tax 236H: same computation/validation as a direct
+      // purchase invoice (prepareAdvanceTaxPurchase) — a PO receipt is
+      // a purchase invoice and must not silently drop the supplier-
+      // charged tax, its payable total or its ledger entry.
+      const advSettings = await advanceTax.loadAdvanceTaxSettings(conn);
+      const [supRows] = await conn.query(
+        'SELECT id, name, tax_number, atl_status FROM suppliers WHERE id = ? LIMIT 1',
+        [order.supplier_id]).catch(() => [[]]);
+      const advSupplier = supRows[0] || null;
+      const advBase = r2(Math.max(0,
+        calc.items.reduce((s, it) => s + Number(it.sub_total || 0), 0)
+        - Number(calc.discount_amount || 0)));
+      const adv = advanceTax.computePurchaseAdvanceTax({
+        settings: advSettings, supplier: advSupplier, baseAmount: advBase,
+        clientAmount: body.advance_tax_amount, clientRate: body.advance_tax_rate,
+      });
+      const advAmount = adv ? adv.amount : 0;
+      const totalAmount = r2(calc.total_amount + advAmount);
+      const advCprNo = body.advance_tax_cpr_no !== undefined
+        ? (String(body.advance_tax_cpr_no || '').trim().slice(0, 100) || null) : null;
       const [ins] = await conn.query(
         `INSERT INTO purchase_invoices (supplier_id, user_id, terminal_id, invoice_type, payment_method, posted_number, posted_date, due_date,
            remarks, invoice_number, invoice_amount, tax_percentage, tax_amount, discount_percentage, discount_amount,
-           total_amount, total_paid, purchase_order_id, receipt_key, account_id)
-         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           total_amount, total_paid, purchase_order_id, receipt_key, account_id,
+           advance_tax_rate, advance_tax_amount, advance_tax_section, advance_tax_cpr_no)
+         VALUES (?, ?, ?, 'debit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [order.supplier_id, req.user?.id ?? null, currentTerminalId(), paymentMethod, nextCode, postedDate, postedDate,
          order.notes ?? null, body.invoice_number ?? nextCode,
          calc.invoice_amount, calc.tax_percentage ?? 0, calc.tax_amount ?? 0,
-         calc.discount_percentage ?? 0, calc.discount_amount ?? 0, calc.total_amount,
-         calc.total_amount, order.id, receiptKey,
-         body.account_id ? Number(body.account_id) : null]);
+         calc.discount_percentage ?? 0, calc.discount_amount ?? 0, totalAmount,
+         totalAmount, order.id, receiptKey,
+         receiveAccount ? receiveAccount.id : null,
+         adv && adv.amount > 0 ? adv.rate : null, advAmount,
+         adv && adv.amount > 0 ? adv.section : null, advCprNo]);
       const invoiceId = ins.insertId;
       const itemFields = ['purchase_invoice_id', 'product_id', 'batch', 'expiry', 'pack_quantity',
         'pack_size', 'unit_quantity', 'pack_purchase_price', 'unit_purchase_price', 'pack_sale_price',
@@ -881,9 +942,21 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
       // account; a cheque receipt moves nothing (cheques move only once
       // cleared). Reverse/delete already read this log
       // (invoiceCashMoved), so reversing the receipt returns the money.
-      if (r2(calc.total_amount) > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
-        const piAccount = await resolvePurchasePaymentAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod);
-        await withdraw(conn, piAccount, r2(calc.total_amount), 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
+      if (totalAmount > 0 && (paymentMethod === 'cash' || SETTLED_NONCASH_METHODS.includes(paymentMethod))) {
+        const piAccount = receiveAccount
+          || await resolvePurchasePaymentAccount(conn, null, paymentMethod);
+        await withdraw(conn, piAccount, totalAmount, 'purchase_invoice', invoiceId, `${piMethodLabel(paymentMethod)} purchase ${nextCode} paid`, req.user?.id, { allowNegative: piAccount.type === 'cash' });
+      }
+      if (adv && adv.amount > 0) {
+        await advanceTax.syncAdvanceTaxEntry(conn, {
+          direction: 'paid', partyType: 'supplier', partyId: order.supplier_id,
+          partyName: advSupplier?.name || null,
+          partyTaxNumber: advSupplier?.tax_number || null,
+          invoiceType: 'purchase_invoice', invoiceId, invoiceNumber: nextCode,
+          date: postedDate, rate: adv.rate, baseAmount: adv.base_amount,
+          amount: adv.amount, mode: 'paid', atlStatus: adv.atl_status,
+          cprNo: advCprNo, userId: req.user?.id,
+        });
       }
       const updated = await loadOrderWithItems(conn, id);
       const [invRows] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [invoiceId]);

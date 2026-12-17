@@ -21,6 +21,7 @@ const { isCalendarDate, todayStr } = require('../helpers');
 const { r2 } = require('../services/invoiceCalc');
 const { emitActorEvent, currentTerminalId } = require('../services/actorContext');
 const zakat = require('../services/zakat');
+const { deposit, withdraw, resolveAccount } = require('./accounts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -494,15 +495,38 @@ router.post('/zakat/snapshots/:id/revision', requirePerm(...MANAGE_PERMS), async
   } catch (e) { next(e); }
 });
 
+// Zakat payment money movement: cash withdraws Cash in Hand (or a named
+// cash account), bank / bank_deducted withdraw the named bank account,
+// other withdraws a named account when one is given. 'advance' records
+// zakat paid before the snapshot — that money already left, so it moves
+// nothing again. Deleting a payment deposits the movement back.
+async function resolveZakatAccount(conn, method, accountId) {
+  const fail422 = (message, field = 'account_id') => {
+    const e = new Error(message);
+    e.status = 422;
+    e.body = { message, errors: { [field]: [message] } };
+    throw e;
+  };
+  if (method === 'advance') return null;
+  if (method === 'cash' && !accountId) return resolveAccount(conn, null, 'cash');
+  if (!accountId) {
+    if (method === 'other') return null;
+    fail422(`A ${method.replace(/_/g, ' ')} zakat payment must name the account it is paid from. Please select the account.`);
+  }
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+  const account = rows[0];
+  if (!account) fail422('The selected account does not exist.');
+  if (!account.is_active) fail422('The selected account is inactive.');
+  const expected = method === 'cash' ? 'cash'
+    : (method === 'bank' || method === 'bank_deducted') ? 'bank' : null;
+  if (expected && account.type !== expected) {
+    fail422(`A ${method.replace(/_/g, ' ')} zakat payment must move a ${expected} account, not ${account.name} (${account.type}).`);
+  }
+  return account;
+}
+
 router.post('/zakat/snapshots/:id/payments', requirePerm(...MANAGE_PERMS), async (req, res, next) => {
   try {
-    const snapshot = await loadSnapshot(pool, req.params.id);
-    if (!snapshot) return res.status(404).json({ message: 'Zakat snapshot not found.' });
-    if (snapshot.status !== 'finalised') {
-      return err422(res,
-        'Payments are recorded against a finalised snapshot. Finalise the draft first.',
-        'status');
-    }
     const b = req.body || {};
     const amount = r2(Number(b.amount) || 0);
     if (!(amount > 0)) return err422(res, 'The payment amount must be greater than zero.', 'amount');
@@ -514,31 +538,86 @@ router.post('/zakat/snapshots/:id/payments', requirePerm(...MANAGE_PERMS), async
     if (!zakat.PAYMENT_METHODS.includes(method)) {
       return err422(res, `The method must be one of: ${zakat.PAYMENT_METHODS.join(', ')}.`, 'method');
     }
-    const id = await withTx(async (conn) => {
+    if (b.account_id !== undefined && b.account_id !== null && b.account_id !== ''
+      && (!Number.isInteger(Number(b.account_id)) || Number(b.account_id) <= 0)) {
+      return err422(res, 'The selected account id is invalid.', 'account_id');
+    }
+    const recipient = String(b.recipient || '').trim().slice(0, 255) || null;
+    const reference = String(b.reference || '').trim().slice(0, 255) || null;
+    const idemKey = b.idempotency_key || req.headers['idempotency-key'] || null;
+    const out = await withTx(async (conn) => {
+      const [snapRows] = await conn.query(
+        'SELECT * FROM zakat_snapshots WHERE id = ? LIMIT 1 FOR UPDATE', [req.params.id]);
+      const snapshot = snapRows[0];
+      if (!snapshot) return { status: 404, body: { message: 'Zakat snapshot not found.' } };
+      if (snapshot.status !== 'finalised') {
+        return { status: 422, body: {
+          message: 'Payments are recorded against a finalised snapshot. Finalise the draft first.',
+          errors: { status: ['Payments are recorded against a finalised snapshot. Finalise the draft first.'] } } };
+      }
+      if (idemKey) {
+        const [existing] = await conn.query(
+          'SELECT * FROM zakat_payments WHERE idempotency_key = ? LIMIT 1',
+          [String(idemKey).slice(0, 191)]);
+        if (existing.length) {
+          const ex = existing[0];
+          const mismatch = Number(ex.snapshot_id) !== Number(snapshot.id)
+            || r2(Number(ex.amount)) !== amount
+            || String(ex.payment_date).slice(0, 10) !== paymentDate
+            || ex.method !== method
+            || (ex.recipient || null) !== recipient
+            || (b.account_id && Number(ex.account_id || 0) !== Number(b.account_id));
+          if (mismatch) {
+            return { status: 409, body: {
+              message: 'Idempotency key already used with a different zakat payment.',
+              already_posted: true, payload_mismatch: true, payment_id: Number(ex.id) } };
+          }
+          return { status: 200, snapshot, paymentId: Number(ex.id), replay: true };
+        }
+      }
+      const payments = await loadPayments(conn, snapshot.id);
+      const summary = paidSummary(snapshot, payments);
+      if (amount > summary.remaining + 0.009) {
+        return { status: 422, body: {
+          message: `Payment Rs. ${amount.toFixed(2)} exceeds the zakat remaining Rs. ${summary.remaining.toFixed(2)} (due Rs. ${r2(snapshot.zakat_due).toFixed(2)}, already paid Rs. ${summary.paid_total.toFixed(2)}).`,
+          errors: { amount: [`Exceeds zakat remaining Rs. ${summary.remaining.toFixed(2)}.`] } } };
+      }
+      const account = await resolveZakatAccount(
+        conn, method, b.account_id ? Number(b.account_id) : null);
       const [ins] = await conn.query(
         `INSERT INTO zakat_payments
            (snapshot_id, payment_date, amount, recipient, method, account_id,
-            reference, notes, created_by, terminal_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [snapshot.id, paymentDate, amount,
-          String(b.recipient || '').trim().slice(0, 255) || null, method,
-          b.account_id ? Number(b.account_id) : null,
-          String(b.reference || '').trim().slice(0, 255) || null,
+            reference, notes, idempotency_key, created_by, terminal_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [snapshot.id, paymentDate, amount, recipient, method,
+          account ? account.id : null, reference,
           b.notes ? String(b.notes).slice(0, 1000) : null,
+          idemKey ? String(idemKey).slice(0, 191) : null,
           req.user?.id || null, currentTerminalId()]);
       const newId = Number(ins.insertId);
+      if (account) {
+        await withdraw(conn, account, amount, 'zakat_payment', newId,
+          `Zakat payment${recipient ? ` to ${recipient}` : ''} (${method.replace(/_/g, ' ')})`,
+          req.user?.id || null, { allowNegative: account.type === 'cash' });
+      }
       await emitActorEvent(conn, {
         action: 'zakat_payment_recorded', entityType: 'zakat_snapshot', entityId: snapshot.id,
-        detail: { payment_id: newId, amount, method, payment_date: paymentDate },
+        detail: { payment_id: newId, amount, method, payment_date: paymentDate, account_id: account?.id || null },
       });
-      return newId;
+      return { status: 201, snapshot, paymentId: newId, replay: false };
     });
-    const data = await fullSnapshot(pool, snapshot.id);
-    res.status(201).json({
-      message: 'Zakat payment recorded',
-      data: { payment_id: id, ...paidSummary(snapshot, data.payments), snapshot: data },
+    if (out.body) return res.status(out.status).json(out.body);
+    const data = await fullSnapshot(pool, out.snapshot.id);
+    res.status(out.status).json({
+      message: out.replay ? 'Zakat payment already recorded' : 'Zakat payment recorded',
+      ...(out.replay ? { already_posted: true } : {}),
+      data: { payment_id: out.paymentId, ...paidSummary(out.snapshot, data.payments), snapshot: data },
     });
-  } catch (e) { next(e); }
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return res.status(422).json({ message: e.message });
+    next(e);
+  }
 });
 
 router.delete('/zakat/snapshots/:id/payments/:paymentId',
@@ -546,17 +625,36 @@ router.delete('/zakat/snapshots/:id/payments/:paymentId',
     try {
       const snapshot = await loadSnapshot(pool, req.params.id);
       if (!snapshot) return res.status(404).json({ message: 'Zakat snapshot not found.' });
-      const [rows] = await pool.query(
-        'SELECT * FROM zakat_payments WHERE id = ? AND snapshot_id = ? LIMIT 1',
-        [req.params.paymentId, snapshot.id]);
-      if (!rows.length) return res.status(404).json({ message: 'Zakat payment not found.' });
-      await withTx(async (conn) => {
-        await conn.query('DELETE FROM zakat_payments WHERE id = ?', [rows[0].id]);
+      const out = await withTx(async (conn) => {
+        const [rows] = await conn.query(
+          'SELECT * FROM zakat_payments WHERE id = ? AND snapshot_id = ? LIMIT 1 FOR UPDATE',
+          [req.params.paymentId, snapshot.id]);
+        if (!rows.length) return null;
+        const payment = rows[0];
+        // Reverse the money movement first (same tx): deposit back into
+        // the account the payment withdrew from. Legacy/advance payments
+        // moved nothing, so they reverse nothing.
+        const [txns] = await conn.query(
+          `SELECT * FROM account_transactions
+            WHERE reference_type = 'zakat_payment' AND reference_id = ?
+              AND type = 'withdrawal' ORDER BY id DESC LIMIT 1`, [payment.id]);
+        if (txns.length) {
+          const [[acc]] = await conn.query(
+            'SELECT * FROM accounts WHERE id = ? LIMIT 1', [txns[0].account_id]);
+          if (acc) {
+            await deposit(conn, acc, r2(Number(txns[0].amount)),
+              'zakat_payment_reversal', Number(payment.id),
+              'Zakat payment deleted — reversal', req.user?.id || null);
+          }
+        }
+        await conn.query('DELETE FROM zakat_payments WHERE id = ?', [payment.id]);
         await emitActorEvent(conn, {
           action: 'zakat_payment_deleted', entityType: 'zakat_snapshot', entityId: snapshot.id,
-          detail: { payment_id: Number(rows[0].id), amount: r2(rows[0].amount) },
+          detail: { payment_id: Number(payment.id), amount: r2(payment.amount) },
         });
+        return true;
       });
+      if (!out) return res.status(404).json({ message: 'Zakat payment not found.' });
       const data = await fullSnapshot(pool, snapshot.id);
       res.json({ message: 'Zakat payment deleted', data: { ...paidSummary(snapshot, data.payments), snapshot: data } });
     } catch (e) { next(e); }

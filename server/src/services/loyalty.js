@@ -867,6 +867,16 @@ async function adjustPoints(conn, { customer, points, reason, idempotencyKey = n
     : `adjust:${customer.id}:${crypto.randomUUID()}`;
   const existing = await findLedgerByKey(conn, key);
   if (existing) {
+    // Same key, different adjustment is a conflict, never a silent
+    // replay of the first one (generic-layer semantics; this endpoint
+    // is mutex-only there, so the check lives here).
+    if (Math.trunc(Number(existing.points)) !== pts
+      || String(existing.reason || '') !== String(reason || '')) {
+      fail(409, {
+        message: 'Idempotency key already used with a different loyalty adjustment.',
+        already_posted: true, payload_mismatch: true,
+      });
+    }
     return {
       entry: existing, balance: await syncBalanceCache(conn, Number(customer.id)),
       already_applied: true,

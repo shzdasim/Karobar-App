@@ -133,6 +133,7 @@ function paymentsTableSql(sqlite) {
     account_id INTEGER NULL,
     reference VARCHAR(255) NULL,
     notes TEXT NULL,
+    idempotency_key VARCHAR(191) NULL,
     created_by INTEGER NULL,
     terminal_id INTEGER NULL,
     created_at ${dt} NULL DEFAULT CURRENT_TIMESTAMP
@@ -161,10 +162,18 @@ function ensureZakatSchema() {
       await pool.query(snapshotsTableSql(isSqlite));
       await pool.query(linesTableSql(isSqlite));
       await pool.query(paymentsTableSql(isSqlite));
+      // Idempotency key column for DBs created before it existed.
+      try {
+        const [payCols] = await pool.query('SHOW COLUMNS FROM zakat_payments');
+        if (!payCols.some((c) => c.Field === 'idempotency_key')) {
+          await pool.query('ALTER TABLE zakat_payments ADD COLUMN idempotency_key VARCHAR(191) NULL');
+        }
+      } catch (_) { /* migrator backstop */ }
       for (const idx of [
         'CREATE INDEX IF NOT EXISTS idx_zakat_snap_status_date ON zakat_snapshots (status, snapshot_date)',
         'CREATE INDEX IF NOT EXISTS idx_zakat_lines_snapshot ON zakat_snapshot_lines (snapshot_id)',
         'CREATE INDEX IF NOT EXISTS idx_zakat_payments_snapshot ON zakat_payments (snapshot_id)',
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_zakat_payments_idem ON zakat_payments (idempotency_key)',
       ]) {
         try { await pool.query(isSqlite ? idx : idx.replace('IF NOT EXISTS ', '')); } catch (_) { /* exists */ }
       }
@@ -729,6 +738,7 @@ function serializePayment(r) {
     account_id: r.account_id === null || r.account_id === undefined ? null : Number(r.account_id),
     reference: r.reference,
     notes: r.notes,
+    idempotency_key: r.idempotency_key || null,
     created_by: r.created_by === null || r.created_by === undefined ? null : Number(r.created_by),
     created_at: r.created_at || null,
   };

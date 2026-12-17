@@ -49,7 +49,7 @@ router.param('id', (req, res, next, val) => {
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
-const { deposit, withdraw, resolveAccount } = require('../routes/accounts');
+const { deposit, withdraw, resolveAccount, METHOD_TYPE_MAP, piMethodLabel } = require('../routes/accounts');
 
 async function withTx(fn) {
   const conn = await pool.getConnection();
@@ -362,23 +362,50 @@ async function applyStockDeltaSmart(conn, productId, batchNo, expiry, deltaUnits
 }
 
 // ---------- Cash in Hand (2026-12-03, Malik's decision) ----------
-// A cash_refund return moves real cash: the customer gets cash back on a
-// sale return (withdraw), the supplier returns cash on a purchase return
-// (deposit). Only payment_method 'cash' moves money. The original movement
+// A cash_refund return moves real money: the customer gets it back on a
+// sale return (withdraw), the supplier returns it on a purchase return
+// (deposit). Cash moves the drawer (or a named cash account); a settled
+// non-cash method (bank_transfer / card / mobile_wallet) must move the
+// account the operator NAMED, and that account's type must match the
+// method — no default-account fallback and no silent no-move (the old
+// code recorded a bank refund and moved nothing). The original movement
 // is posted with reference_type sale_return / purchase_return (reference_id
 // = return id); reversing it posts the opposite movement with reference_type
 // sale_return_reversal / purchase_return_reversal, keyed off the LATEST
 // original txn — so a return created before this change (no txn) reverses
-// nothing, and repeated update cycles can never double-reverse.
+// nothing, and repeated update cycles can never double-reverse. Edit and
+// delete both revert through reverseReturnCashMovement, so a non-cash
+// refund reverses on the same account it moved.
+async function resolveReturnAccount(conn, ret) {
+  const method = ret.payment_method || 'cash';
+  if (method === 'cash') return resolveAccount(conn, ret.account_id || null, 'cash');
+  if (!PAYMENT_METHODS.includes(method)) {
+    vfail({ payment_method: ['The selected payment method is invalid.'] });
+  }
+  if (!ret.account_id) {
+    vfail({ account_id: [`A ${piMethodLabel(method).toLowerCase()} refund must name the account it moves. Please select the account.`] });
+  }
+  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [ret.account_id]);
+  const account = rows[0];
+  if (!account) vfail({ account_id: ['The selected account does not exist.'] });
+  if (!account.is_active) vfail({ account_id: ['The selected account is inactive.'] });
+  const expectedType = METHOD_TYPE_MAP[method];
+  if (expectedType && account.type !== expectedType) {
+    vfail({ account_id: [`A ${piMethodLabel(method).toLowerCase()} refund must move a ${expectedType.replace(/_/g, ' ')} account, not ${account.name} (${account.type}).`] });
+  }
+  return account;
+}
+
 async function postReturnCashMovement(conn, kind, ret, userId) {
   const amount = r2(toNum(ret.total));
   if (amount <= 0) return null;
-  if ((ret.payment_method || 'cash') !== 'cash') return null;
-  const account = await resolveAccount(conn, ret.account_id || null, 'cash');
+  const method = ret.payment_method || 'cash';
+  const account = await resolveReturnAccount(conn, ret);
+  const label = piMethodLabel(method);
   if (kind === 'sale') {
-    return withdraw(conn, account, amount, 'sale_return', ret.id, `Cash refund — Sale Return ${ret.posted_number}`, userId);
+    return withdraw(conn, account, amount, 'sale_return', ret.id, `${label} refund — Sale Return ${ret.posted_number}`, userId);
   }
-  return deposit(conn, account, amount, 'purchase_return', ret.id, `Cash refund received — Purchase Return ${ret.posted_number}`, userId);
+  return deposit(conn, account, amount, 'purchase_return', ret.id, `${label} refund received — Purchase Return ${ret.posted_number}`, userId);
 }
 
 async function reverseReturnCashMovement(conn, kind, ret, userId) {
@@ -1178,6 +1205,10 @@ function validateReturnHeader(body, kind, isUpdate) {
     && !SETTLEMENT_MODES.includes(String(body.settlement_mode))) errors.settlement_mode = ['The selected settlement mode is invalid.'];
   if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
     && !PAYMENT_METHODS.includes(String(body.payment_method))) errors.payment_method = ['The selected payment method is invalid.'];
+  if (body.account_id !== undefined && body.account_id !== null && body.account_id !== ''
+    && (!Number.isInteger(Number(body.account_id)) || Number(body.account_id) <= 0)) {
+    errors.account_id = ['The selected account id is invalid.'];
+  }
   if (!Array.isArray(body.items) || body.items.length < 1) errors.items = ['At least one item is required.'];
   return { errors, data };
 }

@@ -66,6 +66,12 @@ export const PAYMENT_METHOD_OPTIONS = [
 /* -------- utils (unchanged) -------- */
 const normalizeFormLoaded = (f) => {
   const safe = { ...f };
+  // Never carry a loaded invoice's CREATE idempotency key into an edit
+  // (or a draft/clone): reusing it on every PUT made the second
+  // changed-product edit 409 "key already used with a different payload"
+  // forever. The axios interceptor mints a managed key per save action.
+  delete safe.idempotency_key;
+  delete safe.idempotency_payload_hash;
   safe.invoice_type = safe.invoice_type ?? "debit";
   safe.sale_type = "retail"; // Always retail for this form
   safe.wholesale_type = safe.wholesale_type ?? "unit";

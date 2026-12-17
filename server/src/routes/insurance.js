@@ -19,7 +19,7 @@ const { authMiddleware, requirePerm } = require('../auth');
 const { r2 } = require('../services/invoiceCalc');
 const { emitActorEvent } = require('../services/actorContext');
 const insurance = require('../services/insurance');
-const { deposit, resolveAccount, resolveSalePaymentAccount, SETTLED_NONCASH_METHODS } = require('./accounts');
+const { deposit, withdraw, resolveAccount, resolveSalePaymentAccount, resolveChequeAccount, SETTLED_NONCASH_METHODS } = require('./accounts');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -586,8 +586,12 @@ router.post('/insurance/claims/:id/transition', requirePerm(...CLAIM_PERMS), asy
 });
 
 // Record an insurer payment (partial allowed). Money deposits into the
-// named account (cash -> Cash in Hand); a cheque records the receivable
-// settlement without moving money until it clears elsewhere.
+// named account (cash -> Cash in Hand). A cheque is PENDING: it neither
+// settles the claim (paid_amount / status / receivable ledger unchanged)
+// nor deposits — settlement happens only on clearance via
+// POST /insurance/claims/:id/payments/:paymentId/cheque-status. Pending
+// cheques reserve against the outstanding approved amount so the claim
+// cannot be over-committed while a cheque is in flight.
 router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (req, res, next) => {
   try {
     const id = idParam(req, res); if (!id) return;
@@ -611,7 +615,8 @@ router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (
           'SELECT * FROM insurance_claim_payments WHERE idempotency_key = ? LIMIT 1',
           [String(idemKey).slice(0, 191)]);
         if (existing.length) {
-          if (Number(existing[0].claim_id) !== id || r2(Number(existing[0].amount)) !== amount) {
+          if (Number(existing[0].claim_id) !== id || r2(Number(existing[0].amount)) !== amount
+            || (existing[0].payment_method || '') !== method) {
             const e = new Error('Idempotency key already used with a different payment.');
             e.status = 409; e.body = { message: e.message, already_posted: true };
             throw e;
@@ -634,7 +639,12 @@ router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (
       }
       const approved = r2(Number(claim.approved_amount ?? claim.claim_amount ?? 0));
       const paidBefore = r2(Number(claim.paid_amount || 0));
-      const outstanding = r2(approved - paidBefore);
+      const [[pendingRow]] = await conn.query(
+        `SELECT COALESCE(SUM(amount), 0) AS s FROM insurance_claim_payments
+          WHERE claim_id = ? AND payment_method = 'cheque' AND cheque_status = 'pending'`,
+        [id]);
+      const pendingCheques = r2(Number(pendingRow?.s || 0));
+      const outstanding = r2(approved - paidBefore - pendingCheques);
       if (amount > outstanding + 0.009) {
         return { status: 422, body: {
           message: `Payment Rs. ${amount.toFixed(2)} exceeds the outstanding approved amount Rs. ${outstanding.toFixed(2)}.`,
@@ -650,16 +660,42 @@ router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (
         const [accRows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1',
           [Number(body.account_id)]);
         account = accRows[0] || null;
+        if (!account) {
+          return { status: 422, body: {
+            message: 'The selected account does not exist.',
+            errors: { account_id: ['The selected account does not exist.'] } } };
+        }
+        if (account.type !== 'bank' || !account.is_active) {
+          return { status: 422, body: {
+            message: 'A cheque must clear into an active bank account.',
+            errors: { account_id: ['A cheque must clear into an active bank account.'] } } };
+        }
       }
       const [ins] = await conn.query(
         `INSERT INTO insurance_claim_payments
            (claim_id, payer_id, amount, payment_date, payment_method, account_id,
-            reference, notes, idempotency_key, created_by, terminal_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            reference, notes, idempotency_key, created_by, terminal_id, cheque_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [id, claim.payer_id, amount, paymentDate, method, account?.id || null,
          str(body.reference, 255), str(body.notes, 2000),
          idemKey ? String(idemKey).slice(0, 191) : null, req.user.id,
-         require('../services/actorContext').currentTerminalId()]);
+         require('../services/actorContext').currentTerminalId(),
+         method === 'cheque' ? 'pending' : null]);
+      if (method === 'cheque') {
+        await emitActorEvent(conn, {
+          action: 'insurance_claim_cheque_pending', entityType: 'insurance_claim', entityId: id,
+          detail: { amount, payment_id: Number(ins.insertId), account_id: account?.id || null },
+        });
+        const [freshPending] = await conn.query(`${CLAIM_SELECT} WHERE cl.id = ? LIMIT 1`, [id]);
+        const [payPending] = await conn.query(
+          'SELECT * FROM insurance_claim_payments WHERE id = ? LIMIT 1', [ins.insertId]);
+        return { status: 201, body: {
+          message: 'Cheque recorded as pending — the claim settles when the cheque clears',
+          payment: { ...payPending[0], id: Number(payPending[0].id), amount },
+          data: insurance.serializeClaim(freshPending[0]),
+          pending_cheque_amount: r2(pendingCheques + amount),
+        } };
+      }
       const paidAfter = r2(paidBefore + amount);
       const status = paidAfter >= approved - 0.009 ? 'paid' : 'partially_paid';
       await conn.query(
@@ -675,7 +711,7 @@ router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (
         detail: { payment_id: Number(ins.insertId), payment_method: method,
           account_id: account?.id || null, reference: str(body.reference, 255) },
       });
-      if (account && method !== 'cheque') {
+      if (account) {
         await deposit(conn, account, amount, 'insurance_claim_payment', Number(ins.insertId),
           `Insurance claim #${id} payment received`, req.user.id);
       }
@@ -696,6 +732,169 @@ router.post('/insurance/claims/:id/payments', requirePerm(...PAY_PERMS), async (
     res.status(out.status).json(serialize(out.body));
   } catch (e) { sendError(res, next, e); }
 });
+
+// Cheque lifecycle for an insurer payment: pending -> cleared (settles
+// the claim + deposits into the bank account) or bounced/reversed
+// (pending: reservation released, nothing moved; cleared: deposit
+// withdrawn back, paid_amount/status/ledger reversed). Re-clearing or
+// re-reversing is an idempotent replay, never a second movement.
+router.post('/insurance/claims/:id/payments/:paymentId/cheque-status',
+  requirePerm(...PAY_PERMS), async (req, res, next) => {
+    try {
+      const id = idParam(req, res); if (!id) return;
+      const paymentId = idParam(req, res, 'paymentId'); if (!paymentId) return;
+      const body = req.body || {};
+      const status = String(body.status || body.cheque_status || '').trim().toLowerCase();
+      if (!['cleared', 'bounced', 'reversed'].includes(status)) {
+        return validationError(res, { status: ['Status must be cleared, bounced or reversed.'] });
+      }
+      await insurance.ensureInsuranceSchema();
+      const out = await withTx(async (conn) => {
+        const [claimRows] = await conn.query(
+          'SELECT * FROM insurance_claims WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+        if (!claimRows.length) return { status: 404, body: { message: 'Claim not found' } };
+        const claim = claimRows[0];
+        const [payRows] = await conn.query(
+          'SELECT * FROM insurance_claim_payments WHERE id = ? AND claim_id = ? LIMIT 1 FOR UPDATE',
+          [paymentId, id]);
+        if (!payRows.length) return { status: 404, body: { message: 'Insurer payment not found' } };
+        const payment = payRows[0];
+        if (payment.payment_method !== 'cheque') {
+          return { status: 422, body: {
+            message: 'Only a cheque payment has a clearance lifecycle.',
+            errors: { payment_method: ['Only a cheque payment can be cleared or bounced.'] } } };
+        }
+        const amount = r2(Number(payment.amount));
+        const approved = r2(Number(claim.approved_amount ?? claim.claim_amount ?? 0));
+        const paidBefore = r2(Number(claim.paid_amount || 0));
+        const reply = async (message, extra = {}) => {
+          const [fresh] = await conn.query(`${CLAIM_SELECT} WHERE cl.id = ? LIMIT 1`, [id]);
+          const [freshPay] = await conn.query(
+            'SELECT * FROM insurance_claim_payments WHERE id = ? LIMIT 1', [paymentId]);
+          return { status: 200, body: {
+            message, ...extra,
+            payment: { ...freshPay[0], id: Number(freshPay[0].id), amount },
+            data: insurance.serializeClaim(fresh[0]),
+          } };
+        };
+        if (status === 'cleared') {
+          if (payment.cheque_status === 'cleared') {
+            return reply('Cheque already cleared', { already_posted: true });
+          }
+          if (['bounced', 'reversed'].includes(payment.cheque_status)) {
+            return { status: 422, body: {
+              message: `A ${payment.cheque_status} cheque cannot be cleared. Record a new payment.`,
+              errors: { status: [`Cheque is ${payment.cheque_status}.`] } } };
+          }
+          if (payment.cheque_status === null) {
+            // Legacy cheque recorded before pending-cheque handling: it
+            // already settled the claim but never deposited. Clearing
+            // now only deposits — paid_amount/ledger must not move again.
+            const legacyAccount = await resolveChequeAccount(conn,
+              body.account_id ? Number(body.account_id) : (payment.account_id || null));
+            if (legacyAccount.type !== 'bank' || !legacyAccount.is_active) {
+              return { status: 422, body: {
+                message: 'A cheque must clear into an active bank account.',
+                errors: { account_id: ['A cheque must clear into an active bank account.'] } } };
+            }
+            await conn.query(
+              `UPDATE insurance_claim_payments
+                  SET cheque_status = 'cleared', cleared_at = ?, account_id = ?
+                WHERE id = ?`,
+              [insurance.nowStr(), legacyAccount.id, paymentId]);
+            await deposit(conn, legacyAccount, amount, 'insurance_claim_payment', paymentId,
+              `Insurance claim #${id} cheque cleared`, req.user.id);
+            return reply('Cheque cleared — amount deposited');
+          }
+          if (!['approved', 'partially_paid'].includes(claim.status)
+            || amount > r2(approved - paidBefore) + 0.009) {
+            return { status: 422, body: {
+              message: `Cheque Rs. ${amount.toFixed(2)} cannot clear against this claim (${claim.status}, outstanding Rs. ${r2(approved - paidBefore).toFixed(2)}).`,
+              errors: { status: ['Claim is not awaiting this cheque amount.'] } } };
+          }
+          const account = await resolveChequeAccount(conn,
+            body.account_id ? Number(body.account_id) : (payment.account_id || null));
+          if (account.type !== 'bank' || !account.is_active) {
+            return { status: 422, body: {
+              message: 'A cheque must clear into an active bank account.',
+              errors: { account_id: ['A cheque must clear into an active bank account.'] } } };
+          }
+          await conn.query(
+            `UPDATE insurance_claim_payments
+                SET cheque_status = 'cleared', cleared_at = ?, account_id = ?
+              WHERE id = ?`,
+            [insurance.nowStr(), account.id, paymentId]);
+          const paidAfter = r2(paidBefore + amount);
+          const claimStatus = paidAfter >= approved - 0.009 ? 'paid' : 'partially_paid';
+          await conn.query(
+            `UPDATE insurance_claims SET paid_amount = ?, status = ?,
+               paid_at = ?, updated_at = ? WHERE id = ?`,
+            [paidAfter, claimStatus,
+             claimStatus === 'paid' ? insurance.nowStr() : claim.paid_at,
+             insurance.nowStr(), id]);
+          await insurance.syncClaimLedger(conn,
+            { ...claim, paid_amount: paidAfter, status: claimStatus }, {
+              entryType: 'claim_payment',
+              reason: `Insurer cheque cleared${payment.reference ? ` ref ${payment.reference}` : ''}`,
+              userId: req.user.id,
+              detail: { payment_id: paymentId, payment_method: 'cheque', account_id: account.id },
+            });
+          await deposit(conn, account, amount, 'insurance_claim_payment', paymentId,
+            `Insurance claim #${id} cheque cleared`, req.user.id);
+          await emitActorEvent(conn, {
+            action: 'insurance_claim_cheque_cleared', entityType: 'insurance_claim', entityId: id,
+            detail: { amount, payment_id: paymentId, account_id: account.id, paid_amount: paidAfter, status: claimStatus },
+          });
+          return reply(claimStatus === 'paid'
+            ? 'Cheque cleared — claim paid in full' : 'Cheque cleared — partial payment settled');
+        }
+        // bounced / reversed
+        if (['bounced', 'reversed'].includes(payment.cheque_status)) {
+          return reply(`Cheque already ${payment.cheque_status}`, { already_posted: true });
+        }
+        if (payment.cheque_status === 'cleared' || payment.cheque_status === null) {
+          const [txns] = await conn.query(
+            `SELECT * FROM account_transactions
+              WHERE reference_type = 'insurance_claim_payment' AND reference_id = ?
+                AND type = 'deposit' ORDER BY id DESC LIMIT 1`, [paymentId]);
+          if (txns.length) {
+            const [[acc]] = await conn.query(
+              'SELECT * FROM accounts WHERE id = ? LIMIT 1', [txns[0].account_id]);
+            if (acc) {
+              await withdraw(conn, acc, r2(Number(txns[0].amount)),
+                'insurance_claim_payment_reversal', paymentId,
+                `Insurance claim #${id} cheque ${status} — reversal`, req.user.id);
+            }
+          }
+          const paidAfter = Math.max(0, r2(paidBefore - amount));
+          const claimStatus = paidAfter >= approved - 0.009 && approved > 0
+            ? 'paid' : (paidAfter > 0 ? 'partially_paid' : 'approved');
+          await conn.query(
+            `UPDATE insurance_claims SET paid_amount = ?, status = ?,
+               paid_at = ?, updated_at = ? WHERE id = ?`,
+            [paidAfter, claimStatus,
+             claimStatus === 'paid' ? claim.paid_at : null, insurance.nowStr(), id]);
+          await insurance.syncClaimLedger(conn,
+            { ...claim, paid_amount: paidAfter, status: claimStatus }, {
+              entryType: 'claim_payment_reversal',
+              reason: `Insurer cheque ${status} — payment reversed`,
+              userId: req.user.id,
+              detail: { payment_id: paymentId, payment_method: 'cheque' },
+            });
+        }
+        await conn.query(
+          `UPDATE insurance_claim_payments
+              SET cheque_status = ?, reversed_at = ? WHERE id = ?`,
+          [status, insurance.nowStr(), paymentId]);
+        await emitActorEvent(conn, {
+          action: `insurance_claim_cheque_${status}`, entityType: 'insurance_claim', entityId: id,
+          detail: { amount, payment_id: paymentId },
+        });
+        return reply(`Cheque marked ${status}`);
+      });
+      res.status(out.status).json(serialize(out.body));
+    } catch (e) { sendError(res, next, e); }
+  });
 
 // Claim report: totals, status counts, aging buckets (outstanding only),
 // per-payer receivable. Filters: payer_id, status, from, to.

@@ -107,10 +107,8 @@ const EXCLUDED = [
   // writer, so browser back-office keeps working in server mode.
   ['PUT', rx(`^/api/customers/${ID}/channel-prices$`), 'master-data', 'wholesale channel price memory, absolute values'],
   ['PUT', rx(`^/api/customers/${ID}/allergies$`), 'metadata', 'customer allergy list, clinical metadata'],
-  ['POST', rx(`^/api/loyalty/customers/${ID}/adjust$`), 'own-mechanism', 'points adjust: ledger idempotency key + balance guard, reason required'],
   [null, rx(`^/api/insurance/(payers(/${ID})?|customers/${ID}/policies|policies/${ID})$`), 'master-data', 'payer/policy definitions; split applied at covered sale create'],
   ['POST', rx('^/api/insurance/preview$'), 'admin', 'co-pay split preview, no writes'],
-  ['POST', rx(`^/api/insurance/claims/${ID}/transition$`), 'admin', 'claim status workflow, no account movement'],
   ['POST', rx(`^/api/insurance/claims/${ID}/payments$`), 'own-mechanism', 'insurer payment: idempotency-key column + outstanding cap, deposit in same tx'],
   ['POST', rx('^/api/refills/sync$'), 'derived', 'refill detection sync from sale history'],
   [null, rx(`^/api/refills/plans(/${ID}(/action)?)?$`), 'metadata', 'refill plan workflow (pause/snooze/remind); no money/stock'],

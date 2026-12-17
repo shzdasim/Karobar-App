@@ -39,9 +39,26 @@ const METHOD_TYPE_MAP = {
   bank_transfer: 'bank',
   card: 'card',
   mobile_wallet: 'mobile_wallet',
+  // HR historically stored the wallet method as plain 'wallet' while the
+  // treasury account type (and every other money path) is 'mobile_wallet'.
+  // That mismatch resolved salary/advance wallet payments to no account
+  // at all. Normalize the alias everywhere instead of inventing a type.
+  wallet: 'mobile_wallet',
   cheque: 'bank',
   other: 'other',
 };
+
+function normalizePaymentMethod(method) {
+  const m = String(method || 'cash').trim().toLowerCase();
+  return m === 'wallet' ? 'mobile_wallet' : m;
+}
+
+function accountValidationError(message) {
+  return Object.assign(new Error(message), {
+    status: 422,
+    errors: { account_id: [message] },
+  });
+}
 
 const ACCOUNT_TYPES = ['cash', 'bank', 'card', 'mobile_wallet', 'other'];
 
@@ -176,8 +193,14 @@ async function syncCashDrawer(conn) {
 }
 
 async function getDefaultAccount(conn, method = 'cash') {
-  const type = METHOD_TYPE_MAP[method] || 'cash';
-  if (type === 'cash') await syncCashDrawer(conn);
+  const normalized = normalizePaymentMethod(method);
+  const type = METHOD_TYPE_MAP[normalized];
+  if (!type) return null;
+  if (type === 'cash') {
+    // Cash is always the one canonical Cash in Hand (Drawer) account.
+    const canonical = await syncCashDrawer(conn);
+    if (canonical) return canonical;
+  }
   const [rows] = await conn.query(
     'SELECT * FROM accounts WHERE is_active = 1 AND type = ? AND is_default = 1 ORDER BY id ASC LIMIT 1',
     [type]
@@ -188,7 +211,59 @@ async function getDefaultAccount(conn, method = 'cash') {
     [type]
   );
   if (any.length) return any[0];
-  return syncCashDrawer(conn);
+  // A non-cash method with no matching account has NO default. The old
+  // code fell back to Cash in Hand here, so a bank/wallet/card expense
+  // with no such account silently drained the drawer.
+  return null;
+}
+
+// Strict method<->account resolution for expenses and HR money.
+// - cash: the supplied account_id is ignored entirely (a stale bank id
+//   left in a form must not charge the bank for a cash payment); the
+//   canonical Cash in Hand account is always used.
+// - non-cash with an explicit account_id: it must exist, be active and
+//   be of the type the method maps to, else 422.
+// - non-cash without one: the default matching account (is_default
+//   first, then the first active matching account) — never cash. With
+//   no matching account at all this 422s rather than guessing.
+async function resolveMethodAccount(conn, accountId, method, options = {}) {
+  const normalized = normalizePaymentMethod(method);
+  const type = METHOD_TYPE_MAP[normalized];
+  if (!type) {
+    throw Object.assign(new Error(`The selected payment method (${method}) is invalid.`), {
+      status: 422,
+      errors: { payment_method: ['The selected payment method is invalid.'] },
+    });
+  }
+  if (normalized === 'cash') {
+    const canonical = await getDefaultAccount(conn, 'cash');
+    if (!canonical) throw accountValidationError('Cash in Hand account is not available. Please set up the Cash in Hand (Drawer) account.');
+    return canonical;
+  }
+  if (accountId) {
+    const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+    if (!rows.length) {
+      throw accountValidationError(`The selected account (${accountId}) does not exist.`);
+    }
+    const account = rows[0];
+    if (!account.is_active) {
+      throw accountValidationError(`The selected account (${account.name}) is inactive. Please select an active ${type} account.`);
+    }
+    if (account.type !== type) {
+      throw accountValidationError(
+        `The selected account (${account.name}) is a ${account.type} account and does not match the ${normalized} payment method. Please select a ${type} account.`);
+    }
+    return account;
+  }
+  if (options.allowDefault === false) {
+    throw accountValidationError(`A ${normalized} payment must name the account it moves on. Please select the account.`);
+  }
+  const fallback = await getDefaultAccount(conn, normalized);
+  if (!fallback) {
+    throw accountValidationError(
+      `No active ${type} account is available for a ${normalized} payment. Please create or select a ${type} account first.`);
+  }
+  return fallback;
 }
 
 async function resolveAccount(conn, accountId, fallbackMethod = 'cash') {
@@ -213,35 +288,40 @@ async function resolveAccount(conn, accountId, fallbackMethod = 'cash') {
 // move at PI level: a cheque moves money only once cleared (see
 // services/payments.js isCashEffective), and a PI carries no clearance
 // lifecycle — a cheque PI stays unmoved, as a cheque sale does.
-const SETTLED_NONCASH_METHODS = ['bank_transfer', 'card', 'mobile_wallet', 'other'];
+const SETTLED_NONCASH_METHODS = ['bank_transfer', 'card', 'mobile_wallet', 'wallet', 'other'];
 const PI_METHOD_LABELS = {
   cash: 'Cash',
   bank_transfer: 'Bank transfer',
   card: 'Card',
   mobile_wallet: 'Mobile wallet',
+  wallet: 'Mobile wallet',
   cheque: 'Cheque',
   other: 'Other',
 };
 function piMethodLabel(method) {
   return PI_METHOD_LABELS[method] || 'Cash';
 }
-async function resolvePurchasePaymentAccount(conn, accountId, method) {
-  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
-  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
+
+// Explicit non-cash account named by the operator: must exist, be active
+// and match the method's account type. Accepting any account here let a
+// bank_transfer charge Cash in Hand (or a wallet charge a bank) while the
+// document claimed the other method.
+async function resolveExplicitMethodAccount(conn, accountId, method) {
+  const normalized = normalizePaymentMethod(method);
   if (!accountId) {
-    throw Object.assign(
-      new Error(`A ${piMethodLabel(method).toLowerCase()} purchase must name the account it is paid from. Please select the account.`),
-      { status: 422 }
-    );
+    throw accountValidationError(
+      `A ${piMethodLabel(normalized).toLowerCase()} payment must name the account it moves on. Please select the account.`);
   }
-  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
-  if (!rows.length) {
-    throw Object.assign(
-      new Error(`The selected account (${accountId}) does not exist.`),
-      { status: 422 }
-    );
-  }
-  return rows[0];
+  return resolveMethodAccount(conn, accountId, normalized, { allowDefault: false });
+}
+
+async function resolvePurchasePaymentAccount(conn, accountId, method) {
+  const normalized = normalizePaymentMethod(method);
+  // Cash always moves the canonical Cash in Hand, whatever stale
+  // account_id the form still carries.
+  if (normalized === 'cash') return resolveMethodAccount(conn, null, 'cash');
+  if (!SETTLED_NONCASH_METHODS.includes(normalized)) return null;
+  return resolveExplicitMethodAccount(conn, accountId, normalized);
 }
 
 // SQ14-BUG-01: a settled non-cash *payment* (bank_transfer, card,
@@ -254,23 +334,11 @@ async function resolvePurchasePaymentAccount(conn, accountId, method) {
 // (the single Cash in Hand drawer); cheques keep resolveChequeAccount
 // (SQ1-BUG-04). credit_note never reaches here (isMoneyEffective excludes it).
 async function resolvePaymentAccount(conn, accountId, method) {
-  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
-  if (method === 'cheque') return resolveChequeAccount(conn, accountId);
-  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
-  if (!accountId) {
-    throw Object.assign(
-      new Error(`A ${piMethodLabel(method).toLowerCase()} payment must name the account it is paid from or received into. Please select the account.`),
-      { status: 422 }
-    );
-  }
-  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
-  if (!rows.length) {
-    throw Object.assign(
-      new Error(`The selected account (${accountId}) does not exist.`),
-      { status: 422 }
-    );
-  }
-  return rows[0];
+  const normalized = normalizePaymentMethod(method);
+  if (normalized === 'cash') return resolveMethodAccount(conn, null, 'cash');
+  if (normalized === 'cheque') return resolveChequeAccount(conn, accountId);
+  if (!SETTLED_NONCASH_METHODS.includes(normalized)) return null;
+  return resolveExplicitMethodAccount(conn, accountId, normalized);
 }
 
 // Non-cash *sales* (Malik's decision 2026-12-04, dedicated fix run): a
@@ -286,22 +354,10 @@ async function resolvePaymentAccount(conn, accountId, method) {
 // until cleared (POST /sale-invoices/:id/cheque-status, mirroring the PI
 // clearance route, SQ11-BUG-03); credit_note never moves.
 async function resolveSalePaymentAccount(conn, accountId, method) {
-  if (method === 'cash') return resolveAccount(conn, accountId, 'cash');
-  if (!SETTLED_NONCASH_METHODS.includes(method)) return null;
-  if (!accountId) {
-    throw Object.assign(
-      new Error(`A ${piMethodLabel(method).toLowerCase()} sale must name the account it is received into. Please select the account.`),
-      { status: 422 }
-    );
-  }
-  const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
-  if (!rows.length) {
-    throw Object.assign(
-      new Error(`The selected account (${accountId}) does not exist.`),
-      { status: 422 }
-    );
-  }
-  return rows[0];
+  const normalized = normalizePaymentMethod(method);
+  if (normalized === 'cash') return resolveMethodAccount(conn, null, 'cash');
+  if (!SETTLED_NONCASH_METHODS.includes(normalized)) return null;
+  return resolveExplicitMethodAccount(conn, accountId, normalized);
 }
 
 // The account a PI's paid money actually lives on, for reverse/delete/PUT:
@@ -325,8 +381,10 @@ async function resolveInvoiceMoneyAccount(conn, invoice) {
 // intended default bank account, or none.
 async function resolveChequeAccount(conn, accountId) {
   if (accountId) {
-    const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
-    if (rows.length) return rows[0];
+    // An explicitly named cheque account must be an active bank account;
+    // a stale cash/wallet id (or a deleted account) 422s instead of
+    // quietly clearing into whatever it points at / the default bank.
+    return resolveMethodAccount(conn, accountId, 'cheque', { allowDefault: false });
   }
   const [defaults] = await conn.query(
     "SELECT * FROM accounts WHERE is_active = 1 AND type = 'bank' AND is_default = 1"
@@ -527,7 +585,9 @@ async function withdraw(conn, account, amount, refType, refId, description, user
   const [locked] = await conn.query('SELECT * FROM accounts WHERE id = ? FOR UPDATE', [account.id]);
   const row = locked[0];
   const currentBal = Math.round(Number(row.current_balance) * 100) / 100;
-  if (!options.allowNegative && currentBal < amt - 0.001) {
+  // allowNegative is a physical-cash rule only; it can never authorise
+  // overdrawing a bank/wallet/card account, whatever the caller passed.
+  if (!(options.allowNegative && row.type === 'cash') && currentBal < amt - 0.001) {
     throw Object.assign(
       new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
       { status: 422 }
@@ -691,7 +751,7 @@ const PRESET_SEED = [
 ];
 
 // GET /api/accounts — summary (Laravel returns AccountService::getSummary, not a paginator).
-router.get('/', requirePerm('account.view', 'sale-invoice.create', 'sale-invoice.update', 'barcode-pos.view', 'barcode-pos.create', 'purchase-invoice.create', 'purchase-invoice.update', 'payment.create', 'expense.create', 'expense.update'), async (req, res, next) => {
+router.get('/', requirePerm('account.view', 'sale-invoice.create', 'sale-invoice.update', 'barcode-pos.view', 'barcode-pos.create', 'purchase-invoice.create', 'purchase-invoice.update', 'payment.create', 'expense.create', 'expense.update', 'zakat.view', 'zakat.manage'), async (req, res, next) => {
   try {
     // Heal duplicate default Cash in Hand accounts on sight (the accounts
     // screen is where the split balances show); no-op when there is one.
@@ -1044,6 +1104,8 @@ module.exports.alignDrawerToCashInHand = alignDrawerToCashInHand;
 module.exports.openDrawerSessions = openDrawerSessions;
 module.exports.ensureShopDrawerSession = ensureShopDrawerSession;
 module.exports.getDefaultAccount = getDefaultAccount;
+module.exports.resolveMethodAccount = resolveMethodAccount;
+module.exports.normalizePaymentMethod = normalizePaymentMethod;
 module.exports.resolveAccount = resolveAccount;
 module.exports.resolveChequeAccount = resolveChequeAccount;
 module.exports.resolvePurchasePaymentAccount = resolvePurchasePaymentAccount;
