@@ -106,6 +106,10 @@ const ACCOUNT_ID_TABLES = [
   'sale_invoices', 'purchase_invoices', 'sale_returns', 'purchase_returns',
   'payments', 'expenses', 'journal_entries', 'employee_advances',
   'payroll_items', 'account_transactions',
+  // Manual-ledger treasury rows (2026-12-17) carry account_id too: if
+  // they are not repointed, a later edit/delete reversal posts against
+  // the merged-away duplicate instead of the canonical Cash in Hand.
+  'customer_ledgers', 'supplier_ledgers',
 ];
 async function mergeDuplicateDefaultCashAccounts(conn, userId = null) {
   const [defaults] = await conn.query(

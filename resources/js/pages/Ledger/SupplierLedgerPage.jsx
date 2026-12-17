@@ -89,6 +89,17 @@ const moneyFieldsOf = (r) =>
       }
     : {};
 
+// Typed-but-uncommitted number cells live in `<field>_input` until blur.
+// Save must send what the operator sees, not the last committed value:
+// Alt+S / the save confirm can fire while Received/Paid is still
+// uncommitted, which saved the row with 0 and therefore no cash effect.
+const amountOf = (r, field) => {
+  const raw = r[`${field}_input`];
+  if (raw === undefined) return r[field] || 0;
+  const parsed = String(raw).trim() === "" ? 0 : parseFloat(String(raw).replace(/,/g, ""));
+  return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+};
+
 /* =========================
    Supplier Ledger Page (Modernized)
    ========================= */
@@ -468,6 +479,13 @@ const [suppliers, setSuppliers] = useState([]);
     if (news.length && !can.create) return toast.error("You don't have permission to create ledger rows.");
     if (updates.length && !can.update) return toast.error("You don't have permission to update ledger rows.");
 
+    const notifyMoneyChanged = () => {
+      window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
+      window.dispatchEvent(new CustomEvent("accounts-changed"));
+      try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
+      try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
+    };
+    let postedNews = 0;
     try {
       for (const n of news) {
         const payload = {
@@ -477,14 +495,20 @@ const [suppliers, setSuppliers] = useState([]);
           entry_date: n.entry_date,
           description: n.description,
           posted_number: n.posted_number,
-          invoice_total: n.invoice_total || 0,
-          total_paid: n.total_paid || 0,
-          debited_amount: n.debited_amount || 0,
+          invoice_total: amountOf(n, "invoice_total"),
+          total_paid: amountOf(n, "total_paid"),
+          debited_amount: amountOf(n, "debited_amount"),
           payment_ref: n.payment_ref,
           purchase_invoice_id: n.purchase_invoice_id || null,
           ...moneyFieldsOf(n),
         };
-        await axios.post("/api/supplier-ledger", payload);
+        const { data } = await axios.post("/api/supplier-ledger", payload);
+        postedNews += 1;
+        // Mark the row saved immediately: if a later row or the bulk
+        // update fails, a retry must update this row, not re-create it
+        // (a re-create would post its cash a second time).
+        const savedId = data?.data?.id;
+        if (savedId) setRows((prev) => prev.map((r) => (r === n ? { ...r, id: savedId } : r)));
       }
       if (updates.length) {
         await axios.put("/api/supplier-ledger/bulk", {
@@ -493,24 +517,31 @@ const [suppliers, setSuppliers] = useState([]);
             entry_date: u.entry_date,
             description: u.description,
             posted_number: u.posted_number,
-            invoice_total: u.invoice_total || 0,
-            total_paid: u.total_paid || 0,
-            debited_amount: u.debited_amount || 0,
+            invoice_total: amountOf(u, "invoice_total"),
+            total_paid: amountOf(u, "total_paid"),
+            debited_amount: amountOf(u, "debited_amount"),
             payment_ref: u.payment_ref,
             ...moneyFieldsOf(u),
           })),
         });
       }
       toast.success("Ledger saved");
-      window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
-      window.dispatchEvent(new CustomEvent("accounts-changed"));
-      try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
-      try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
+      notifyMoneyChanged();
       await fetchData();
     } catch (e) {
-      toast.error(e?.response?.data?.message || "Save failed");
+      const msg = e?.response?.data?.message || "Save failed";
+      if (postedNews > 0) {
+        notifyMoneyChanged();
+        toast.error(`Saved ${postedNews} new row(s) first — retrying will not duplicate them. ${msg}`);
+      } else {
+        toast.error(msg);
+      }
     }
   };
+
+  const accountLabelOf = (r) =>
+    accounts.find((a) => Number(a.id) === Number(r.account_id))?.name ||
+    ((r.payment_method || "cash") === "cash" ? "Cash in Hand" : "the selected account");
 
   // Changing the method clears the account: cash falls back to Cash in
   // Hand on the server, a non-cash method must name its matching account.
@@ -1365,6 +1396,11 @@ return (
                                 />
                                 Historical (no cash effect)
                               </label>
+                              <span className={`text-[10px] font-medium ${r.cash_effect === false ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                                {r.cash_effect === false
+                                  ? "Statement only — no money moves"
+                                  : `Money posts to ${accountLabelOf(r)}`}
+                              </span>
                             </div>
                           ) : (
                             <span className="text-gray-300 dark:text-slate-600">—</span>

@@ -186,6 +186,7 @@ export default function HrPayrollCenter() {
     date: todayIso,
     payment_method: "cash",
     account_id: "",
+    cheque_status: "pending",
     reference_number: "",
     description: "",
   });
@@ -212,6 +213,7 @@ export default function HrPayrollCenter() {
   const [payForm, setPayForm] = useState({
     payment_method: "cash",
     account_id: "",
+    cheque_status: "pending",
     date: todayIso,
   });
   const [processingPayment, setProcessingPayment] = useState(false);
@@ -558,6 +560,7 @@ export default function HrPayrollCenter() {
       date: todayIso,
       payment_method: "cash",
       account_id: defAcc,
+      cheque_status: "pending",
       reference_number: "",
       description: "",
     });
@@ -579,7 +582,9 @@ export default function HrPayrollCenter() {
         account_id: advanceForm.account_id ? Number(advanceForm.account_id) : null,
       });
       toast.success(
-        advanceForm.type === "advance"
+        advanceForm.payment_method === "cheque" && advanceForm.cheque_status !== "cleared"
+          ? "Cheque recorded as pending — no money moves until it is cleared from the advances ledger."
+          : advanceForm.type === "advance"
           ? "Staff salary advance disbursed & recorded in Treasury"
           : "Staff advance repayment recorded"
       );
@@ -616,6 +621,19 @@ export default function HrPayrollCenter() {
           err?.response?.data?.message ||
           "Failed to reverse advance transaction."
       );
+    }
+  };
+
+  // Cheque advance/repayment lifecycle: pending moves no money until
+  // cleared here; bounced reverses a cleared movement.
+  const handleAdvanceChequeStatus = async (adv, status) => {
+    if (status === "bounced" && !window.confirm(`Mark cheque ${adv.advance_number} as bounced? The posted amount will be restored.`)) return;
+    try {
+      await axios.post(`/api/hr/advances/${adv.id}/cheque-status`, { cheque_status: status });
+      toast.success(status === "cleared" ? `Cheque ${adv.advance_number} cleared.` : `Cheque ${adv.advance_number} bounced.`);
+      await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to update cheque status.");
     }
   };
 
@@ -710,9 +728,14 @@ export default function HrPayrollCenter() {
       await axios.post(`/api/hr/payroll-items/${payingPayslip.id}/pay`, {
         payment_method: payForm.payment_method,
         account_id: payForm.account_id ? Number(payForm.account_id) : null,
+        cheque_status: payForm.payment_method === "cheque" ? payForm.cheque_status : undefined,
         date: payForm.date || todayIso,
       });
-      toast.success(`Paid payslip for ${payingPayslip.employee?.name} & recorded Operating Expense!`);
+      toast.success(
+        payForm.payment_method === "cheque" && payForm.cheque_status !== "cleared"
+          ? `Payslip for ${payingPayslip.employee?.name} recorded — cheque pending, no money moves until cleared from Expenses.`
+          : `Paid payslip for ${payingPayslip.employee?.name} & recorded Operating Expense!`
+      );
       setPayingPayslip(null);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
     } catch (err) {
@@ -731,9 +754,14 @@ export default function HrPayrollCenter() {
       await axios.post(`/api/hr/payroll-runs/${payAllRunModal.id}/pay-all`, {
         payment_method: payForm.payment_method,
         account_id: payForm.account_id ? Number(payForm.account_id) : null,
+        cheque_status: payForm.payment_method === "cheque" ? payForm.cheque_status : undefined,
         date: payForm.date || todayIso,
       });
-      toast.success(`Disbursed all unpaid payslips for ${payAllRunModal.period_month}!`);
+      toast.success(
+        payForm.payment_method === "cheque" && payForm.cheque_status !== "cleared"
+          ? `Payslips for ${payAllRunModal.period_month} recorded — cheques pending, no money moves until cleared from Expenses.`
+          : `Disbursed all unpaid payslips for ${payAllRunModal.period_month}!`
+      );
       setPayAllRunModal(null);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
     } catch (err) {
@@ -1491,6 +1519,7 @@ export default function HrPayrollCenter() {
                       setPayForm({
                         payment_method: "cash",
                         account_id: defaultTreasuryAccountId(treasuryAccounts, "cash"),
+                        cheque_status: "pending",
                         date: todayIso,
                       });
                       setPayAllRunModal(activePayrollRun);
@@ -1676,6 +1705,7 @@ export default function HrPayrollCenter() {
                                           treasuryAccounts,
                                           item.payment_method
                                         ),
+                                        cheque_status: "pending",
                                         date: todayIso,
                                       });
                                       setPayingPayslip(item);
@@ -1799,6 +1829,11 @@ export default function HrPayrollCenter() {
                         </td>
                         <td className="py-2 px-3">
                           {adv.account?.name || adv.payment_method}
+                          {adv.cheque_status && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 font-mono">
+                              Cheque {adv.cheque_status}
+                            </span>
+                          )}
                         </td>
                         <td
                           className={`py-2 px-3 text-right font-mono font-bold ${
@@ -1813,6 +1848,25 @@ export default function HrPayrollCenter() {
                         </td>
                         <td className="py-2 px-3 text-slate-500">{adv.description}</td>
                         <td className="py-2 px-3">
+                          <div className="flex flex-wrap items-center gap-1">
+                          {adv.cheque_status === "pending" && !adv.is_reversed && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdvanceChequeStatus(adv, "cleared")}
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                            >
+                              Clear cheque
+                            </button>
+                          )}
+                          {adv.cheque_status === "cleared" && !adv.is_reversed && (
+                            <button
+                              type="button"
+                              onClick={() => handleAdvanceChequeStatus(adv, "bounced")}
+                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                            >
+                              Bounce
+                            </button>
+                          )}
                           {["advance", "repayment"].includes(adv.type) && !adv.is_reversed ? (
                             <button
                               type="button"
@@ -1824,6 +1878,7 @@ export default function HrPayrollCenter() {
                           ) : adv.is_reversed ? (
                             <span className="text-[10px] uppercase font-bold text-slate-400">Reversed</span>
                           ) : null}
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -2382,6 +2437,7 @@ export default function HrPayrollCenter() {
                         ...p,
                         payment_method: e.target.value,
                         account_id: defaultTreasuryAccountId(treasuryAccounts, e.target.value),
+                        cheque_status: "pending",
                       }))
                     }
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
@@ -2408,6 +2464,20 @@ export default function HrPayrollCenter() {
                   </select>
                 </div>
               </div>
+
+              {advanceForm.payment_method === "cheque" && (
+                <div>
+                  <label className="block font-semibold mb-1">Cheque Status</label>
+                  <select
+                    value={advanceForm.cheque_status}
+                    onChange={(e) => setAdvanceForm((p) => ({ ...p, cheque_status: e.target.value }))}
+                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="pending">Pending — no money moves until cleared</option>
+                    <option value="cleared">Cleared — move money now</option>
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold mb-1">Description / Remarks</label>
@@ -2659,6 +2729,7 @@ export default function HrPayrollCenter() {
                       ...p,
                       payment_method: e.target.value,
                       account_id: defaultTreasuryAccountId(treasuryAccounts, e.target.value),
+                      cheque_status: "pending",
                     }))
                   }
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
@@ -2685,6 +2756,20 @@ export default function HrPayrollCenter() {
                   ))}
                 </select>
               </div>
+
+              {payForm.payment_method === "cheque" && (
+                <div>
+                  <label className="block font-semibold mb-1">Cheque Status</label>
+                  <select
+                    value={payForm.cheque_status}
+                    onChange={(e) => setPayForm((p) => ({ ...p, cheque_status: e.target.value }))}
+                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="pending">Pending — no money moves until cleared from Expenses</option>
+                    <option value="cleared">Cleared — withdraw from bank now</option>
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold mb-1">Payment Date</label>

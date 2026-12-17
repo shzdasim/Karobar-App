@@ -272,6 +272,12 @@ export default function ExpensesIndex() {
     [categories]
   );
 
+  const selectedCategory = categories.find((c) => String(c.id) === String(form.expense_category_id));
+  const isSalaryCategory = !!selectedCategory && (
+    selectedCategory.code === "salaries"
+    || /salar|payroll/i.test(selectedCategory.name || "")
+  );
+
   const modalAccountOptions = useMemo(
     () => [
       { value: "", label: "Default Account for Method" },
@@ -490,6 +496,25 @@ export default function ExpensesIndex() {
       fetchData(pagination.current_page);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Failed to delete expense.");
+    }
+  }
+
+  // Cheque expense lifecycle: pending moves no money until cleared here
+  // (also clears a payroll cheque salary, whose expense is HR-owned for
+  // edit/delete but must still be clearable); bounced reverses a cleared
+  // withdrawal. Server reverses only what actually posted.
+  async function handleChequeStatus(exp, status) {
+    if (status === "bounced" && !confirm(`Mark cheque for ${exp.expense_number} as bounced? The withdrawn amount will be restored.`)) return;
+    try {
+      await axios.post(`/api/expenses/${exp.id}/cheque-status`, { cheque_status: status });
+      toast.success(status === "cleared" ? "Cheque cleared — amount withdrawn." : "Cheque bounced — amount restored.");
+      window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
+      window.dispatchEvent(new CustomEvent("accounts-changed"));
+      try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
+      try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
+      fetchData(pagination.current_page);
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to update cheque status.");
     }
   }
 
@@ -879,6 +904,26 @@ export default function ExpensesIndex() {
                             <PaperClipIcon className="w-4 h-4" />
                           </button>
                         )}
+                        {exp.cheque_status === "pending" && (
+                          <button
+                            type="button"
+                            onClick={() => handleChequeStatus(exp, "cleared")}
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                            title="Clear cheque — withdraw from bank now"
+                          >
+                            Clear cheque
+                          </button>
+                        )}
+                        {exp.cheque_status === "cleared" && (
+                          <button
+                            type="button"
+                            onClick={() => handleChequeStatus(exp, "bounced")}
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                            title="Bounce cheque — restore withdrawn amount"
+                          >
+                            Bounce
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(exp)}
@@ -1005,6 +1050,18 @@ export default function ExpensesIndex() {
                   />
                 </div>
               </div>
+
+              {isSalaryCategory && !editingExpense && (
+                <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 text-xs text-amber-800 dark:text-amber-300">
+                  <strong>Employee salary advance?</strong> Record it in{" "}
+                  <a href="/hr-payroll?tab=payroll" className="font-bold underline">
+                    HR &amp; Payroll → Disburse Staff Advance
+                  </a>{" "}
+                  so it is added to the employee&apos;s advance balance and deducted from
+                  salary. An expense here only records the payout — it does not create an
+                  employee advance.
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 {/* Date */}

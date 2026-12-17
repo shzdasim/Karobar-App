@@ -426,3 +426,133 @@ test('frontend defaults are by method/default, never first-account or bank-for-c
   assert.ok(!selector.includes('accounts.find((a) => a.is_default) || accounts[0]'),
     'selector must not fall back across account types');
 });
+
+test('open drawer: exact UI payloads deduct Cash in Hand + drawer; reversals restore both', async () => {
+  // Employee for the advance/payroll legs.
+  let r = await api('/api/hr/employees', {
+    method: 'POST',
+    body: { name: 'TEST EMP D', basic_salary: 1000, payment_method: 'cash' },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const empD = r.json.id;
+  const salariesCatId = Number(dbq("SELECT id FROM expense_categories WHERE code='salaries';"));
+
+  // Open the shop drawer at the current Cash in Hand balance (no
+  // alignment delta), so every movement below is attributable.
+  const opening = bal(cashId);
+  r = await api('/api/cash-drawer/open', {
+    method: 'POST', body: { opening_balance: opening, notes: 'TEST drawer' },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  const sessionId = r.json.session.id;
+  const drawerRows = () => dbq(
+    `SELECT type || ':' || amount || ':' || COALESCE(reference_type,'') FROM cash_drawer_transactions WHERE session_id=${sessionId} ORDER BY id;`
+  ).split('\n').filter(Boolean);
+  const expected = () => Number(dbq(
+    `SELECT closing_balance_expected FROM cash_drawer_sessions WHERE id=${sessionId};`));
+
+  // 1) Expenses page, Salaries category, cash — the EXACT multipart
+  // FormData the UI sends (account_id = default cash account).
+  const fd = new FormData();
+  fd.append('expense_category_id', String(salariesCatId));
+  fd.append('amount', '500');
+  fd.append('date', '2026-12-17');
+  fd.append('payment_method', 'cash');
+  fd.append('account_id', String(cashId));
+  fd.append('reference_number', '');
+  fd.append('payee', 'TEST EMP D');
+  fd.append('description', 'salary advance');
+  fd.append('is_recurring', '0');
+  const expResp = await fetch(`http://127.0.0.1:${SERVER_PORT}/api/expenses`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd,
+  });
+  const expJson = await expResp.json();
+  assert.equal(expResp.status, 201, JSON.stringify(expJson));
+  assert.equal(expJson.expense.account_id, cashId);
+  assert.equal(expJson.expense.cash_drawer_session_id, sessionId);
+  assert.equal(bal(cashId), opening - 500, 'cash expense deducts Cash in Hand');
+  assert.equal(expected(), opening - 500, 'cash expense deducts drawer expected');
+  assert.deepEqual(drawerRows(), ['expense:500:App\\Models\\Expense']);
+  // An expense is a payout record only: it must NOT invent an employee
+  // advance (the UI warns to use HR Disburse Staff Advance instead).
+  assert.equal(Number(dbq(`SELECT advance_balance FROM employees WHERE id=${empD};`)), 0);
+  let cur = await api('/api/cash-drawer/current');
+  assert.equal(cur.json.summary.expenses, 500);
+  assert.equal(cur.json.cash_in_hand_balance, opening - 500);
+
+  // Delete (the UI reversal) restores Cash in Hand AND the drawer.
+  r = await api(`/api/expenses/${expJson.expense.id}`, { method: 'DELETE' });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(bal(cashId), opening);
+  assert.equal(expected(), opening);
+  assert.deepEqual(drawerRows(), [
+    'expense:500:App\\Models\\Expense',
+    'cash_in:500:App\\Models\\Expense',
+  ]);
+
+  // 2) HR advance, exact UI JSON (cash + default cash account_id).
+  r = await api('/api/hr/advances', {
+    method: 'POST',
+    body: {
+      employee_id: empD, type: 'advance', amount: 400, date: '2026-12-17',
+      payment_method: 'cash', account_id: cashId, reference_number: '', description: '',
+    },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(r.json.account_id, cashId);
+  assert.equal(bal(cashId), opening - 400, 'cash advance deducts Cash in Hand');
+  assert.equal(expected(), opening - 400, 'cash advance deducts drawer expected');
+  assert.equal(drawerRows().at(-1), 'cash_out:400:employee_advance');
+  cur = await api('/api/cash-drawer/current');
+  assert.equal(cur.json.summary.staff_advances, 400);
+  const advId = r.json.id;
+
+  // Reverse restores employee balance, Cash in Hand and drawer.
+  r = await api(`/api/hr/advances/${advId}/reverse`, { method: 'POST', body: {} });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  assert.equal(bal(cashId), opening);
+  assert.equal(expected(), opening);
+  assert.equal(drawerRows().at(-1), 'cash_in:400:employee_advance');
+  assert.equal(Number(dbq(`SELECT advance_balance FROM employees WHERE id=${empD};`)), 0);
+
+  // 3) Payroll disburse (single pay, exact UI JSON), then pay-all.
+  r = await api('/api/hr/payroll-runs/generate', {
+    method: 'POST', body: { period_month: '2027-01', auto_deduct_advances: true },
+  });
+  assert.equal(r.status, 201, JSON.stringify(r.json).slice(0, 400));
+  const runId = r.json.id;
+  const itemD = r.json.items.find((i) => Number(i.employee_id) === empD);
+  const restNet = r.json.items
+    .filter((i) => Number(i.employee_id) !== empD)
+    .reduce((s, i) => s + Number(i.net_payable), 0);
+  r = await api(`/api/hr/payroll-items/${itemD.id}/pay`, {
+    method: 'POST',
+    body: { payment_method: 'cash', account_id: cashId, date: '2026-12-17' },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.account_id, cashId);
+  assert.equal(bal(cashId), opening - Number(itemD.net_payable));
+  assert.equal(expected(), opening - Number(itemD.net_payable));
+  assert.equal(drawerRows().at(-1), `expense:${Number(itemD.net_payable)}:App\\Models\\Expense`);
+
+  r = await api(`/api/hr/payroll-runs/${runId}/pay-all`, {
+    method: 'POST',
+    body: { payment_method: 'cash', account_id: cashId, date: '2026-12-17' },
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 400));
+  assert.equal(bal(cashId), opening - Number(itemD.net_payable) - restNet,
+    'pay-all cash deducts Cash in Hand by total net payable');
+  assert.equal(expected(), opening - Number(itemD.net_payable) - restNet,
+    'pay-all cash deducts drawer expected by total net payable');
+});
+
+test('frontend cheque lifecycle + salary-advance warning are wired', () => {
+  const hr = fs.readFileSync(path.join(REPO_ROOT, 'resources/js/pages/HrPayroll/HrPayrollCenter.jsx'), 'utf8');
+  assert.ok(hr.includes('cheque_status: "pending"'), 'HR forms carry cheque_status');
+  assert.ok(hr.includes('/cheque-status'), 'employee ledger can clear/bounce cheque advances');
+  assert.ok(hr.includes('Clear cheque'), 'ledger clear action present');
+  const expenses = fs.readFileSync(path.join(REPO_ROOT, 'resources/js/pages/Expenses/index.jsx'), 'utf8');
+  assert.ok(expenses.includes('/cheque-status'), 'expenses list can clear/bounce cheque expenses');
+  assert.ok(expenses.includes('Employee salary advance?'), 'salary category warns to use HR advance');
+  assert.ok(expenses.includes('/hr-payroll?tab=payroll'), 'warning links to HR payroll');
+});

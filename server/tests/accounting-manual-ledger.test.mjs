@@ -449,3 +449,92 @@ test('supplier: bulk edit delta, reverse-repost, explicit on, delete reversal', 
   assert.ok(Number(dbq("SELECT COUNT(*) FROM account_transactions WHERE reference_type='customer_ledger';")) > 0);
   assert.ok(Number(dbq("SELECT COUNT(*) FROM account_transactions WHERE reference_type='supplier_ledger';")) > 0);
 });
+
+test('exact UI payloads: Add manual row defaults post to Cash in Hand + open drawer; re-save does not double-post', async () => {
+  // Balances are back to the setup truth after the delete tests above.
+  assertBalances(1000, 1000, 500, 'exact-UI start');
+  const adminId = Number(dbq("SELECT id FROM users WHERE email='admin@example.com' LIMIT 1;"));
+  dbq(`INSERT INTO cash_drawer_sessions (user_id, opened_at, status, opening_balance, closing_balance_expected)
+       VALUES (${adminId}, '2026-12-17 09:00:00', 'open', 1000, 1000);`);
+  const sessionId = Number(dbq("SELECT id FROM cash_drawer_sessions WHERE status='open' ORDER BY id DESC LIMIT 1;"));
+
+  // Byte-for-byte what CustomerLedgerPage.doBulkSave sends for a fresh
+  // "Add manual row" (addManualNow defaults: cash / account null /
+  // cash_effect true / Historical unchecked) with Bill 1000, Received 300
+  // typed in. customer_id is the page's string state, refs are "".
+  const created = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: String(customerId), entry_type: 'manual', is_manual: true,
+      entry_date: '2026-12-17', description: '', posted_number: '',
+      invoice_total: 1000, total_received: 300, credited_amount: 0,
+      payment_ref: '', sale_invoice_id: null,
+      payment_method: 'cash', account_id: null, cash_effect: true,
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  assertBalances(1300, 1000, 500, 'exact UI customer manual row deposits Received');
+  assert.equal(ledgerRow('customer_ledgers', created.json.row.id), `cash|${cashId}|300.00|1`);
+  // The open shop drawer mirrors it as cash_in and its expected follows.
+  assert.equal(
+    dbq(`SELECT type || '|' || printf('%.2f', amount) || '|' || reference_type FROM cash_drawer_transactions
+         WHERE session_id=${sessionId} AND reference_type='customer_ledger' AND reference_id=${created.json.row.id};`),
+    'cash_in|300.00|customer_ledger');
+  assert.equal(Number(dbq(`SELECT closing_balance_expected FROM cash_drawer_sessions WHERE id=${sessionId};`)), 1300);
+
+  // The next plain "Save changes" re-sends this row in the bulk payload
+  // exactly as the page builds it — delta is zero, nothing double-posts.
+  const resave = await api('/api/customer-ledger/bulk', {
+    method: 'PUT',
+    body: { rows: [{
+      id: created.json.row.id, entry_date: '2026-12-17', description: '',
+      posted_number: '', invoice_total: 1000, total_received: 300,
+      credited_amount: 0, payment_ref: '',
+      payment_method: 'cash', account_id: null, cash_effect: true,
+    }] },
+  });
+  assert.equal(resave.status, 200, JSON.stringify(resave.json));
+  assertBalances(1300, 1000, 500, 'exact UI bulk re-save moves nothing twice');
+
+  // Same payload with Historical ticked records only.
+  const hist = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: String(customerId), entry_type: 'manual', is_manual: true,
+      entry_date: '2026-12-17', description: '', posted_number: '',
+      invoice_total: 1000, total_received: 300, credited_amount: 0,
+      payment_ref: '', sale_invoice_id: null,
+      payment_method: 'cash', account_id: null, cash_effect: false,
+    },
+  });
+  assert.equal(hist.status, 201, JSON.stringify(hist.json));
+  assertBalances(1300, 1000, 500, 'exact UI historical row moves nothing');
+
+  // Supplier page equivalent: Bill 800, Paid 250 withdraws from the drawer.
+  const supp = await api('/api/supplier-ledger', {
+    method: 'POST',
+    body: {
+      supplier_id: String(supplierId), entry_type: 'manual', is_manual: true,
+      entry_date: '2026-12-17', description: '', posted_number: '',
+      invoice_total: 800, total_paid: 250, debited_amount: 0,
+      payment_ref: '', purchase_invoice_id: null,
+      payment_method: 'cash', account_id: null, cash_effect: true,
+    },
+  });
+  assert.equal(supp.status, 201, JSON.stringify(supp.json));
+  assertBalances(1050, 1000, 500, 'exact UI supplier manual row withdraws Paid');
+  assert.equal(
+    dbq(`SELECT type || '|' || printf('%.2f', amount) || '|' || reference_type FROM cash_drawer_transactions
+         WHERE session_id=${sessionId} AND reference_type='supplier_ledger' AND reference_id=${supp.json.data.id};`),
+    'cash_out|250.00|supplier_ledger');
+
+  for (const [pathName, cash] of [
+    [`/api/customer-ledger/${hist.json.row.id}`, 1050],
+    [`/api/supplier-ledger/${supp.json.data.id}`, 1300],
+    [`/api/customer-ledger/${created.json.row.id}`, 1000],
+  ]) {
+    const r = await api(pathName, { method: 'DELETE' });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assertBalances(cash, 1000, 500, `exact-UI cleanup ${pathName}`);
+  }
+});
