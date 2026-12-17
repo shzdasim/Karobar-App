@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // resources/js/pages/Payments/index.jsx
 // Dedicated Payment Vouchers register — receipt and disbursement register.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -160,6 +161,13 @@ export default function PaymentsPage() {
   const [allocOpenInvoices, setAllocOpenInvoices] = useState([]);
   const [allocLoading, setAllocLoading] = useState(false);
   const [allocInputs, setAllocInputs] = useState({});
+  useDirtyFormGuard({
+    id: "payments-allocations",
+    label: "Payment Allocations (unsaved)",
+    dirty: Object.values(allocInputs).some((v) => String(v ?? "") !== "" && Number(v) > 0),
+    getSnapshot: () => allocInputs,
+    restore: (snap) => { if (snap) setAllocInputs(snap); },
+  });
   const [allocSubmitting, setAllocSubmitting] = useState(false);
   // Party picker step: user picks type+party, then RecordPaymentModal opens
   const [showPartyPicker, setShowPartyPicker] = useState(false);

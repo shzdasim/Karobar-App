@@ -19,6 +19,7 @@ import {
   PhotoIcon,
 } from "@heroicons/react/24/solid";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
+import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 
 // Reusable components
 import {
@@ -43,12 +44,18 @@ const ProductImagesBatch = lazy(() =>
 // Helper to determine text color based on background brightness
 // Returns dark text for light backgrounds, light text for dark backgrounds
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 // Helper to get button text color with fallback
@@ -183,7 +190,7 @@ export default function ProductsIndex() {
   // === Alt+N => /products/create (only when can.create) ===
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (!e.altKey) return;
+      if (!hasShortcutModifier(e)) return;
       const key = (e.key || "").toLowerCase();
       if (key !== "n") return;
       const tag = (e.target?.tagName || "").toLowerCase();
@@ -986,7 +993,7 @@ useEffect(() => {
                         : "text-gray-600 hover:bg-gray-200 dark:text-gray-300 dark:hover:bg-slate-700"
                       }
                     `}
-                    style={page === pageNum ? { backgroundColor: themeColors.primary } : undefined}
+                    style={page === pageNum ? { backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' } : undefined}
                   >
                     {pageNum}
                   </button>

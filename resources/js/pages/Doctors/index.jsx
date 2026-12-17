@@ -27,6 +27,7 @@ import { GlassCard, GlassInput } from "@/components/Glass.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
 import { getReactSelectStyles } from "@/components/ExpiryReturnPolicyFields.jsx";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const PAGE_SIZE_OPTIONS = [
   { value: 10, label: "10 per page" },
@@ -145,12 +146,12 @@ export default function DoctorsPage() {
       const target = e.composedPath?.()[0] || e.target;
       const isEditable = target?.matches?.(":read-write, select, textarea, input");
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === "n") {
+      if (isAltOrCtrlKey(e, "n")) {
         if (!can.create) return;
         e.preventDefault();
         navigate("/doctors/create");
       } else if (
-        ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === "f") ||
+        isAltOrCtrlKey(e, "f") ||
         (!isEditable && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "/")
       ) {
         e.preventDefault();

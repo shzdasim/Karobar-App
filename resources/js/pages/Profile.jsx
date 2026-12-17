@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect } from "react";
 import axios from "axios";
 import { useTheme } from "@/context/ThemeContext";
@@ -9,12 +11,18 @@ import {
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 export default function Profile() {
@@ -26,6 +34,7 @@ export default function Profile() {
     password_confirmation: "",
   });
   const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState("success");
 
@@ -48,8 +57,21 @@ export default function Profile() {
       })
       .catch((err) => {
         console.error(err);
-      });
+      })
+      .finally(() => setLoaded(true));
   }, []);
+
+  const guard = useDirtyFormGuard({
+    id: "profile",
+    label: "My Profile",
+    value: form,
+    setValue: (snap) => { if (snap) setForm((prev) => ({ ...prev, ...snap })); },
+    ready: loaded,
+    snapshotFilter: (snap) => {
+      const { current_password, password, password_confirmation, ...rest } = snap || {};
+      return rest;
+    },
+  });
 
   const handleChange = (e) => {
     setForm({ ...form, [e.target.name]: e.target.value });
@@ -66,6 +88,7 @@ export default function Profile() {
       })
       .then((res) => {
         setMessage("Profile updated successfully!");
+        guard.markClean();
         setMessageTone("success");
         localStorage.setItem("user", JSON.stringify(res.data));
       })
@@ -96,6 +119,7 @@ export default function Profile() {
         </div>
 
         <form onSubmit={handleSubmit} className="people-form">
+          <DraftRecoveryBanner guard={guard} />
           {message && (
             <p
               className={`people-message ${

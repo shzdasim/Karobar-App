@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
@@ -169,6 +171,15 @@ export default function ExpensesIndex() {
     is_recurring: false,
     recurring_frequency: "monthly",
   });
+  const guard = useDirtyFormGuard({
+    id: editingExpense?.id ? `expense-edit-${editingExpense.id}` : "expense-create",
+    label: editingExpense ? "Edit Expense" : "New Expense",
+    value: form,
+    setValue: setForm,
+    enabled: isRecordModalOpen,
+    ready: isRecordModalOpen,
+    baselineKey: String(editingExpense?.id || "create"),
+  });
   const [receiptFile, setReceiptFile] = useState(null);
   const [removeReceipt, setRemoveReceipt] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -183,7 +194,7 @@ export default function ExpensesIndex() {
         borderRadius: "0.75rem",
         backgroundColor: isDark ? "rgba(30, 41, 59, 0.7)" : "rgba(255, 255, 255, 0.7)",
         borderColor: state.isFocused
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : isDark
           ? "rgba(51, 65, 85, 0.8)"
           : "rgba(229, 231, 235, 0.8)",
@@ -239,13 +250,13 @@ export default function ExpensesIndex() {
       option: (base, state) => ({
         ...base,
         backgroundColor: state.isSelected
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark
             ? "rgba(51, 65, 85, 0.6)"
             : "rgba(241, 245, 249, 0.9)"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#1e293b",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#1e293b",
         fontSize: "0.75rem",
         cursor: "pointer",
         padding: "7px 12px",
@@ -443,6 +454,7 @@ export default function ExpensesIndex() {
         });
         toast.success("Expense recorded successfully.");
       }
+      guard.markClean();
       setIsRecordModalOpen(false);
       window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
       window.dispatchEvent(new CustomEvent("accounts-changed"));
@@ -1023,6 +1035,7 @@ export default function ExpensesIndex() {
 
             {/* Modal Form */}
             <form ref={formArrowRef} onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
+              <DraftRecoveryBanner guard={guard} />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 {/* Category (React-Select) */}
                 <div>

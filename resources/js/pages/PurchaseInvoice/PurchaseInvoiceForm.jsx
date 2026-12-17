@@ -2,6 +2,7 @@ import { arrangePurchaseInvoiceRows, purchaseInvoiceArrangements } from "../../u
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // /src/pages/purchases/PurchaseInvoiceForm.jsx
 import { Fragment, lazy, Suspense, useState, useEffect, useRef, useMemo } from "react";
 import axios from "axios";
@@ -16,6 +17,11 @@ import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import SupplierSearch from "../../components/SupplierSearch.jsx";
 import useRowDragAndDrop from "./useRowDragAndDrop.jsx";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
+import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
+
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
 import { normalizeAtlStatus, previewPurchaseAdvanceTax } from "@/utils/advanceTax.js";
@@ -35,19 +41,18 @@ const DragGripIcon = () => (
 // Helper to determine text color based on background brightness
 // Returns dark text for light backgrounds, light text for dark backgrounds
 const getContrastText = (hexColor) => {
-  // Remove hash if present
-  hexColor = hexColor.replace('#', '');
-  
-  // Parse RGB values
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  
-  // Calculate relative luminance (per WCAG formula)
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  
-  // Return dark text for light backgrounds, light text for dark backgrounds
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 // Helper to get button text color with fallback
@@ -348,6 +353,16 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     },
   });
 
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: invoiceId ? `purchase-edit-${invoiceId}` : "purchase-create",
+    label: invoiceId ? "Edit Purchase Invoice" : "Purchase Invoice",
+    dirty: invoiceFormDirty(form, invoiceId || initialData ? guardBaseline : null),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(snap),
+    saveDraft: invoiceId ? undefined : async () => Boolean(await draftHook.saveDraft()),
+  });
+
   // Refs for navigation
   const supplierRef = useRef(null);
   const invoiceNumberRef = useRef(null);
@@ -395,6 +410,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
         }));
       }
       setForm(next);
+      setGuardBaseline(invoiceBaseline(next));
       setArrangement('original');
       setDisplayOrder([]);
       setSelectedSupplier(initialData.supplier);
@@ -426,10 +442,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     // Handle shortcuts: Alt+S save, Alt+C Credit, Alt+T toggle Debit/Credit.
     // (Alt+D is the global Cash Drawer — never Debit.)
     const handleKeyDown = (e) => {
-      if (e.altKey && e.key.toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
-      } else if (e.altKey && e.key.toLowerCase() === "c") {
+      } else if (isAltOrCtrlKey(e, "c", { notTyping: true })) {
         e.preventDefault();
         handleInvoiceTypeChange("credit");
       } else if (e.altKey && e.key.toLowerCase() === "t") {
@@ -447,9 +463,16 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
     setSuppliers(list);
   };
 
-  const fetchProducts = async (q = "") => {
-    const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
-    upsertProducts(Array.isArray(data) ? data : (data?.data || []));
+  // Cached + deduped search: moving row to row / reopening the picker
+  // with the same query makes no API call and no form re-render.
+  const productSearchCacheRef = useRef(null);
+  if (!productSearchCacheRef.current) productSearchCacheRef.current = createProductSearchCache();
+  const fetchProducts = async (q = "", opts = {}) => {
+    const list = await productSearchCacheRef.current.get(q, async () => {
+      const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
+      return Array.isArray(data) ? data : (data?.data || []);
+    }, opts);
+    upsertProducts(list);
   };
 
   // Fetch all batches for a product (including unbatched units) for batch selector
@@ -505,6 +528,7 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       }));
     }
     setForm(next);
+    setGuardBaseline(invoiceBaseline(next));
     setArrangement('original');
     setDisplayOrder([]);
     upsertProducts((res.data?.items || []).map(item => item.product).filter(Boolean));
@@ -849,14 +873,16 @@ const contRect = container.getBoundingClientRect();
     });
   };
 
-  // Merge new products into state (by id, dedup)
+  // Merge new products into state (by id, dedup). Capped + identity-
+  // preserving: an unchanged result set returns the same array, so the
+  // whole grid does not re-render; invoice products are never evicted.
+  const formItemsRef = useRef([]);
+  formItemsRef.current = form.items || [];
   const upsertProducts = (list) => {
-    if (!Array.isArray(list)) return;
-    setProducts((prev) => {
-      const map = new Map((prev || []).filter(Boolean).map((p) => [String(p.id), p]));
-      list.forEach((p) => { if (p?.id) map.set(String(p.id), { ...map.get(String(p.id)), ...p }); });
-      return Array.from(map.values());
-    });
+    if (!Array.isArray(list) || !list.length) return;
+    setProducts((prev) =>
+      mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) })
+    );
   };
 
   // Make sure all product_ids used in items exist in products[]
@@ -968,6 +994,16 @@ const contRect = container.getBoundingClientRect();
     }, 50);
   };
 
+  const usedBatchesByProduct = useMemo(() => {
+    const map = new Map();
+    (form.items || []).forEach((it, idx) => {
+      if (!it?.product_id) return;
+      const key = String(it.product_id);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push({ idx, batch: it.batch ? String(it.batch).trim() : it.is_unbatched ? "__unbatched__" : "" });
+    });
+    return map;
+  }, [form.items]);
   const displayedPosition = index => arrangedRows.findIndex(row => row.index === index);
   const adjacentRow = (index, direction) => arrangedRows[displayedPosition(index) + direction]?.index;
   const navigateToNextField = (currentFieldName, rowIndex = 0) => {
@@ -1371,7 +1407,7 @@ const contRect = container.getBoundingClientRect();
         try {
           // If onSubmit prop is provided, use it for API calls
           if (onSubmit) {
-            const result = await onSubmit(dataPayload);
+            guard.allowLeave(); const result = await onSubmit(dataPayload);
             setForm((prev) => ({ ...prev, items: sortedFormItems }));
             setDisplayOrder([]);
             setArrangement('original');
@@ -1380,7 +1416,7 @@ const contRect = container.getBoundingClientRect();
             try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
             try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
             draftHook.resetToNew();
-            onSuccess && onSuccess();
+            guard.allowLeave(); onSuccess && onSuccess();
             return result;
           }
 
@@ -1395,7 +1431,7 @@ const contRect = container.getBoundingClientRect();
             try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
             try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
             toast.success("Invoice updated successfully");
-            onSuccess && onSuccess();
+            guard.allowLeave(); onSuccess && onSuccess();
           } else {
             const { data: saved } = await axios.post("/api/purchase-invoices", dataPayload);
             window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
@@ -1412,7 +1448,7 @@ const contRect = container.getBoundingClientRect();
             setDisplayOrder([]);
             setArrangement('original');
             toast.success(`Invoice created: ${saved?.posted_number || "(number assigned)"}`);
-            onSuccess && onSuccess();
+            guard.allowLeave(); onSuccess && onSuccess();
           }
         } catch (err) {
           invoiceErrors.showError(err, submittedRowIndices);
@@ -1613,7 +1649,7 @@ const contRect = container.getBoundingClientRect();
         : state.isFocused
         ? (isDark ? "#334155" : "#f1f5f9")
         : "transparent",
-      color: state.isSelected ? "#ffffff" : (isDark ? "#f8fafc" : "#1e293b"),
+      color: state.isSelected ? "var(--btn-primary-ink)" : (isDark ? "#f8fafc" : "#1e293b"),
       fontSize: "11px",
       padding: "4px 8px",
       cursor: "pointer",
@@ -1625,6 +1661,7 @@ const contRect = container.getBoundingClientRect();
       className="purchase-entry flex flex-col h-auto lg:h-[calc(100dvh-84px)]"
       autoComplete="off" // disable browser suggestions globally
     >
+      <DraftRecoveryBanner guard={guard} />
       <InvoiceErrorSummary errors={invoiceErrors} />
       {dnd.ghost}
       {(initialData?.purchase_order || form.purchase_order) && (
@@ -2067,7 +2104,7 @@ const contRect = container.getBoundingClientRect();
                   <InvoiceRowError messages={invoiceErrors.rowMessages(i)} />
                   <div ref={(el) => (productSearchRefs.current[i] = el)}>
                     <ProductSearchInput
-                      value={products.find(p => String(p.id) === String(item.product_id)) || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
+                      value={productIndex(products).get(String(item.product_id)) || item.product || (item.product_name ? { id: item.product_id, name: item.product_name } : item.product_id)}
                       onChange={async (val) => {
                         const list = Array.isArray(products) ? products : (Array.isArray(products?.data) ? products.data : []);
                         const selectedProduct = (val && typeof val === "object") ? val : list.find((p) => p?.id === val);
@@ -2203,9 +2240,7 @@ const contRect = container.getBoundingClientRect();
                         : ""
                     }
                     batches={batchesByProduct[item.product_id] || []}
-                    usedBatches={form.items
-                      .filter((it, idx) => idx !== i && String(it.product_id) === String(item.product_id))
-                      .map((it) => (it.batch ? String(it.batch).trim() : it.is_unbatched ? "__unbatched__" : ""))}
+                    usedBatches={(usedBatchesByProduct.get(String(item.product_id)) || []).filter((entry) => entry.idx !== i).map((entry) => entry.batch)}
                     onChange={(val, batchObj) => handleBatchSelect(i, val, batchObj)}
                     onKeyDown={(e) => handleKeyDown(e, "batch", i)}
                     placeholder="Batch..."

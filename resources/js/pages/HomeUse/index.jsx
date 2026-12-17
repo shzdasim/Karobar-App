@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // Home / Personal Use hub (HU- series): quick issue, issue list with
 // reverse, monthly report, user-configurable categories, and the
 // one-time migration of old "home" customer credit bills.
@@ -35,6 +36,7 @@ export default function HomeUsePage() {
   const [report, setReport] = useState(null);
   const [categories, setCategories] = useState([]);
   const [catForm, setCatForm] = useState(null);
+  useDirtyFormGuard({ id: catForm?.id ? `home-use-category-edit-${catForm.id}` : "home-use-category-create", label: "Home Use Category", value: catForm, setValue: setCatForm, enabled: Boolean(catForm), ready: Boolean(catForm), baselineKey: String(catForm?.id || "create") });
   const [migration, setMigration] = useState(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [busy, setBusy] = useState(false);

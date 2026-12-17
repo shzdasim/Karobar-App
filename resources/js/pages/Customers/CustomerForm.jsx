@@ -1,3 +1,6 @@
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
@@ -178,6 +181,14 @@ export default function CustomerForm({
     )
   );
 
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? `customer-edit-${initialData.id}` : "customer-create",
+    label: initialData?.id ? "Edit Customer" : "New Customer",
+    value: { form, regularItems },
+    setValue: (snap) => { if (snap?.form) setForm(snap.form); if (snap?.regularItems) setRegularItems(snap.regularItems); },
+    baselineKey: String(initialData?.id || "create"),
+  });
+
   // Allergy profile (clinical checks, gap #6). Loaded from
   // GET /api/customers/:id/allergies when editing; saved by the
   // Create/Edit pages via PUT after the customer itself is saved.
@@ -328,7 +339,7 @@ export default function CustomerForm({
   // Alt+S shortcut
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       }
@@ -656,12 +667,13 @@ export default function CustomerForm({
       regular_items: form.is_regular ? filledItems : [],
     };
 
-    onSubmit?.(payload);
+    guard.allowLeave(); onSubmit?.(payload);
   };
 
   return (
     <GlassCard className="p-5">
       <form ref={formArrowRef} id="customer-form" onSubmit={handleSubmit} className="space-y-6">
+        <DraftRecoveryBanner guard={guard} />
         {/* =============================================================== */}
         {/* SECTION 1: BASIC CUSTOMER & CREDIT INFORMATION                  */}
         {/* =============================================================== */}
