@@ -1,6 +1,7 @@
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // /src/pages/sales/SaleInvoiceRetailForm.jsx - Retail Sale Invoice Form (hardcoded retail mode)
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, Link } from "react-router-dom";
@@ -17,6 +18,11 @@ import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
+import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
+
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
@@ -43,12 +49,18 @@ const ClinicalCheckModal = lazy(() => import("@/components/ClinicalCheckModal.js
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
@@ -324,6 +336,16 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     },
   });
 
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: saleId ? `sale-retail-edit-${saleId}` : "sale-retail-create",
+    label: saleId ? "Edit Retail Sale Invoice" : "Retail Sale Invoice",
+    dirty: invoiceFormDirty(form, saleId ? guardBaseline : null),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(normalizeFormLoaded(snap)),
+    saveDraft: saleId ? undefined : async () => Boolean(await draftHook.saveDraft()),
+  });
+
   // Calculate margin based on sale type (retail) - use focused row
   useEffect(() => {
     const rowIndex = focusedRowIndex >= 0 && focusedRowIndex < form.items.length ? focusedRowIndex : 0;
@@ -394,7 +416,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   // Alt+S save
   useEffect(() => {
     const handle = (e) => {
-      if (e.altKey && e.key.toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       }
@@ -406,8 +428,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   // Ctrl+O doctor search
   useEffect(() => {
     const handle = (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
-          && (e.key || "").toLowerCase() === "o") {
+      if (isAltOrCtrlKey(e, "o")) {
         e.preventDefault();
         setDoctorSearchOpen(true);
       }
@@ -548,7 +569,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         : state.isFocused
         ? (isDark ? "#334155" : "#f1f5f9")
         : "transparent",
-      color: state.isSelected ? "#ffffff" : (isDark ? "#f8fafc" : "#1e293b"),
+      color: state.isSelected ? "var(--btn-primary-ink)" : (isDark ? "#f8fafc" : "#1e293b"),
       fontSize: "11px",
       padding: "4px 8px",
       cursor: "pointer",
@@ -668,10 +689,21 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     } catch {}
   };
 
-  const fetchProducts = async (q = "") => {
+  // Cached + deduped search merged into a capped list (invoice products
+  // never evicted; unchanged results keep array identity = no re-render).
+  const productSearchCacheRef = useRef(null);
+  if (!productSearchCacheRef.current) productSearchCacheRef.current = createProductSearchCache();
+  const formItemsRef = useRef([]);
+  formItemsRef.current = form.items || [];
+  const fetchProducts = async (q = "", opts = {}) => {
     try {
-      const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
-      setProducts(Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []);
+      const list = await productSearchCacheRef.current.get(q, async () => {
+        const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
+        return Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+      }, opts);
+      setProducts((prev) =>
+        mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) })
+      );
     } catch {}
   };
 
@@ -1089,6 +1121,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         - Number(res.data.loyalty_redeem_amount || 0))));
     }
     setForm(loaded);
+    setGuardBaseline(invoiceBaseline(loaded));
     setReceiveTouched(!shouldSync);
   };
 
@@ -1619,12 +1652,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
   };
 
   const upsertProducts = (list) => {
-    if (!Array.isArray(list)) return;
-    setProducts((prev) => {
-      const map = new Map((prev || []).map((p) => [String(p.id), p]));
-      list.forEach((p) => p?.id != null && map.set(String(p.id), p));
-      return Array.from(map.values());
-    });
+    if (!Array.isArray(list) || !list.length) return;
+    setProducts((prev) =>
+      mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) })
+    );
   };
 
   const ensureProductsForItems = async (items = []) => {
@@ -1847,6 +1878,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           toast.success("Sale invoice updated");
           if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
+          guard.allowLeave();
           navigate(`/sale-invoices/${id}`);
         } else {
           if (draftHook.activeDraftId) {
@@ -1897,7 +1929,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
             prescriptionIdsRef.current = [];
           }
           if (id) saleIdemKeyRef.current = null;
-          if (id) navigate(`/sale-invoices/${id}`);
+          if (id) { guard.allowLeave(); navigate(`/sale-invoices/${id}`); }
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
@@ -2127,6 +2159,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           handleSubmit(e);
         }}
       >
+      <DraftRecoveryBanner guard={guard} />
       <InvoiceErrorSummary errors={invoiceErrors} />
       {/* Header */}
       <div ref={formArrowRef} className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
@@ -2461,7 +2494,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                       >
                         <div className="flex-1 min-w-0">
                           <ProductSearchInput
-                            value={products.find((p) => eqId(p.id, it.product_id)) || it.product || (it.product_name ? { id: it.product_id, name: it.product_name } : it.product_id)}
+                            value={productIndex(products).get(String(it.product_id)) || it.product || (it.product_name ? { id: it.product_id, name: it.product_name } : it.product_id)}
                             onChange={(val) => handleProductSelect(i, val)}
                             onKeyDown={(e) => onKeyNav(e, i, "product")}
                             products={products}

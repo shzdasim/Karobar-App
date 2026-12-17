@@ -1,3 +1,7 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
+import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
 import { useCallback, useEffect, useState, useRef, useMemo } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
@@ -36,6 +40,7 @@ import ShareDocumentModal from "../components/ShareDocumentModal";
 import DraggableDocument from "../components/DraggableDocument.jsx";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { printSlipUrl, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const blank = () => ({ date: new Date().toLocaleDateString('en-CA'), expected_received_date: '', notes: '', reference: '', supplier_id: '', items: [] });
 const orderRow = (row) => ({ ...row,
@@ -275,7 +280,7 @@ export default function PurchaseOrders() {
           ? "rgba(51, 65, 85, 0.8)"
           : "rgba(241, 245, 249, 1)"
         : "transparent",
-      color: state.isSelected ? "#ffffff" : isDark ? "#f1f5f9" : "#0f172a",
+      color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f1f5f9" : "#0f172a",
       cursor: "pointer",
     }),
     singleValue: (base) => ({
@@ -315,6 +320,15 @@ export default function PurchaseOrders() {
   };
   const [pendingFocus, setPendingFocus] = useState(null);
   const entryMode = creating || editing;
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: editing ? `purchase-order-edit-${id}` : "purchase-order-create",
+    label: editing ? "Edit Purchase Order" : "Purchase Order",
+    enabled: entryMode,
+    dirty: invoiceFormDirty(form, guardBaseline),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(snap),
+  });
   useEffect(() => {
     const timer = setTimeout(() => {
       setSupplierFilter(prev => {
@@ -419,17 +433,19 @@ export default function PurchaseOrders() {
       try {
         if (creating) {
           const incomingSupplier = location.state?.supplier?.id ? location.state.supplier : null;
-          setForm({
+          const initialForm = {
             ...blank(),
             supplier_id: incomingSupplier ? incomingSupplier.id : '',
             items: location.state?.items?.length ? location.state.items.map(orderRow) : [newItem()],
-          });
+          };
+          setForm(initialForm);
+          setGuardBaseline(invoiceBaseline(initialForm));
           setSupplier(incomingSupplier);
           setProducts((location.state?.items || []).map(item => item.product).filter(Boolean));
         } else if (id) {
           const { data } = await axios.get(`/api/purchase-orders/${id}`);
           if (!alive) return;
-          setOrder(data); setForm({ ...data, items: data.items.map(orderRow) }); setSupplier(data.supplier);
+          setOrder(data); const loadedForm = { ...data, items: data.items.map(orderRow) }; setForm(loadedForm); setGuardBaseline(invoiceBaseline(loadedForm)); setSupplier(data.supplier);
           setProducts(data.items.map(i => i.product));
         } else {
           const { data } = await axios.get('/api/purchase-orders', {
@@ -451,7 +467,7 @@ export default function PurchaseOrders() {
   useEffect(() => {
     if (permissionsLoading || !has('purchase-order.generate')) return;
     const onShortcut = (event) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+      if (isAltOrCtrlKey(event, 'n')) {
         event.preventDefault();
         if (!inFlight.current) navigate('/purchase-orders/forecast');
       }
@@ -477,10 +493,17 @@ export default function PurchaseOrders() {
     finally { inFlight.current = false; setBusy(false); }
   };
 
-  const refreshProducts = useCallback(async (q = "") => {
+  const productSearchCacheRef = useRef(null);
+  if (!productSearchCacheRef.current) productSearchCacheRef.current = createProductSearchCache();
+  const formItemsRef = useRef([]);
+  formItemsRef.current = form.items || [];
+  const refreshProducts = useCallback(async (q = "", opts = {}) => {
     try {
-    const { data } = await axios.get('/api/products/search', { params: { q, limit: 30 } });
-    setProducts(prev => [...new Map([...prev, ...data].map(p => [p.id, p])).values()]);
+    const list = await productSearchCacheRef.current.get(q, async () => {
+      const { data } = await axios.get('/api/products/search', { params: { q, limit: 30 } });
+      return Array.isArray(data) ? data : (data?.data || []);
+    }, opts);
+    setProducts(prev => mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) }));
     } catch (e) { setError(errorMessage(e)); }
   }, []);
   const changeItem = (index, field, value) => setForm(prev => ({ ...prev, items: prev.items.map((row, i) => {
@@ -523,14 +546,14 @@ export default function PurchaseOrders() {
       })) };
       const { data } = editing ? await axios.put(`/api/purchase-orders/${id}`, payload) : await axios.post('/api/purchase-orders', payload);
       toast.success(`Purchase Order ${formatPoNumber(data.number || data.id)} saved`);
-      navigate(`/purchase-orders/${data.id}`);
+      guard.allowLeave(); navigate(`/purchase-orders/${data.id}`);
     } catch (e) { setError(errorMessage(e)); }
     finally { inFlight.current = false; setBusy(false); }
   };
   useEffect(() => {
     if (!entryMode || permissionsLoading || !has(creating ? 'purchase-order.create' : 'purchase-order.update')) return;
     const onSaveShortcut = (event) => {
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 's' || event.key === 'Enter')) {
+      if (hasShortcutModifier(event) && (event.key.toLowerCase() === 's' || event.key === 'Enter')) {
         event.preventDefault();
         if (!supplierOpen && !inFlight.current) save();
       }
@@ -1445,6 +1468,7 @@ export default function PurchaseOrders() {
   }
 
   return <div className="purchase-entry-page space-y-4 purchase-order-documents">
+    {entryMode && <DraftRecoveryBanner guard={guard} />}
     <div className={`purchase-entry g-card overflow-hidden space-y-4 ${order && !editing ? "purchase-order-show" : entryMode ? "purchase-order-entry" : ""}`}>
       <div className="purchase-entry-header purchase-entry-banner flex flex-wrap justify-between gap-3 items-center px-5 py-4">
         {/* Draggable: grab the order header to drag it to WhatsApp (plain in list/create mode — no order yet) */}
@@ -1509,7 +1533,7 @@ export default function PurchaseOrders() {
             <td data-label="Remove"><button className="products-row-action products-row-delete" title="Remove item" aria-label={`Remove row ${i + 1}`} onClick={() => setForm({ ...form, items: rows.filter((_, n) => i !== n) })}><TrashIcon className="h-4 w-4 text-red-500" /></button></td>
             <td data-label="Product" className="text-left min-w-0" onKeyDownCapture={event => {
               if (event.target.matches('.product-search-trigger input') && (event.key === 'ArrowUp' || event.key === 'ArrowDown' || (event.key === 'Enter' && row.product_id))) navigateItem(event, i, 'product');
-            }}><ProductSearchInput ref={ref => { productRefs.current[i] = ref; }} value={row.product_id} products={products} onRefreshProducts={refreshProducts} onChange={product => {
+            }}><ProductSearchInput ref={ref => { productRefs.current[i] = ref; }} value={productIndex(products).get(String(row.product_id)) || row.product || row.product_id} products={products} onRefreshProducts={refreshProducts} onChange={product => {
               const value = product.id;
               setForm(prev => ({ ...prev, items: prev.items.map((r, index) => index === i ? { ...r, product_id: value, pack_size: Math.max(1, Number(product?.pack_size || 1)), pack_purchase_price: product?.pack_purchase_price || Number(product?.unit_purchase_price || 0) * Math.max(1, Number(product?.pack_size || 1)), unit_bonus: 0, pack_bonus: 0, product } : r) }));
               setPendingFocus({ index: i, field: 'ordered_packs' });

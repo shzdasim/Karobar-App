@@ -1,6 +1,7 @@
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // /src/pages/sales/SaleInvoiceWholesaleForm.jsx - True B2B Wholesale Sale Invoice Form
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -18,6 +19,11 @@ import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useInvoiceDraft } from "@/hooks/useInvoiceDraft.js";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
+import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
+
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
 import PaymentAccountSelector from "../../components/PaymentAccountSelector.jsx";
@@ -373,6 +379,16 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     },
   });
 
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: saleId ? `sale-wholesale-edit-${saleId}` : "sale-wholesale-create",
+    label: saleId ? "Edit Wholesale Sale Invoice" : "Wholesale Sale Invoice",
+    dirty: invoiceFormDirty(form, saleId ? guardBaseline : null),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(normalizeFormLoaded(snap)),
+    saveDraft: saleId ? undefined : async () => Boolean(await draftHook.saveDraft()),
+  });
+
   // Helper: Resolve unit cost for a row using avg_price (with fallback to unit_purchase_price)
   const getRowUnitCost = (row) => {
     if (!row?.product_id) return 0;
@@ -566,7 +582,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   // Alt+S save
   useEffect(() => {
     const handle = (e) => {
-      if (e.altKey && e.key.toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(e);
       }
@@ -578,8 +594,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   // Ctrl+O doctor search
   useEffect(() => {
     const handle = (e) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey
-          && (e.key || "").toLowerCase() === "o") {
+      if (isAltOrCtrlKey(e, "o")) {
         e.preventDefault();
         setDoctorSearchOpen(true);
       }
@@ -856,10 +871,21 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     } catch {}
   };
 
-  const fetchProducts = async (q = "") => {
+  // Cached + deduped search merged into a capped list (invoice products
+  // never evicted; unchanged results keep array identity = no re-render).
+  const productSearchCacheRef = useRef(null);
+  if (!productSearchCacheRef.current) productSearchCacheRef.current = createProductSearchCache();
+  const formItemsRef = useRef([]);
+  formItemsRef.current = form.items || [];
+  const fetchProducts = async (q = "", opts = {}) => {
     try {
-      const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
-      setProducts(Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []);
+      const list = await productSearchCacheRef.current.get(q, async () => {
+        const { data } = await axios.get("/api/products/search", { params: { q, limit: 30 } });
+        return Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+      }, opts);
+      setProducts((prev) =>
+        mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) })
+      );
     } catch {}
   };
 
@@ -1034,6 +1060,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     }
 
     setForm(loaded);
+    setGuardBaseline(invoiceBaseline(loaded));
     setReceiveTouched(!shouldSync);
   };
 
@@ -1826,12 +1853,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   };
 
   const upsertProducts = (list) => {
-    if (!Array.isArray(list)) return;
-    setProducts((prev) => {
-      const map = new Map((prev || []).map((p) => [String(p.id), p]));
-      list.forEach((p) => p?.id != null && map.set(String(p.id), p));
-      return Array.from(map.values());
-    });
+    if (!Array.isArray(list) || !list.length) return;
+    setProducts((prev) =>
+      mergeProducts(prev, list, { keepIds: formItemsRef.current.map((it) => it?.product_id) })
+    );
     setProductDataCache((prev) => {
       const next = { ...prev };
       list.forEach((p) => {
@@ -2172,7 +2197,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           showChannelPriceToasts(res?.data);
           if (res?.data?.rx_warning) toast(res.data.rx_warning.message, { icon: "⚠️", duration: 6000 });
           if (res?.data?.clinical_warning) toast(clinicalWarningText(res.data), { icon: "⚠️", duration: 9000 });
-          if (onSuccess) onSuccess(res.data, id);
+          guard.allowLeave(); if (onSuccess) onSuccess(res.data, id);
           else navigate(`/wholesale-invoices/${id}`);
         } else {
           if (draftHook.activeDraftId) {
@@ -2236,7 +2261,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
             prescriptionIdsRef.current = [];
           }
           if (id) saleIdemKeyRef.current = null;
-          if (onSuccess) onSuccess(res.data, id);
+          guard.allowLeave(); if (onSuccess) onSuccess(res.data, id);
           else if (id) navigate(`/wholesale-invoices/${id}`);
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
@@ -2495,6 +2520,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           handleSubmit(e);
         }}
       >
+        <DraftRecoveryBanner guard={guard} />
         <InvoiceErrorSummary errors={invoiceErrors} />
         {/* Header */}
         <div
@@ -3078,7 +3104,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                             <div ref={(el) => (productRefs.current[i] = el)}>
                               <ProductSearchInput
                                 value={
-                                  products.find((p) => eqId(p.id, it.product_id)) ||
+                                  productIndex(products).get(String(it.product_id)) ||
                                   it.product ||
                                   (it.product_name
                                     ? { id: it.product_id, name: it.product_name }

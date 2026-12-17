@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // Refill reminders hub (gap #10): due/overdue queue with staff actions
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 // (WhatsApp one-tap, call, snooze, refilled elsewhere, one-tap reorder
@@ -35,6 +36,7 @@ export default function RefillsPage() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [planForm, setPlanForm] = useState(null);
+  useDirtyFormGuard({ id: planForm?.id ? `refill-plan-edit-${planForm.id}` : "refill-plan-create", label: "Refill Plan", value: planForm, setValue: setPlanForm, enabled: Boolean(planForm), ready: Boolean(planForm), baselineKey: String(planForm?.id || "create") });
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
   const [customersTotal, setCustomersTotal] = useState(null);

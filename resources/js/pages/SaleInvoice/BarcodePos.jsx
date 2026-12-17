@@ -1,6 +1,9 @@
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // resources/js/pages/SaleInvoice/BarcodePos.jsx
 import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNavigate, Link } from "react-router-dom";
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
@@ -763,6 +766,22 @@ export default function BarcodePos() {
     toast.success("Cart parked & synced to server drafts! Waiting for next customer.");
   };
 
+  const guard = useDirtyFormGuard({
+    id: "barcode-pos-cart",
+    label: "Barcode POS cart",
+    dirty: items.length > 0,
+    getSnapshot: () => ({ items, selectedCustomerId, discountAmount, remarks }),
+    restore: (snap) => {
+      if (!snap) return;
+      setItems(Array.isArray(snap.items) ? snap.items : []);
+      setSelectedCustomerId(snap.selectedCustomerId || "");
+      setDiscountAmount(snap.discountAmount || 0);
+      setRemarks(snap.remarks || "");
+    },
+    // Save draft & leave parks the cart server-side (same as F8).
+    saveDraft: async () => { await handleParkCart(); return true; },
+  });
+
   // Resume parked cart
   const handleResumeParkedCart = async (parkId) => {
     const found = parkedCarts.find((p) => p.id === parkId);
@@ -1014,12 +1033,12 @@ export default function BarcodePos() {
         return;
       }
       // Complete Sale: F4 or Alt+S
-      if (e.key === "F4" || (e.altKey && e.key.toLowerCase() === "s")) {
+      if (e.key === "F4" || (isAltOrCtrlKey(e, "s"))) {
         e.preventDefault();
         hotkeyHandlersRef.current.handleCompleteSale();
       }
       // Exact Cash: Alt+C
-      if (e.altKey && e.key.toLowerCase() === "c") {
+      if (isAltOrCtrlKey(e, "c", { notTyping: true })) {
         e.preventDefault();
         hotkeyHandlersRef.current.handleQuickCash("exact");
       }
@@ -1054,7 +1073,7 @@ export default function BarcodePos() {
         borderRadius: 8,
         backgroundColor: isDark ? "#1e293b" : "#ffffff",
         borderColor: state.isFocused
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : isDark ? "#475569" : "#cbd5e1",
         boxShadow: state.isFocused ? `0 0 0 1px ${theme?.primary_color || "#3b82f6"}` : "none",
         fontSize: "11px",
@@ -1082,11 +1101,11 @@ export default function BarcodePos() {
       option: (base, state) => ({
         ...base,
         backgroundColor: state.isSelected
-          ? (theme?.primary_color || "#3b82f6")
+          ? "var(--btn-primary-bg)"
           : state.isFocused
           ? isDark ? "#334155" : "#f1f5f9"
           : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#1e293b",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#1e293b",
         fontSize: "11px",
         cursor: "pointer",
         padding: "6px 10px",
@@ -1119,6 +1138,7 @@ export default function BarcodePos() {
         isDark ? "bg-slate-950 text-slate-100" : "bg-slate-100 text-slate-800"
       }`}
     >
+      <DraftRecoveryBanner guard={guard} />
       {/* ======================================================== */}
       {/* TOP POS HEADER BAR                                       */}
       {/* ======================================================== */}
