@@ -8,8 +8,8 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles.js";
 import { usePermissions } from "@/api/usePermissions.js";
 import SupplierSearch from "@/components/SupplierSearch.jsx";
 import BrandSearch from "@/components/BrandSearch.jsx";
+import { EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
 import {
-  ClockIcon,
   ExclamationTriangleIcon,
   ShieldExclamationIcon,
   CheckCircleIcon,
@@ -17,7 +17,6 @@ import {
   MagnifyingGlassIcon,
   ArrowUturnDownIcon,
   Cog6ToothIcon,
-  PencilSquareIcon,
   XMarkIcon,
   CurrencyDollarIcon,
   BuildingStorefrontIcon,
@@ -525,7 +524,7 @@ export default function BatchExpiryTracking() {
         <div>
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/20">
-              <ClockIcon className="w-6 h-6" />
+              <HistoryIcon className="w-6 h-6" />
             </div>
             <div>
               <h1 className="text-xl md:text-2xl font-bold tracking-tight">Batch Expiry & Tracking</h1>
@@ -546,7 +545,7 @@ export default function BatchExpiryTracking() {
               style={btnSecondary.style}
               title="Edit Store Default Warning Window"
             >
-              <ClockIcon className="w-4 h-4 text-amber-500" />
+              <HistoryIcon className="w-4 h-4 text-amber-500" />
               <span>Store Default:</span>
               <span className="font-bold text-amber-600 dark:text-amber-400">{summary.global_warning_days} Days</span>
               <Cog6ToothIcon className="w-3.5 h-3.5 opacity-70" />
@@ -557,7 +556,7 @@ export default function BatchExpiryTracking() {
                 isDark ? "border-slate-700 bg-slate-800/80 text-slate-300" : "border-slate-200 bg-white text-slate-700"
               }`}
             >
-              <ClockIcon className="w-4 h-4 text-amber-500" />
+              <HistoryIcon className="w-4 h-4 text-amber-500" />
               <span>Store Default:</span>
               <span className="font-bold text-amber-600 dark:text-amber-400">{summary.global_warning_days} Days</span>
             </div>
@@ -570,7 +569,7 @@ export default function BatchExpiryTracking() {
             style={btnPrimary.style}
             title="Open Keyboard-Driven Quick Batch Workbench to Add or Edit Batches"
           >
-            <PencilSquareIcon className="w-4 h-4" />
+            <EditIcon className="w-4 h-4" />
             <span>Quick Add / Edit Batches</span>
           </button>
 
@@ -665,7 +664,7 @@ export default function BatchExpiryTracking() {
               In Warning Window
             </span>
             <div className="p-1.5 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
-              <ClockIcon className="w-4 h-4" />
+              <HistoryIcon className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-black text-amber-600 dark:text-amber-400 mb-1">
@@ -1082,7 +1081,7 @@ export default function BatchExpiryTracking() {
                               className="p-1 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-700/50 transition-colors"
                               title="Configure alert window for this product"
                             >
-                              <PencilSquareIcon className="w-3.5 h-3.5" />
+                              <EditIcon className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
@@ -1102,7 +1101,7 @@ export default function BatchExpiryTracking() {
                             style={btnSecondary.style}
                             title="Edit this batch in Quick Batch Workbench"
                           >
-                            <PencilSquareIcon className="w-3.5 h-3.5 text-blue-500" />
+                            <EditIcon className="w-3.5 h-3.5 text-blue-500" />
                             <span>Edit</span>
                           </button>
                           <button
@@ -1294,7 +1293,7 @@ export default function BatchExpiryTracking() {
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-blue-500/10 text-blue-500">
-                  <PencilSquareIcon className="w-5 h-5" />
+                  <EditIcon className="w-5 h-5" />
                 </div>
                 <h3 className="font-bold text-base truncate">Configure Product Alert</h3>
               </div>

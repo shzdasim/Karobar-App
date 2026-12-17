@@ -1,4 +1,5 @@
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
+import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 // src/pages/roles/index.jsx
 import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -7,8 +8,6 @@ import axios from "axios";
 import { listRoles, deleteRole } from "@/api/roles";
 import {
   PlusCircleIcon,
-  PencilSquareIcon,
-  TrashIcon,
   ArrowPathIcon,
   UserGroupIcon,
   ShieldCheckIcon,
@@ -359,7 +358,7 @@ export default function RolesIndex() {
                               aria-label={`Edit ${r.name}`}
                               className="products-row-action"
                             >
-                              <PencilSquareIcon className="h-4 w-4" />
+                              <EditIcon className="h-4 w-4" />
                             </Link>
                           </Guard>
 
@@ -371,7 +370,7 @@ export default function RolesIndex() {
                               aria-label={`Delete ${r.name}`}
                               className="products-row-action products-row-delete"
                             >
-                              <TrashIcon className="h-4 w-4" />
+                              <DeleteIcon className="h-4 w-4" />
                             </button>
                           </Guard>
                         </div>

@@ -6,6 +6,7 @@ import { FilePond, registerPlugin } from "react-filepond";
 import FilePondPluginImagePreview from "filepond-plugin-image-preview";
 import "filepond/dist/filepond.min.css";
 import { usePermissions, Guard } from "@/api/usePermissions";
+import { DeleteIcon, ReceiptsIcon } from "@/components/ActionIcons.jsx";
 import {
   CloudArrowDownIcon,
   CloudArrowUpIcon,
@@ -15,10 +16,8 @@ import {
   CogIcon,
   CheckCircleIcon,
   XCircleIcon,
-  TrashIcon,
   DocumentIcon,
   ExclamationTriangleIcon,
-  DocumentTextIcon,
 } from "@heroicons/react/24/solid";
 
 registerPlugin(FilePondPluginImagePreview);
@@ -391,7 +390,7 @@ export default function BackupRestoreSetting() {
         <div className="settings-block-heading">
           <div className="flex items-center gap-3 min-w-0">
             <div className="settings-block-icon">
-              <DocumentTextIcon />
+              <ReceiptsIcon />
             </div>
             <div className="min-w-0">
               <h2 className="settings-block-title">Upload Backup</h2>
@@ -575,7 +574,7 @@ export default function BackupRestoreSetting() {
                             {deletingBackupId === backup.id ? (
                               <ArrowPathIcon className="h-4 w-4 animate-spin" aria-hidden="true" />
                             ) : (
-                              <TrashIcon className="h-4 w-4" aria-hidden="true" />
+                              <DeleteIcon className="h-4 w-4" aria-hidden="true" />
                             )}
                           </button>
                         </div>

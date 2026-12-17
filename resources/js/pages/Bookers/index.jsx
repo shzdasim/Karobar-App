@@ -1,6 +1,7 @@
 // resources/js/pages/Bookers/index.jsx
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
+import { BarcodeIcon, DeleteIcon, EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
 // Order Booker desk page: manage booker users, 4-digit phone PINs,
 // QR device pairing, paired phones, and per-shop Firebase mailbox config.
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
@@ -9,7 +10,6 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import {
   PlusIcon,
-  QrCodeIcon,
   KeyIcon,
   DevicePhoneMobileIcon,
   ArrowPathIcon,
@@ -19,13 +19,10 @@ import {
   CloudIcon,
   ShieldCheckIcon,
   ClipboardDocumentIcon,
-  ClockIcon,
   XMarkIcon,
   BookOpenIcon,
   SignalIcon,
   UserGroupIcon,
-  PencilIcon,
-  TrashIcon,
   ClipboardDocumentListIcon,
   BuildingStorefrontIcon,
   TruckIcon,
@@ -1065,7 +1062,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-                          <ClockIcon className="w-3.5 h-3.5" />
+                          <HistoryIcon className="w-3.5 h-3.5" />
                           Not Set
                         </span>
                       )}
@@ -1106,7 +1103,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                           disabled={!canPair || qrGenerating}
                           onClick={() => handleGenerateQr(b)}
                         >
-                          <QrCodeIcon className="w-3.5 h-3.5" />
+                          <BarcodeIcon className="w-3.5 h-3.5" />
                           Pair QR
                         </GlassBtn>
                         {b.active_pairing && (
@@ -1124,7 +1121,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                           </GlassBtn>
                         )}
                         <GlassBtn disabled={!canManage} onClick={() => openEdit(b)}>
-                          <PencilIcon className="w-3.5 h-3.5" />
+                          <EditIcon className="w-3.5 h-3.5" />
                           Edit
                         </GlassBtn>
                         <GlassBtn
@@ -1132,7 +1129,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                           onClick={() => setDeleteBooker(b)}
                           className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
                         >
-                          <TrashIcon className="w-3.5 h-3.5" />
+                          <DeleteIcon className="w-3.5 h-3.5" />
                           Delete
                         </GlassBtn>
                       </div>
@@ -1188,7 +1185,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                     onClick={handleClearRevokedPairings}
                     className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
                   >
-                    <TrashIcon className="w-3.5 h-3.5" />
+                    <DeleteIcon className="w-3.5 h-3.5" />
                     Clear Old Pairings
                   </GlassBtn>
                 )}
@@ -1282,7 +1279,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                             className="text-gray-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
                             title="Delete old pairing"
                           >
-                            <TrashIcon className="w-3.5 h-3.5" />
+                            <DeleteIcon className="w-3.5 h-3.5" />
                             Delete
                           </GlassBtn>
                         )}
@@ -1316,7 +1313,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                   onClick={handleClearAudit}
                   className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10 shrink-0"
                 >
-                  <TrashIcon className="w-3.5 h-3.5" />
+                  <DeleteIcon className="w-3.5 h-3.5" />
                   Clear Activity
                 </GlassBtn>
               )}
@@ -1353,7 +1350,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                             className="p-1 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
                             title="Delete activity entry"
                           >
-                            <TrashIcon className="w-3.5 h-3.5" />
+                            <DeleteIcon className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
@@ -1750,7 +1747,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                  <QrCodeIcon className="w-4 h-4" />
+                  <BarcodeIcon className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-gray-900 dark:text-white">
@@ -1803,7 +1800,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
                     : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                 }`}
               >
-                <ClockIcon className="w-3.5 h-3.5" />
+                <HistoryIcon className="w-3.5 h-3.5" />
                 {secondsLeft === 0 ? "Expired — generate a fresh QR" : `Expires in ${mmss}`}
               </div>
             </div>
@@ -1837,7 +1834,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                  <PencilIcon className="w-4 h-4" />
+                  <EditIcon className="w-4 h-4" />
                 </div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">Edit Booker</h3>
               </div>
@@ -1904,7 +1901,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-                  <TrashIcon className="w-4 h-4" />
+                  <DeleteIcon className="w-4 h-4" />
                 </div>
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">Delete Booker</h3>
               </div>

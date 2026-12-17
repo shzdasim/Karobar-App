@@ -4,6 +4,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
 import { Link } from "react-router-dom";
+import { PrintIcon, ReceiveIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import {
   ScaleIcon,
   BookOpenIcon,
@@ -11,11 +12,8 @@ import {
   DocumentTextIcon,
   PlusIcon,
   ArrowPathIcon,
-  ArrowDownTrayIcon,
-  PrinterIcon,
   CheckCircleIcon,
   XMarkIcon,
-  ArrowUturnLeftIcon,
   ReceiptPercentIcon,
   Squares2X2Icon,
 } from "@heroicons/react/24/outline";
@@ -467,7 +465,7 @@ export default function AccountingPage() {
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold ${buttonClasses.secondary.className}`}
             style={buttonClasses.secondary.style}
           >
-            <ArrowDownTrayIcon className="w-4 h-4" />
+            <ReceiveIcon className="w-4 h-4" />
             <span>{exportingPdf ? "Exporting…" : "Export Statements PDF"}</span>
           </button>
           <button
@@ -476,7 +474,7 @@ export default function AccountingPage() {
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold ${buttonClasses.secondary.className}`}
             style={buttonClasses.secondary.style}
           >
-            <PrinterIcon className="w-4 h-4" />
+            <PrintIcon className="w-4 h-4" />
             <span>Print</span>
           </button>
           <button
@@ -886,7 +884,7 @@ export default function AccountingPage() {
                         onClick={() => handleReverseJv(entry.raw_id, entry.entry_number)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50 cursor-pointer"
                       >
-                        <ArrowUturnLeftIcon className="w-3.5 h-3.5" />
+                        <VoidIcon className="w-3.5 h-3.5" />
                         <span>Reverse JV</span>
                       </button>
                     )}

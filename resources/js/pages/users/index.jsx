@@ -3,15 +3,13 @@ import React, { useEffect, useMemo, useRef, useState, useCallback } from "react"
 import axios from "axios";
 import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
+import { DeleteIcon, EditIcon, HistoryIcon } from "@/components/ActionIcons.jsx";
 import {
-  TrashIcon,
-  PencilSquareIcon,
   PlusCircleIcon,
   ArrowPathIcon,
   UserCircleIcon,
   EnvelopeIcon,
   ShieldCheckIcon,
-  ClockIcon,
 } from "@heroicons/react/24/solid";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
@@ -305,7 +303,7 @@ export default function UsersIndex() {
               title="System Document Audit Log"
               className="products-action theme-btn-secondary"
             >
-              <ClockIcon className="w-3.5 h-3.5" />
+              <HistoryIcon className="w-3.5 h-3.5" />
               <span>Audit Log</span>
             </button>
             <button
@@ -581,7 +579,7 @@ export default function UsersIndex() {
                               aria-label={`Edit ${u.name}`}
                               className="products-row-action"
                             >
-                              <PencilSquareIcon className="h-4 w-4" />
+                              <EditIcon className="h-4 w-4" />
                             </Link>
                           </Guard>
 
@@ -593,7 +591,7 @@ export default function UsersIndex() {
                               aria-label={`Delete ${u.name}`}
                               className="products-row-action products-row-delete"
                             >
-                              <TrashIcon className="h-4 w-4" />
+                              <DeleteIcon className="h-4 w-4" />
                             </button>
                           </Guard>
                         </div>

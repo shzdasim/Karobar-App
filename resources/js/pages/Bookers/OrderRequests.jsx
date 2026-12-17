@@ -18,6 +18,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { HistoryIcon, ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import {
   ClipboardDocumentListIcon,
   ArrowPathIcon,
@@ -26,10 +27,7 @@ import {
   MagnifyingGlassIcon,
   XMarkIcon,
   ExclamationTriangleIcon,
-  ClockIcon,
   TruckIcon,
-  DocumentTextIcon,
-  EyeIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -347,7 +345,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Awaiting Action</span>
-            <ClockIcon className="w-4 h-4 text-amber-500" />
+            <HistoryIcon className="w-4 h-4 text-amber-500" />
           </div>
           <div className="mt-1.5 text-2xl font-extrabold text-gray-900 dark:text-white">
             {counts === null ? "—" : awaitingAction}
@@ -377,7 +375,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
         >
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-gray-500 dark:text-slate-400">Invoiced</span>
-            <DocumentTextIcon className="w-4 h-4 text-violet-500" />
+            <ReceiptsIcon className="w-4 h-4 text-violet-500" />
           </div>
           <div className="mt-1.5 text-2xl font-extrabold text-gray-900 dark:text-white">
             {counts === null ? "—" : counts.invoiced}
@@ -485,7 +483,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
                   </td>
                   <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                     <GlassBtn onClick={() => openDetail(o)}>
-                      <EyeIcon className="w-3.5 h-3.5" />
+                      <ViewIcon className="w-3.5 h-3.5" />
                       View
                     </GlassBtn>
                   </td>
@@ -709,7 +707,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
                       disabled={!canManage || actionBusy !== null}
                       onClick={handleConvert}
                     >
-                      <DocumentTextIcon className="w-4 h-4" />
+                      <ReceiptsIcon className="w-4 h-4" />
                       Send to Wholesale Invoice
                     </GlassBtn>
                   )}
@@ -718,7 +716,7 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
                       href={`/sale-invoices/${selected.sale_invoice.id}`}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-500/10"
                     >
-                      <DocumentTextIcon className="w-4 h-4" />
+                      <ReceiptsIcon className="w-4 h-4" />
                       View Invoice {selected.sale_invoice.posted_number || ""}
                     </a>
                   )}

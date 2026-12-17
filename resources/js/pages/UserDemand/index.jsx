@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
+import { DeleteIcon } from "@/components/ActionIcons.jsx";
 import {
   PlusCircleIcon,
   ArrowPathIcon,
-  TrashIcon,
   HandRaisedIcon,
   CheckCircleIcon,
   ShoppingCartIcon,
@@ -387,7 +387,7 @@ export default function UserDemandsIndex() {
                             aria-label={`Delete: ${itemName}`}
                             className="products-row-action products-row-action-danger"
                           >
-                            <TrashIcon className="w-4 h-4" />
+                            <DeleteIcon className="w-4 h-4" />
                           </button>
                         )}
                       </div>

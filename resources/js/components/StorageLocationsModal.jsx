@@ -2,13 +2,12 @@ import React, { useState, useEffect, useMemo } from "react";
 import axios from "axios";
 import Select from "react-select";
 import toast from "react-hot-toast";
+import { DeleteIcon, EditIcon } from "@/components/ActionIcons.jsx";
 import {
   XMarkIcon,
   ArrowsRightLeftIcon,
   BuildingStorefrontIcon,
   PlusIcon,
-  PencilSquareIcon,
-  TrashIcon,
 } from "@heroicons/react/24/outline";
 import { GlassInput } from "@/components/Glass.jsx";
 
@@ -626,7 +625,7 @@ export function ManageStorageLocationsModal({
                             className="p-1.5 rounded-lg text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
                             title="Edit location"
                           >
-                            <PencilSquareIcon className="w-4 h-4" />
+                            <EditIcon className="w-4 h-4" />
                           </button>
                           {!loc.is_default && (
                             <button
@@ -636,7 +635,7 @@ export function ManageStorageLocationsModal({
                               className="p-1.5 rounded-lg text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer disabled:opacity-50"
                               title="Delete location"
                             >
-                              <TrashIcon className="w-4 h-4" />
+                              <DeleteIcon className="w-4 h-4" />
                             </button>
                           )}
                         </div>

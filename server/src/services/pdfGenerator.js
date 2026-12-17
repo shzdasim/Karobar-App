@@ -40,12 +40,26 @@ function money(sym, n) {
   return `${sym} ${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function logoFile(setting, showLogo) {
+// Logo bytes cached across PDFs (share/print hot path): the shop logo
+// is re-read from disk on every document otherwise. Keyed by path +
+// mtime + size, so replacing the logo file (same path) is picked up on
+// the next document; a stat per document is the only remaining cost.
+let logoCache = null; // { file, mtimeMs, size, buffer }
+function logoBuffer(setting, showLogo) {
   if (!showLogo || !setting?.logo_path || !process.env.KAROBAR_STORAGE_DIR) return null;
   const rel = String(setting.logo_path).replace(/^\/+/, '');
   if (rel.includes('..')) return null;
   const file = path.join(process.env.KAROBAR_STORAGE_DIR, rel);
-  try { return fs.existsSync(file) ? file : null; } catch { return null; }
+  try {
+    const st = fs.statSync(file);
+    if (logoCache && logoCache.file === file
+      && logoCache.mtimeMs === st.mtimeMs && logoCache.size === st.size) {
+      return logoCache.buffer;
+    }
+    const buffer = fs.readFileSync(file);
+    logoCache = { file, mtimeMs: st.mtimeMs, size: st.size, buffer };
+    return buffer;
+  } catch { return null; }
 }
 
 function buildSharePdfBuffer(meta, ctx) {
@@ -121,7 +135,7 @@ function buildSharePdfBuffer(meta, ctx) {
       if (showStoreInfo && setting.phone_number) headerLines.push(`Ph: ${setting.phone_number}`);
       const channelLicence = (printDoc?.channel === 'wholesale' ? setting.wholesale_license_number : setting.retail_license_number) || setting.license_number;
       if (showStoreInfo && !isMinimal && !isCompact && channelLicence) headerLines.push(`Lic: ${channelLicence}`);
-      const logo = logoFile(setting, meta?.show_logo !== false && (!opts || opts.showLogo));
+      const logo = logoBuffer(setting, meta?.show_logo !== false && (!opts || opts.showLogo));
 
       const drawHeaderText = (fg, sub) => {
         if (logo) {

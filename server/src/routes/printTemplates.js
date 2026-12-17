@@ -16,6 +16,7 @@
 // Auth mirrors Settings: setting.view to read, setting.update to write.
 const express = require('express');
 const { pool } = require('../db');
+const { invalidateSettingsCache } = require('../services/settingsCache');
 const { authMiddleware, requirePerm } = require('../auth');
 const {
   BUILTIN_TEMPLATES, MAX_CUSTOM_TEMPLATES, MAX_TEMPLATE_PAYLOAD_BYTES,
@@ -51,6 +52,7 @@ async function saveTemplates(templates) {
   await pool.query(
     'UPDATE settings SET print_custom_templates_json = ? WHERE id = 1',
     [JSON.stringify(templates)]);
+  invalidateSettingsCache();
 }
 
 function sendValidation(res, e) {
@@ -193,6 +195,7 @@ router.delete('/print-templates/:id', requirePerm('setting.update'), async (req,
     for (const field of ['thermal_template', 'a4_template']) {
       if (String(row[field] || '').trim().toLowerCase() === id) {
         await pool.query(`UPDATE settings SET \`${field}\` = ? WHERE id = 1`, [removed.base]);
+        invalidateSettingsCache();
         reset.push(field);
       }
     }

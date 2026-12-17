@@ -7,9 +7,12 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
+import { ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import {
-  XMarkIcon, ExclamationTriangleIcon, CheckCircleIcon, PhoneIcon,
-  DocumentTextIcon, EyeIcon,
+  XMarkIcon,
+  ExclamationTriangleIcon,
+  CheckCircleIcon,
+  PhoneIcon,
 } from "@heroicons/react/24/outline";
 import { GlassBtn, GlassInput } from "@/components/Glass.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
@@ -318,7 +321,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                       aria-label="Prescription reference"
                     />
                     <GlassBtn disabled={busy !== null} onClick={recordPrescription}>
-                      <DocumentTextIcon className="w-4 h-4" />
+                      <ReceiptsIcon className="w-4 h-4" />
                       {busy === "record-rx" ? "Recording…" : "Record prescription"}
                     </GlassBtn>
                   </div>
@@ -376,7 +379,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                         disabled={busy !== null}
                         onClick={() => viewPrescriptionFile(file)}
                       >
-                        <EyeIcon className="w-4 h-4" />
+                        <ViewIcon className="w-4 h-4" />
                         {busy === `rx-file-${file.index}` ? "Opening…" : "View"}
                       </GlassBtn>
                       <GlassBtn
@@ -455,7 +458,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                       reference only
                     </span>
                     <GlassBtn disabled={busy !== null} onClick={() => viewPrescription(ref)}>
-                      <EyeIcon className="w-4 h-4" />
+                      <ViewIcon className="w-4 h-4" />
                       {busy === `rx-${ref}` ? "Opening…" : "View"}
                     </GlassBtn>
                   </div>
@@ -741,7 +744,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                   ))}
                   {canConvert && (
                     <GlassBtn variant="primary" disabled={busy !== null} onClick={convert}>
-                      <DocumentTextIcon className="w-4 h-4" />
+                      <ReceiptsIcon className="w-4 h-4" />
                       {busy === "convert" ? "Creating invoice…" : "Convert to Retail Invoice"}
                     </GlassBtn>
                   )}

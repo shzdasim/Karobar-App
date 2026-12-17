@@ -8,14 +8,13 @@ import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
+import { DeleteIcon, EditIcon, ReceiptsIcon } from "@/components/ActionIcons.jsx";
 import {
   BanknotesIcon,
   PlusIcon,
   TagIcon,
   MagnifyingGlassIcon,
   ArrowPathIcon,
-  PencilSquareIcon,
-  TrashIcon,
   CalendarDaysIcon,
   BuildingLibraryIcon,
   CreditCardIcon,
@@ -23,7 +22,6 @@ import {
   DevicePhoneMobileIcon,
   PaperClipIcon,
   ArrowPathRoundedSquareIcon,
-  DocumentTextIcon,
   ArrowTopRightOnSquareIcon,
 } from "@heroicons/react/24/outline";
 import { useCurrency } from "@/context/CurrencyContext";
@@ -951,7 +949,7 @@ export default function ExpensesIndex() {
                           title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Edit"}
                           aria-label={`Edit ${exp.expense_number}`}
                         >
-                          <PencilSquareIcon className="w-4 h-4" />
+                          <EditIcon className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
@@ -961,7 +959,7 @@ export default function ExpensesIndex() {
                           title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Delete"}
                           aria-label={`Delete ${exp.expense_number}`}
                         >
-                          <TrashIcon className="w-4 h-4" />
+                          <DeleteIcon className="w-4 h-4" />
                         </button>
                       </div>
                     </td>
@@ -1386,7 +1384,7 @@ export default function ExpensesIndex() {
           >
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-gray-100 dark:border-slate-800">
               <div className="flex items-center gap-2.5 min-w-0">
-                <DocumentTextIcon className="w-5 h-5 text-emerald-500 shrink-0" />
+                <ReceiptsIcon className="w-5 h-5 text-emerald-500 shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-gray-900 dark:text-white truncate">
                     Receipt — {previewReceiptExpense.expense_number}

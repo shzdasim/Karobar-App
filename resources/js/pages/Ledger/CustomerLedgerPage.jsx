@@ -1177,9 +1177,7 @@ return (
                       <tr
                         key={r.id ?? `new-${r.__i}`}
                         data-pending={pending}
-                        className={`border-b transition-colors ${
-                          isDark ? "border-slate-700/50 hover:bg-slate-700/40" : "border-gray-100 hover:bg-blue-50/70"
-                        } ${pending ? (isDark ? "bg-amber-500/10" : "bg-amber-50/70") : ""}`}
+                        className={`border-b transition-colors ${isDark ? "border-slate-700/50" : "border-gray-100"} ${!isPayment ? "row-debit" : "row-credit"}`}
                       >
                         {/* Mark as paid (invoice-backed rows only) */}
                         <td className="px-2 py-1.5 text-center">

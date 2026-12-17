@@ -5,8 +5,6 @@ import Select from "react-select";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
-  TrashIcon,
-  PencilSquareIcon,
   PlusCircleIcon,
   ArrowUpTrayIcon,
   Squares2X2Icon,
@@ -14,8 +12,6 @@ import {
   CubeIcon,
   ExclamationTriangleIcon,
   XMarkIcon,
-  QrCodeIcon,
-  HomeIcon,
   PhotoIcon,
 } from "@heroicons/react/24/solid";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
@@ -31,6 +27,8 @@ import {
 } from "@/components";
 import { useTheme } from "@/context/ThemeContext";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { BarcodeIcon, DeleteIcon, EditIcon, HomeIssueIcon } from "@/components/ActionIcons.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
 
@@ -493,7 +491,7 @@ useEffect(() => {
                 title="Bulk edit"
                 className="products-action theme-btn-tertiary"
               >
-                <PencilSquareIcon className="w-3.5 h-3.5" />
+                <EditIcon className="w-3.5 h-3.5" />
                 <span className="inline-flex items-center gap-1.5">
                   <span>Bulk edit</span>
                   {selectedIds.size > 0 && (
@@ -512,7 +510,7 @@ useEffect(() => {
                 title="Bulk delete"
                 className="products-action theme-btn-tertiary"
               >
-                <TrashIcon className="w-3.5 h-3.5" />
+                <DeleteIcon className="w-3.5 h-3.5" />
                 <span className="inline-flex items-center gap-1.5">
                   <span>Bulk delete</span>
                   {selectedIds.size > 0 && (
@@ -556,7 +554,7 @@ useEffect(() => {
                 title="Print Barcode Labels"
                 className="products-action theme-btn-secondary"
               >
-                <QrCodeIcon className="w-3.5 h-3.5" />
+                <BarcodeIcon className="w-3.5 h-3.5" />
                 <span>{selectedIds.size > 0 ? `Print Labels (${selectedIds.size})` : "Barcode Studio"}</span>
               </Link>
             </Guard>
@@ -884,53 +882,52 @@ useEffect(() => {
                     {/* Actions */}
                     {hasActions && (
                       <td className={`rounded-r-2xl pr-3 ${cellBg}`}>
-                        <div className="flex items-center justify-end gap-1">
-                          {/* Print Barcode Label */}
-                          <Link
-                            to={`/barcode-labels?product_id=${p.id}`}
-                            title={`Print Barcode Sticker for ${p.name}`}
-                            aria-label={`Print Barcode for ${p.name}`}
-                            className="products-row-action text-slate-500 hover:text-blue-600"
-                          >
-                            <QrCodeIcon className="h-4 w-4" />
-                          </Link>
-
-                          {/* Issue to Home (HU-, not a sale) */}
-                          <button
-                            type="button"
-                            onClick={() => setHomeUseProduct(p)}
-                            title={`Issue ${p.name} to home / personal use`}
-                            aria-label={`Issue ${p.name} to home`}
-                            className="products-row-action text-slate-500 hover:text-emerald-600"
-                          >
-                            <HomeIcon className="h-4 w-4" />
-                          </button>
-
-                          {/* Edit */}
-                          <Guard when={can.update}>
-                            <Link
-                              to={`/products/${p.id}/edit`}
-                              title="Edit"
-                              aria-label={`Edit ${p.name}`}
-                              className="products-row-action"
-                            >
-                              <PencilSquareIcon className="h-4 w-4" />
-                            </Link>
-                          </Guard>
-
-                          {/* Delete */}
-                          <Guard when={can.delete}>
-                            <button
-                              onClick={() => openDeleteModal(p)}
-                              disabled={deleteDisabled}
-                              title={deleteTitle}
-                              aria-label={`Delete ${p.name}`}
-                              className="products-row-action products-row-delete"
-                            >
-                              <TrashIcon className="h-4 w-4" />
-                            </button>
-                          </Guard>
-                        </div>
+                        {/* Primary: Edit. Print barcode, Home issue and
+                            Delete fold into the More menu. */}
+                        <RowActionsMenu
+                          className="justify-end w-full"
+                          label={`More actions for ${p.name}`}
+                          primary={
+                            <>
+                              <Guard when={can.update}>
+                                <Link
+                                  to={`/products/${p.id}/edit`}
+                                  title="Edit"
+                                  aria-label={`Edit ${p.name}`}
+                                  className="products-row-action"
+                                >
+                                  <EditIcon className="w-4 h-4"  aria-hidden="true" />
+                                </Link>
+                              </Guard>
+                            </>
+                          }
+                          actions={[
+                            {
+                              key: "print-barcode",
+                              label: "Print barcode sticker",
+                              icon: <BarcodeIcon className="w-4 h-4" aria-hidden="true" />,
+                              href: `/barcode-labels?product_id=${p.id}`,
+                              ariaLabel: `Print Barcode for ${p.name}`,
+                            },
+                            {
+                              key: "home",
+                              label: "Issue to home / personal use",
+                              icon: <HomeIssueIcon className="w-4 h-4" aria-hidden="true" />,
+                              onClick: () => setHomeUseProduct(p),
+                              ariaLabel: `Issue ${p.name} to home`,
+                            },
+                            can.delete && {
+                              key: "delete",
+                              label: "Delete",
+                              icon: <DeleteIcon className="w-4 h-4" aria-hidden="true" />,
+                              danger: true,
+                              disabled: deleteDisabled,
+                              title: deleteTitle,
+                              onClick: () => openDeleteModal(p),
+                              ariaLabel: `Delete ${p.name}`,
+                            },
+                          ]}
+                        />
                       </td>
                     )}
                   </tr>

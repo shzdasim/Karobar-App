@@ -17,9 +17,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { ViewIcon } from "@/components/ActionIcons.jsx";
 import {
-  ShoppingBagIcon, ArrowPathIcon, MagnifyingGlassIcon, EyeIcon,
-  XCircleIcon, ExclamationTriangleIcon,
+  ShoppingBagIcon,
+  ArrowPathIcon,
+  MagnifyingGlassIcon,
+  XCircleIcon,
+  ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
@@ -409,7 +413,7 @@ export default function OnlineOrders() {
                     <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                       {isCustomer ? (
                         <GlassBtn onClick={() => setSelectedId(o.id)}>
-                          <EyeIcon className="w-4 h-4" />
+                          <ViewIcon className="w-4 h-4" />
                           View
                         </GlassBtn>
                       ) : (

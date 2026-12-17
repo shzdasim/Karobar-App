@@ -6589,3 +6589,64 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
     [class~="bg-[#00A884]"],[class~="bg-[#008069]"],[class~="bg-[#639EA0]"],[class~="bg-[#4A8082]"],
     [class~="bg-[#8696A0]"]) :is(svg,span,kbd) { color:inherit; }
 }
+
+/* ==========================================================================
+   Table row actions declutter + debit/credit row colours
+   RowActionsMenu (resources/js/components/RowActionsMenu.jsx): primary
+   actions stay inline, secondary/tertiary fold into a portalled "More"
+   menu. Menu colours come from the global --color-* tokens so every theme
+   (Apothecary light/dark, Glass gem workspaces, Windows, Neumorphism)
+   re-skins it without per-theme rules.
+   Debit rows = settled/cash side (emerald, matching the Debit badge);
+   credit rows = udhar/open side (amber, matching the Credit badge).
+   Tint is mixed into --color-surface so text keeps its themed ink and
+   stays readable; the 3px left bar carries the distinction even where a
+   theme's surface is translucent glass. Reversed rows override both with
+   a muted neutral treatment.
+   ========================================================================== */
+.row-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.row-actions .products-row-action { flex: none; }
+.row-actions .products-row-action:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
+.row-actions-trigger[aria-expanded="true"] { color: var(--color-brand-primary-ink, var(--color-brand-primary)); background: color-mix(in srgb, var(--color-brand-primary) 14%, transparent); }
+.row-actions-menu {
+  position: fixed; z-index: 120; padding: 6px;
+  background: var(--color-surface-elevated, var(--color-surface));
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-default);
+  border-radius: 12px;
+  box-shadow: var(--shadow-dialog, 0 16px 40px rgba(0,0,0,.28));
+}
+.row-actions-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 40px; padding: 8px 10px; border-radius: 8px;
+  font-size: 13px; font-weight: 500; text-align: left; text-decoration: none;
+  color: var(--color-text-primary); background: transparent; cursor: pointer;
+}
+.row-actions-item:hover, .row-actions-item:focus-visible { background: var(--color-surface-hover); outline: none; }
+.row-actions-item:focus-visible { box-shadow: inset 0 0 0 2px var(--color-border-focus); }
+.row-actions-item-icon { display: inline-flex; flex-shrink: 0; color: var(--color-text-secondary); }
+.row-actions-item-icon svg { width: 16px; height: 16px; }
+.row-actions-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-actions-item-danger { color: var(--color-danger-fg); }
+.row-actions-item-danger .row-actions-item-icon { color: var(--color-danger-fg); }
+.row-actions-item-danger:hover, .row-actions-item-danger:focus-visible { background: var(--color-danger-bg); }
+.row-actions-item-disabled { opacity: .45; cursor: not-allowed; }
+.row-actions-item-disabled:hover { background: transparent; }
+
+tr.row-debit > td { background: color-mix(in srgb, var(--color-success-fg) 7%, var(--color-surface)); }
+tr.row-credit > td { background: color-mix(in srgb, var(--color-warning-fg) 9%, var(--color-surface)); }
+tr.row-debit:hover > td { background: color-mix(in srgb, var(--color-success-fg) 13%, var(--color-surface)); }
+tr.row-credit:hover > td { background: color-mix(in srgb, var(--color-warning-fg) 16%, var(--color-surface)); }
+tr.row-debit > td:first-child { box-shadow: inset 3px 0 0 var(--color-success-solid); }
+tr.row-credit > td:first-child { box-shadow: inset 3px 0 0 var(--color-warning-fg); }
+/* Reversed/voided: muted neutral wins over debit/credit. */
+tr.row-reversed > td { background: color-mix(in srgb, var(--color-neutral-fg) 8%, var(--color-surface)); }
+tr.row-reversed:hover > td { background: color-mix(in srgb, var(--color-neutral-fg) 13%, var(--color-surface)); }
+tr.row-reversed > td:first-child { box-shadow: inset 3px 0 0 var(--color-neutral-solid); }
+/* Unsaved ledger rows keep their amber pending treatment over Dr/Cr. */
+tr[data-pending="true"] > td { background: color-mix(in srgb, var(--color-warning-fg) 14%, var(--color-surface)); }
+tr[data-pending="true"] > td:first-child { box-shadow: inset 3px 0 0 var(--color-warning-fg); }
+@media print {
+  tr.row-debit > td, tr.row-credit > td, tr.row-reversed > td { background: transparent; box-shadow: none; }
+  .row-actions-menu { display: none; }
+}

@@ -1,6 +1,7 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
+import { DeleteIcon, EditIcon, ReceiveIcon } from "@/components/ActionIcons.jsx";
 // src/pages/Categories.jsx
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import axios from "axios";
@@ -8,10 +9,7 @@ import toast from "react-hot-toast";
 import {
   MagnifyingGlassIcon,
   CheckCircleIcon,
-  PencilSquareIcon,
-  TrashIcon,
   ArrowUpTrayIcon,
-  ArrowDownTrayIcon,
   XMarkIcon,
   ArrowPathIcon,
   PlusIcon,
@@ -303,7 +301,7 @@ return (
                 disabled={exporting}
                 className="products-action theme-btn-secondary"
               >
-                <ArrowDownTrayIcon className={`w-3.5 h-3.5 ${exporting ? "animate-spin" : ""}`} />
+                <ReceiveIcon className={`w-3.5 h-3.5 ${exporting ? "animate-spin" : ""}`} />
                 <span>{exporting ? "..." : "Export"}</span>
               </button>
             </Guard>
@@ -344,7 +342,7 @@ return (
                   className="directory-form-icon"
                 >
                   {editingId ? (
-                    <PencilSquareIcon className="w-5 h-5" />
+                    <EditIcon className="w-5 h-5" />
                   ) : (
                     <PlusIcon className="w-5 h-5" />
                   )}
@@ -483,7 +481,7 @@ return (
                                   aria-label={`Edit ${c.name}`}
                                   title="Edit"
                                 >
-                                  <PencilSquareIcon aria-hidden="true" className="w-4 h-4" />
+                                  <EditIcon aria-hidden="true" className="w-4 h-4" />
                                 </button>
                               </Guard>
                               <Guard when={can.delete}>
@@ -494,7 +492,7 @@ return (
                                   aria-label={`Delete ${c.name}`}
                                   title={used ? "Cannot delete: category is used by products." : "Delete"}
                                 >
-                                  <TrashIcon aria-hidden="true" className="w-4 h-4" />
+                                  <DeleteIcon aria-hidden="true" className="w-4 h-4" />
                                 </button>
                               </Guard>
                             </div>

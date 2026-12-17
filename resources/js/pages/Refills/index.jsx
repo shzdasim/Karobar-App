@@ -1,4 +1,5 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import { HistoryIcon } from "@/components/ActionIcons.jsx";
 // Refill reminders hub (gap #10): due/overdue queue with staff actions
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 // (WhatsApp one-tap, call, snooze, refilled elsewhere, one-tap reorder
@@ -9,8 +10,13 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import { Link, useNavigate } from "react-router-dom";
 import {
-  ArrowPathIcon, ChatBubbleLeftRightIcon, PhoneIcon, ClockIcon,
-  CheckCircleIcon, ShoppingCartIcon, ChartBarIcon, PlusIcon,
+  ArrowPathIcon,
+  ChatBubbleLeftRightIcon,
+  PhoneIcon,
+  CheckCircleIcon,
+  ShoppingCartIcon,
+  ChartBarIcon,
+  PlusIcon,
 } from "@heroicons/react/24/solid";
 import { dueLabel, BUCKET_LABELS } from "@/utils/refill.js";
 import useDebouncedValue from "@/hooks/useDebouncedValue.js";
@@ -352,7 +358,7 @@ export default function RefillsPage() {
                                 <PhoneIcon className="w-4 h-4" /> Call
                               </button>
                               <button disabled={busyId === plan.id} onClick={() => act(plan, "snooze", { days: 7 })} className={btnGhost}>
-                                <ClockIcon className="w-4 h-4" /> Snooze 7d
+                                <HistoryIcon className="w-4 h-4" /> Snooze 7d
                               </button>
                               <button disabled={busyId === plan.id} onClick={() => act(plan, "refilled_elsewhere")} className={btnGhost}>
                                 <CheckCircleIcon className="w-4 h-4" /> Refilled elsewhere

@@ -41,6 +41,7 @@ const stub = {
   server: null,
   sendCalls: [],
   failSend: null, // null | 'http500'
+  notLinked: false,
 };
 
 function stubHandler(req, res) {
@@ -53,6 +54,13 @@ function stubHandler(req, res) {
     return;
   }
   if (req.method === 'GET' && req.url === '/status') {
+    if (stub.notLinked) {
+      return sendJson(200, {
+        ok: true, status: 'qr_ready', running: true,
+        user: null, qr_data_url: null, pairing_code: null, last_error: null,
+        outbox_pending: 0, outbox_dead: 0,
+      });
+    }
     return sendJson(200, {
       ok: true, status: 'connected', running: true,
       user: { phone: '923000000001', name: 'Test Shop' },
@@ -160,9 +168,17 @@ after(async () => {
 function resetStub() {
   stub.sendCalls = [];
   stub.failSend = null;
+  stub.notLinked = false;
 }
 
 const share = (body) => api('/api/share/whatsapp', { method: 'POST', token: bearer, body });
+
+// Save settings through the API (the path the Settings screen uses).
+async function saveSettings(body) {
+  const r = await api('/api/settings', { method: 'POST', token: bearer, body });
+  assert.equal(r.status, 200, `settings save must succeed: ${JSON.stringify(r.json)}`);
+  return r;
+}
 
 test('unknown document type -> 422', async () => {
   resetStub();
@@ -187,14 +203,104 @@ test('unknown customer_ledger party -> 404, no send', async () => {
   assert.equal(stub.sendCalls.length, 0);
 });
 
-test('missing message -> 422; oversized message (>5000 chars) -> 422', async () => {
+test('missing phone -> 422; oversized message (>5000 chars) -> 422', async () => {
   resetStub();
-  const missing = await share({ type: 'sale_invoice', id: 9001, phone: '923001234567' });
+  const missing = await share({ type: 'sale_invoice', id: 9001 });
   assert.equal(missing.status, 422);
-  assert.match(JSON.stringify(missing.json), /message/);
+  assert.match(JSON.stringify(missing.json), /phone/);
   const big = await share({ type: 'sale_invoice', id: 9001, message: 'x'.repeat(5001), phone: '923001234567' });
   assert.equal(big.status, 422);
   assert.equal(stub.sendCalls.length, 0);
+});
+
+// Small share popup (Malik, 2026-12-17): Send posts ONLY type/id/phone.
+// The caption must come from the Settings whatsapp_message_en template
+// with real placeholder values — never raw "{total}" tokens.
+test('no message -> caption built server-side from Settings whatsapp_message_en placeholders', async () => {
+  resetStub();
+  await saveSettings({
+    store_name: 'Share Template Pharmacy', address: '2 Caption Road', phone_number: '0300-1111111',
+    note_en: 'Return within 7 days.',
+    whatsapp_message_en: '*{store_name}*\nInvoice No: *{invoice_no}*\nDate: {date}\nCustomer: {customer_name}\nItems: {items}\nTotal: *{total}*\nReceived: {received}\nBalance: {balance_due}\nTel: {store_phone}\n{note}\nUnknown: {no_such_tag}',
+  });
+  const r = await share({ type: 'sale_invoice', id: 9001, phone: '923001234567' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.equal(stub.sendCalls.length, 1);
+  const caption = stub.sendCalls[0].caption;
+  assert.match(caption, /\*Share Template Pharmacy\*/);
+  assert.match(caption, /Invoice No: \*SI-SHARE-9001\*/);
+  assert.match(caption, /Date: 2026-12-11/);
+  assert.match(caption, /Customer: Share Test Customer/);
+  assert.match(caption, /Items: 1 \(2 units\)/);
+  assert.match(caption, /Total: \*Rs\. 1,000\.00\*/);
+  assert.match(caption, /Received: Rs\. 0\.00/);
+  assert.match(caption, /Balance: Rs\. 1,000\.00/);
+  assert.match(caption, /Tel: 0300-1111111/);
+  assert.match(caption, /Return within 7 days\./);
+  assert.ok(!caption.includes('{'), `no raw placeholders may reach the customer: ${caption}`);
+  assert.ok(!caption.includes('Unknown:'), 'line with only an unknown placeholder is dropped');
+});
+
+test('no message + blank Settings template -> document title caption', async () => {
+  resetStub();
+  await saveSettings({ whatsapp_message_en: '' });
+  const r = await share({ type: 'sale_invoice', id: 9001, phone: '923001234567' });
+  assert.equal(r.json.ok, true);
+  assert.equal(stub.sendCalls.length, 1);
+  assert.match(stub.sendCalls[0].caption, /^Sale Invoice SI-SHARE-9001 from /);
+});
+
+test('no message + language ur -> caption from Settings whatsapp_message_ur placeholders', async () => {
+  resetStub();
+  await saveSettings({
+    note_ur: 'سات دن میں واپسی۔',
+    whatsapp_message_ur: '*{store_name}*\nبل نمبر: *{invoice_no}*\nمحترم کسٹمر: {customer_name}\nکل بل: *{total}*\nبقایا رقم: {balance_due}\n{note}',
+  });
+  const r = await share({ type: 'sale_invoice', id: 9001, phone: '923001234567', language: 'ur' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.ok(!('pdf_base64' in r.json), 'response must not carry a pdf_base64 fallback');
+  assert.ok(!('wa_me_url' in r.json), 'response must not carry a wa.me fallback');
+  assert.equal(stub.sendCalls.length, 1);
+  const caption = stub.sendCalls[0].caption;
+  assert.match(caption, /بل نمبر: \*SI-SHARE-9001\*/);
+  assert.match(caption, /محترم کسٹمر: Share Test Customer/);
+  assert.match(caption, /کل بل: \*Rs\. 1,000\.00\*/);
+  assert.match(caption, /سات دن میں واپسی۔/);
+  assert.ok(!caption.includes('{'), `no raw placeholders may reach the customer: ${caption}`);
+});
+
+test('email popup payload (only type/id/email) passes validation; subject/body are server-built', async () => {
+  // No SMTP in the scratch DB, so a valid payload reaches the mailer and
+  // fails there with not_configured — NOT with a subject/message 422.
+  const r = await api('/api/share/email', {
+    method: 'POST', token: bearer,
+    body: { type: 'sale_invoice', id: 9001, email: 'sharetest@example.com' },
+  });
+  assert.equal(r.status, 422);
+  assert.equal(r.json.status, 'not_configured');
+  assert.match(String(r.json.message || ''), /SMTP/);
+  const bad = await api('/api/share/email', {
+    method: 'POST', token: bearer,
+    body: { type: 'sale_invoice', id: 9001, email: 'not-an-email' },
+  });
+  assert.equal(bad.status, 422);
+  assert.match(JSON.stringify(bad.json), /email/);
+});
+
+test('not linked -> ok:false not_connected, nothing sent, no fallback', async () => {
+  resetStub();
+  stub.notLinked = true;
+  const r = await share({ type: 'sale_invoice', id: 9001, phone: '923001234567' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.status, 'not_connected');
+  assert.match(String(r.json.message || ''), /not linked/);
+  assert.ok(!r.json.wa_me_url, 'no wa.me fallback may be offered');
+  assert.ok(!('pdf_base64' in r.json), 'no pdf_base64 fallback may be offered');
+  assert.equal(stub.sendCalls.length, 0);
+  stub.notLinked = false;
 });
 
 test('happy path sale_invoice -> 200 ok:true, stub gets a real PDF, outbound document row recorded', async () => {
@@ -313,7 +419,7 @@ async function sharePdf(params) {
 }
 
 test('share PDF honours Settings template selection; changing it changes the PDF', async () => {
-  dbq(`UPDATE settings SET share_paper_size='a4', a4_template='bold', thermal_template='minimal', store_name='Template Test Pharmacy', address='1 Template Road', phone_number='0300-0000000' WHERE id=1;`);
+  await saveSettings({ share_paper_size: 'a4', a4_template: 'bold', thermal_template: 'minimal', store_name: 'Template Test Pharmacy', address: '1 Template Road', phone_number: '0300-0000000' });
   const meta = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
   assert.equal(meta.status, 200);
   assert.equal(meta.json.paper_size, 'a4');
@@ -335,7 +441,7 @@ test('share PDF honours Settings template selection; changing it changes the PDF
     }
   }
 
-  dbq(`UPDATE settings SET a4_template='minimal' WHERE id=1;`);
+  await saveSettings({ a4_template: 'minimal' });
   const meta2 = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
   assert.equal(meta2.json.pdf_template, 'minimal');
   const minimal = await sharePdf({ type: 'sale_invoice', id: 9001 });
@@ -343,11 +449,11 @@ test('share PDF honours Settings template selection; changing it changes the PDF
   assert.ok(!minimal.buf.equals(bold.buf), 'changing the selected template must change the PDF');
 
   // Thermal paper selection picks the thermal template.
-  dbq(`UPDATE settings SET share_paper_size='thermal' WHERE id=1;`);
+  await saveSettings({ share_paper_size: 'thermal' });
   const meta3 = await api('/api/share/metadata?type=sale_invoice&id=9001', { token: bearer });
   assert.equal(meta3.json.paper_size, 'thermal');
   assert.equal(meta3.json.pdf_template, 'minimal', 'thermal paper must use thermal_template');
-  dbq(`UPDATE settings SET share_paper_size='a4', a4_template='standard' WHERE id=1;`);
+  await saveSettings({ share_paper_size: 'a4', a4_template: 'standard' });
 });
 
 test('purchase_order, sale_return, purchase_return and ledgers render real documents', async () => {

@@ -3,12 +3,11 @@ import React, { useEffect, useMemo, useState, useRef, useCallback } from "react"
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { DeleteIcon, ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import {
   MagnifyingGlassIcon,
   PlusCircleIcon,
-  TrashIcon,
   ArrowPathIcon,
-  DocumentTextIcon,
   CalendarIcon,
   ClipboardDocumentListIcon,
   CurrencyDollarIcon,
@@ -16,7 +15,6 @@ import {
   ChevronRightIcon,
   ChevronDoubleLeftIcon,
   ChevronDoubleRightIcon,
-  EyeIcon,
 } from "@heroicons/react/24/solid";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
@@ -488,7 +486,7 @@ export default function StockAdjustmentsIndex() {
                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700/50 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-slate-700 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-300 text-xs font-mono font-semibold transition-colors"
                           title="View stock adjustment details"
                         >
-                          <DocumentTextIcon className="w-3.5 h-3.5" />
+                          <ReceiptsIcon className="w-3.5 h-3.5" />
                           {r.posted_number || "-"}
                         </Link>
                         {r.stocktake_session && (
@@ -554,7 +552,7 @@ export default function StockAdjustmentsIndex() {
                               aria-label={`View adjustment ${r.posted_number}`}
                               title="View adjustment details"
                             >
-                              <EyeIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
+                              <ViewIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
                             </Link>
                           </Guard>
 
@@ -566,7 +564,7 @@ export default function StockAdjustmentsIndex() {
                               aria-label={`Delete adjustment ${r.posted_number}`}
                               title="Delete"
                             >
-                              <TrashIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
+                              <DeleteIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
                             </button>
                           </Guard>
                         </div>

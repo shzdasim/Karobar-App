@@ -3,12 +3,10 @@ import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import Select from "react-select";
+import { DeleteIcon, EditIcon, ReceiveIcon } from "@/components/ActionIcons.jsx";
 import {
   MagnifyingGlassIcon,
-  PencilSquareIcon,
-  TrashIcon,
   ArrowUpTrayIcon,
-  ArrowDownTrayIcon,
   ArrowPathIcon,
   PlusCircleIcon,
   TagIcon,
@@ -257,7 +255,7 @@ export default function BrandsIndex() {
                 disabled={exporting}
                 className="products-action theme-btn-secondary"
               >
-                <ArrowDownTrayIcon
+                <ReceiveIcon
                   className={`w-3.5 h-3.5 ${exporting ? "animate-spin" : ""}`}
                 />
                 <span>{exporting ? "..." : "Export"}</span>
@@ -454,7 +452,7 @@ export default function BrandsIndex() {
                                 aria-label={`Edit ${b.name}`}
                                 title="Edit Brand & Expiry Return Policy"
                               >
-                                <PencilSquareIcon
+                                <EditIcon
                                   aria-hidden="true"
                                   className="w-4 h-4"
                                 />
@@ -478,7 +476,7 @@ export default function BrandsIndex() {
                                     : "Delete"
                                 }
                               >
-                                <TrashIcon
+                                <DeleteIcon
                                   aria-hidden="true"
                                   className="w-4 h-4"
                                 />

@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import toast from 'react-hot-toast';
+import { DeleteIcon } from "@/components/ActionIcons.jsx";
 import {
   UserGroupIcon,
   PlusIcon,
-  TrashIcon,
   ExclamationTriangleIcon,
   CheckCircleIcon,
-} from '@heroicons/react/24/outline';
+} from "@heroicons/react/24/outline";
 import { GlassCard, GlassBtn } from '@/components/Glass.jsx';
 import FieldSelect from '@/components/FieldForce/FieldSelect.jsx';
 
@@ -260,7 +260,7 @@ export default function BookerAssignments() {
                       className="p-1.5 rounded-lg hover:bg-red-500/10 text-red-600"
                       title="Remove assignment"
                     >
-                      <TrashIcon className="w-4 h-4" />
+                      <DeleteIcon className="w-4 h-4" />
                     </button>
                   </td>
                 </tr>

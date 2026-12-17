@@ -17,6 +17,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { pool } = require('../db');
+const { invalidateSettingsCache } = require('./settingsCache');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
 // Electron passes WHATSAPP_AGENT_SCRIPT for the packaged app (the sidecar is
@@ -376,6 +377,7 @@ async function startAgent() {
 async function setWhatsappEnabled(value) {
   try {
     await pool.query('UPDATE settings SET whatsapp_enabled = ? WHERE id = 1', [value ? 1 : 0]);
+    invalidateSettingsCache();
     return true;
   } catch {
     return false;
@@ -508,9 +510,13 @@ const MAX_OUTBOUND_MEDIA_BYTES = 16 * 1024 * 1024;
 // (default 90 days) covers these files too — they do not grow forever.
 // Best-effort: a storage failure must never turn a sent message into a
 // reported failure; the row then simply has no media, as before.
-function storeOutboundDocumentPdf({ filename, documentBase64 }) {
+function storeOutboundDocumentPdf({ filename, documentBase64, documentBuffer = null }) {
   try {
-    const buf = Buffer.from(String(documentBase64 || ''), 'base64');
+    // Prefer the caller's Buffer: decoding the base64 copy of a PDF we
+    // already hold as bytes is pure waste on the share hot path.
+    const buf = Buffer.isBuffer(documentBuffer)
+      ? documentBuffer
+      : Buffer.from(String(documentBase64 || ''), 'base64');
     if (!buf.length || buf.length > MAX_OUTBOUND_MEDIA_BYTES) return null;
     if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
     const day = new Date().toISOString().slice(0, 10);
@@ -604,9 +610,9 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
 
 // sensitive: true for OTP codes — the message is delivered as-is but
 // every stored record body is '[OTP code hidden]' (local agent AND
-// Cloud fallback paths) and no wa.me link (which embeds the message
-// text in the URL) is ever returned.
-async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null, jid = null, sensitive = false }) {
+// Cloud fallback paths). No wa.me link is ever returned for any send:
+// it cannot carry the PDF and only invites a false "sent" UX.
+async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null, documentBuffer = null, jid = null, sensitive = false }) {
   const normalized = normalizePhone(phone);
   if (!normalized) {
     throw Object.assign(new Error('Valid phone number is required.'), { status: 422 });
@@ -618,17 +624,19 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
   // Baileys still resolves sendMessage with an ID (it only waits for the
   // socket write), producing a false ✓ sent that is never delivered.
   let sendJid = typeof jid === 'string' && /^\d+@(lid|s\.whatsapp\.net)$/.test(jid) ? jid : null;
-  if (!sendJid) {
-    try {
-      sendJid = await getLatestLidJidForPhone(normalized);
-    } catch {
-      sendJid = null;
-    }
+  // LID lookup (DB) and sidecar status (HTTP) are independent — run
+  // them together instead of serially on every send.
+  const [lidJid, status] = await Promise.all([
+    sendJid ? Promise.resolve(null) : getLatestLidJidForPhone(normalized).catch(() => null),
+    getStatus(),
+  ]);
+  if (!sendJid) sendJid = lidJid;
+  if (!documentBase64 && Buffer.isBuffer(documentBuffer) && documentBuffer.length) {
+    documentBase64 = documentBuffer.toString('base64');
   }
   const isDocument = Boolean(documentBase64 && filename);
   const pdfFilename = isDocument ? ensurePdfFilename(filename) : null;
   const messageType = isDocument ? 'document' : 'text';
-  const status = await getStatus();
   if (status.running && (status.connected || status.status === 'connected')) {
     const endpoint = isDocument ? '/send-document' : '/send-text';
     const payload = isDocument
@@ -665,7 +673,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
         // card that opens in-chat, like a received PDF (Malik
         // 2026-12-11: "that document should open our side too").
         media: isDocument
-          ? storeOutboundDocumentPdf({ filename: pdfFilename, documentBase64 })
+          ? storeOutboundDocumentPdf({ filename: pdfFilename, documentBase64, documentBuffer })
           : null,
       });
       return { ok: true, status: 'sent', channel: 'local_agent', normalized_phone: normalized, provider_message_id: providerMessageId, recorded_message_id: recordedId };
@@ -737,10 +745,9 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
       message: reason,
       normalized_phone: normalized,
       recorded_message_id: recordedId,
-      ...(sensitive ? {} : { wa_me_url: `https://wa.me/${normalized}?text=${encodeURIComponent(String(message || ''))}` }),
     };
   }
-  const reason = 'Local WhatsApp agent is not connected and Cloud API is not configured. Use wa.me link or connect the agent in Settings.';
+  const reason = 'WhatsApp is not connected. Connect WhatsApp in Settings > WhatsApp, then try again.';
   const recordedId = await recordOutboundMessage({
     phone: normalized,
     body: message,
@@ -756,7 +763,6 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
     message: reason,
     normalized_phone: normalized,
     recorded_message_id: recordedId,
-    ...(sensitive ? {} : { wa_me_url: `https://wa.me/${normalized}?text=${encodeURIComponent(String(message || ''))}` }),
   };
 }
 

@@ -6,18 +6,11 @@ import toast from "react-hot-toast";
 import {
   MagnifyingGlassIcon,
   PlusCircleIcon,
-  PencilSquareIcon,
-  TrashIcon,
   ArrowPathIcon,
-  DocumentTextIcon,
   BuildingStorefrontIcon,
   CalendarIcon,
   CurrencyDollarIcon,
-  EyeIcon,
   XMarkIcon,
-  PrinterIcon,
-  ClockIcon,
-  ShareIcon,
   ChevronDoubleLeftIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -27,6 +20,8 @@ import { usePermissions, Guard } from "@/api/usePermissions.js";
 import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { DeleteIcon, EditIcon, HistoryIcon, PrintIcon, ReceiptsIcon, ShareIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import { printUrlViaIframe } from "@/utils/printHelper.js";
 import { hasShortcutModifier } from "@/utils/shortcutRegistry.js";
 // Print through the Settings-selected template (server print-url), never
@@ -96,6 +91,7 @@ export default function PurchaseReturnsIndex() {
   const [loadingView, setLoadingView] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [sharingReturnId, setSharingReturnId] = useState(null);
 
   const navigate = useNavigate();
   const { id: routeId } = useParams();
@@ -358,7 +354,7 @@ export default function PurchaseReturnsIndex() {
               className="p-2.5 rounded-xl shadow-inner"
               style={{ backgroundColor: "rgba(255,255,255,0.18)", backdropFilter: "blur(4px)" }}
             >
-              <DocumentTextIcon className="w-6 h-6 text-white" />
+              <ReceiptsIcon className="w-6 h-6 text-white" />
             </div>
             <div>
               <h1 className="text-xl font-extrabold tracking-wide text-white leading-none">Purchase Returns</h1>
@@ -403,7 +399,7 @@ export default function PurchaseReturnsIndex() {
             style={{ backgroundColor: "rgba(255,255,255,0.12)", backdropFilter: "blur(8px)", border: "1px solid rgba(255,255,255,0.15)" }}>
             <div className="relative">
               <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-                <DocumentTextIcon className="w-4 h-4 text-white/70" />
+                <ReceiptsIcon className="w-4 h-4 text-white/70" />
               </div>
               <input
                 type="text"
@@ -439,7 +435,7 @@ export default function PurchaseReturnsIndex() {
         <div className="flex items-center justify-between px-4 py-3 bg-gray-50/70 dark:bg-slate-800/70 border-b border-gray-200 dark:border-slate-700">
           <div className="flex items-center gap-2">
             <div className="p-1.5 rounded-lg shadow-xs" style={{ background: `linear-gradient(to bottom right, ${themeColors.secondary}, ${themeColors.secondaryHover})` }}>
-              <DocumentTextIcon className="w-4 h-4 text-white" />
+              <ReceiptsIcon className="w-4 h-4 text-white" />
             </div>
             <div>
               <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">Return List</span>
@@ -486,7 +482,7 @@ export default function PurchaseReturnsIndex() {
                 <tr>
                   <td className="px-3 py-12 text-center" colSpan={hasActions ? 6 : 5}>
                     <div className="flex flex-col items-center gap-2">
-                      <DocumentTextIcon className="w-8 h-8 text-gray-400" />
+                      <ReceiptsIcon className="w-8 h-8 text-gray-400" />
                       <p className="text-sm text-gray-500 dark:text-gray-400">No returns found</p>
                     </div>
                   </td>
@@ -510,11 +506,7 @@ export default function PurchaseReturnsIndex() {
                 return (
                   <tr
                     key={ret.id}
-                    className={`
-                      transition-colors
-                      odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/40 dark:even:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-slate-600/50
-                      border-b border-gray-100 dark:border-slate-600/30
-                    `}
+                    className="transition-colors row-debit border-b border-gray-100 dark:border-slate-600/30"
                   >
                     <td className="px-3 py-3 text-gray-600 dark:text-gray-300">
                       {start + idx + 1}
@@ -530,7 +522,7 @@ export default function PurchaseReturnsIndex() {
                         }}
                         title="View Purchase Return Details"
                       >
-                        <DocumentTextIcon className="w-3.5 h-3.5" />
+                        <ReceiptsIcon className="w-3.5 h-3.5" />
                         {ret.posted_number || "-"}
                       </button>
                     </td>
@@ -565,44 +557,62 @@ export default function PurchaseReturnsIndex() {
                     </td>
                     {hasActions && (
                       <td className="px-3 py-3">
-                        <div className="flex items-center gap-1.5 justify-center">
-                          {/* View Action */}
-                          <Guard when={can.view}>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenView(ret.id)}
-                              className="products-row-action"
-                              title="View Details"
-                              aria-label="View purchase return details"
-                            >
-                              <EyeIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                            </button>
-                          </Guard>
-
-                          {/* Edit Action */}
-                          <Guard when={can.update}>
-                            <Link
-                              to={`/purchase-returns/${ret.id}/edit`}
-                              className="products-row-action"
-                              title="Edit" aria-label="Edit purchase return"
-                            >
-                              <PencilSquareIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                              
-                            </Link>
-                          </Guard>
-
-                          {/* Delete Action */}
-                          <Guard when={can.delete}>
-                            <button
-                              onClick={() => openDeleteModal(ret)}
-                              className="products-row-action products-row-action-danger"
-                              title="Delete" aria-label="Delete purchase return"
-                            >
-                              <TrashIcon className="w-3.5 h-3.5 transition-transform group-hover:scale-110" />
-                              
-                            </button>
-                          </Guard>
-                        </div>
+                        {/* Primary: View / Edit / Share. Print and Delete fold into More. */}
+                        <RowActionsMenu
+                          label={`More actions for purchase return ${ret.posted_number || ret.id}`}
+                          primary={(
+                            <>
+                              {can.view && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenView(ret.id)}
+                                  className="products-row-action"
+                                  title="View"
+                                  aria-label="View purchase return details"
+                                >
+                                  <ViewIcon className="w-4 h-4"  aria-hidden="true" />
+                                </button>
+                              )}
+                              {can.update && (
+                                <Link
+                                  to={`/purchase-returns/${ret.id}/edit`}
+                                  className="products-row-action"
+                                  title="Edit" aria-label="Edit purchase return"
+                                >
+                                  <EditIcon className="w-4 h-4"  aria-hidden="true" />
+                                </Link>
+                              )}
+                              {can.view && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setSharingReturnId(ret.id); setShareOpen(true); }}
+                                  className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
+                                  title="Share via WhatsApp or Email PDF"
+                                  aria-label="Share purchase return"
+                                >
+                                  <ShareIcon className="w-4 h-4"  aria-hidden="true" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                          actions={[
+                            {
+                              key: "print",
+                              label: "Print",
+                              icon: <PrintIcon className="w-4 h-4" aria-hidden="true" />,
+                              onClick: () => printDocumentViaSettings("purchase_return", ret.id),
+                              ariaLabel: "Print purchase return",
+                            },
+                            can.delete && {
+                              key: "delete",
+                              label: "Delete",
+                              icon: <DeleteIcon className="w-4 h-4" aria-hidden="true" />,
+                              danger: true,
+                              onClick: () => openDeleteModal(ret),
+                              ariaLabel: "Delete purchase return",
+                            },
+                          ]}
+                        />
                       </td>
                     )}
                   </tr>
@@ -725,7 +735,7 @@ export default function PurchaseReturnsIndex() {
                   className="p-2 rounded-xl text-white"
                   style={{ backgroundColor: themeColors.secondary }}
                 >
-                  <DocumentTextIcon className="w-5 h-5" />
+                  <ReceiptsIcon className="w-5 h-5" />
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-gray-900 dark:text-gray-100">
@@ -745,7 +755,7 @@ export default function PurchaseReturnsIndex() {
                       onClick={() => setHistoryOpen(true)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
                     >
-                      <ClockIcon className="w-4 h-4" />
+                      <HistoryIcon className="w-4 h-4" />
                       History
                     </button>
                     <button
@@ -753,12 +763,12 @@ export default function PurchaseReturnsIndex() {
                       onClick={() => printDocumentViaSettings("purchase_return", viewingReturn.id)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
                     >
-                      <PrinterIcon className="w-4 h-4" />
+                      <PrintIcon className="w-4 h-4" />
                       Print
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShareOpen(true)}
+                      onClick={() => { setSharingReturnId(viewingReturn.id); setShareOpen(true); }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-gray-700 dark:text-gray-200 transition-colors"
                     >
                       <ShareIcon className="w-4 h-4" />
@@ -770,7 +780,7 @@ export default function PurchaseReturnsIndex() {
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-white transition-colors"
                         style={{ backgroundColor: 'var(--btn-primary-bg)', color: 'var(--btn-primary-ink)' }}
                       >
-                        <PencilSquareIcon className="w-4 h-4" />
+                        <EditIcon className="w-4 h-4" />
                         Edit
                       </Link>
                     </Guard>
@@ -895,10 +905,10 @@ export default function PurchaseReturnsIndex() {
       />
 
       <ShareDocumentModal
-        isOpen={shareOpen && Boolean(viewingReturn?.id)}
-        onClose={() => setShareOpen(false)}
+        isOpen={shareOpen && Boolean(sharingReturnId || viewingReturn?.id)}
+        onClose={() => { setShareOpen(false); setSharingReturnId(null); }}
         documentType="purchase_return"
-        documentId={viewingReturn?.id}
+        documentId={sharingReturnId || viewingReturn?.id}
       />
     </div>
   );

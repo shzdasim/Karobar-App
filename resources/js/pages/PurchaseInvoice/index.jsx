@@ -5,17 +5,11 @@ import { Link, useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   PlusCircleIcon,
-  PencilSquareIcon,
-  EyeIcon,
-  TrashIcon,
   MagnifyingGlassIcon,
   XMarkIcon,
   ArrowPathIcon,
   ShieldExclamationIcon,
   ClipboardDocumentListIcon,
-  ClockIcon,
-  ArrowUturnLeftIcon,
-  ShareIcon,
   ChevronDoubleLeftIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -26,6 +20,8 @@ import DocumentHistoryModal from "@/components/DocumentHistoryModal.jsx";
 import VoidInvoiceModal from "@/components/VoidInvoiceModal.jsx";
 import ShareDocumentModal from "@/components/ShareDocumentModal.jsx";
 import DraggableDocument from "@/components/DraggableDocument.jsx";
+import RowActionsMenu from "@/components/RowActionsMenu.jsx";
+import { DeleteIcon, EditIcon, HistoryIcon, ShareIcon, ViewIcon, VoidIcon } from "@/components/ActionIcons.jsx";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
@@ -415,7 +411,7 @@ export default function PurchaseInvoicesIndex() {
                 title="View Held Invoices & Drafts (Alt+H / Alt+D)"
                 className="products-action theme-btn-secondary relative"
               >
-                <ClockIcon className="w-3.5 h-3.5 shrink-0" />
+                <HistoryIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>Held Drafts</span>
                 {draftsList.length > 0 && (
                   <span className="h-4 min-w-[16px] px-1 flex items-center justify-center rounded-full text-[10px] font-bold bg-amber-400 text-slate-900 leading-none">
@@ -556,7 +552,7 @@ export default function PurchaseInvoicesIndex() {
                     }
                     navigate(`/purchase-invoices/${inv.id}`);
                   }}
-                  className="odd:bg-white even:bg-gray-50 dark:odd:bg-slate-700/40 dark:even:bg-slate-800/40 hover:bg-blue-50 dark:hover:bg-slate-600/50 transition-colors border-b border-gray-100 dark:border-slate-600/30"
+                  className={`transition-colors border-b border-gray-100 dark:border-slate-600/30 ${inv.status === 'reversed' ? 'row-reversed' : inv.invoice_type === 'credit' ? 'row-credit' : 'row-debit'}`}
                 >
                   <td className="px-3 py-2.5 text-gray-600 dark:text-gray-400">{(page - 1) * pageSize + idx + 1}</td>
                   <td className="px-3 py-2.5">
@@ -604,92 +600,80 @@ export default function PurchaseInvoicesIndex() {
 
                   {hasActions && (
                     <td className="px-3 py-2.5">
-                      <div className="flex items-center justify-center gap-1.5">
-                        {/* View Action */}
-                        <Guard when={can.view}>
-                          <Link
-                            to={`/purchase-invoices/${inv.id}`}
-                            className="products-row-action"
-                            aria-label={`View invoice ${inv.posted_number || inv.invoice_number}`}
-                            title={`View ${inv.posted_number || inv.invoice_number}`}
-                          >
-                            <EyeIcon aria-hidden="true" className="w-4 h-4" />
-                          </Link>
-                        </Guard>
-
-                        {/* Share Action */}
-                        <Guard when={can.view}>
-                          <button
-                            type="button"
-                            onClick={() => setSharingInvoiceId(inv.id)}
-                            className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
-                            aria-label={`Share invoice ${inv.posted_number || inv.invoice_number}`}
-                            title="Share PDF via WhatsApp / Email"
-                          >
-                            <ShareIcon aria-hidden="true" className="w-4 h-4" />
-                          </button>
-                        </Guard>
-
-                        {/* Edit Action */}
-                        <Guard when={can.update}>
-                          {inv.status !== 'reversed' ? (
-                            <Link
-                              to={`/purchase-invoices/${inv.id}/edit`}
-                              className="products-row-action"
-                              aria-label={`Edit invoice ${inv.posted_number || inv.invoice_number}`}
-                              title={`Edit ${inv.posted_number || inv.invoice_number}`}
-                            >
-                              <PencilSquareIcon aria-hidden="true" className="w-4 h-4" />
-                            </Link>
-                          ) : (
-                            <span
-                              className="products-row-action opacity-30 cursor-not-allowed"
-                              title="Reversed invoices cannot be edited"
-                              aria-label="Cannot edit reversed invoice"
-                            >
-                              <PencilSquareIcon aria-hidden="true" className="w-4 h-4" />
-                            </span>
-                          )}
-                        </Guard>
-
-                        {/* Audit History Action */}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenHistory(inv)}
-                          className="products-row-action text-blue-600 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-900/30"
-                          title="Audit History"
-                          aria-label={`View audit history for invoice ${inv.posted_number || inv.invoice_number}`}
-                        >
-                          <ClockIcon aria-hidden="true" className="w-4 h-4" />
-                        </button>
-
-                        {/* Void / Reversal Action */}
-                        <Guard when={can.delete}>
-                          {inv.status !== 'reversed' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenVoid(inv)}
-                              className="products-row-action text-amber-600 hover:text-amber-700 hover:bg-amber-50 dark:hover:bg-amber-900/30"
-                              title="Void / Reverse Invoice"
-                              aria-label={`Void invoice ${inv.posted_number || inv.invoice_number}`}
-                            >
-                              <ArrowUturnLeftIcon aria-hidden="true" className="w-4 h-4" />
-                            </button>
-                          )}
-                        </Guard>
-
-                        {/* Delete Action */}
-                        <Guard when={can.delete}>
-                          <button
-                            onClick={() => openDeleteModal(inv)}
-                            className="products-row-action products-row-delete"
-                            aria-label={`Delete invoice ${inv.posted_number || inv.invoice_number}`}
-                            title="Delete invoice"
-                          >
-                            <TrashIcon aria-hidden="true" className="w-4 h-4" />
-                          </button>
-                        </Guard>
-                      </div>
+                      {/* Primary: View / Edit / Share. History, Void and
+                          Delete fold into the More menu. */}
+                      <RowActionsMenu
+                        label={`More actions for invoice ${inv.posted_number || inv.invoice_number || inv.id}`}
+                        primary={
+                          <>
+                            {can.view && (
+                              <Link
+                                to={`/purchase-invoices/${inv.id}`}
+                                className="products-row-action"
+                                aria-label={`View invoice ${inv.posted_number || inv.invoice_number}`}
+                                title={`View ${inv.posted_number || inv.invoice_number}`}
+                              >
+                                <ViewIcon aria-hidden="true" className="w-4 h-4" />
+                              </Link>
+                            )}
+                            {can.update && (inv.status !== 'reversed' ? (
+                              <Link
+                                to={`/purchase-invoices/${inv.id}/edit`}
+                                className="products-row-action"
+                                aria-label={`Edit invoice ${inv.posted_number || inv.invoice_number}`}
+                                title="Edit"
+                              >
+                                <EditIcon aria-hidden="true" className="w-4 h-4" />
+                              </Link>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="products-row-action opacity-40 cursor-not-allowed"
+                                title="Reversed invoices cannot be edited"
+                                aria-label="Cannot edit reversed invoice"
+                              >
+                                <EditIcon aria-hidden="true" className="w-4 h-4" />
+                              </button>
+                            ))}
+                            {can.view && (
+                              <button
+                                type="button"
+                                onClick={() => setSharingInvoiceId(inv.id)}
+                                className="products-row-action text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
+                                aria-label={`Share invoice ${inv.posted_number || inv.invoice_number}`}
+                                title="Share PDF via WhatsApp / Email"
+                              >
+                                <ShareIcon aria-hidden="true" className="w-4 h-4" />
+                              </button>
+                            )}
+                          </>
+                        }
+                        actions={[
+                          {
+                            key: "history",
+                            label: "Audit history",
+                            icon: <HistoryIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => handleOpenHistory(inv),
+                            ariaLabel: `View audit history for invoice ${inv.posted_number || inv.invoice_number}`,
+                          },
+                          can.delete && inv.status !== 'reversed' && {
+                            key: "void",
+                            label: "Void / reverse",
+                            icon: <VoidIcon className="w-4 h-4" aria-hidden="true" />,
+                            onClick: () => handleOpenVoid(inv),
+                            ariaLabel: `Void invoice ${inv.posted_number || inv.invoice_number}`,
+                          },
+                          can.delete && {
+                            key: "delete",
+                            label: "Delete",
+                            icon: <DeleteIcon className="w-4 h-4" aria-hidden="true" />,
+                            danger: true,
+                            onClick: () => openDeleteModal(inv),
+                            ariaLabel: `Delete invoice ${inv.posted_number || inv.invoice_number}`,
+                          },
+                        ]}
+                      />
                     </td>
                   )}
                 </tr>
