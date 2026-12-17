@@ -228,3 +228,48 @@ test('ordered cap and stale PO-item link still reject; invalid extra product rej
   assert.equal(badExtra.status, 422, JSON.stringify(badExtra.json).slice(0, 400));
   assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'ordered');
 });
+
+test('edit PO-generated invoice: resending receipt_key + adding extra product saves after PO received', async () => {
+  const sup = makeSupplier();
+  const po = await makePo(sup, 20);
+  const r = await createPi(sup, po.id, [piItem(prodA, 20, 50, 100)]);
+  assert.equal(r.status, 201, JSON.stringify(r.json).slice(0, 400));
+  const piId = r.json.id;
+  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
+  const got = await api(`/api/purchase-invoices/${piId}`);
+  assert.equal(got.status, 200);
+  const inv = got.json.data || got.json;
+  const stockC0 = stock(prodC); const cash0 = bal(cashId);
+  // Exact City-form behaviour: stored purchase_order_id + receipt_key resent.
+  const items = [
+    piItem(prodA, 20, 50, 100, { purchase_order_item_id: inv.items[0].purchase_order_item_id }),
+    piItem(prodC, 10, 60, 120, { batch: 'EDIT-EXTRA', expiry: '2028-09-30' }),
+  ];
+  const total = items.reduce((s, i) => s + i.sub_total, 0);
+  const put = await api(`/api/purchase-invoices/${piId}`, {
+    method: 'PUT',
+    body: {
+      supplier_id: sup, invoice_type: 'debit', payment_method: 'cash',
+      posted_date: DATE, invoice_number: inv.invoice_number,
+      invoice_amount: total, total_amount: total, total_paid: total,
+      purchase_order_id: po.id, receipt_key: inv.receipt_key, items,
+    },
+  });
+  assert.equal(put.status, 200, JSON.stringify(put.json).slice(0, 500));
+  assert.equal(stock(prodC), stockC0 + 10, 'extra added on edit stocks in');
+  assert.equal(bal(cashId), cash0 - 600, 'only extra amount leaves cash');
+  assert.equal(dbq(`SELECT COALESCE(purchase_order_item_id,'NULL') FROM purchase_invoice_items WHERE purchase_invoice_id=${piId} AND product_id=${prodC};`), 'NULL');
+  assert.equal(dbq(`SELECT status FROM purchase_orders WHERE id=${po.id};`), 'received');
+  // Save again unchanged (idempotent edit) also works.
+  const put2 = await api(`/api/purchase-invoices/${piId}`, {
+    method: 'PUT',
+    body: {
+      supplier_id: sup, invoice_type: 'debit', payment_method: 'cash',
+      posted_date: DATE, invoice_number: inv.invoice_number,
+      invoice_amount: total, total_amount: total, total_paid: total,
+      purchase_order_id: po.id, receipt_key: inv.receipt_key, items,
+    },
+  });
+  assert.equal(put2.status, 200, JSON.stringify(put2.json).slice(0, 400));
+  assert.equal(bal(cashId), cash0 - 600);
+});

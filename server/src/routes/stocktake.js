@@ -456,6 +456,19 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
           ['stock_adjustment_id', 'product_id', 'batch_number', 'expiry', 'pack_size',
            'previous_qty', 'actual_qty', 'diff_qty', 'unit_purchase_price', 'worth_adjusted']);
       }
+      // Audit 2026-12-17: pure-batched sync wrote the batch sum alone,
+      // eating any unbatched remainder that arrived after the snapshot
+      // (no unbatched snapshot row). Capture it before batch writes land:
+      // product qty now minus the pre-finalize batch sum.
+      const unbatchedBeforeByProduct = new Map();
+      for (const pid of touchedProducts) {
+        if (hasUnbatchedItem.has(pid)) continue;
+        const [pRows] = await conn.query('SELECT quantity FROM products WHERE id = ? LIMIT 1', [pid]);
+        const [[sumRow]] = await conn.query(
+          'SELECT COALESCE(SUM(quantity), 0) AS s FROM batches WHERE product_id = ?', [pid]);
+        unbatchedBeforeByProduct.set(pid,
+          Math.max(0, Number(pRows[0]?.quantity || 0) - Number(sumRow.s || 0)));
+      }
       // Apply batch quantities (set to counted; create a missing batch when counted > 0).
       const batchUpdates = [];
       const newBatches = [];
@@ -482,7 +495,8 @@ router.post('/stocktake-sessions/:id/finalize', requirePerm('stocktake.finalize'
         } else {
           const [allBatches] = await conn.query('SELECT quantity FROM batches WHERE product_id = ?', [pid]);
           if (allBatches.length) {
-            const sum = allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
+            const sum = (unbatchedBeforeByProduct.get(pid) || 0)
+              + allBatches.reduce((s, b) => s + Number(b.quantity || 0), 0);
             await conn.query(
               sum <= 0
                 ? 'UPDATE products SET quantity = ?, avg_price = 0, margin = 0, whole_sale_margin = 0 WHERE id = ?'

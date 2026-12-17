@@ -106,6 +106,25 @@ async function resolvePermissionIds(conn, rawList) {
   return [...new Set(resolved)];
 }
 
+
+// Self-lockout guard (audit 2026-12-17): the single-user delete already
+// refused deleting your own account, but bulk deactivate, PUT status,
+// and role/permission stripping could deactivate or de-admin the sole
+// admin, after which even reactivation returned 403 (permanent lockout).
+async function currentRoleIds(db, userId) {
+  const [rows] = await db.query(
+    "SELECT role_id FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?",
+    ['App\\Models\\User', 'AppModelsUser', userId]);
+  return rows.map((r) => Number(r.role_id));
+}
+async function currentPermissionIds(db, userId) {
+  const [rows] = await db.query(
+    "SELECT permission_id FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?",
+    ['App\\Models\\User', 'AppModelsUser', userId]);
+  return rows.map((r) => Number(r.permission_id));
+}
+const sameIdSet = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
+
 // POST /api/users/bulk-action
 router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, next) => {
   try {
@@ -127,13 +146,19 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
     if (missingIds.length) {
       return validationError(res, { user_ids: [`The selected user ids are invalid: ${missingIds.join(', ')}.`] });
     }
+    if (action === 'deactivate' && targetIds.includes(Number(req.user.id))) {
+      return res.status(422).json({ message: 'You cannot deactivate your own account.' });
+    }
     if (action === 'activate' || action === 'deactivate') {
       const status = action === 'activate' ? 'active' : 'inactive';
       const [upd] = await pool.query(`UPDATE users SET status = ? WHERE id IN (${targetIds.map(() => '?').join(',')})`, [status, ...targetIds]);
       return res.json({ message: `Users ${action}d`, updated: upd.affectedRows });
     }
     if (action === 'delete') {
-      const deleteIds = targetIds.filter((id) => id !== Number(req.user.id));
+      if (targetIds.includes(Number(req.user.id))) {
+        return res.status(422).json({ message: 'You cannot delete your own account. Remove yourself from the selection first.' });
+      }
+      const deleteIds = targetIds;
       if (deleteIds.length) {
         // SQ6-BUG-01: same guard as the single delete — a bulk delete must
         // not cascade-destroy any target's invoices/returns/drafts/sessions.
@@ -165,6 +190,10 @@ router.post('/users/bulk-action', requirePerm('user.update'), async (req, res, n
       }
       try {
         const roleIds = await resolveRoleIds(pool, Array.isArray(roleRaw) ? roleRaw : [roleRaw]);
+        if (targetIds.includes(Number(req.user.id))
+            && !sameIdSet(roleIds, await currentRoleIds(pool, req.user.id))) {
+          return res.status(422).json({ message: 'You cannot change your own roles. Ask another admin to do it.' });
+        }
         await withTx(async (conn) => {
           for (const uid of targetIds) {
             await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', uid]);
@@ -330,6 +359,29 @@ router.put('/users/:user', requirePerm('user.update'), async (req, res, next) =>
       const [dup] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1', [updates.email, req.params.user]);
       if (dup.length) return validationError(res, { email: ['The email has already been taken.'] });
     }
+    if (Number(req.params.user) === Number(req.user.id)) {
+      if (updates.status === 'inactive') {
+        return res.status(422).json({ message: 'You cannot deactivate your own account.' });
+      }
+      const body = req.body || {};
+      const rawRoles = body.roles ?? body.role_ids
+        ?? (body.role_id !== undefined && body.role_id !== null && body.role_id !== '' ? [body.role_id] : undefined)
+        ?? (body.role !== undefined ? [body.role] : undefined);
+      try {
+        if (Array.isArray(rawRoles)
+            && !sameIdSet(await resolveRoleIds(pool, rawRoles), await currentRoleIds(pool, req.user.id))) {
+          return res.status(422).json({ message: 'You cannot change your own roles. Ask another admin to do it.' });
+        }
+        const rawPerms = body.permissions ?? body.permission_ids;
+        if (Array.isArray(rawPerms)
+            && !sameIdSet(await resolvePermissionIds(pool, rawPerms), await currentPermissionIds(pool, req.user.id))) {
+          return res.status(422).json({ message: 'You cannot change your own permissions. Ask another admin to do it.' });
+        }
+      } catch (e) {
+        if (e.status && e.body) return res.status(e.status).json(e.body);
+        throw e;
+      }
+    }
     await withTx(async (conn) => {
       if (Object.keys(updates).length) {
         const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
@@ -389,6 +441,14 @@ router.put('/users/:user/roles', requirePerm('user.assign.roles'), async (req, r
       : (Array.isArray(req.body?.role_ids) ? req.body.role_ids
         : (req.body?.role_id !== undefined && req.body?.role_id !== null && req.body?.role_id !== '' ? [req.body.role_id]
           : (req.body?.role !== undefined ? [req.body.role] : [])));
+    if (Number(req.params.user) === Number(req.user.id)) {
+      let nextIds;
+      try { nextIds = await resolveRoleIds(pool, rawList); }
+      catch (e) { if (e.status && e.body) return res.status(e.status).json(e.body); throw e; }
+      if (!sameIdSet(nextIds, await currentRoleIds(pool, req.user.id))) {
+        return res.status(422).json({ message: 'You cannot change your own roles. Ask another admin to do it.' });
+      }
+    }
     await withTx(async (conn) => {
       const roleIds = await resolveRoleIds(conn, rawList);
       await conn.query("DELETE FROM model_has_roles WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', req.params.user]);
@@ -410,6 +470,14 @@ router.put('/users/:user/permissions', requirePerm('user.assign.permissions'), a
     const [uRows] = await pool.query('SELECT id FROM users WHERE id = ? LIMIT 1', [req.params.user]);
     if (!uRows.length) return res.status(404).json({ message: 'User not found' });
     const rawList = Array.isArray(req.body?.permissions) ? req.body.permissions : (Array.isArray(req.body?.permission_ids) ? req.body.permission_ids : []);
+    if (Number(req.params.user) === Number(req.user.id)) {
+      let nextIds;
+      try { nextIds = await resolvePermissionIds(pool, rawList); }
+      catch (e) { if (e.status && e.body) return res.status(e.status).json(e.body); throw e; }
+      if (!sameIdSet(nextIds, await currentPermissionIds(pool, req.user.id))) {
+        return res.status(422).json({ message: 'You cannot change your own permissions. Ask another admin to do it.' });
+      }
+    }
     await withTx(async (conn) => {
       const permIds = await resolvePermissionIds(conn, rawList);
       await conn.query("DELETE FROM model_has_permissions WHERE model_type IN (?, ?) AND model_id = ?", ['App\\Models\\User', 'AppModelsUser', req.params.user]);
@@ -492,6 +560,10 @@ router.put('/roles/:role', requirePerm('role.update'), async (req, res, next) =>
     const found = await withTx(async (conn) => {
       const [existing] = await conn.query('SELECT * FROM roles WHERE id = ? LIMIT 1 FOR UPDATE', [roleId]);
       if (!existing.length) return false;
+      if (name && ['admin', 'super-admin'].includes(String(existing[0].name || '').trim().toLowerCase())
+          && name.toLowerCase() !== String(existing[0].name).trim().toLowerCase()) {
+        throwValidation({ name: ['System role "Admin" cannot be renamed.'] });
+      }
       if (name) {
         const [dup] = await conn.query("SELECT id FROM roles WHERE name = ? AND guard_name = 'sanctum' AND id != ? LIMIT 1", [name, roleId]);
         if (dup.length) throwValidation({ name: ['The name has already been taken.'] });

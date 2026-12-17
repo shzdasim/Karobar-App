@@ -89,8 +89,10 @@ async function calcSaleReturn(conn, data) {
     const unitPrice = Number(raw.unit_sale_price ?? 0);
     let discPct = Number(raw.item_discount_percentage ?? 0);
     if (!Number.isInteger(returnQty) || returnQty < 1) vfail({ [`items.${idx}.unit_return_quantity`]: ['Return quantity must be at least 1.'] });
-    if (unitPrice <= 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price must be greater than 0.'] });
-    if (discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
+    // Audit 2026-12-17: NaN price/discount slipped every comparison and
+    // saved a return with total 0 / discount null while stock moved.
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0) vfail({ [`items.${idx}.unit_sale_price`]: ['Unit sale price must be greater than 0.'] });
+    if (!Number.isFinite(discPct) || discPct < 0 || discPct > 100) vfail({ [`items.${idx}.item_discount_percentage`]: ['Discount percentage must be between 0 and 100.'] });
     if (data.sale_invoice_id && discPct === 0 && raw.item_discount_percentage === undefined) {
       const src = sourceItems.find((s) => Number(s.product_id) === Number(raw.product_id));
       if (src && toNum(src.item_discount_percentage) > 0) discPct = toNum(src.item_discount_percentage);
@@ -110,9 +112,11 @@ async function calcSaleReturn(conn, data) {
   rowsTotal = r2(rowsTotal);
   let billDiscPct = 0, billDiscAmt = 0;
   if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    if (!Number.isFinite(Number(data.discount_amount))) vfail({ discount_amount: ['Discount amount must be a number.'] });
     billDiscAmt = Math.max(0, Number(data.discount_amount));
     billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
   } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    if (!Number.isFinite(Number(data.discount_percentage))) vfail({ discount_percentage: ['Discount percentage must be a number.'] });
     billDiscPct = Math.max(0, Math.min(100, Number(data.discount_percentage)));
     billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
   }
@@ -120,9 +124,11 @@ async function calcSaleReturn(conn, data) {
   const afterDiscount = Math.max(0, r2(rowsTotal - billDiscAmt));
   let taxPct = 0, taxAmt = 0;
   if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    if (!Number.isFinite(Number(data.tax_amount))) vfail({ tax_amount: ['Tax amount must be a number.'] });
     taxAmt = Math.max(0, Number(data.tax_amount));
     taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
   } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    if (!Number.isFinite(Number(data.tax_percentage))) vfail({ tax_percentage: ['Tax percentage must be a number.'] });
     taxPct = Math.max(0, Math.min(100, Number(data.tax_percentage)));
     taxAmt = r2((afterDiscount * taxPct) / 100);
   }
@@ -171,9 +177,11 @@ function calcPurchaseReturn(data) {
   rowsTotal = r2(rowsTotal);
   let billDiscPct = 0, billDiscAmt = 0;
   if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
+    if (!Number.isFinite(Number(data.discount_amount))) vfail({ discount_amount: ['Discount amount must be a number.'] });
     billDiscAmt = Math.max(0, Number(data.discount_amount));
     billDiscPct = rowsTotal > 0 ? r2((billDiscAmt / rowsTotal) * 100) : 0;
   } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
+    if (!Number.isFinite(Number(data.discount_percentage))) vfail({ discount_percentage: ['Discount percentage must be a number.'] });
     billDiscPct = Math.max(0, Math.min(100, Number(data.discount_percentage)));
     billDiscAmt = r2((rowsTotal * billDiscPct) / 100);
   }
@@ -181,9 +189,11 @@ function calcPurchaseReturn(data) {
   const afterDiscount = Math.max(0, r2(rowsTotal - billDiscAmt));
   let taxPct = 0, taxAmt = 0;
   if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
+    if (!Number.isFinite(Number(data.tax_amount))) vfail({ tax_amount: ['Tax amount must be a number.'] });
     taxAmt = Math.max(0, Number(data.tax_amount));
     taxPct = afterDiscount > 0 ? r2((taxAmt / afterDiscount) * 100) : 0;
   } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
+    if (!Number.isFinite(Number(data.tax_percentage))) vfail({ tax_percentage: ['Tax percentage must be a number.'] });
     taxPct = Math.max(0, Math.min(100, Number(data.tax_percentage)));
     taxAmt = r2((afterDiscount * taxPct) / 100);
   }
@@ -1408,6 +1418,11 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       const [existingRows] = await conn.query('SELECT * FROM sale_returns WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
       if (!existingRows.length) return null;
       const existing = existingRows[0];
+      // Audit 2026-12-17: renaming onto another return's posted number
+      // hit the unique index as a 500 instead of a field 422.
+      const [dupPosted] = await conn.query(
+        'SELECT id FROM sale_returns WHERE posted_number = ? AND id != ? LIMIT 1', [data.posted_number, id]);
+      if (dupPosted.length) vfail({ posted_number: ['The posted number has already been taken.'] });
       // Loyalty: undo this return's clawback/restore first; re-applied
       // against the edited return below (whole edit is one tx).
       await loyalty.reverseReturnLoyalty(conn, { returnId: id, userId: req.user?.id });

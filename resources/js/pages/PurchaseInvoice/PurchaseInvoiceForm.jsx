@@ -1346,6 +1346,14 @@ const contRect = container.getBoundingClientRect();
           expiry: restItem.expiry ? String(restItem.expiry).trim() : null,
         })),
       };
+      delete payloadToSend.idempotency_key;
+      delete payloadToSend.idempotency_payload_hash;
+      if (invoiceId) {
+        // Editing PO-received invoice: stored receipt identity must not
+        // be resent (server reads PO link from stored row).
+        delete payloadToSend.receipt_key;
+        delete payloadToSend.purchase_order_id;
+      }
       if (!invoiceId) {
         // Do NOT send posted_number on CREATE; server will atomically generate it.
         delete payloadToSend.posted_number;

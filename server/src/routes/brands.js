@@ -85,10 +85,21 @@ const crud = makeCrud({
     return null;
   },
   beforeStore: async (b, data) => {
-    if (!data.name) return false;
+    // Audit 2026-12-17: whitespace-only names saved, and the crud unique
+    // check is case-sensitive on SQLite, so 'Panadol'/'panadol ' duped.
+    if (!data.name || !String(data.name).trim()) return { __validationErrors: { name: ['The name field is required.'] } };
+    data.name = String(data.name).trim();
+    const [dup] = await pool.query('SELECT id FROM brands WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1', [data.name]);
+    if (dup.length) return { __validationErrors: { name: ['The name has already been taken.'] } };
     return { ...data, ...normalizeExpiryPolicy({ ...data, expiry_return_policy: data.expiry_return_policy }) };
   },
   beforeUpdate: async (b, data, existing) => {
+    if (b.name !== undefined) {
+      if (!b.name || !String(b.name).trim()) return { __validationErrors: { name: ['The name field is required.'] } };
+      data.name = String(b.name).trim();
+      const [dup] = await pool.query('SELECT id FROM brands WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? LIMIT 1', [data.name, existing.id]);
+      if (dup.length) return { __validationErrors: { name: ['The name has already been taken.'] } };
+    }
     if (b.expiry_return_policy !== undefined || b.expiry_return_months !== undefined || b.expiry_return_days !== undefined || b.expiry_return_notes !== undefined) {
       const merged = {
         expiry_return_policy: data.expiry_return_policy ?? existing.expiry_return_policy ?? 'before_expiry',

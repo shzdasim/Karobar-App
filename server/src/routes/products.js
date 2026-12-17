@@ -378,6 +378,13 @@ router.patch('/bulk-update-meta', requirePerm('product.update'), async (req, res
     if (!Object.keys(updates).length) {
       return res.status(422).json({ message: 'Provide at least one of category_id, brand_id, supplier_id to update.' });
     }
+    // Audit 2026-12-17: a dangling category/brand/supplier id 500'd on the
+    // FK (or dangled with FKs off) instead of a clean 422.
+    for (const [field, table] of [['category_id', 'categories'], ['brand_id', 'brands'], ['supplier_id', 'suppliers']]) {
+      if (updates[field] === undefined) continue;
+      const [[fk]] = await pool.query(`SELECT id FROM ${table} WHERE id = ? LIMIT 1`, [updates[field]]);
+      if (!fk) return validationError(res, { [field]: [`The selected ${field} is invalid.`] });
+    }
     const sets = Object.keys(updates).map((k) => `${k} = ?`).join(', ');
     const [r] = await pool.query(
       `UPDATE products SET ${sets} WHERE id IN (${product_ids.map(() => '?').join(',')})`,
@@ -516,9 +523,15 @@ router.post('/', requirePerm('product.create'), async (req, res, next) => {
       pregnancy_warning: typeof b.pregnancy_warning === 'string' ? b.pregnancy_warning : undefined,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
-    // Uniqueness
+    // Uniqueness (audit 2026-12-17: trim first, and compare case-
+    // insensitively — SQLite '=' is case-sensitive, MySQL ci masked it)
+    for (const f of ['product_code', 'name', 'barcode']) { data[f] = String(data[f]).trim(); b[f] = data[f]; }
+    if (!data.product_code || !data.name || !data.barcode) {
+      const blank = ['product_code', 'name', 'barcode'].find((f) => !data[f]);
+      return validationError(res, { [blank]: [`The ${blank} field is required.`] });
+    }
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
-      const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? LIMIT 1`, [val]);
+      const [dup] = await pool.query(`SELECT id FROM products WHERE LOWER(TRIM(${field})) = LOWER(?) LIMIT 1`, [val]);
       if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });
     }
     // FK existence
@@ -637,8 +650,13 @@ router.put('/:id', requirePerm('product.update'), async (req, res, next) => {
       pregnancy_warning: typeof b.pregnancy_warning === 'string' ? b.pregnancy_warning : undefined,
     })) return;
     if (b.formulation && await checkStringLengths(res, 'formulations', { name: String(b.formulation).trim() })) return;
+    for (const f of ['product_code', 'name', 'barcode']) { data[f] = String(data[f]).trim(); b[f] = data[f]; }
+    if (!data.product_code || !data.name || !data.barcode) {
+      const blank = ['product_code', 'name', 'barcode'].find((f) => !data[f]);
+      return validationError(res, { [blank]: [`The ${blank} field is required.`] });
+    }
     for (const [field, val] of [['product_code', data.product_code], ['name', data.name], ['barcode', data.barcode]]) {
-      const [dup] = await pool.query(`SELECT id FROM products WHERE ${field} = ? AND id != ? LIMIT 1`, [val, id]);
+      const [dup] = await pool.query(`SELECT id FROM products WHERE LOWER(TRIM(${field})) = LOWER(?) AND id != ? LIMIT 1`, [val, id]);
       if (dup.length) return validationError(res, { [field]: [`The ${field} has already been taken.`] });
     }
     if (data.narcotic !== 'yes' && data.narcotic !== 'no') {

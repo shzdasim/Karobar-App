@@ -221,6 +221,7 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
     let price = Number(raw.price) || 0;
     let packPrice = (raw.pack_price !== undefined && raw.pack_price !== '' && raw.pack_price !== null)
       ? Number(raw.pack_price) : r2(price * packSize);
+    if (!Number.isFinite(packPrice) || packPrice < 0) vfail({ [`items.${idx}.pack_price`]: ['Pack price must be a number greater than or equal to 0.'] });
     if (price <= 0 && packPrice > 0 && packSize > 0) price = r4(packPrice / packSize);
     if (price < 0) vfail({ [`items.${idx}.price`]: ['Price cannot be negative.'] });
 
@@ -306,11 +307,13 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
   let billDiscAmt = 0;
   if (data.discount_amount !== undefined && data.discount_amount !== '' && Number(data.discount_amount) !== 0) {
     billDiscAmt = Number(data.discount_amount);
+    // Audit 2026-12-17: NaN slipped every comparison and poisoned the total.
+    if (!Number.isFinite(billDiscAmt)) vfail({ discount_amount: ['Discount amount must be a number.'] });
     if (billDiscAmt < 0) vfail({ discount_amount: ['Discount amount cannot be negative.'] });
     billDiscPct = grossSum > 0 ? r2((billDiscAmt / grossSum) * 100) : 0;
   } else if (data.discount_percentage !== undefined && data.discount_percentage !== '' && Number(data.discount_percentage) !== 0) {
     billDiscPct = Number(data.discount_percentage);
-    if (billDiscPct < 0 || billDiscPct > 100) vfail({ discount_percentage: ['Discount percentage must be between 0 and 100.'] });
+    if (!Number.isFinite(billDiscPct) || billDiscPct < 0 || billDiscPct > 100) vfail({ discount_percentage: ['Discount percentage must be between 0 and 100.'] });
     billDiscAmt = r2((grossSum * billDiscPct) / 100);
   }
   const maxAllowedBillDisc = Math.max(0, grossSum - itemDiscSum);
@@ -387,11 +390,12 @@ async function calculateAndValidateSale(data, user, discountOverride = false) {
   let taxAmt = 0;
   if (data.tax_amount !== undefined && data.tax_amount !== '' && Number(data.tax_amount) !== 0) {
     taxAmt = Number(data.tax_amount);
+    if (!Number.isFinite(taxAmt)) vfail({ tax_amount: ['Tax amount must be a number.'] });
     if (taxAmt < 0) vfail({ tax_amount: ['Tax amount cannot be negative.'] });
     taxPct = taxableBase > 0 ? r2((taxAmt / taxableBase) * 100) : 0;
   } else if (data.tax_percentage !== undefined && data.tax_percentage !== '' && Number(data.tax_percentage) !== 0) {
     taxPct = Number(data.tax_percentage);
-    if (taxPct < 0 || taxPct > 100) vfail({ tax_percentage: ['Tax percentage must be between 0 and 100.'] });
+    if (!Number.isFinite(taxPct) || taxPct < 0 || taxPct > 100) vfail({ tax_percentage: ['Tax percentage must be between 0 and 100.'] });
     taxAmt = r2((taxableBase * taxPct) / 100);
   }
 

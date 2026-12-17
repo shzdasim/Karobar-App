@@ -147,6 +147,10 @@ export default function PurchaseOrder() {
   // Never re-select on `rows` or `visibleRows` edits so multi-digit typing (e.g. 50, 125) works cleanly.
   const [selectedRowId, setSelectedRowId] = useState(null);
   const [pendingFocusRowId, setPendingFocusRowId] = useState(null);
+  // Render in windows so a forecast of thousands of products stays fast;
+  // scrolling near the bottom (or keyboarding past the window) grows it.
+  const RENDER_WINDOW = 200;
+  const [renderedCount, setRenderedCount] = useState(RENDER_WINDOW);
   const tableWrapRef = useRef(null);
   const inputRefs = useRef({});
   const rowRefs = useRef({});
@@ -289,6 +293,18 @@ export default function PurchaseOrder() {
     arrangement,
   ]);
 
+  const renderedRows = useMemo(
+    () => visibleRows.slice(0, renderedCount),
+    [visibleRows, renderedCount]
+  );
+
+  // New result set / filters: back to first window, top of internal scroll.
+  useEffect(() => {
+    setRenderedCount(RENDER_WINDOW);
+    if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, searchQuery, resultSupplierKey, resultBrandKey, stockFilter, orderFilter, arrangement]);
+
   const hasActiveResultFilters =
     searchQuery.trim() !== "" ||
     resultSupplierKey !== "all" ||
@@ -392,15 +408,14 @@ export default function PurchaseOrder() {
 
     ensureRowVisible(pendingFocusRowId);
 
-    if (inputEl) {
-      requestAnimationFrame(() => {
-        inputEl.focus({ preventScroll: true });
-        inputEl.select();
-        ensureRowVisible(pendingFocusRowId);
-      });
-    }
+    if (!inputEl) return; // row outside rendered window; effect reruns when it grows
+    requestAnimationFrame(() => {
+      inputEl.focus({ preventScroll: true });
+      inputEl.select();
+      ensureRowVisible(pendingFocusRowId);
+    });
     setPendingFocusRowId(null);
-  }, [pendingFocusRowId, ensureRowVisible]);
+  }, [pendingFocusRowId, ensureRowVisible, renderedCount]);
 
   // === Build Printable HTML ===
   const buildPrintHtml = useCallback(
@@ -764,22 +779,34 @@ ${
 
   const handleRowInputKeyDown = (e, idx) => {
     if (e.nativeEvent?.isComposing) return;
-    if (e.key === "ArrowDown" || e.key === "Enter") {
-      e.preventDefault();
-      const nextIdx = Math.min(idx + 1, visibleRows.length - 1);
-      const nextRow = visibleRows[nextIdx];
-      if (nextRow && nextIdx !== idx) {
-        setSelectedRowId(nextRow._rowId);
-        setPendingFocusRowId(nextRow._rowId);
-      }
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIdx = Math.max(idx - 1, 0);
-      const prevRow = visibleRows[prevIdx];
-      if (prevRow && prevIdx !== idx) {
-        setSelectedRowId(prevRow._rowId);
-        setPendingFocusRowId(prevRow._rowId);
-      }
+    const jump =
+      e.key === "ArrowDown" || e.key === "Enter"
+        ? 1
+        : e.key === "ArrowUp"
+        ? -1
+        : e.key === "PageDown"
+        ? 10
+        : e.key === "PageUp"
+        ? -10
+        : 0;
+    if (!jump) return;
+    e.preventDefault();
+    const targetIdx = Math.min(Math.max(idx + jump, 0), visibleRows.length - 1);
+    const targetRow = visibleRows[targetIdx];
+    if (!targetRow || targetIdx === idx) return;
+    if (targetIdx >= renderedCount) {
+      setRenderedCount(targetIdx + RENDER_WINDOW);
+    }
+    setSelectedRowId(targetRow._rowId);
+    setPendingFocusRowId(targetRow._rowId);
+  };
+
+  // Grow the rendered window as the user scrolls toward the bottom.
+  const handleTableScroll = () => {
+    const wrap = tableWrapRef.current;
+    if (!wrap || renderedCount >= visibleRows.length) return;
+    if (wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 600) {
+      setRenderedCount((c) => Math.min(c + RENDER_WINDOW, visibleRows.length));
     }
   };
 
@@ -1628,6 +1655,7 @@ ${
           role="region"
           aria-labelledby={resultsHeadingId}
           aria-busy={loading}
+          onScroll={handleTableScroll}
           className="purchase-order-table-scroll outline-hidden"
         >
           <table className="w-full text-xs text-left">
@@ -1667,7 +1695,7 @@ ${
             </thead>
 
             <tbody className="divide-y divide-[var(--workspace-border)]">
-              {visibleRows.map((r, idx) => {
+              {renderedRows.map((r, idx) => {
                 const isActive = r._rowId === selectedRowId;
                 const stock = Number(r.current_stock_units || 0);
                 const onOrderUnits = Number(r.on_order_units || 0);
@@ -1944,7 +1972,7 @@ ${
         {visibleRows.length > 0 && (
           <div className="px-4 py-2.5 border-t border-[var(--workspace-border)] bg-gray-50/40 dark:bg-slate-800/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400 print:hidden">
             <span>
-              Tip: Type any pack quantity (e.g. 50) directly, press <strong>Enter</strong> or <strong>↑ / ↓</strong> to move between rows.
+              Tip: Type any pack quantity (e.g. 50) directly, press <strong>Enter</strong> or <strong>↑ / ↓</strong> to move between rows (<strong>PgUp/PgDn</strong> jump 10). Showing {renderedRows.length} of {visibleRows.length} — scroll inside the table for more.
             </span>
             <span>
               <strong>Ctrl+Enter</strong> Regenerate · <strong>Ctrl+P</strong> Print
@@ -1980,7 +2008,33 @@ ${
       />
 
       <style>{`
+        /* Forecast results: own internal scrollbar — page itself stays put.
+           Header row and totals footer stick inside the scroll box. */
+        .purchase-order-table-scroll {
+          max-height: min(62vh, calc(100dvh - 300px));
+          min-height: 260px;
+          overflow-y: auto;
+          overflow-x: auto;
+          overscroll-behavior: contain;
+          scrollbar-gutter: stable;
+          position: relative;
+        }
+        .purchase-order-table-scroll thead th {
+          position: sticky;
+          top: 0;
+          z-index: 3;
+          background: var(--workspace-surface, #fff);
+          box-shadow: 0 1px 0 var(--workspace-border, #e5e7eb);
+        }
+        .purchase-order-table-scroll tfoot td {
+          position: sticky;
+          bottom: 0;
+          z-index: 3;
+          background: var(--workspace-surface, #fff);
+          box-shadow: 0 -1px 0 var(--workspace-border, #e5e7eb);
+        }
         @media print {
+          .purchase-order-table-scroll { max-height: none; overflow: visible; }
           .print\\:p-0 { padding: 0 !important; }
           .print\\:hidden { display: none !important; }
         }

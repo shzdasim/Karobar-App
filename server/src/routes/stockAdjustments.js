@@ -161,7 +161,14 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
     } else {
       data.items.forEach((it, i) => {
         if (!it || it.product_id === undefined || it.product_id === null) errors[`items.${i}.product_id`] = ['The items.' + i + '.product id field is required.'];
-        if (!it || it.actual_qty === undefined || it.actual_qty === null || Number(it.actual_qty) < 0) errors[`items.${i}.actual_qty`] = ['The items.' + i + '.actual qty field is required and must be at least 0.'];
+        // Audit 2026-12-17: NaN actual_qty passed '< 0' and poisoned stock;
+        // duplicate product/batch rows double-counted worth and the delete
+        // reversal then moved stock twice.
+        if (!it || it.actual_qty === undefined || it.actual_qty === null || it.actual_qty === '' || !Number.isFinite(Number(it.actual_qty)) || Number(it.actual_qty) < 0) errors[`items.${i}.actual_qty`] = ['The items.' + i + '.actual qty field is required and must be at least 0.'];
+        if (it && it.unit_purchase_price !== undefined && it.unit_purchase_price !== null && it.unit_purchase_price !== ''
+          && (!Number.isFinite(Number(it.unit_purchase_price)) || Number(it.unit_purchase_price) < 0)) {
+          errors[`items.${i}.unit_purchase_price`] = ['The items.' + i + '.unit purchase price must be at least 0.'];
+        }
         // SQ12 sweep: a supplied item expiry creates a batch with that
         // expiry verbatim when the batch does not exist yet — 2026-02-30
         // became a real batch expiry_date. Same strict calendar contract.
@@ -169,6 +176,15 @@ router.post('/', requirePerm('stock-adjustment.create'), async (req, res, next) 
         // resolves it, or the new-batch check below 422s without one).
         if (it && it.expiry !== undefined && it.expiry !== null && String(it.expiry).trim() !== ''
           && !isCalendarDate(String(it.expiry).slice(0, 10))) errors[`items.${i}.expiry`] = ['The items.' + i + '.expiry is not a valid date.'];
+      });
+    }
+    if (Array.isArray(data.items)) {
+      const seenRows = new Set();
+      data.items.forEach((it, i) => {
+        if (!it || it.product_id === undefined || it.product_id === null) return;
+        const key = `${Number(it.product_id)}|${String(it.batch_number || '').trim()}`;
+        if (seenRows.has(key)) errors[`items.${i}.product_id`] = ['Duplicate adjustment row for this product/batch — combine them into one row.'];
+        seenRows.add(key);
       });
     }
     if (Object.keys(errors).length) return validationError(res, errors);
@@ -346,6 +362,15 @@ router.delete('/:id', requirePerm('stock-adjustment.delete'), async (req, res, n
     const id = Number(req.params.id);
     const [rows] = await pool.query('SELECT * FROM stock_adjustments WHERE id = ? LIMIT 1', [id]);
     if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    // Audit 2026-12-17: a disposal/stocktake-linked adjustment deleted here
+    // reversed the stock behind the parent voucher — restoring the
+    // quarantine then added it a second time. Reverse via the parent.
+    for (const [table, label] of [['stock_disposals', 'stock disposal'], ['stocktake_sessions', 'stocktake session']]) {
+      try {
+        const [[linked]] = await pool.query(`SELECT id FROM ${table} WHERE stock_adjustment_id = ? LIMIT 1`, [id]);
+        if (linked) return res.status(422).json({ message: `Cannot delete: this adjustment belongs to a ${label}. Reverse it from there instead.` });
+      } catch { /* table absent on an unmigrated DB */ }
+    }
     await withTx(async (conn) => {
       const [lockedRows] = await conn.query('SELECT * FROM stock_adjustments WHERE id = ? FOR UPDATE', [id]);
       const locked = lockedRows[0];
