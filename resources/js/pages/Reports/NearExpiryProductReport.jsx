@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -76,6 +77,7 @@ export default function NearExpiryProductReport() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [pagination, setPagination] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -202,11 +204,13 @@ export default function NearExpiryProductReport() {
       setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
       setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
 
+      setLoadError(false);
       setData({ rows, summary });
       if (!rows.length) toast("No near expiry products found.");
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Near Expiry Product report");
+      setLoadError(true);
       setData({ rows: [], summary: {} });
       setPagination(null);
     } finally {
@@ -287,7 +291,7 @@ export default function NearExpiryProductReport() {
               <h1 className="products-title">Near Expiry Product Report</h1>
               <p className="products-subtitle">
                 <ClockIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{rows.length} items expiring</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded: pagination !== null, label: `${pagination?.total ?? rows.length} items expiring` })}</span>
               </p>
             </div>
           </div>
@@ -507,7 +511,7 @@ export default function NearExpiryProductReport() {
                     </div>
                     <div>
                       <h2 className="products-section-title">Near Expiry Products</h2>
-                      <p className="products-subtitle">{rows.length} items</p>
+                      <p className="products-subtitle">{pagination && pagination.total > rows.length ? `Showing ${rows.length} of ${pagination.total} items` : `${rows.length} items`}</p>
                     </div>
                   </div>
                 </div>

@@ -5,147 +5,15 @@ import {
   XMarkIcon,
   MagnifyingGlassIcon,
   SparklesIcon,
-  ShoppingCartIcon,
-  ClipboardDocumentListIcon,
-  BanknotesIcon,
-  BuildingLibraryIcon,
-  ArrowsUpDownIcon,
   KeyIcon,
 } from "@heroicons/react/24/solid";
 import { useTheme } from "@/context/ThemeContext.jsx";
-import { getPrimaryModifierLabel } from "@/utils/shortcutModifier.js";
+import { guideCategories } from "@/utils/shortcutRegistry.js";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 
-const SHORTCUT_CATEGORIES = [
-  {
-    id: "global",
-    name: "Global & Navigation",
-    description: "Available from anywhere in the application",
-    shortcuts: [
-      {
-        keys: ["Alt", "K"],
-        label: "Go to Page (Quick Navigation)",
-        description: "Search available pages and jump between modules with arrow keys and Enter",
-        badge: "Everywhere",
-      },
-      {
-        keys: ["Alt", "P"],
-        label: "Product Catalog Search",
-        description: "Instant product lookup by name across the entire software",
-        badge: "Everywhere",
-      },
-      {
-        keys: ["Alt", "G"],
-        label: "Karobar Screen Guide Bot (EN / اردو)",
-        description: "Open the screen-aware bilingual assistant that explains the active page in English and Urdu",
-        badge: "Everywhere",
-      },
-      {
-        keys: ["?"],
-        label: "Keyboard Shortcuts Guide",
-        description: "Open this keyboard shortcuts quick reference modal",
-        badge: "Everywhere",
-      },
-      {
-        keys: ["Alt", "1"],
-        label: "New Purchase Invoice",
-        description: "Open a new purchase invoice creation screen in a new tab",
-      },
-      {
-        keys: ["Alt", "2"],
-        label: "New Retail Sale Invoice",
-        description: "Open high-speed Retail POS sale invoice in a new tab",
-      },
-      {
-        keys: ["Alt", "W"],
-        label: "New Wholesale Sale Invoice",
-        description: "Open B2B wholesale sale invoice in a new tab",
-      },
-      {
-        keys: ["Alt", "D"],
-        label: "Cash Drawer Shift Register",
-        description: "Open cash drawer shift status, cash in/out, and float reconciliation",
-      },
-      {
-        keys: ["Alt", "A"],
-        label: "Financial Accounts Register",
-        description: "View liquid balances across all Pakistani banks, wallets, and cash in drawer",
-      },
-    ],
-  },
-  {
-    id: "invoicing",
-    name: "Invoicing & Fast Billing",
-    description: "Speed up checkout and billing workflows in sale and purchase invoices",
-    shortcuts: [
-      {
-        keys: ["Ctrl", "Enter"],
-        altKeys: ["F9"],
-        label: "Quick Save / Finalize Invoice",
-        description: "Submit and complete the current invoice without reaching for the mouse",
-        badge: "Fast Checkout",
-      },
-      {
-        keys: ["Alt", "C"],
-        label: "Focus Customer Search",
-        description: "Instantly focus customer selector dropdown on sale invoices",
-      },
-      {
-        keys: ["Alt", "S"],
-        label: "Focus Supplier Search",
-        description: "Instantly focus supplier selector dropdown on purchase invoices",
-      },
-      {
-        keys: ["Alt", "H"],
-        label: "Hold & Recall Invoices",
-        description: "Park current invoice or recall previously held customer carts",
-      },
-      {
-        keys: ["Alt", "N"],
-        label: "Add Product Line Row",
-        description: "Insert a new product line row in the invoice items table",
-      },
-      {
-        keys: ["Alt", "R"],
-        label: "Toggle Retail / Wholesale",
-        description: "Switch pricing mode between retail price and wholesale tiered rate",
-      },
-      {
-        keys: ["Alt", "M"],
-        label: "Payment Method / Account",
-        description: "Focus payment method selector (Cash Drawer, Bank, EasyPaisa, etc.)",
-      },
-    ],
-  },
-  {
-    id: "tables",
-    name: "Grids, Dropdowns & Modals",
-    description: "Effortless hands-free navigation across controls and dialogs",
-    shortcuts: [
-      {
-        keys: ["↑", "↓"],
-        label: "Navigate Rows & Dropdowns",
-        description: "Move selection highlight up or down in product search and menus",
-      },
-      {
-        keys: ["Enter"],
-        label: "Confirm / Next Field",
-        description: "Pick highlighted search result or advance to the next entry field",
-      },
-      {
-        keys: ["Esc"],
-        label: "Close Modal / Cancel",
-        description: "Dismiss any open modal or dropdown (or click outside on backdrop)",
-        badge: "Dismiss",
-      },
-      {
-        keys: ["Tab"],
-        altKeys: ["Shift", "Tab"],
-        label: "Cycle Fields",
-        description: "Move keyboard focus sequentially between input fields",
-      },
-    ],
-  },
-];
+// Generated from utils/shortcutRegistry.js — the guide can only
+// describe keys that actually exist, labelled Alt (never Ctrl).
+const SHORTCUT_CATEGORIES = guideCategories();
 
 function KeyCap({ keyStr }) {
   return (
@@ -179,7 +47,7 @@ function ShortcutItem({ item }) {
           {item.keys.map((k, i) => (
             <React.Fragment key={k}>
               {i > 0 && <span className="text-xs text-slate-400 font-bold">+</span>}
-              <KeyCap keyStr={k === "Alt" ? getPrimaryModifierLabel() : k} />
+              <KeyCap keyStr={k} />
             </React.Fragment>
           ))}
         </div>
@@ -207,6 +75,7 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
   const [filterQuery, setFilterQuery] = useState("");
   const mouseDownRef = useRef(null);
   const searchInputRef = useRef(null);
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
 
   // Focus filter input on open
   useEffect(() => {
@@ -218,19 +87,6 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
       setFilterQuery("");
     }
   }, [isOpen]);
-
-  // Escape key handler
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose && onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
 
   // Filter shortcuts
   const filteredCategories = useMemo(() => {
@@ -261,6 +117,9 @@ export default function KeyboardShortcutsModal({ isOpen, onClose }) {
           onClose && onClose();
         }
       }}
+      ref={modalRef}
+      tabIndex={-1}
+      aria-label="Keyboard shortcuts"
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200 cursor-default"
       role="dialog"
       aria-modal="true"

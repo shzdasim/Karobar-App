@@ -1,4 +1,5 @@
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 // /src/pages/sales/SaleInvoiceRetailForm.jsx - Retail Sale Invoice Form (hardcoded retail mode)
 import { lazy, Suspense, useEffect, useRef, useState, useMemo } from "react";
@@ -121,6 +122,7 @@ const normalizeFormLoaded = (f) => {
 
 
 export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
+  const formArrowRef = useFormArrowNavigation(); // header fields only; grid/pickers keep their arrows
   // Helper to generate unique ID for rows
   const generateRowId = () => `row_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   const { loading: permsLoading, has } = usePermissions();
@@ -2127,7 +2129,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       >
       <InvoiceErrorSummary errors={invoiceErrors} />
       {/* Header */}
-      <div className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
+      <div ref={formArrowRef} className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
         {/* Branded Banner */}
         <div
           className="sale-entry-banner px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2"

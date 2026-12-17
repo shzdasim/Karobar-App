@@ -79,6 +79,8 @@ export default function BrandsIndex() {
   // Alt + N -> Open Create Brand page
   useEffect(() => {
     const onKeyDown = (e) => {
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable) return;
       if (e.altKey && (e.key || "").toLowerCase() === "n") {
         if (!can.create) return;
         e.preventDefault();

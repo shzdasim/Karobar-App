@@ -112,7 +112,7 @@ test('template param switching preserves signed URL parts', () => {
 test('Ctrl/Cmd+P always print-popup; Alt+P only with a document', () => {
   assert.equal(isPrintShortcut({ key: 'p', ctrlKey: true }), true);
   assert.equal(isPrintShortcut({ key: 'P', metaKey: true }), true);
-  assert.equal(isPrintShortcut({ key: 'p', altKey: true }, { hasDocument: true }), true);
+  assert.equal(isPrintShortcut({ key: 'p', altKey: true }, { hasDocument: true }), false); // Alt+P is product search, never print
   assert.equal(isPrintShortcut({ key: 'p', altKey: true }, { hasDocument: false }), false);
   assert.equal(isPrintShortcut({ key: 'p', ctrlKey: true, shiftKey: true }), false);
   assert.equal(isPrintShortcut({ key: 's', ctrlKey: true }), false);

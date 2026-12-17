@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { ShieldExclamationIcon, XMarkIcon } from "@heroicons/react/24/solid";
 import { GlassCard, GlassSectionHeader, GlassInput, GlassBtn } from "./Glass.jsx";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 
 /**
  * Reusable delete confirmation modal with 2-step process:
@@ -59,16 +60,8 @@ export default function DeleteConfirmationModal({
 
   const handleProceedToPassword = () => setStep(2);
 
-  // Escape closes (unless a delete is in flight), like other modals.
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") handleClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, isDeleting]);
+  // Shared trap/Esc/restore; handleClose already refuses while deleting.
+  const modalRef = useModalFocusTrap({ isOpen, onClose: handleClose });
 
   const handleConfirmDelete = async () => {
     if (!onConfirm) return;
@@ -93,6 +86,8 @@ export default function DeleteConfirmationModal({
 
   return (
     <div
+      ref={modalRef}
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center"
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
@@ -132,7 +127,7 @@ export default function DeleteConfirmationModal({
                   This action cannot be undone.
                 </p>
                 <div className="flex justify-end gap-2">
-                  <GlassBtn className={`min-w-[100px] ${tintGlass}`} onClick={handleClose}>
+                  <GlassBtn data-autofocus className={`min-w-[100px] ${tintGlass}`} onClick={handleClose}>
                     Cancel
                   </GlassBtn>
                   <GlassBtn className={`min-w-[140px] ${tintRed}`} onClick={handleProceedToPassword}>

@@ -10,6 +10,7 @@ import {
 } from "@heroicons/react/24/solid";
 import HomeUseQuickIssue from "@/components/HomeUseQuickIssue.jsx";
 import { TREATMENT_LABELS, formatRs } from "@/utils/homeUse.js";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 
 const inputClass =
   "h-10 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 text-sm font-semibold text-gray-900 dark:text-slate-100";
@@ -78,7 +79,7 @@ export default function HomeUsePage() {
     }
   }, []);
 
-  useEffect(() => { document.title = "Home / Personal Use - Karobar App"; }, []);
+  usePageTitle("Home / Personal Use - Karobar App");
   useEffect(() => { if (tab === "issues") loadIssues(); }, [tab, loadIssues]);
   useEffect(() => { if (tab === "report") loadReport(); }, [tab, loadReport]);
   useEffect(() => { if (tab === "categories") loadCategories(); }, [tab, loadCategories]);

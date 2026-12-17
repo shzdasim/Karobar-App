@@ -78,7 +78,7 @@ const TAX_TYPE_OPTIONS = [
 const CLASS_BADGES = {
   asset: "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800",
   liability: "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800",
-  equity: "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800",
+  equity: "bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800",
   revenue: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800",
   expense: "bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800",
 };
@@ -702,16 +702,16 @@ export default function AccountingPage() {
               </div>
 
               {/* Owner's Equity */}
-              <div className="px-5 py-3.5 border-y border-gray-200/70 dark:border-slate-800 bg-purple-50/60 dark:bg-purple-950/30 flex items-center justify-between mt-2">
+              <div className="px-5 py-3.5 border-y border-gray-200/70 dark:border-slate-800 bg-teal-50/60 dark:bg-teal-950/30 flex items-center justify-between mt-2">
                 <div>
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-purple-900 dark:text-purple-200">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-teal-900 dark:text-teal-200">
                     Owner's Equity (3000 Series)
                   </h2>
                   <p className="text-[11px] text-gray-500 dark:text-slate-400">
                     Capital, Drawings & Retained Earnings
                   </p>
                 </div>
-                <span className="text-sm font-black font-mono text-purple-700 dark:text-purple-300">
+                <span className="text-sm font-black font-mono text-teal-700 dark:text-teal-300">
                   {formatCurrency(bs.total_equity)}
                 </span>
               </div>
@@ -1025,7 +1025,7 @@ export default function AccountingPage() {
 
             <div className="p-4 rounded-xl border border-gray-200/70 dark:border-slate-800 space-y-2.5 flex flex-col justify-between">
               <div className="space-y-2.5">
-                <div className="text-xs font-bold uppercase text-purple-700 dark:text-purple-400">
+                <div className="text-xs font-bold uppercase text-teal-700 dark:text-teal-400">
                   3. Financing Cash Flows
                 </div>
                 <div className="flex justify-between text-xs">

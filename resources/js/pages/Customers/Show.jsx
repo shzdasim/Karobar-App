@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 import toast from "react-hot-toast";
 import {
   ArrowLeftIcon,
@@ -78,11 +79,9 @@ export default function ShowCustomer() {
     }
   }, [id]);
 
-  useEffect(() => {
-    document.title = customer?.name
-      ? `${customer.name} - Customer Details - Karobar App`
-      : "Customer Details - Karobar App";
-  }, [customer?.name]);
+  usePageTitle(customer?.name
+    ? `${customer.name} - Customer Details - Karobar App`
+    : "Customer Details - Karobar App");
 
   useEffect(() => {
     if (permsLoading || !can.view) return;

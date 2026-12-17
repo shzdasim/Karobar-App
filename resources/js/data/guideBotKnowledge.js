@@ -822,13 +822,13 @@ export const SCREEN_GUIDES = {
         "Scan product barcodes directly or press F3 to search products by name.",
         "Adjust quantities, batch selection, or line discount % if needed.",
         "Select Customer (defaults to Walk-In Customer) and choose Payment Method (Cash, Card, Mobile Wallet, or Split).",
-        "Enter Cash Given to see Change Due, then click Complete Sale (or press F9 / Ctrl+Enter) to print receipt.",
+        "Enter Cash Given to see Change Due, then click Complete Sale (or press F4 / Alt+S) to print receipt.",
       ],
       ur: [
         "بارکوڈ اسکینر سے آئٹم اسکین کریں یا نام سے تلاش کرنے کے لیے F3 دبائیں۔",
         "ضرورت ہو تو مقدار، بیچ یا ڈسکاؤنٹ تبدیل کریں۔",
         "گاہک منتخب کریں (عام گاہک کے لیے Walk-In خودکار سلیکٹ ہوتا ہے) اور ادائیگی کا طریقہ (Cash/Card/Wallet) چنیں۔",
-        "گاہک کی دی گئی رقم لکھیں تاکہ بقایا (Change) نظر آ جائے، اور بل مکمل کرنے کے لیے F9 یا Complete Sale دبائیں۔",
+        "گاہک کی دی گئی رقم لکھیں تاکہ بقایا (Change) نظر آ جائے، اور بل مکمل کرنے کے لیے Alt+S یا Complete Sale دبائیں۔",
       ],
     },
     impacts: {
@@ -839,7 +839,7 @@ export const SCREEN_GUIDES = {
       { keys: ["F2"], en: "Focus Manual Barcode / SKU Input", ur: "مینوئل بارکوڈ خانے میں جائیں" },
       { keys: ["F3"], en: "Focus Product Name Search", ur: "نام سے پروڈکٹ سرچ کریں" },
       { keys: ["F8"], en: "Park / Hold Current Cart", ur: "موجودہ بل ہولڈ (Park) کریں" },
-      { keys: ["F9"], en: "Complete Checkout & Print", ur: "بل محفوظ اور پرنٹ کریں" },
+      { keys: ["Alt+S"], en: "Complete Checkout & Print", ur: "بل محفوظ اور پرنٹ کریں" },
     ],
     faqs: [
       {
@@ -998,13 +998,13 @@ export const SCREEN_GUIDES = {
         "Select Customer (or keep Walk-in Customer) and set Invoice Type (Cash/Debit).",
         "Search and select a Product in the first row, verify Batch/Expiry, and enter Quantity.",
         "Apply any item-level or invoice-level discount and enter Total Received / Cash Given.",
-        "Press Ctrl+Enter (or F9 / Save button) to finalize and print the invoice.",
+        "Press Alt+S (or the Save button) to finalize and print the invoice.",
       ],
       ur: [
         "گاہک منتخب کریں اور بل کی قسم (نقد یا ادھار) طے کریں۔",
         "پہلی لائن میں پروڈکٹ سرچ کریں، بیچ چیک کریں اور مقدار (Quantity) درج کریں۔",
         "اگر کوئی ڈسکاؤنٹ دینا ہو تو درج کریں اور وصول شدہ رقم لکھیں۔",
-        "بل مکمل اور پرنٹ کرنے کے لیے Ctrl+Enter یا Save بٹن دبائیں۔",
+        "بل مکمل اور پرنٹ کرنے کے لیے Alt+S یا Save بٹن دبائیں۔",
       ],
     },
     impacts: {
@@ -1056,12 +1056,12 @@ export const SCREEN_GUIDES = {
       en: [
         "Select the Wholesale Customer and set the payment Due Date.",
         "Choose Wholesale Pricing Mode (Unit or Pack) and add product lines.",
-        "Enter amount received (if partial/cash) or leave 0 for full credit billing, then press Ctrl+Enter to save.",
+        "Enter amount received (if partial/cash) or leave 0 for full credit billing, then press Alt+S to save.",
       ],
       ur: [
         "ہول سیل گاہک منتخب کریں اور ادائیگی کی تاریخ (Due Date) درج کریں۔",
         "پروڈکٹس شامل کریں، بیچ اور مقدار درج کریں۔",
-        "وصول شدہ رقم لکھیں (یا مکمل ادھار کے لیے 0 رہنے دیں) اور Ctrl+Enter سے محفوظ کریں۔",
+        "وصول شدہ رقم لکھیں (یا مکمل ادھار کے لیے 0 رہنے دیں) اور Alt+S سے محفوظ کریں۔",
       ],
     },
     impacts: {
@@ -1142,8 +1142,8 @@ export const SCREEN_GUIDES = {
       ur: ["بل میں تبدیلی کرنے پر پرانا اسٹاک اور کھاتہ خودکار ایڈجسٹ ہو جاتا ہے۔", "تبدیلی کا مکمل آڈٹ ریکارڈ محفوظ رہتا ہے۔"],
     },
     steps: {
-      en: ["Update the required line items or quantities.", "Press Ctrl+Enter or Save to commit the updated invoice."],
-      ur: ["مطلوبہ آئٹمز یا مقدار تبدیل کریں۔", "تبدیلیاں محفوظ کرنے کے لیے Ctrl+Enter یا Save دبائیں۔"],
+      en: ["Update the required line items or quantities.", "Press Alt+S or Save to commit the updated invoice."],
+      ur: ["مطلوبہ آئٹمز یا مقدار تبدیل کریں۔", "تبدیلیاں محفوظ کرنے کے لیے Alt+S یا Save دبائیں۔"],
     },
     impacts: { en: "Reconciles product batch stock, customer ledger, and GL postings.", ur: "اسٹاک، بیچ اور کسٹمر کھاتے کو نئے بل کے مطابق اپڈیٹ کرتا ہے۔" },
     shortcuts: [{ keys: ["Ctrl", "Enter"], en: "Save Updated Invoice", ur: "ترمیم شدہ بل محفوظ کریں" }],
@@ -1234,16 +1234,16 @@ export const SCREEN_GUIDES = {
     },
     steps: {
       en: [
-        "Select the Supplier (Alt+S) and enter the Supplier's Invoice Number and Date.",
+        "Select the Supplier and enter the Supplier's Invoice Number and Date.",
         "Add products row by row (or load from a Purchase Order), entering Batch #, Expiry, Packs/Units, Purchase Price, Bonus, and Sale Price.",
         "Enter any Paid Amount (and select payment account) or leave as payable on credit.",
-        "Press Ctrl+Enter (or Save) to post the purchase bill and add stock.",
+        "Press Alt+S (or Save) to post the purchase bill and add stock.",
       ],
       ur: [
-        "سپلائر منتخب کریں (Alt+S) اور سپلائر کا بل نمبر اور تاریخ لکھیں۔",
+        "سپلائر منتخب کریں اور سپلائر کا بل نمبر اور تاریخ لکھیں۔",
         "پروڈکٹس شامل کریں اور ہر لائن میں بیچ نمبر، ایکسپائری، پیک کی تعداد، قیمتِ خرید، بونس اور قیمتِ فروخت درج کریں۔",
         "اگر موقع پر کچھ رقم ادا کی ہے تو Paid خانے میں لکھیں ورنہ ادھار کھاتے کے لیے خالی چھوڑ دیں۔",
-        "بل محفوظ کرنے اور اسٹاک بڑھانے کے لیے Ctrl+Enter یا Save دبائیں۔",
+        "بل محفوظ کرنے اور اسٹاک بڑھانے کے لیے Alt+S یا Save دبائیں۔",
       ],
     },
     impacts: {
@@ -1302,7 +1302,7 @@ export const SCREEN_GUIDES = {
       ur: ["تبدیلی محفوظ کرنے پر اسٹاک، بیچ اور سپلائر کا کھاتہ خودکار طور پر نئے حساب سے ایڈجسٹ ہو جاتا ہے۔"],
     },
     steps: {
-      en: ["Adjust the necessary rows and press Ctrl+Enter or Save."],
+      en: ["Adjust the necessary rows and press Alt+S or Save."],
       ur: ["مطلوبہ تبدیلی کریں اور Save بٹن دبائیں۔"],
     },
     impacts: { en: "Updates inward stock, batches, and supplier ledger balance.", ur: "اسٹاک اور سپلائر کھاتے کو اپڈیٹ کرتا ہے۔" },
@@ -1615,12 +1615,12 @@ export const SCREEN_GUIDES = {
       en: [
         "Select the Supplier and optionally pick the original Purchase Invoice.",
         "Enter the returned packs/units for each item and verify the return rate.",
-        "Click Save (or Ctrl+Enter) to post the purchase return.",
+        "Click Save (or Alt+S) to post the purchase return.",
       ],
       ur: [
         "سپلائر منتخب کریں اور چاہیں تو اصل پرچیز انوائس منتخب کریں۔",
         "واپس بھیجے جانے والے یونٹس یا پیک درج کریں۔",
-        "محفوظ کرنے کے لیے Save یا Ctrl+Enter دبائیں۔",
+        "محفوظ کرنے کے لیے Save یا Alt+S دبائیں۔",
       ],
     },
     impacts: {

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import {
@@ -28,6 +29,7 @@ export default function InvoiceDraftsModal({
   type = "sale_retail",
 }) {
   const { isDark } = useTheme();
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
 
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -104,6 +106,7 @@ export default function InvoiceDraftsModal({
       }
 
       if (e.altKey && e.key.toLowerCase() === "n") {
+        e.stopPropagation(); // Alt+N new-blank exists only in this dialog
         e.preventDefault();
         onStartBlank && onStartBlank();
         onClose();
@@ -183,6 +186,8 @@ export default function InvoiceDraftsModal({
       onMouseDown={handleMouseDown}
       onClick={handleBackdropClick}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeIn cursor-default"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
     >

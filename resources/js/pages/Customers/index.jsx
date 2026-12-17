@@ -30,6 +30,7 @@ import {
 import CustomerImportModal from "@/components/CustomerImportModal.jsx";
 import ProductSearchInput from "@/components/ProductSearchInput.jsx";
 import RegularRefillReminderModal from "@/components/RegularRefillReminderModal.jsx";
+import WhatsAppSendConfirm from "@/components/WhatsAppSendConfirm.jsx";
 import { getReactSelectStyles } from "@/components/ExpiryReturnPolicyFields.jsx";
 import { usePermissions, Guard } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext";
@@ -61,6 +62,10 @@ export default function CustomersIndex() {
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [bulkSending, setBulkSending] = useState(false);
+  // Bulk WhatsApp never fires on one click: confirm + preview first.
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkPreview, setBulkPreview] = useState(null);
+  const [bulkPreviewLoading, setBulkPreviewLoading] = useState(false);
 
   // Reminder modal state
   const [reminderCustomer, setReminderCustomer] = useState(null);
@@ -111,6 +116,8 @@ export default function CustomersIndex() {
   // Alt + N -> Open Create Customer page
   useEffect(() => {
     const onKeyDown = (e) => {
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable) return;
       if (e.altKey && (e.key || "").toLowerCase() === "n") {
         if (!can.create) return;
         e.preventDefault();
@@ -186,6 +193,40 @@ export default function CustomersIndex() {
       toast.error(
         err?.response?.data?.message || "Failed to advance refill date"
       );
+    }
+  };
+
+  const bulkRecipients = () =>
+    dueRegularCustomers
+      .filter((c) => c.stock_ready !== false)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        phone: c.phone || "",
+        detail: c.next_refill_date
+          ? `due ${String(c.next_refill_date).slice(0, 10)}`
+          : "",
+      }));
+
+  const openBulkConfirm = async () => {
+    const recipients = bulkRecipients();
+    if (!recipients.some((r) => r.phone)) {
+      toast.error("No due regular customers with ready stock and a phone number to remind.");
+      return;
+    }
+    setBulkConfirmOpen(true);
+    setBulkPreview(null);
+    setBulkPreviewLoading(true);
+    try {
+      const first = recipients.find((r) => r.phone);
+      const { data } = await axios.get(
+        `/api/customers/${first.id}/refill-reminder-preview`
+      );
+      setBulkPreview(data.message || null);
+    } catch {
+      setBulkPreview(null);
+    } finally {
+      setBulkPreviewLoading(false);
     }
   };
 
@@ -615,7 +656,7 @@ export default function CustomersIndex() {
             <button
               type="button"
               disabled={bulkSending}
-              onClick={() => handleBulkSendReminders(true)}
+              onClick={openBulkConfirm}
               className="h-9 px-4 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-2xs cursor-pointer"
             >
               {bulkSending ? (
@@ -1035,6 +1076,22 @@ export default function CustomersIndex() {
           } else {
             fetchCustomers();
           }
+        }}
+      />
+
+      <WhatsAppSendConfirm
+        open={bulkConfirmOpen}
+        title="Send WhatsApp refill reminders?"
+        recipients={bulkConfirmOpen ? bulkRecipients() : []}
+        previewMessage={bulkPreview}
+        previewLoading={bulkPreviewLoading}
+        previewNote="Preview shows the first customer's message; each customer gets the same wording with their own name and due date."
+        sending={bulkSending}
+        confirmLabel="Send to all listed"
+        onCancel={() => setBulkConfirmOpen(false)}
+        onConfirm={async () => {
+          setBulkConfirmOpen(false);
+          await handleBulkSendReminders(true);
         }}
       />
 

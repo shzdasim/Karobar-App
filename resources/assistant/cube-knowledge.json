@@ -1986,13 +1986,13 @@
           "Scan product barcodes directly or press F3 to search products by name.",
           "Adjust quantities, batch selection, or line discount % if needed.",
           "Select Customer (defaults to Walk-In Customer) and choose Payment Method (Cash, Card, Mobile Wallet, or Split).",
-          "Enter Cash Given to see Change Due, then click Complete Sale (or press F9 / Ctrl+Enter) to print receipt."
+          "Enter Cash Given to see Change Due, then click Complete Sale (or press F4 / Alt+S) to print receipt."
         ],
         "ur": [
           "بارکوڈ اسکینر سے آئٹم اسکین کریں یا نام سے تلاش کرنے کے لیے F3 دبائیں۔",
           "ضرورت ہو تو مقدار، بیچ یا ڈسکاؤنٹ تبدیل کریں۔",
           "گاہک منتخب کریں (عام گاہک کے لیے Walk-In خودکار سلیکٹ ہوتا ہے) اور ادائیگی کا طریقہ (Cash/Card/Wallet) چنیں۔",
-          "گاہک کی دی گئی رقم لکھیں تاکہ بقایا (Change) نظر آ جائے، اور بل مکمل کرنے کے لیے F9 یا Complete Sale دبائیں۔"
+          "گاہک کی دی گئی رقم لکھیں تاکہ بقایا (Change) نظر آ جائے، اور بل مکمل کرنے کے لیے Alt+S یا Complete Sale دبائیں۔"
         ]
       },
       "impacts": {
@@ -2023,7 +2023,7 @@
         },
         {
           "keys": [
-            "F9"
+            "Alt+S"
           ],
           "en": "Complete Checkout & Print",
           "ur": "بل محفوظ اور پرنٹ کریں"
@@ -2434,13 +2434,13 @@
           "Select Customer (or keep Walk-in Customer) and set Invoice Type (Cash/Debit).",
           "Search and select a Product in the first row, verify Batch/Expiry, and enter Quantity.",
           "Apply any item-level or invoice-level discount and enter Total Received / Cash Given.",
-          "Press Ctrl+Enter (or F9 / Save button) to finalize and print the invoice."
+          "Press Alt+S (or the Save button) to finalize and print the invoice."
         ],
         "ur": [
           "گاہک منتخب کریں اور بل کی قسم (نقد یا ادھار) طے کریں۔",
           "پہلی لائن میں پروڈکٹ سرچ کریں، بیچ چیک کریں اور مقدار (Quantity) درج کریں۔",
           "اگر کوئی ڈسکاؤنٹ دینا ہو تو درج کریں اور وصول شدہ رقم لکھیں۔",
-          "بل مکمل اور پرنٹ کرنے کے لیے Ctrl+Enter یا Save بٹن دبائیں۔"
+          "بل مکمل اور پرنٹ کرنے کے لیے Alt+S یا Save بٹن دبائیں۔"
         ]
       },
       "impacts": {
@@ -2595,12 +2595,12 @@
         "en": [
           "Select the Wholesale Customer and set the payment Due Date.",
           "Choose Wholesale Pricing Mode (Unit or Pack) and add product lines.",
-          "Enter amount received (if partial/cash) or leave 0 for full credit billing, then press Ctrl+Enter to save."
+          "Enter amount received (if partial/cash) or leave 0 for full credit billing, then press Alt+S to save."
         ],
         "ur": [
           "ہول سیل گاہک منتخب کریں اور ادائیگی کی تاریخ (Due Date) درج کریں۔",
           "پروڈکٹس شامل کریں، بیچ اور مقدار درج کریں۔",
-          "وصول شدہ رقم لکھیں (یا مکمل ادھار کے لیے 0 رہنے دیں) اور Ctrl+Enter سے محفوظ کریں۔"
+          "وصول شدہ رقم لکھیں (یا مکمل ادھار کے لیے 0 رہنے دیں) اور Alt+S سے محفوظ کریں۔"
         ]
       },
       "impacts": {
@@ -2862,11 +2862,11 @@
       "steps": {
         "en": [
           "Update the required line items or quantities.",
-          "Press Ctrl+Enter or Save to commit the updated invoice."
+          "Press Alt+S or Save to commit the updated invoice."
         ],
         "ur": [
           "مطلوبہ آئٹمز یا مقدار تبدیل کریں۔",
-          "تبدیلیاں محفوظ کرنے کے لیے Ctrl+Enter یا Save دبائیں۔"
+          "تبدیلیاں محفوظ کرنے کے لیے Alt+S یا Save دبائیں۔"
         ]
       },
       "impacts": {
@@ -3106,16 +3106,16 @@
       },
       "steps": {
         "en": [
-          "Select the Supplier (Alt+S) and enter the Supplier's Invoice Number and Date.",
+          "Select the Supplier and enter the Supplier's Invoice Number and Date.",
           "Add products row by row (or load from a Purchase Order), entering Batch #, Expiry, Packs/Units, Purchase Price, Bonus, and Sale Price.",
           "Enter any Paid Amount (and select payment account) or leave as payable on credit.",
-          "Press Ctrl+Enter (or Save) to post the purchase bill and add stock."
+          "Press Alt+S (or Save) to post the purchase bill and add stock."
         ],
         "ur": [
-          "سپلائر منتخب کریں (Alt+S) اور سپلائر کا بل نمبر اور تاریخ لکھیں۔",
+          "سپلائر منتخب کریں اور سپلائر کا بل نمبر اور تاریخ لکھیں۔",
           "پروڈکٹس شامل کریں اور ہر لائن میں بیچ نمبر، ایکسپائری، پیک کی تعداد، قیمتِ خرید، بونس اور قیمتِ فروخت درج کریں۔",
           "اگر موقع پر کچھ رقم ادا کی ہے تو Paid خانے میں لکھیں ورنہ ادھار کھاتے کے لیے خالی چھوڑ دیں۔",
-          "بل محفوظ کرنے اور اسٹاک بڑھانے کے لیے Ctrl+Enter یا Save دبائیں۔"
+          "بل محفوظ کرنے اور اسٹاک بڑھانے کے لیے Alt+S یا Save دبائیں۔"
         ]
       },
       "impacts": {
@@ -3399,7 +3399,7 @@
       },
       "steps": {
         "en": [
-          "Adjust the necessary rows and press Ctrl+Enter or Save."
+          "Adjust the necessary rows and press Alt+S or Save."
         ],
         "ur": [
           "مطلوبہ تبدیلی کریں اور Save بٹن دبائیں۔"
@@ -4199,12 +4199,12 @@
         "en": [
           "Select the Supplier and optionally pick the original Purchase Invoice.",
           "Enter the returned packs/units for each item and verify the return rate.",
-          "Click Save (or Ctrl+Enter) to post the purchase return."
+          "Click Save (or Alt+S) to post the purchase return."
         ],
         "ur": [
           "سپلائر منتخب کریں اور چاہیں تو اصل پرچیز انوائس منتخب کریں۔",
           "واپس بھیجے جانے والے یونٹس یا پیک درج کریں۔",
-          "محفوظ کرنے کے لیے Save یا Ctrl+Enter دبائیں۔"
+          "محفوظ کرنے کے لیے Save یا Alt+S دبائیں۔"
         ]
       },
       "impacts": {
@@ -13600,11 +13600,11 @@
         "post & print"
       ],
       "title": {
-        "en": "Save & Print Receipt Button (F9)",
-        "ur": "محفوظ اور پرنٹ کریں (Save & Print — F9)"
+        "en": "Save & Print Receipt Button (Alt+S)",
+        "ur": "محفوظ اور پرنٹ کریں (Save & Print — Alt+S)"
       },
-      "en": "**What this button does:** Validates and posts the transaction (updating stock, cash drawer, and ledgers) and **immediately opens the thermal/A4 print dialog** for the customer or supplier receipt.\n**Keyboard Shortcut:** Press `F9` from anywhere on the billing screen.",
-      "ur": "**یہ بٹن کیا کرتا ہے:** بل کو محفوظ کر کے اسٹاک اور کھاتے اپڈیٹ کرتا ہے اور ساتھ ہی رسید پرنٹ کرنے کے لیے پرنٹر ڈائیلاگ کھول دیتا ہے۔ شارٹ کٹ: `F9`۔"
+      "en": "**What this button does:** Validates and posts the transaction (updating stock, cash drawer, and ledgers) and **immediately opens the thermal/A4 print dialog** for the customer or supplier receipt.\n**Keyboard Shortcut:** Press `Alt+S` from anywhere on the billing screen.",
+      "ur": "**یہ بٹن کیا کرتا ہے:** بل کو محفوظ کر کے اسٹاک اور کھاتے اپڈیٹ کرتا ہے اور ساتھ ہی رسید پرنٹ کرنے کے لیے پرنٹر ڈائیلاگ کھول دیتا ہے۔ شارٹ کٹ: `Alt+S`۔"
     },
     {
       "id": "control:41",
@@ -14043,11 +14043,11 @@
         "cash drawer"
       ],
       "title": {
-        "en": "Cash Register / Shift Drawer Shortcut (Alt+C)",
-        "ur": "کیش رجسٹر / گلے کا بٹن (Alt+C)"
+        "en": "Cash Register / Shift Drawer Shortcut (Alt+D)",
+        "ur": "کیش رجسٹر / گلے کا بٹن (Alt+D)"
       },
-      "en": "**What this topbar button does:** Opens the **Cash Register & Shift Reconciliation** screen (or press `Alt+C` anytime) to view live counter cash, record cash in/out, or close the shift with a Z-Report.",
-      "ur": "**یہ بٹن کیا کرتا ہے:** کیش رجسٹر (گلے کا حساب) کھولتا ہے جہاں آپ موجودہ کیش بیلنس دیکھ سکتے ہیں اور شفٹ کلوز کر سکتے ہیں۔ شارٹ کٹ: `Alt+C`۔"
+      "en": "**What this topbar button does:** Opens the **Cash Register & Shift Reconciliation** screen (or press `Alt+D` anytime) to view live counter cash, record cash in/out, or close the shift with a Z-Report.",
+      "ur": "**یہ بٹن کیا کرتا ہے:** کیش رجسٹر (گلے کا حساب) کھولتا ہے جہاں آپ موجودہ کیش بیلنس دیکھ سکتے ہیں اور شفٹ کلوز کر سکتے ہیں۔ شارٹ کٹ: `Alt+D`۔"
     },
     {
       "id": "control:69",

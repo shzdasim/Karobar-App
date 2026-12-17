@@ -49,7 +49,7 @@ export function normalizeDialogPrintResult(result) {
 
 // ---- Current document print target -------------------------------------
 // Printable pages publish the Settings-template URL of the document on
-// screen so Ctrl+P / Cmd+P / Alt+P and window.print() open the popup for
+// screen so Ctrl+P / Cmd+P and window.print() open the popup for
 // THAT document, never the on-screen app page. mintUrl (the print-url
 // endpoint) lets the popup re-mint a signed URL when the template
 // changes. Pages must clear it on unmount.
@@ -59,7 +59,10 @@ export function setDocumentPrintUrl(url, meta = {}) {
     let abs = String(url);
     try { abs = new URL(abs, window.location.origin).href; } catch { /* keep raw */ }
     window.__karobarPrintUrl = abs;
-    window.__karobarPrintContext = { url: abs, ...meta };
+    // Stamp the publishing page: a context left behind by a page that
+    // forgot to clear it (e.g. ledgers) must never hijack Ctrl+P on a
+    // later page (audit 2026-12-17).
+    window.__karobarPrintContext = { url: abs, pathname: window.location.pathname, ...meta };
   } else {
     delete window.__karobarPrintUrl;
     delete window.__karobarPrintContext;
@@ -74,7 +77,14 @@ export function clearDocumentPrintUrl() {
 
 export function getDocumentPrintContext() {
   if (typeof window === "undefined") return null;
-  if (window.__karobarPrintContext?.url) return window.__karobarPrintContext;
+  const ctx = window.__karobarPrintContext;
+  if (ctx?.url) {
+    if (ctx.pathname && ctx.pathname !== window.location.pathname) {
+      clearDocumentPrintUrl(); // stale: published by another page
+      return null;
+    }
+    return ctx;
+  }
   if (window.__karobarPrintUrl) return { url: window.__karobarPrintUrl };
   return null;
 }
@@ -148,7 +158,7 @@ export function openPrintPopupForCurrentDocument() {
 }
 
 let installed = false;
-// Global Ctrl+P / Cmd+P / Alt+P + window.print() override. Capture phase
+// Global Ctrl+P / Cmd+P + window.print() override. Capture phase
 // so no page handler or browser default can print the app page.
 export function installPrintPopupShortcuts() {
   if (installed || typeof window === "undefined") return;
@@ -163,8 +173,7 @@ export function installPrintPopupShortcuts() {
     "keydown",
     (e) => {
       if (e.__karobarPrintHandled) return;
-      const hasDocument = Boolean(getDocumentPrintContext());
-      if (!isPrintShortcut(e, { hasDocument })) return;
+      if (!isPrintShortcut(e)) return;
       e.__karobarPrintHandled = true;
       e.preventDefault();
       e.stopPropagation();

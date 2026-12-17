@@ -336,20 +336,13 @@ export default function PurchaseInvoiceShow() {
         e.preventDefault();
         setSearchOpen(true);
       }
-      if (k === "p" || e.code === "KeyP") {
-        e.preventDefault();
-        handlePrint();
-      }
+      // Alt+P = global product search; print is Ctrl+P only.
       if (k === "e" || e.code === "KeyE") {
         if (!can.update || inv?.status === "reversed") return;
         e.preventDefault();
         navigate(`/purchase-invoices/${id}/edit`);
       }
-      if (k === "d" || e.code === "KeyD") {
-        if (!can.delete) return;
-        e.preventDefault();
-        openDeleteModal();
-      }
+      // Alt+D = global Cash Drawer; delete has no Alt shortcut.
       if (k === "n" || e.code === "KeyN") {
         if (!can.create) return;
         e.preventDefault();
@@ -456,7 +449,7 @@ export default function PurchaseInvoiceShow() {
                 )}
               </div>
               <p className="purchase-show-shortcuts text-[10px] mt-0.5 hidden sm:block truncate">
-                Alt+F search · Alt+E edit · Alt+P print · Alt+D delete · Alt+N new · Alt+B back
+                Alt+F search · Alt+E edit · Ctrl+P print · Alt+N new · Alt+B back
               </p>
             </div>
           </div>
@@ -511,7 +504,7 @@ export default function PurchaseInvoiceShow() {
               onClick={handlePrint}
               className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-all duration-200 ${btnSecondary.className}`}
               style={btnSecondary.style}
-              title="Print GRN / Purchase Invoice (Alt+P)"
+              title="Print GRN / Purchase Invoice (Ctrl+P)"
             >
               <PrinterIcon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Print</span>
@@ -601,7 +594,7 @@ export default function PurchaseInvoiceShow() {
                 onClick={openDeleteModal}
                 className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-all duration-200 ${btnDanger.className}`}
                 style={btnDanger.style}
-                title="Delete Invoice (Alt+D)"
+                title="Delete Invoice"
               >
                 <TrashIcon className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Delete</span>

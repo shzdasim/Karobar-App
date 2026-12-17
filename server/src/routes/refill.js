@@ -86,6 +86,17 @@ function serializePlan(row, today) {
   };
 }
 
+// The exact WhatsApp text a staff tap sends for this plan — shared by
+// the preview endpoint and the send action so the preview cannot drift
+// from what is actually sent.
+function planWhatsAppMessage(plan, settings) {
+  return refill.renderTemplate(settings.refill_whatsapp_template, {
+    customer_name: plan.customer_name, product_name: plan.product_name,
+    due_date: refill.dateOnly(plan.next_due_date) || refill.todayIso(),
+    store_name: settings.store_name,
+  });
+}
+
 async function getPlan(id) {
   const [rows] = await pool.query(`${PLAN_SELECT} WHERE rp.id = ? LIMIT 1`, [id]);
   return rows[0] || null;
@@ -285,6 +296,23 @@ router.delete('/refills/plans/:id', requirePerm(...MANAGE_PERMS), async (req, re
   } catch (e) { next(e); }
 });
 
+// Preview the exact WhatsApp text for one plan (confirm modal).
+// Read-only: sends nothing, records no event.
+router.get('/refills/plans/:id/whatsapp-preview', requirePerm(...READ_PERMS), async (req, res, next) => {
+  try {
+    const id = idParam(req, res); if (!id) return;
+    const settings = await refill.loadRefillSettings(pool);
+    const plan = await getPlan(id);
+    if (!plan) return res.status(404).json({ message: 'Refill plan not found' });
+    res.json({
+      message: planWhatsAppMessage(plan, settings),
+      customer_name: plan.customer_name,
+      customer_phone: plan.customer_phone,
+      product_name: plan.product_name,
+    });
+  } catch (e) { next(e); }
+});
+
 // Staff actions on a queue row. WhatsApp sends ONE message to ONE
 // patient when a staff member taps it — never automatic, never bulk.
 router.post('/refills/plans/:id/action', requirePerm(...MANAGE_PERMS), async (req, res, next) => {
@@ -315,11 +343,7 @@ router.post('/refills/plans/:id/action', requirePerm(...MANAGE_PERMS), async (re
       }
       const message = req.body?.message
         ? String(req.body.message).slice(0, 2000)
-        : refill.renderTemplate(settings.refill_whatsapp_template, {
-          customer_name: plan.customer_name, product_name: plan.product_name,
-          due_date: refill.dateOnly(plan.next_due_date) || today,
-          store_name: settings.store_name,
-        });
+        : planWhatsAppMessage(plan, settings);
       const result = await sendWhatsAppMessage({ phone: plan.customer_phone, message });
       if (!result.ok) {
         await recordEvent(plan, 'whatsapp_failed', {

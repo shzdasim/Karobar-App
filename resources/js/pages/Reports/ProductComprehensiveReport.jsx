@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -63,6 +64,9 @@ export default function ProductComprehensiveReport() {
   // Data + States
   const [data, setData] = useState({ product: null, transactions: [], summary: {} });
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [totalTransactions, setTotalTransactions] = useState(0);
   const [pdfLoading, setPdfLoading] = useState(false);
 
   // permissions
@@ -144,19 +148,30 @@ export default function ProductComprehensiveReport() {
       });
 
       const responseData = res.data || {};
+      // Server paginates transactions: { data: [...], total, ... }.
+      // Reading it as a bare array rendered every product as 0 rows.
+      const txnRows = Array.isArray(responseData.transactions)
+        ? responseData.transactions
+        : Array.isArray(responseData.transactions?.data)
+        ? responseData.transactions.data
+        : [];
+      setTotalTransactions(Number(responseData.transactions?.total ?? txnRows.length) || txnRows.length);
+      setHasLoaded(true);
+      setLoadError(false);
       setData({
         product: responseData.product || null,
-        transactions: Array.isArray(responseData.transactions) ? responseData.transactions : [],
+        transactions: txnRows,
         summary: responseData.summary || {},
       });
 
-      if (!responseData.transactions?.length) {
+      if (!txnRows.length) {
         toast("No transactions found for this product.");
       }
     } catch (err) {
       console.error(err);
       const msg = err.response?.data?.message || "Failed to fetch Product Comprehensive report";
       toast.error(msg);
+      setLoadError(true);
       setData({ product: null, transactions: [], summary: {} });
     } finally {
       setLoading(false);
@@ -264,7 +279,7 @@ export default function ProductComprehensiveReport() {
               <h1 className="products-title">Product Comprehensive Report</h1>
               <p className="products-subtitle">
                 <Squares2X2Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{transactions.length} transactions</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded, label: totalTransactions > transactions.length ? `Showing ${transactions.length} of ${totalTransactions} transactions` : `${totalTransactions} transactions` })}</span>
               </p>
             </div>
           </div>
@@ -482,7 +497,7 @@ export default function ProductComprehensiveReport() {
                         Loading…
                       </span>
                     ) : (
-                      `${transactions.length} entries`
+                      totalTransactions > transactions.length ? `Showing ${transactions.length} of ${totalTransactions} entries` : `${transactions.length} entries`
                     )}
                   </p>
                 </div>

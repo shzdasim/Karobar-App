@@ -12,6 +12,8 @@ import "filepond-plugin-image-preview/dist/filepond-plugin-image-preview.css";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import PageSkeleton from "@/components/PageSkeleton.jsx";
+import useRovingTabs from "@/hooks/useRovingTabs.js";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import { GlassCard } from "@/components/Glass.jsx";
 
 import {
@@ -155,6 +157,8 @@ function resolveHashDestination(rawHash) {
 }
 
 export default function Setting() {
+  const { tabListProps, tabProps } = useRovingTabs();
+  const formArrowRef = useFormArrowNavigation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const { isDark, theme } = useTheme();
@@ -1031,6 +1035,7 @@ export default function Setting() {
           role="tablist"
           aria-orientation="horizontal"
           aria-label="Settings categories"
+          {...tabListProps}
         >
           {visibleSettingGroups.map((group, groupIndex) => (
             <div
@@ -1057,6 +1062,7 @@ export default function Setting() {
                       data-settings-tab={item.id}
                       aria-selected={isActive}
                       aria-controls={`settings-panel-${item.id}`}
+                      {...tabProps(isActive)}
                       title={item.subtitle}
                       onClick={(e) => {
                         selectSettingsTab(item.id, e.currentTarget);
@@ -1089,6 +1095,7 @@ export default function Setting() {
 
       {/* ===== Full-width settings content ===== */}
       <div
+        ref={formArrowRef}
         id={`settings-panel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`settings-tab-${activeTab}`}

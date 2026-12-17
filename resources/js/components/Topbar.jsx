@@ -35,6 +35,7 @@ import {
   splitNotifyBatch,
 } from "@/utils/whatsappFresh.js";
 import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
+import { dispatchGlobalShortcut, GLOBAL_SHORTCUT_EVENTS } from "./GlobalShortcuts.jsx";
 import {
   isKarobarDocumentDrag,
   parseDocumentDragPayload,
@@ -51,14 +52,12 @@ import {
   playWhatsAppNotificationSound,
 } from "@/utils/whatsappNotificationSound.js";
 
-const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
-const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
-const KeyboardShortcutsModal = lazy(() => import("@/components/KeyboardShortcutsModal.jsx"));
-const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
+// Global modals (product/page search, shortcuts guide, guide bot,
+// cash drawer, accounts) are owned by GlobalShortcuts at the app root
+// so their Alt shortcuts also work in the fullscreen POS. Buttons here
+// only dispatch the open-* events.
 const NotificationCenter = lazy(() => import("./NotificationCenter.jsx"));
 const WhatsAppPopup = lazy(() => import("./WhatsAppPopup.jsx"));
-const CashDrawerModal = lazy(() => import("./CashDrawerModal.jsx"));
-const AccountsModal = lazy(() => import("./AccountsModal.jsx"));
 
 function formatRemaining(ms) {
   if (ms == null) return "Perpetual";
@@ -98,7 +97,6 @@ export default function Topbar({
   const { loading: permsLoading, has } = usePermissions();
 
   // Cash Drawer Register state
-  const [drawerModalOpen, setDrawerModalOpen] = useState(false);
   const [drawerStatus, setDrawerStatus] = useState({ isOpen: false, expected: 0, loading: true });
   const canViewDrawer =
     has("cash-drawer.view") ||
@@ -111,20 +109,9 @@ export default function Topbar({
     has("cash-drawer.transaction");
 
   // Financial Accounts state
-  const [accountsModalOpen, setAccountsModalOpen] = useState(false);
   const [accountsStatus, setAccountsStatus] = useState({ total_balance: 0, loading: true });
 
-  // Product Search Modal state (opens anywhere with Alt+P)
-  const [productSearchModalOpen, setProductSearchModalOpen] = useState(false);
-
-  // Page Navigation Search Modal state (opens anywhere with Alt+K)
-  const [pageSearchModalOpen, setPageSearchModalOpen] = useState(false);
-
-  // Keyboard Shortcuts Modal state (opens anywhere with ?)
-  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
-
-  // Screen-Aware Bilingual Feature Guide Bot state (opens anywhere with Alt+G and stays open across pages)
-  const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+  const [guideBotOpen] = useGuideBotOpenState();
 
   const canViewAccounts = has("account.view");
 
@@ -863,97 +850,8 @@ export default function Topbar({
   const getButtonClass = (baseColor, hoverColor, shadowColor) => 
     `inline-flex items-center gap-1.5 ${buttonStyleClass} px-3 py-1 text-xs font-semibold transition-colors focus:outline-hidden focus:ring-2 focus:ring-${baseColor}/50 relative z-50 ${isOutlined ? 'border-2' : 'shadow-xs'}`;
 
-  const openInNewTab = (path) => window.open(path, "_blank", "noopener,noreferrer");
-
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      const tag = (e.target?.tagName || "").toLowerCase();
-      const isTyping =
-        ["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable;
-
-      // ? (Shift+/) opens Shortcuts Modal when not typing
-      if (!isTyping && e.key === "?") {
-        e.preventDefault();
-        setShortcutsModalOpen(true);
-        return;
-      }
-
-      if (!e.altKey) return;
-
-      // Alt+P opens Product Search Modal anywhere in the software (even when focused in forms)
-      // Except on Sale Invoice Show (/sale-invoices/:id), where Alt+P prints the invoice
-      if (e.code === "KeyP" || (e.key || "").toLowerCase() === "p") {
-        const cleanPath = (window.location.pathname || "").replace(/\/+$/, "");
-        if (/^\/sale-invoices\/\d+$/.test(cleanPath)) {
-          return;
-        }
-        e.preventDefault();
-        setProductSearchModalOpen((v) => !v);
-        return;
-      }
-
-      // Alt+K opens Page Navigation Search modal anywhere in the software
-      if (e.code === "KeyK" || e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPageSearchModalOpen((v) => !v);
-        return;
-      }
-
-      // Alt+D opens Cash Drawer modal anywhere (only if user has operational drawer permissions)
-      if (e.code === "KeyD" || e.key.toLowerCase() === "d") {
-        e.preventDefault();
-        if (canOpenDrawerPopup) {
-          setDrawerModalOpen((v) => !v);
-        }
-        return;
-      }
-
-      // Alt+A opens Accounts Register modal anywhere
-      if (e.code === "KeyA" || e.key.toLowerCase() === "a") {
-        e.preventDefault();
-        setAccountsModalOpen((v) => !v);
-        return;
-      }
-
-      // Alt+G opens the Screen-Aware Bilingual Guide Bot anywhere
-      if (e.code === "KeyG" || e.key.toLowerCase() === "g") {
-        e.preventDefault();
-        setGuideBotOpen((v) => !v);
-        return;
-      }
-
-      if (isTyping) return;
-
-      if (e.code === "Digit1" || e.code === "Numpad1") {
-        e.preventDefault();
-        openInNewTab("/purchase-invoices/create");
-      } else if (e.code === "Digit2" || e.code === "Numpad2") {
-        e.preventDefault();
-        openInNewTab("/sale-invoices/create/retail");
-      } else if (e.key.toLowerCase() === "w") {
-        e.preventDefault();
-        openInNewTab("/sale-invoices/create/wholesale");
-      }
-    };
-
-    const onOpenSearch = () => setProductSearchModalOpen(true);
-    const onOpenPageSearch = () => setPageSearchModalOpen(true);
-    const onOpenShortcuts = () => setShortcutsModalOpen(true);
-    const onOpenGuideBot = () => setGuideBotOpen(true);
-
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("open-product-search", onOpenSearch);
-    window.addEventListener("open-page-search", onOpenPageSearch);
-    window.addEventListener("open-shortcuts-modal", onOpenShortcuts);
-    window.addEventListener("open-guide-bot", onOpenGuideBot);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("open-product-search", onOpenSearch);
-      window.removeEventListener("open-page-search", onOpenPageSearch);
-      window.removeEventListener("open-shortcuts-modal", onOpenShortcuts);
-      window.removeEventListener("open-guide-bot", onOpenGuideBot);
-    };
-  }, []);
+  // Global Alt shortcuts are handled once by GlobalShortcuts
+  // (utils/shortcutRegistry.js) — not here, so POS gets them too.
 
   useEffect(() => {
     function onClick(e) {
@@ -1017,7 +915,7 @@ export default function Topbar({
             {/* Quick Page Navigation Search (Alt+K) */}
             <button
               type="button"
-              onClick={() => setPageSearchModalOpen(true)}
+              onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.pageSearch)}
               title="Quick Navigation — Go to any page or report (Alt+K)"
               aria-label="Open page search"
               aria-keyshortcuts="Alt+K"
@@ -1033,7 +931,7 @@ export default function Topbar({
             {/* Quick Product Lookup (Alt+P) */}
             <button
               type="button"
-              onClick={() => setProductSearchModalOpen(true)}
+              onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.productSearch)}
               title="Global Product & Batch Lookup (Alt+P)"
               aria-label="Open product lookup"
               aria-keyshortcuts="Alt+P"
@@ -1048,7 +946,7 @@ export default function Topbar({
 
             {/* Screen-Aware Bilingual Guide Bot (English + اردو) (Alt+G) */}
             <GuideBotTopbarButton
-              onClick={() => setGuideBotOpen((v) => !v)}
+              onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.toggleGuideBot)}
               isOpen={guideBotOpen}
               pageTitle={pageTitle}
             />
@@ -1084,7 +982,7 @@ export default function Topbar({
                     type="button"
                     onClick={() => {
                       if (canOpenDrawerPopup) {
-                        setDrawerModalOpen(true);
+                        dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.cashDrawer);
                       }
                     }}
                     aria-label="Cash Drawer register"
@@ -1126,7 +1024,7 @@ export default function Topbar({
                 {has("account.view") && (
                   <button
                     type="button"
-                    onClick={() => setAccountsModalOpen(true)}
+                    onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.accounts)}
                     aria-label="Financial Accounts register"
                     title={`Financial Accounts Register: ${formatCurrency(accountsStatus.total_balance)} across all accounts (Alt+A)`}
                     className="inline-flex items-center gap-1 sm:gap-1.5 h-11 lg:h-9 px-2 sm:px-2.5 text-xs font-semibold rounded-xl transition-all duration-150 relative z-20 shrink-0 whitespace-nowrap border bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20 cursor-pointer"
@@ -1229,7 +1127,7 @@ export default function Topbar({
 
             <button
               type="button"
-              onClick={() => setShortcutsModalOpen(true)}
+              onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.shortcuts)}
               title="Keyboard Shortcuts (?)"
               aria-label="Open keyboard shortcuts guide"
               aria-keyshortcuts="?"
@@ -1318,7 +1216,7 @@ export default function Topbar({
                     role="menuitem"
                     onClick={() => {
                       setOpen(false);
-                      setShortcutsModalOpen(true);
+                      dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.shortcuts);
                     }}
                     className="workspace-user-menu-item md:hidden"
                   >
@@ -1417,58 +1315,6 @@ export default function Topbar({
             }}
           />
         )}
-
-        {canOpenDrawerPopup && drawerModalOpen && (
-          <CashDrawerModal
-            isOpen={drawerModalOpen}
-            onClose={() => setDrawerModalOpen(false)}
-            onSessionUpdated={fetchDrawerStatus}
-          />
-        )}
-
-        {accountsModalOpen && (
-          <AccountsModal
-            isOpen={accountsModalOpen}
-            onClose={() => setAccountsModalOpen(false)}
-            onAccountUpdated={() => {
-              fetchAccountsStatus();
-              fetchDrawerStatus();
-            }}
-            onOpenCashDrawer={() => {
-              if (canOpenDrawerPopup) {
-                setDrawerModalOpen(true);
-              }
-            }}
-          />
-        )}
-
-        {productSearchModalOpen && (
-          <ProductSearchModal
-            isOpen={productSearchModalOpen}
-            onClose={() => setProductSearchModalOpen(false)}
-          />
-        )}
-
-        {pageSearchModalOpen && (
-          <PageSearchModal
-            isOpen={pageSearchModalOpen}
-            onClose={() => setPageSearchModalOpen(false)}
-          />
-        )}
-
-        {shortcutsModalOpen && (
-          <KeyboardShortcutsModal
-            isOpen={shortcutsModalOpen}
-            onClose={() => setShortcutsModalOpen(false)}
-          />
-        )}
-      </Suspense>
-
-      <Suspense fallback={null}>
-        <FeatureGuideBot
-          isOpen={guideBotOpen}
-          onClose={() => setGuideBotOpen(false)}
-        />
       </Suspense>
     </div>
   );

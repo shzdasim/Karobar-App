@@ -1,0 +1,132 @@
+// Global shortcut host (audit 2026-12-17).
+//
+// Mounted once at the app root so global shortcuts work EVERYWHERE,
+// including the fullscreen Barcode POS which has no Topbar/sidebar.
+// The registry (utils/shortcutRegistry.js) decides which combo owns
+// which action; this component is the single handler for the
+// scope:"global" entries. Topbar/POS buttons dispatch the open-*
+// events below instead of owning their own copies of these modals.
+import React, { Suspense, lazy, useEffect, useState } from "react";
+import { useAuth } from "@/context/AuthContext.jsx";
+import { usePermissions } from "@/api/usePermissions.js";
+import { resolveGlobalShortcut } from "@/utils/shortcutRegistry.js";
+import { useGuideBotOpenState } from "./GuideBotTrigger.jsx";
+
+const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
+const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
+const KeyboardShortcutsModal = lazy(() => import("@/components/KeyboardShortcutsModal.jsx"));
+const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
+const CashDrawerModal = lazy(() => import("./CashDrawerModal.jsx"));
+const AccountsModal = lazy(() => import("./AccountsModal.jsx"));
+
+export const GLOBAL_SHORTCUT_EVENTS = {
+  productSearch: "open-product-search",
+  pageSearch: "open-page-search",
+  shortcuts: "open-shortcuts-modal",
+  guideBot: "open-guide-bot",
+  toggleGuideBot: "toggle-guide-bot",
+  cashDrawer: "open-cash-drawer",
+  accounts: "open-accounts-register",
+  sidebarFilter: "focus-sidebar-filter",
+  drawerUpdated: "cash-drawer-changed",
+  accountsUpdated: "accounts-changed",
+};
+
+export function dispatchGlobalShortcut(name) {
+  window.dispatchEvent(new CustomEvent(name));
+}
+
+export default function GlobalShortcuts() {
+  const { user } = useAuth();
+  const { has } = usePermissions();
+  const [productSearchOpen, setProductSearchOpen] = useState(false);
+  const [pageSearchOpen, setPageSearchOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+
+  const canOpenDrawer =
+    has("cash-drawer.open") || has("cash-drawer.close") || has("cash-drawer.transaction");
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const openInNewTab = (path) => window.open(path, "_blank", "noopener,noreferrer");
+    const actions = {
+      "page-search": () => setPageSearchOpen((v) => !v),
+      "product-search": () => setProductSearchOpen((v) => !v),
+      "guide-bot": () => setGuideBotOpen((v) => !v),
+      "shortcuts-guide": () => setShortcutsOpen(true),
+      "sidebar-filter": () => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.sidebarFilter),
+      "new-purchase": () => openInNewTab("/purchase-invoices/create"),
+      "new-retail-sale": () => openInNewTab("/sale-invoices/create/retail"),
+      "new-wholesale-sale": () => openInNewTab("/sale-invoices/create/wholesale"),
+      "cash-drawer": () => {
+        if (canOpenDrawer) setDrawerOpen((v) => !v);
+      },
+      accounts: () => setAccountsOpen((v) => !v),
+    };
+    const onKeyDown = (e) => {
+      const entry = resolveGlobalShortcut(e);
+      if (!entry || !actions[entry.id]) return;
+      e.preventDefault();
+      actions[entry.id]();
+    };
+    const listeners = [
+      [GLOBAL_SHORTCUT_EVENTS.productSearch, () => setProductSearchOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.pageSearch, () => setPageSearchOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.shortcuts, () => setShortcutsOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.guideBot, () => setGuideBotOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.toggleGuideBot, () => setGuideBotOpen((v) => !v)],
+      [GLOBAL_SHORTCUT_EVENTS.cashDrawer, () => canOpenDrawer && setDrawerOpen(true)],
+      [GLOBAL_SHORTCUT_EVENTS.accounts, () => setAccountsOpen(true)],
+    ];
+    window.addEventListener("keydown", onKeyDown);
+    listeners.forEach(([name, fn]) => window.addEventListener(name, fn));
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      listeners.forEach(([name, fn]) => window.removeEventListener(name, fn));
+    };
+  }, [user, canOpenDrawer, setGuideBotOpen]);
+
+  if (!user) return null;
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        {canOpenDrawer && drawerOpen && (
+          <CashDrawerModal
+            isOpen={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            onSessionUpdated={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.drawerUpdated)}
+          />
+        )}
+        {accountsOpen && (
+          <AccountsModal
+            isOpen={accountsOpen}
+            onClose={() => setAccountsOpen(false)}
+            onAccountUpdated={() => {
+              dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.accountsUpdated);
+              dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.drawerUpdated);
+            }}
+            onOpenCashDrawer={() => {
+              if (canOpenDrawer) setDrawerOpen(true);
+            }}
+          />
+        )}
+        {productSearchOpen && (
+          <ProductSearchModal isOpen={productSearchOpen} onClose={() => setProductSearchOpen(false)} />
+        )}
+        {pageSearchOpen && (
+          <PageSearchModal isOpen={pageSearchOpen} onClose={() => setPageSearchOpen(false)} />
+        )}
+        {shortcutsOpen && (
+          <KeyboardShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        )}
+      </Suspense>
+      <Suspense fallback={null}>
+        <FeatureGuideBot isOpen={guideBotOpen} onClose={() => setGuideBotOpen(false)} />
+      </Suspense>
+    </>
+  );
+}

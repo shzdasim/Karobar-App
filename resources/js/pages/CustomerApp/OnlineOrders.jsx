@@ -29,6 +29,8 @@ import {
   CUSTOMER_APP_GREEN,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
+import { usePageTitle } from "@/utils/usePageTitle.js";
+import useRovingTabs from "@/hooks/useRovingTabs.js";
 import CustomerOrderDetail from "./CustomerOrderDetail.jsx";
 
 export const ONLINE_ORDERS_POLL_MS = 30000;
@@ -70,15 +72,18 @@ export default function OnlineOrders() {
   const [lastPage, setLastPage] = useState(1);
   const [counts, setCounts] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState(null);
   // Ordering switch state for the OFF banner (null = unknown / no
   // settings permission — then no banner, desk works as before).
   const [orderingEnabled, setOrderingEnabled] = useState(null);
   const firstLoadRef = useRef(true);
 
-  useEffect(() => {
-    document.title = "Online Orders - Karobar App";
-  }, []);
+  // usePageTitle (not a bare document.title effect): DashboardLayout's
+  // title effect runs after the page's and would restore "Dashboard"
+  // for this unmapped route.
+  usePageTitle("Online Orders - Karobar App");
+  const { tabListProps, tabProps } = useRovingTabs();
 
   useEffect(() => {
     if (permsLoading || !has("customer_app.settings")) return undefined;
@@ -110,6 +115,7 @@ export default function OnlineOrders() {
       setTotal(Number(data?.total || 0));
       setLastPage(Math.max(1, Number(data?.last_page || 1)));
       setCounts(data?.counts || null);
+      setHasLoaded(true);
     } catch (err) {
       if (!silent) {
         apiErrorMessages(err, "Failed to load online orders")
@@ -225,7 +231,17 @@ export default function OnlineOrders() {
         {canCustomer && (
           <GlassCard
             className={`p-4 cursor-pointer transition ${channel === "customer_app" ? "ring-2 ring-emerald-600/50" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-pressed={channel === "customer_app"}
+            aria-label={`Show ${ch === "customer_app" ? "Customer App" : "Booker"} orders awaiting action`}
             onClick={() => { setChannel("customer_app"); setPage(1); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setChannel("customer_app"); setPage(1);
+              }
+            }}
           >
             <div className="flex items-center justify-between gap-2">
               <ChannelBadge channel="customer_app" />
@@ -239,7 +255,17 @@ export default function OnlineOrders() {
         {canBooker && (
           <GlassCard
             className={`p-4 cursor-pointer transition ${channel === "booker" ? "ring-2 ring-blue-500/50" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-pressed={channel === "booker"}
+            aria-label={`Show ${ch === "customer_app" ? "Customer App" : "Booker"} orders awaiting action`}
             onClick={() => { setChannel("booker"); setPage(1); }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setChannel("booker"); setPage(1);
+              }
+            }}
           >
             <div className="flex items-center justify-between gap-2">
               <ChannelBadge channel="booker" />
@@ -254,10 +280,10 @@ export default function OnlineOrders() {
 
       <GlassCard className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Order channel">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Order channel" {...tabListProps}>
             {channelTabs.map((t) => (
               <button
-                key={t.id} type="button" role="tab" aria-selected={channel === t.id}
+                key={t.id} type="button" role="tab" aria-selected={channel === t.id} {...tabProps(channel === t.id)}
                 onClick={() => { setChannel(t.id); setPage(1); }}
                 className={`px-3.5 py-2 rounded-lg text-sm font-bold transition border ${
                   channel === t.id
@@ -275,7 +301,8 @@ export default function OnlineOrders() {
             <GlassInput
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search reference, customer name or phone…"
+              aria-label="Search orders on this page by reference, customer name or phone"
+              placeholder="Search this page: reference, customer name or phone…"
               className="w-full pl-9 text-sm"
             />
           </div>
@@ -284,7 +311,7 @@ export default function OnlineOrders() {
         <div className="flex flex-wrap items-center gap-1.5">
           {STATUS_FILTERS.map((f) => (
             <button
-              key={f.id || "all"} type="button"
+              key={f.id || "all"} type="button" aria-pressed={statusFilter === f.id}
               onClick={() => { setStatusFilter(f.id); setPage(1); }}
               className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition ${
                 statusFilter === f.id
@@ -318,7 +345,24 @@ export default function OnlineOrders() {
                 return (
                   <tr
                     key={`${o.channel}-${o.id}`}
-                    className={`hover:bg-gray-50/60 dark:hover:bg-slate-800/40 transition-colors ${isCustomer ? "cursor-pointer" : ""}`}
+                    {...(isCustomer ? {
+                      tabIndex: 0,
+                      "data-order-row": o.id,
+                      "aria-label": `Open order ${o.reference}`,
+                      onKeyDown: (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedId(o.id);
+                        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                          e.preventDefault();
+                          const rows = [...e.currentTarget.closest("tbody").querySelectorAll("[data-order-row]")];
+                          const idx = rows.indexOf(e.currentTarget);
+                          const next = rows[idx + (e.key === "ArrowDown" ? 1 : -1)];
+                          if (next) next.focus();
+                        }
+                      },
+                    } : {})}
+                    className={`hover:bg-gray-50/60 dark:hover:bg-slate-800/40 transition-colors ${isCustomer ? "cursor-pointer focus:outline-none focus:bg-emerald-500/10" : ""}`}
                     onClick={() => isCustomer && setSelectedId(o.id)}
                   >
                     <td className="px-4 py-3 font-mono text-sm font-semibold text-gray-900 dark:text-white">
@@ -386,12 +430,16 @@ export default function OnlineOrders() {
                   <td colSpan={9} className="px-4 py-10 text-center">
                     <ShoppingBagIcon className="w-9 h-9 mx-auto text-gray-300 dark:text-slate-600 mb-2" />
                     <div className="text-sm font-semibold text-gray-700 dark:text-slate-300">
-                      {total === 0 ? "No orders here yet" : "No matching orders"}
+                      {!hasLoaded ? "Loading orders…" : total === 0 ? "No orders here yet" : "No matching orders"}
                     </div>
                     <p className="text-sm text-gray-600 dark:text-slate-400 mt-1">
-                      {total === 0
-                        ? "Customer orders will appear here as soon as they are placed."
-                        : "Try clearing your search or filters."}
+                      {!hasLoaded
+                        ? "Fetching the order queue…"
+                        : total === 0
+                          ? "Customer orders will appear here as soon as they are placed."
+                          : search.trim()
+                            ? "Search filters this page only — try clearing it or checking another page."
+                            : "Try clearing your filters."}
                     </p>
                   </td>
                 </tr>
@@ -402,7 +450,11 @@ export default function OnlineOrders() {
 
         <div className="flex items-center justify-between text-sm">
           <span className="text-slate-600 dark:text-slate-400">
-            Page {page} of {lastPage} — {total} order{total === 1 ? "" : "s"}
+            {!hasLoaded
+              ? "Loading orders…"
+              : search.trim()
+                ? `Showing ${filtered.length} of ${orders.length} orders on this page (search filters this page only) — ${total} total · Page ${page} of ${lastPage}`
+                : `Page ${page} of ${lastPage} — ${total} order${total === 1 ? "" : "s"}`}
           </span>
           <div className="flex items-center gap-1">
             <GlassBtn disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>

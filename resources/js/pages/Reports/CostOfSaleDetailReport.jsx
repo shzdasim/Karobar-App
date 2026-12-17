@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -59,6 +60,7 @@ export default function CostOfSaleDetailReport() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [pagination, setPagination] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   // permissions
   const { loading: permsLoading, canFor } = usePermissions();
@@ -168,6 +170,7 @@ export default function CostOfSaleDetailReport() {
       setPage(Number(paginator?.current_page ?? pageArg) || pageArg);
       setPageSize(Number(paginator?.per_page ?? pageSizeArg) || pageSizeArg);
 
+      setLoadError(false);
       setData({ ...responseData, invoices });
 
       if (!invoices.length) {
@@ -176,6 +179,7 @@ export default function CostOfSaleDetailReport() {
     } catch (err) {
       console.error(err);
       toast.error("Failed to fetch Cost of Sale Detail report");
+      setLoadError(true);
       setData({ invoices: [], summary: {} });
       setPagination(null);
     } finally {
@@ -275,7 +279,7 @@ export default function CostOfSaleDetailReport() {
               <p className="products-subtitle">
                 <DocumentTextIcon className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  {invoices.length} invoice(s) • {summary.total_items || 0} items
+                  {reportCountLabel({ loading, loadError, hasLoaded: pagination !== null, label: `${pagination?.total ?? invoices.length} invoice(s) • ${summary.total_items || 0} items` })}
                 </span>
               </p>
             </div>

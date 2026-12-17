@@ -2651,13 +2651,14 @@ input[type="checkbox"], input[type="radio"] {
 .settings-title { font-size: clamp(1.375rem, 2.5vw, 2rem); font-weight: 600; line-height: 1.2; letter-spacing: -.025em; }
 .settings-subtitle { display: flex; align-items: flex-start; gap: 6px; margin-top: 5px; color: var(--workspace-muted); font-size: var(--type-support); }
 .settings-subtitle > svg { margin-top: 2px; }
-.settings-tabs { display: flex; gap: 8px; padding: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.settings-tabs { display: flex; gap: 8px; padding: 8px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; -webkit-overflow-scrolling: touch; }
 /* On phones the 12-section strip hides most sections behind a swipe with no
    hint — wrap it into rows instead so every section is visible. */
 @media screen and (max-width: 767.5px) {
   .settings-tabs { flex-wrap: wrap; overflow-x: visible; }
 }
-.settings-tabs::-webkit-scrollbar { display: none; }
+.settings-tabs::-webkit-scrollbar { height: 6px; }
+.settings-tabs::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--workspace-muted) 45%, transparent); border-radius: 999px; }
 .settings-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 14px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; color: var(--workspace-muted); font-size: var(--type-label); font-weight: 500; transition: background-color .15s ease-out, color .15s ease-out; }
 .settings-tab svg { width: 18px; height: 18px; flex-shrink: 0; }
 .settings-tab:hover { color: var(--workspace-ink); background: color-mix(in srgb, var(--workspace-accent) 8%, var(--workspace-surface)); }
@@ -3042,7 +3043,16 @@ tr.dnd-drop-after > * { box-shadow: inset 0 -3px 0 0 var(--workspace-accent, #25
   outline-offset: 2px;
 }
 
-button:disabled { cursor: not-allowed; }
+/* Disabled buttons must LOOK disabled (2026-12-17 audit): many
+   Tailwind-styled buttons carried hover: classes with no disabled
+   styling, so a disabled CTA lit up on hover like a live one.
+   Muted + desaturated in every theme; hover colour shifts stay
+   visibly muted under the same opacity/filter. */
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  filter: saturate(0.55);
+}
 
 /* ---- 2. Generic theme button utility (for one-off buttons) --------------- */
 /* Layout base — pair with a role class: `theme-btn theme-btn-primary`.
@@ -5913,4 +5923,42 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
 }
 .wholesale-invoice-redesign .wholesale-customer-select {
   justify-content: space-between !important; text-align: left;
+}
+
+/* ============================================================================
+   Audit 2026-12-17 typeset/contrast floor (shared, screen only).
+   Hundreds of 9–11px utilities and gray-400 text (~2.5:1) broke the
+   readable-text rule; white on teal-600/emerald-600 buttons was ~3.7:1.
+   These unlayered rules beat Tailwind's layered utilities without
+   touching print templates or inline-styled documents.
+   ========================================================================== */
+@media screen {
+  /* Tiny-text floor: nothing renders below 12px on screen. */
+  .text-\[7\.5px\], .text-\[8px\], .text-\[9px\], .text-\[9\.5px\],
+  .text-\[10px\], .text-\[10\.5px\], .text-\[11px\], .text-\[11\.5px\] {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  /* gray-400/slate-400 text fails AA on light surfaces; darken to a
+     >=4.5:1 slate. Dark mode keeps the lighter tone (it passes there),
+     and dark: variants are separate classes, unaffected. */
+  html:not(.dark) .text-gray-400,
+  html:not(.dark) .text-slate-400 {
+    color: #5b6a7e;
+  }
+  html:not(.dark) .placeholder-gray-400::placeholder,
+  html:not(.dark) .placeholder-slate-400::placeholder {
+    color: #5b6a7e;
+    opacity: 1;
+  }
+  /* White text on teal-600/emerald-500/600 buttons ~2.5–3.7:1.
+     Interactive elements get the 700 shade (~5.5:1); badges/dots
+     (non-interactive spans) keep their colour. */
+  :is(button, a, [role="button"]).bg-teal-600 { background-color: #0f766e; }
+  :is(button, a, [role="button"]).bg-emerald-600,
+  :is(button, a, [role="button"]).bg-emerald-500 { background-color: #047857; }
+  :is(button, a, [role="button"]).hover\:bg-teal-700:hover,
+  :is(button, a, [role="button"]).hover\:bg-emerald-700:hover { background-color: #065f46; }
+  /* Icon-only buttons: minimum 32px target (was 26px at xs). */
+  .ui-btn-icon-only { min-width: 32px; min-height: 32px; }
 }

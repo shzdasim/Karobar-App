@@ -270,7 +270,9 @@ export function useInvoiceDraft({ type, form, setForm, enabled = true, onDraftLo
     } catch {}
   }, [enabled, loadDraft]);
 
-  // Global Keyboard Shortcuts (Alt+H: Hold & New, Alt+D: Open Drafts Modal, Alt+N: New Blank)
+  // Keyboard Shortcut (Alt+H: Hold & New). Alt+D is the global Cash
+  // Drawer and Alt+N is new-blank only inside the Held Drafts dialog —
+  // neither may blank/open anything from the form (audit 2026-12-17).
   useEffect(() => {
     if (!enabled) return;
 
@@ -282,21 +284,6 @@ export function useInvoiceDraft({ type, form, setForm, enabled = true, onDraftLo
       if (key === "h") {
         e.preventDefault();
         holdAndNew();
-      }
-      // Alt+D: Open Held Invoices & Drafts Modal
-      else if (key === "d") {
-        e.preventDefault();
-        setIsDraftsModalOpen(true);
-      }
-      // Alt+N: New Blank Invoice
-      else if (key === "n") {
-        e.preventDefault();
-        if (typeof onStartBlank === "function") {
-          onStartBlank();
-          toast.success("New blank invoice ready");
-        } else {
-          resetToNew();
-        }
       }
     };
 

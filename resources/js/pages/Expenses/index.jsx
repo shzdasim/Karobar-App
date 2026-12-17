@@ -1,4 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import { useParams } from "react-router-dom";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
@@ -25,6 +27,7 @@ import {
 import { useCurrency } from "@/context/CurrencyContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 import CategoriesModal from "./CategoriesModal.jsx";
 
 const PAYMENT_METHODS = [
@@ -92,11 +95,13 @@ function computePreviewNextDate(dateStr, frequency) {
 }
 
 export default function ExpensesIndex() {
+  const formArrowRef = useFormArrowNavigation();
   const { formatCurrency } = useCurrency();
   const { isDark, theme } = useTheme();
   // SQ6-BUG-08: set when rendered at /expenses/:id/edit — deep-links the
   // edit modal for that expense (see the effect below fetchData).
   const { id: editExpenseId } = useParams();
+  usePageTitle(editExpenseId ? "Edit Expense - Karobar App" : null);
 
   // Dynamic Button styles using theme colors (matching ThemeSetting.jsx)
   const themeColors = useMemo(() => ({
@@ -531,6 +536,8 @@ export default function ExpensesIndex() {
     }
   }
 
+  const recordModalRef = useModalFocusTrap({ isOpen: isRecordModalOpen, onClose: () => setIsRecordModalOpen(false) });
+  const receiptModalRef = useModalFocusTrap({ isOpen: Boolean(previewReceiptExpense), onClose: () => setPreviewReceiptExpense(null) });
   return (
     <div className="w-full max-w-full overflow-hidden space-y-4 sm:space-y-6 animate-fadeIn pb-12">
       {/* Page Header */}
@@ -987,7 +994,7 @@ export default function ExpensesIndex() {
 
       {/* Record / Edit Expense Modal (Fully Responsive Dialog) */}
       {isRecordModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
+        <div ref={recordModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Record or edit expense" className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
           <div className="relative w-full max-w-lg max-h-[92vh] overflow-hidden flex flex-col rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-white/20 dark:border-slate-800 shadow-2xl backdrop-blur-xl">
             {/* Modal Header */}
             <div className="flex items-center justify-between px-5 sm:px-6 py-3.5 border-b border-gray-100 dark:border-slate-800 bg-gradient-to-r from-blue-50/50 via-transparent to-transparent dark:from-blue-950/20 shrink-0">
@@ -1015,7 +1022,7 @@ export default function ExpensesIndex() {
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
+            <form ref={formArrowRef} onSubmit={handleSubmit} className="p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                 {/* Category (React-Select) */}
                 <div>
@@ -1356,7 +1363,7 @@ export default function ExpensesIndex() {
 
       {/* Receipt Preview Modal */}
       {previewReceiptExpense && (
-        <div
+        <div ref={receiptModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Receipt preview"
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm animate-fadeIn"
           onClick={() => setPreviewReceiptExpense(null)}
         >

@@ -1,8 +1,10 @@
 import React, { Suspense, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { usePermissions } from '@/api/usePermissions.js';
+import useRovingTabs from '@/hooks/useRovingTabs.js';
 
-export default function TabbedHub({ tabs = [], defaultTab }) {
+export default function TabbedHub({ tabs = [], defaultTab, label = "Sections" }) {
+  const { tabListProps, tabProps } = useRovingTabs();
   const [searchParams, setSearchParams] = useSearchParams();
   const { loading: permsLoading, has } = usePermissions();
 
@@ -31,7 +33,13 @@ export default function TabbedHub({ tabs = [], defaultTab }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 dark:border-slate-800 pb-2">
+      <div
+        role="tablist"
+        aria-label={label}
+        aria-orientation="horizontal"
+        {...tabListProps}
+        className="flex flex-nowrap items-center gap-2 border-b border-gray-200 dark:border-slate-800 pb-2 overflow-x-auto"
+      >
         {visibleTabs.map((t) => {
           const Icon = t.icon;
           const isActive = activeTab?.key === t.key;
@@ -39,9 +47,14 @@ export default function TabbedHub({ tabs = [], defaultTab }) {
             <button
               key={t.key}
               type="button"
+              role="tab"
+              id={`hub-tab-${t.key}`}
+              aria-selected={isActive}
+              aria-controls={`hub-panel-${t.key}`}
+              {...tabProps(isActive)}
               onClick={() => handleSelect(t.key)}
               style={isActive ? { backgroundColor: 'var(--color-brand-primary)' } : undefined}
-              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+              className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
                 isActive
                   ? 'text-white shadow-sm'
                   : 'text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800'
@@ -54,9 +67,15 @@ export default function TabbedHub({ tabs = [], defaultTab }) {
         })}
       </div>
 
-      <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading module...</div>}>
-        {ActiveComponent ? <ActiveComponent /> : null}
-      </Suspense>
+      <div
+        role="tabpanel"
+        id={activeTab ? `hub-panel-${activeTab.key}` : undefined}
+        aria-labelledby={activeTab ? `hub-tab-${activeTab.key}` : undefined}
+      >
+        <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading module...</div>}>
+          {ActiveComponent ? <ActiveComponent /> : null}
+        </Suspense>
+      </div>
     </div>
   );
 }

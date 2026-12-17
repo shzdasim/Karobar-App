@@ -48,6 +48,7 @@ import {
   loyaltyRedeemValue,
 } from "@/utils/loyalty.js";
 import { printUrlViaIframe, setDocumentPrintUrl, clearDocumentPrintUrl } from "@/utils/printHelper.js";
+import { dispatchGlobalShortcut, GLOBAL_SHORTCUT_EVENTS } from "@/components/GlobalShortcuts.jsx";
 import { getAutoOpenPrintPopup } from "@/utils/printTemplates.js";
 import {
   GuideBotTopbarButton,
@@ -55,7 +56,6 @@ import {
 } from "@/components/GuideBotTrigger.jsx";
 
 import { clinicalWarningText, isClinicalOverrideBlock } from "@/utils/clinicalChecks.js";
-const FeatureGuideBot = lazy(() => import("@/components/FeatureGuideBot.jsx"));
 const RxValidationModal = lazy(() => import("@/components/RxValidationModal.jsx"));
 const ClinicalCheckModal = lazy(() => import("@/components/ClinicalCheckModal.jsx"));
 
@@ -67,7 +67,7 @@ export default function BarcodePos() {
   const { loyalty: loyaltySettings } = useSaleSystem();
   const canCreatePosSale = !permsLoading && has("barcode-pos.create");
   const canCreateStandardSale = !permsLoading && has("sale-invoice.create");
-  const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+  const [guideBotOpen] = useGuideBotOpenState(); // modal owned by GlobalShortcuts (Alt+G works in POS)
 
   // Scanner & Audio state
   const [isScannerActive, setIsScannerActive] = useState(true);
@@ -1151,7 +1151,7 @@ export default function BarcodePos() {
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Screen-Aware Bilingual Guide Bot (English & اردو) */}
           <GuideBotTopbarButton
-            onClick={() => setGuideBotOpen(true)}
+            onClick={() => dispatchGlobalShortcut(GLOBAL_SHORTCUT_EVENTS.guideBot)}
             isOpen={guideBotOpen}
             pageTitle="POS Terminal"
           />
@@ -2546,12 +2546,6 @@ export default function BarcodePos() {
 
       <HomeUseQuickIssue open={showHomeUse} onClose={() => setShowHomeUse(false)} />
 
-      <Suspense fallback={null}>
-        <FeatureGuideBot
-          isOpen={guideBotOpen}
-          onClose={() => setGuideBotOpen(false)}
-        />
-      </Suspense>
     </div>
   );
 }

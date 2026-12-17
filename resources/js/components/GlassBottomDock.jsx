@@ -189,6 +189,7 @@ export default function GlassBottomDock() {
   const storageKey = dockStorageKey(user);
   const [config, setConfig] = useState(() => loadDockConfig(storageKey));
   const [moreOpen, setMoreOpen] = useState(false);
+  const [rovingPath, setRovingPath] = useState(null); // one Tab stop for the pill
   const [drag, setDrag] = useState(null);
   const [notice, setNotice] = useState("");
   const [whatsappCount, setWhatsappCount] = useState(
@@ -284,6 +285,8 @@ export default function GlassBottomDock() {
     [config.order, allowed]
   );
   const inDock = useMemo(() => new Set(config.order), [config.order]);
+  const effectiveRovingPath =
+    rovingPath === "__more" || dockItems.some((i) => i.path === rovingPath) ? rovingPath : null;
   const moreGroups = useMemo(
     () =>
       DOCK_MORE_GROUPS.map((g) => ({
@@ -486,7 +489,7 @@ export default function GlassBottomDock() {
 
   /* ---------------- keyboard ---------------- */
 
-  // Roving focus across the pill: ←/→/Home/End (Tab still works normally).
+  // Roving focus across the pill: ←/→/Home/End; the pill is one Tab stop.
   const onDockKeyDown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     if (e.altKey) return; // Alt+←/→ reorders the focused item (below).
@@ -581,6 +584,7 @@ export default function GlassBottomDock() {
         <Link
           to={item.path}
           draggable={false}
+          tabIndex={effectiveRovingPath ? (effectiveRovingPath === item.path ? 0 : -1) : active || dockItems[0]?.path === item.path ? 0 : -1}
           className={`glass-dock-item${active ? " is-active" : ""}${isDragging ? " is-dragging" : ""}`}
           aria-current={active ? "page" : undefined}
           aria-label={`${item.name}${pinned ? ", pinned" : ""}${badge ? `, ${badge} unread` : ""}. Drag to reorder or move to More. Press P to ${pinned ? "unpin" : "pin"}, Alt and arrow keys to reorder, Delete to move to More.`}
@@ -589,7 +593,7 @@ export default function GlassBottomDock() {
           onPointerDown={(e) => startDrag(e, item, "dock")}
           onKeyDown={(e) => onDockItemKeyDown(e, item)}
           onMouseEnter={() => preloadRoute?.(item.path)}
-          onFocus={() => preloadRoute?.(item.path)}
+          onFocus={() => { setRovingPath(item.path); preloadRoute?.(item.path); }}
         >
           <span className="glass-dock-item-icon">
             {item.icon}
@@ -701,6 +705,8 @@ export default function GlassBottomDock() {
         <button
           type="button"
           ref={moreButtonRef}
+          tabIndex={effectiveRovingPath === "__more" ? 0 : -1}
+          onFocus={() => setRovingPath("__more")}
           className={`glass-dock-item${moreActive || moreOpen ? " is-active" : ""}${drag?.active && drag.source === "dock" && drag.over === "more" ? " is-drop-target" : ""}`}
           aria-haspopup="menu"
           aria-expanded={moreOpen}

@@ -97,11 +97,11 @@ export default function InvoiceDraftIndicator({
         </kbd>
       </button>
 
-      {/* Held Drafts Modal Toggle with Count Badge (Alt+D) */}
+      {/* Held Drafts Modal Toggle with Count Badge (Alt+H) */}
       <button
         type="button"
         onClick={() => onOpenDrafts && onOpenDrafts()}
-        title="View Held Invoices & Drafts (Shortcut: Alt+D)"
+        title="View Held Invoices & Drafts (Shortcut: Alt+H)"
         className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold border transition-all shrink-0 shadow-xs ${
           isDark
             ? "text-white bg-blue-700 hover:bg-blue-600 border-blue-600"
@@ -126,7 +126,7 @@ export default function InvoiceDraftIndicator({
               : "bg-blue-100 text-blue-700 border-blue-200"
           }`}
         >
-          Alt+D
+          Alt+H
         </kbd>
       </button>
     </div>

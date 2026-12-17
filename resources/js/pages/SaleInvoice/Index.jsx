@@ -136,10 +136,10 @@ export default function SaleInvoicesIndex({ defaultSaleType = "" }) {
     fetchDrafts();
   }, [fetchDrafts]);
 
-  // Alt+H or Alt+D to open Held Drafts modal
+  // Alt+H opens Held Drafts (Alt+D is the global Cash Drawer)
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.altKey && ["d", "h"].includes((e.key || "").toLowerCase())) {
+      if (e.altKey && (e.key || "").toLowerCase() === "h") {
         e.preventDefault();
         fetchDrafts();
         setIsDraftsOpen(true);

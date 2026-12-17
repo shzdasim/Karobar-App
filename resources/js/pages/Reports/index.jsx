@@ -19,6 +19,7 @@ import {
 } from '@heroicons/react/24/outline';
 import { usePermissions } from '@/api/usePermissions.js';
 import { useSaleSystem } from '@/context/SaleSystemContext.jsx';
+import { usePageTitle } from '@/utils/usePageTitle.js';
 
 const NetProfitReport = lazy(() => import('./NetProfitReport.jsx'));
 const TaxReturnReport = lazy(() => import('./TaxReturnReport.jsx'));
@@ -103,6 +104,7 @@ export default function ReportsCenter({ category = 'financial' }) {
   };
 
   const activeKey = activeReport?.key;
+  usePageTitle(activeReport ? `${activeReport.label} Report - Karobar App` : null);
 
   return (
     <div className="space-y-4">

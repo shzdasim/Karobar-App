@@ -19,6 +19,7 @@ import {
   channelMeta, isPrescriptionHold,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 
 function formatDateTime(v) {
   if (!v) return "—";
@@ -39,6 +40,10 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
+  const modalRef = useModalFocusTrap({
+    isOpen: true,
+    onClose: () => { if (!busy) onClose(); },
+  });
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [callNote, setCallNote] = useState("");
@@ -201,6 +206,11 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
 
   return (
     <div
+      ref={modalRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={order ? `Order ${order.reference}` : "Order detail"}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
       onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
     >

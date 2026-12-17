@@ -1,4 +1,5 @@
 // resources/js/components/PageSearchModal.jsx
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
@@ -37,12 +38,14 @@ import {
   ServerIcon,
   ArrowRightIcon,
   ChatBubbleLeftRightIcon,
+  ShoppingBagIcon,
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 
 export default function PageSearchModal({ isOpen, onClose }) {
+  const modalRef = useModalFocusTrap({ isOpen, onClose, autoFocus: false });
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { loading: permsLoading, has } = usePermissions();
@@ -156,6 +159,16 @@ export default function PageSearchModal({ isOpen, onClose }) {
         keywords: "sales bills invoices list retail",
         icon: DocumentCurrencyDollarIcon,
         perm: "sale-invoice.view",
+      },
+      {
+        // City Pharmacy customer-app desk — always listed with
+        // permission, mirroring the sidebar (utils/navigation.js).
+        name: "Online Orders",
+        path: "/online-orders",
+        section: "Invoices",
+        keywords: "online orders customer app delivery pickup prescription",
+        icon: ShoppingBagIcon,
+        permAny: ["customer_app.orders.view", "customer_app.orders.manage"],
       },
       {
         name: "Create Retail Sale Invoice",
@@ -694,6 +707,8 @@ export default function PageSearchModal({ isOpen, onClose }) {
         }
       }}
       className="fixed inset-0 z-100000 flex items-start justify-center pt-12 sm:pt-24 p-3 sm:p-4 bg-black/55 backdrop-blur-xs animate-in fade-in duration-150"
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Go to page"

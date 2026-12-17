@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useReportDateParams } from "./useReportDateParams.js";
+import { reportCountLabel } from "./reportCountLabel.js";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { usePermissions, Guard } from "@/api/usePermissions";
@@ -50,6 +51,10 @@ export default function CostOfSaleReport() {
   const [invoiceType, setInvoiceType] = useState("all"); // all, credit, debit
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [totalEntries, setTotalEntries] = useState(0);
+  const [serverTotals, setServerTotals] = useState(null);
   const [pdfLoading, setPdfLoading] = useState(false);
 
   // permissions
@@ -109,6 +114,10 @@ export default function CostOfSaleReport() {
         : Array.isArray(res.data?.data)
         ? res.data.data
         : [];
+      setTotalEntries(Number(res.data?.total ?? data.length) || data.length);
+      setServerTotals(res.data?.totals || null);
+      setHasLoaded(true);
+      setLoadError(false);
       setRows(
         data.map((r) => ({
           sale_date: r.sale_date || r.date || "",
@@ -125,6 +134,7 @@ export default function CostOfSaleReport() {
     } catch (err) {
       console.error(err);
       toast.error("Failed to load Cost of Sale report");
+      setLoadError(true);
       setRows([]);
     } finally {
       setLoading(false);
@@ -164,10 +174,13 @@ export default function CostOfSaleReport() {
         gp_amount: 0,
       }
     );
-    const totals_gp_pct = totals.net_sale > 0 ? (totals.gp_amount / totals.net_sale) * 100 : 0;
+    const effectiveTotals = serverTotals
+      ? { ...totals, ...Object.fromEntries(Object.entries(serverTotals).map(([k, v]) => [k, n(v)])) }
+      : totals;
+    const totals_gp_pct = effectiveTotals.net_sale > 0 ? (effectiveTotals.gp_amount / effectiveTotals.net_sale) * 100 : 0;
 
-    return { withDerived, totals, totals_gp_pct };
-  }, [rows]);
+    return { withDerived, totals: effectiveTotals, totals_gp_pct };
+  }, [rows, serverTotals]);
 
   // SQ7-BUG-04: a shared link (?from=/?to=) loads its data once permissions resolve.
   useEffect(() => {
@@ -244,7 +257,7 @@ export default function CostOfSaleReport() {
               <h1 className="products-title">Cost of Sale Report</h1>
               <p className="products-subtitle">
                 <DocumentChartBarIcon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{computed.withDerived.length} entries</span>
+                <span className="truncate">{reportCountLabel({ loading, loadError, hasLoaded, label: totalEntries > computed.withDerived.length ? `Showing ${computed.withDerived.length} of ${totalEntries} entries` : `${totalEntries} entries` })}</span>
               </p>
             </div>
           </div>
@@ -429,7 +442,7 @@ export default function CostOfSaleReport() {
                     Loading…
                   </span>
                 ) : (
-                  `${computed.withDerived.length} entries`
+                  totalEntries > computed.withDerived.length ? `Showing ${computed.withDerived.length} of ${totalEntries} entries` : `${computed.withDerived.length} entries`
                 )}
               </p>
             </div>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -138,6 +139,7 @@ export default function CustomerForm({
   submitLabel = "Save Customer",
 }) {
   const { isDark, theme } = useTheme();
+  const formArrowRef = useFormArrowNavigation();
   const primaryColor = theme?.primary_color || "#3b82f6";
 
   const [form, setForm] = useState({
@@ -659,7 +661,7 @@ export default function CustomerForm({
 
   return (
     <GlassCard className="p-5">
-      <form id="customer-form" onSubmit={handleSubmit} className="space-y-6">
+      <form ref={formArrowRef} id="customer-form" onSubmit={handleSubmit} className="space-y-6">
         {/* =============================================================== */}
         {/* SECTION 1: BASIC CUSTOMER & CREDIT INFORMATION                  */}
         {/* =============================================================== */}

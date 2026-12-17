@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
@@ -75,6 +77,7 @@ function defaultTreasuryAccountId(accounts, method) {
 }
 
 export default function HrPayrollCenter() {
+  const formArrowRef = useFormArrowNavigation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { isDark, theme } = useTheme();
 
@@ -771,8 +774,14 @@ export default function HrPayrollCenter() {
     }
   };
 
+  const employeeModalRef = useModalFocusTrap({ isOpen: employeeModalOpen, onClose: () => setEmployeeModalOpen(false) });
+  const advanceModalRef = useModalFocusTrap({ isOpen: advanceModalOpen, onClose: () => setAdvanceModalOpen(false) });
+  const payslipEditModalRef = useModalFocusTrap({ isOpen: Boolean(editingPayslip), onClose: () => setEditingPayslip(null) });
+  const payModalRef = useModalFocusTrap({ isOpen: Boolean(payingPayslip || payAllRunModal), onClose: () => { setPayingPayslip(null); setPayAllRunModal(null); } });
+  const printPayslipModalRef = useModalFocusTrap({ isOpen: Boolean(printingPayslip), onClose: () => setPrintingPayslip(null) });
   return (
     <div
+      ref={formArrowRef}
       className={`p-3 md:p-5 min-h-screen space-y-4 ${
         isDark ? "bg-slate-900 text-slate-100" : "bg-slate-50 text-slate-800"
       }`}
@@ -2044,7 +2053,7 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 1: ADD / EDIT EMPLOYEE */}
       {employeeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+        <div ref={employeeModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add or edit employee" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-3xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 my-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -2361,7 +2370,7 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 2: STAFF ADVANCE / REPAYMENT */}
       {advanceModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={advanceModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Staff advance or repayment" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -2513,7 +2522,7 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 3: ADJUST UNPAID PAYSLIP */}
       {editingPayslip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={payslipEditModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Adjust unpaid payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <div>
@@ -2679,7 +2688,7 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 4: PAY SINGLE PAYSLIP OR PAY ALL RUN */}
       {(payingPayslip || payAllRunModal) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={payModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pay payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
@@ -2802,7 +2811,7 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 5: PRINTABLE PAYSLIP VIEW */}
       {printingPayslip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={printPayslipModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Employee payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white text-slate-900 rounded-2xl max-w-xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 print:hidden">
               <h3 className="text-base font-bold">Employee Payslip ({printingPayslip.period_month})</h3>

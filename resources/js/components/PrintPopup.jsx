@@ -10,6 +10,7 @@
 // toggle A4 Fit/100% zoom.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
 import axios from "axios";
 import {
   OPEN_PRINT_POPUP_EVENT,
@@ -122,6 +123,15 @@ export default function PrintPopup() {
     if (printingRef.current) return;
     closeNow(false);
   }, [closeNow]);
+
+  // Tab trap + focus restore (Esc stays with the popup handler below
+  // because it must respect the printing lock).
+  const modalRef = useModalFocusTrap({
+    isOpen: Boolean(job),
+    onClose: requestClose,
+    handleEscape: false,
+    autoFocus: false,
+  });
 
   // Cancel/failure: return to the preview, stay open, resolve NOT
   // called — the user can retry Print or close manually.
@@ -323,6 +333,9 @@ export default function PrintPopup() {
       if (typing) return; // never hijack keys while typing
       if (e.key === "Escape") { e.preventDefault(); requestClose(); return; }
       if (e.key === "Enter") {
+        // Enter on a focused button/link activates THAT control
+        // (Cancel cancels, Print prints) — never print from Cancel.
+        if (e.target?.closest?.("button, a[href], [role='button']")) return;
         // Print lock inside handlePrint makes repeat Enter a no-op.
         e.preventDefault();
         handlePrint();
@@ -411,6 +424,8 @@ export default function PrintPopup() {
 
   return createPortal(
     <div
+      ref={modalRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={job.title || "Print preview"}
