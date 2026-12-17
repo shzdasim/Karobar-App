@@ -21,6 +21,7 @@ import {
 import { useTheme } from "@/context/ThemeContext";
 import { GlassCard, GlassInput, GlassBtn } from "@/components/Glass.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const TARGET_TYPE_OPTIONS = [
   { value: "product", label: "Specific Product" },
@@ -95,13 +96,13 @@ export default function TradeSchemesIndex() {
         ...base,
         fontSize: "12px",
         backgroundColor: state.isSelected
-          ? primaryColor
+          ? "var(--btn-primary-bg)"
           : state.isFocused
             ? isDark
               ? "rgba(51, 65, 85, 0.8)"
               : "#eff6ff"
             : "transparent",
-        color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
+        color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#0f172a",
         cursor: "pointer",
       }),
     }),
@@ -144,7 +145,7 @@ export default function TradeSchemesIndex() {
   // Ctrl+N -> New Scheme, / or Ctrl+F -> Search
   useEffect(() => {
     const handleGlobalKeys = (e) => {
-      const isCtrl = (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey;
+      const isCtrl = hasShortcutModifier(e);
       if (isCtrl && (e.key === "n" || e.code === "KeyN")) {
         e.preventDefault();
         navigate("/trade-schemes/create");

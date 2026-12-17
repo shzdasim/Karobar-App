@@ -1,3 +1,5 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 // resources/js/pages/TradeSchemes/TradeSchemeForm.jsx
 import useFormArrowNavigation from "@/hooks/useFormArrowNavigation.js";
 // Shared create/edit form for trade schemes. Mirrors the .NET
@@ -73,13 +75,13 @@ const selectStyles = (isDark, primaryColor) => ({
     ...base,
     fontSize: "12.5px",
     backgroundColor: state.isSelected
-      ? primaryColor
+      ? "var(--btn-primary-bg)"
       : state.isFocused
         ? isDark
           ? "rgba(51, 65, 85, 0.8)"
           : "#eff6ff"
         : "transparent",
-    color: state.isSelected ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
+    color: state.isSelected ? "var(--btn-primary-ink)" : isDark ? "#f8fafc" : "#0f172a",
     cursor: "pointer",
   }),
   singleValue: (base) => ({
@@ -319,7 +321,7 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
       }
     }
     if (typeof onSubmit === "function") {
-      onSubmit({
+      guard.allowLeave(); onSubmit({
         name: name.trim(),
         scheme_type: schemeType,
         target_type: targetType,
@@ -341,6 +343,21 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
       });
     }
   };
+
+  const guard = useDirtyFormGuard({
+    id: initialData?.id ? `trade-scheme-edit-${initialData.id}` : "trade-scheme-create",
+    label: isEdit ? "Edit Trade Scheme" : "New Trade Scheme",
+    value: { name, schemeType, targetType, targetProduct, targetBrand, targetCategory, bonusType, saleType, customer, startDate, endDate, isActive, priority, notes, slabs },
+    setValue: (snap) => {
+      if (!snap) return;
+      setName(snap.name || ""); setSchemeType(snap.schemeType || "ratio"); setTargetType(snap.targetType || "product");
+      setTargetProduct(snap.targetProduct || null); setTargetBrand(snap.targetBrand || null); setTargetCategory(snap.targetCategory || null);
+      setBonusType(snap.bonusType || "pack"); setSaleType(snap.saleType || "all"); setCustomer(snap.customer || null);
+      setStartDate(snap.startDate || ""); setEndDate(snap.endDate || ""); setIsActive(snap.isActive !== false);
+      setPriority(snap.priority ?? 0); setNotes(snap.notes || ""); if (Array.isArray(snap.slabs)) setSlabs(snap.slabs);
+    },
+    baselineKey: String(initialData?.id || "create"),
+  });
 
   const labelCls = "block text-xs font-semibold text-gray-700 dark:text-slate-300 mb-1";
   const inputCls =
@@ -371,8 +388,7 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
                   {isEdit ? "Edit Trade Scheme" : "Create Trade Scheme & Bonus Slabs"}
                 </h1>
                 <span
-                  className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider text-white"
-                  style={{ backgroundColor: primaryColor }}
+                  className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider on-primary-fill"
                 >
                   {schemeType === "ratio" ? "Ratio 10+1" : "Tiered Slabs"}
                 </span>
@@ -395,6 +411,7 @@ export default function TradeSchemeForm({ initialData = null, onSubmit, saving =
       </GlassCard>
 
       <form ref={formArrowRef} onSubmit={handleSubmit} className="space-y-4">
+        <DraftRecoveryBanner guard={guard} />
         <GlassCard className="p-5">
           <GlassSectionHeader title="1. Scheme Definition & Target Scope" />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-3">

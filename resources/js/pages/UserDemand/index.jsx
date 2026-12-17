@@ -15,6 +15,7 @@ import {
 import { usePermissions } from "@/api/usePermissions.js";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { DeleteConfirmationModal } from "@/components";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 const STATUS_STYLES = {
   pending: { label: "Pending" },
@@ -66,7 +67,7 @@ export default function UserDemandsIndex() {
 
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.key.toLowerCase() !== "n") return;
+      if (!hasShortcutModifier(e) || e.repeat || e.key.toLowerCase() !== "n") return;
       const tag = (e.target?.tagName || "").toLowerCase();
       if (["input", "textarea", "select"].includes(tag) || e.target?.isContentEditable) return;
       if (!canView || !canCreate || deleteOpen) return;

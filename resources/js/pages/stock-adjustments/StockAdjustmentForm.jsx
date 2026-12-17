@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { useEffect, useRef, useState, useMemo } from "react";
 import ModernDatePicker, { KeyboardDateInput } from "@/components/ModernDatePicker.jsx";
 import axios from "axios";
@@ -7,15 +10,22 @@ import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
 import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
@@ -100,6 +110,14 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
     total_worth: 0,
   });
 
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: adjustmentId ? `stock-adjustment-edit-${adjustmentId}` : "stock-adjustment-create",
+    label: adjustmentId ? "Edit Stock Adjustment" : "Stock Adjustment",
+    dirty: invoiceFormDirty(form, adjustmentId ? guardBaseline : null),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(snap),
+  });
   // row-level error flags for red highlights
   const [rowErrors, setRowErrors] = useState({
     product: [false],
@@ -224,7 +242,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
   // Alt+S save
   useEffect(() => {
     const onKey = (e) => {
-      if (e.altKey && (e.key === "s" || e.key === "S")) {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit(new Event("submit"));
       }
@@ -300,6 +318,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
     };
 
     setForm(mapped);
+    setGuardBaseline(invoiceBaseline(mapped));
     syncErrorsLength((record.items||[]).length || 1);
 
     // ensure product options exist for each used product so ProductSearchInput can display them
@@ -583,7 +602,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
         await axios.post('/api/stock-adjustments', payload);
         toast.success('Stock adjustment created');
       }
-      onSuccess?.();
+      guard.allowLeave(); onSuccess?.();
     }catch(err){
       console.error('Save error:', err.response?.data);
       toast.error(err?.response?.data?.message || 'Save failed - check console for details');
@@ -593,6 +612,7 @@ export default function StockAdjustmentForm({ adjustmentId, onSuccess }){
   // ---------- Render ----------
   return (
     <form className="stock-adjustment-form products-panel">
+      <DraftRecoveryBanner guard={guard} />
       {/* Header */}
       <div className="stock-adjustment-header">
         <div className="flex items-center gap-3 mb-4">

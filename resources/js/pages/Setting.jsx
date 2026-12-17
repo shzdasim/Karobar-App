@@ -1,6 +1,9 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { useEffect, useRef, useState, useMemo } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 // FilePond
 import { registerPlugin } from "react-filepond";
@@ -67,12 +70,18 @@ registerPlugin(FilePondPluginImagePreview, FilePondPluginFileValidateType);
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = (hexColor || "#3b82f6").replace("#", "");
-  const r = parseInt(hexColor.substring(0, 2), 16) || 0;
-  const g = parseInt(hexColor.substring(2, 4), 16) || 0;
-  const b = parseInt(hexColor.substring(4, 6), 16) || 0;
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? "#1f2937" : "#ffffff";
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 // Settings tabs live in ONE horizontal bar on top (all screen sizes — no
@@ -449,7 +458,7 @@ export default function Setting() {
   // Alt+S to save
   useEffect(() => {
     const handleShortcut = (e) => {
-      if (e.altKey && (e.key || "").toLowerCase() === "s") {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         if (can.update) handleSave();
         else toast.error("You do not have permission to update settings.");
@@ -899,6 +908,7 @@ export default function Setting() {
       }
 
       toast.success("Settings saved successfully");
+      guard.markClean();
 
       window.dispatchEvent(new CustomEvent("settingsChanged"));
 
@@ -938,6 +948,18 @@ export default function Setting() {
     }
   };
 
+  const guard = useDirtyFormGuard({
+    id: "settings",
+    label: "Settings",
+    value: form,
+    setValue: (snap) => { if (snap) setForm((prev) => ({ ...prev, ...snap })); },
+    ready: !loading,
+    snapshotFilter: (snap) => {
+      const { smtp_password, whatsapp_access_token, ...rest } = snap || {};
+      return rest;
+    },
+  });
+
   const saveDisabled = !can.update || saving;
 
   if (permsLoading || loading) {
@@ -958,6 +980,7 @@ export default function Setting() {
 
   return (
     <div className="settings-page">
+      <DraftRecoveryBanner guard={guard} />
       {/* ===== Top Workspace Header ===== */}
       <div className="settings-panel">
         <div className="settings-heading">

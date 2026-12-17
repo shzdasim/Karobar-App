@@ -1,3 +1,4 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 // resources/js/pages/stocktake/Session.jsx
 // The main counting interface for a stocktake session.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -71,6 +72,13 @@ export default function StocktakeSession() {
 
   // Per-item count input state: { [itemId]: { value: string, saving: bool } }
   const [countInputs, setCountInputs] = useState({});
+  useDirtyFormGuard({
+    id: "stocktake-session-counts",
+    label: "Stocktake Counts (unsaved)",
+    dirty: Object.values(countInputs).some((v) => v && String(v.value ?? "") !== "" && !v.saved),
+    getSnapshot: () => countInputs,
+    restore: (snap) => { if (snap) setCountInputs(snap); },
+  });
   const [savingItem, setSavingItem] = useState(null);
 
   // Add unexpected found item modal state

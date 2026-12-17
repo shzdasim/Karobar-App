@@ -1,3 +1,6 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
+import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { useInvoiceErrors, InvoiceErrorSummary, InvoiceRowError } from "../../components/InvoiceErrors";
 import ModernDatePicker from "@/components/ModernDatePicker.jsx";
 import { useState, useEffect, useRef, useMemo } from "react";
@@ -5,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import { TrashIcon, PlusIcon, ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
+import { isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 
 import ProductSearchInput from "../../components/ProductSearchInput.jsx";
 import BatchSearchInput from "../../components/BatchSearchInput.jsx";
@@ -16,12 +20,18 @@ import { getThemeButtonClasses } from "@/utils/buttonStyles";
 
 // Helper to determine text color based on background brightness
 const getContrastText = (hexColor) => {
-  hexColor = hexColor.replace('#', '');
-  const r = parseInt(hexColor.substring(0, 2), 16);
-  const g = parseInt(hexColor.substring(2, 4), 16);
-  const b = parseInt(hexColor.substring(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.5 ? '#1f2937' : '#ffffff';
+  // WCAG 2.1 relative-luminance ink choice (shared contract: saturated
+  // fill + ink are one pair). The old YIQ 0.5 threshold put white text on
+  // saturated blue/green fills below AA (e.g. #5B7CFA, #F43F5E).
+  const hex = String(hexColor || "#2563eb").replace("#", "");
+  const lin = (i) => {
+    const v = (parseInt(hex.substring(i, i + 2), 16) || 0) / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const onWhite = 1.05 / (luminance + 0.05);
+  const onDark = (luminance + 0.05) / 0.0559; // #111827 luminance + 0.05
+  return onWhite >= onDark ? "#ffffff" : "#111827";
 };
 
 const getButtonTextColor = (primaryColor, primaryHoverColor) => {
@@ -173,6 +183,14 @@ export default function SaleReturnForm({ returnId, initialData, onSuccess }) {
     total: 0,
   });
   const [accounts, setAccounts] = useState([]);
+  const [guardBaseline, setGuardBaseline] = useState(null);
+  const guard = useDirtyFormGuard({
+    id: returnId ? `sale-return-edit-${returnId}` : "sale-return-create",
+    label: returnId ? "Edit Sale Return" : "Sale Return",
+    dirty: invoiceFormDirty(form, returnId || initialData ? guardBaseline : null),
+    getSnapshot: () => form,
+    restore: (snap) => setForm(snap),
+  });
   const [drawerPrompt, setDrawerPrompt] = useState(null);
   const originalReturnMetaRef = useRef(null);
   const invoiceErrors = useInvoiceErrors(form.items);
@@ -400,7 +418,7 @@ const [saleInvoices, setSaleInvoices] = useState([]);
           payment_method: data.payment_method || "cash",
         };
 
-        setForm((prev) => recalcFooter({ ...prev, ...normalized }));
+        setForm((prev) => { const next = recalcFooter({ ...prev, ...normalized }); queueMicrotask(() => setGuardBaseline(invoiceBaseline(next))); return next; });
 
         if (normalized.customer_id) await fetchSaleInvoices(normalized.customer_id);
         let currentInvItems = [];
@@ -430,7 +448,7 @@ const [saleInvoices, setSaleInvoices] = useState([]);
   // Alt+S quick save
   useEffect(() => {
     const onKey = (e) => {
-      if (e.altKey && (e.key === "s" || e.key === "S")) {
+      if (isAltOrCtrlKey(e, "s")) {
         e.preventDefault();
         handleSubmit();
       }
@@ -1185,7 +1203,7 @@ const handleSelectChange = async (field, value) => {
             try { localStorage.setItem("cash_drawer_sync", String(Date.now())); } catch {}
             try { localStorage.setItem("accounts_sync", String(Date.now())); } catch {}
             toast.success("Sale return updated");
-            onSuccess?.(returnId);
+            guard.allowLeave(); onSuccess?.(returnId);
           } else {
             const { data: saved } = await axios.post(`/api/sale-returns`, dataPayload);
             window.dispatchEvent(new CustomEvent("cash-drawer-changed"));
@@ -1195,9 +1213,9 @@ const handleSelectChange = async (field, value) => {
             setForm((prev) => ({ ...prev, posted_number: saved?.posted_number || prev.posted_number }));
             toast.success(`Sale return created: ${saved?.posted_number || ""}`);
             if (saved?.id) {
-              onSuccess?.(saved.id);
+              guard.allowLeave(); onSuccess?.(saved.id);
             } else {
-              onSuccess?.();
+              guard.allowLeave(); onSuccess?.();
             }
           }
         } catch (e) {
@@ -1342,6 +1360,7 @@ const handleSelectChange = async (field, value) => {
   return (
     <div className="relative">
       <form className={`sale-entry sale-entry-form sale-return-form h-auto lg:h-[calc(100dvh-130px)] flex flex-col ${isDark ? "bg-slate-900" : "bg-white"}`} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}>
+        <DraftRecoveryBanner guard={guard} />
         <InvoiceErrorSummary errors={invoiceErrors} />
         {/* ===== HEADER ===== */}
         <div className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
