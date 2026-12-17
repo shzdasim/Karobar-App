@@ -5,21 +5,42 @@
 // between them again. Icons are named here (`icon: "cube"`) and mapped
 // to components by each renderer, which uses different sizes/classes.
 //
-// Grouping (Malik, 2026-12-16 — scattered pages merged into their home):
-//   Dashboard (standalone, rendered by each shell)
-//   Sales & POS · Inventory · Purchases · Customers & Pharmacy ·
-//   Field & Bookers · Finance & Ledgers · HR & Payroll · Reports · System
-// Online Orders lives in Sales & POS and is ALWAYS visible to users
-// with its permission — ordering OFF only stops new orders/badge/alerts,
+// Prototype 1 — cleaned familiar sidebar (Malik approved 2026-12-17):
+// familiar names only, no subtitles. Sections:
+//   Sales · Purchases · Inventory · Customers & Pharmacy ·
+//   Field & Bookers · Finance & Ledgers · HR · Reports · System
+// Daily hub pages get their OWN entry via the hub's existing ?tab=
+// deep link (Wholesale Invoices, Purchase Orders, Suppliers,
+// Customers, Doctors, Cash & Bank, Cash Drawer, Payments, Expenses,
+// Stock Adjustments …) instead of hiding inside a merged hub entry.
+// The remaining hub tabs stay reachable the same way (User Demands,
+// Stocktake Sessions, Quarantine & Disposal, Accounting), so no page
+// that was reachable before is lost.
+// Online Orders lives in Sales and is ALWAYS visible to users with
+// its permission — ordering OFF only stops new orders/badge/alerts,
 // it must not hide the desk (Malik could not find the page).
-// Insurance/TPA sits with Finance (claims receivable), Refill Reminders
-// with Customers & Pharmacy, Home/Personal Use with Inventory (stock
-// out at cost), Trade Schemes with Field & Bookers.
+// Insurance/TPA sits with Finance (claims receivable), Refill
+// Reminders with Customers & Pharmacy, Home/Personal Use with
+// Inventory (stock out at cost), Trade Schemes with Field & Bookers.
+//
+// Item fields beyond name/path/icon/perm:
+//   aliases       — extra words the sidebar filter matches
+//                   (udhar/khata → Customer Ledger, tankhwah → HR …)
+//   activeTabs    — when the current pathname is this item's hub
+//                   path, the item is active only for these ?tab=
+//                   values (null = no tab, i.e. the hub default), so
+//                   split entries on one hub don't all light up.
+//   match         — extra pathname prefixes that activate the item
+//                   (legacy routes, create/detail pages).
+//   exactExclude  — pathname prefixes that never activate it.
+//   requiresWholesale — hidden unless the wholesale sale system is on
+//                   (the Sales hub only renders that tab then).
+//   badge         — badge key the renderers resolve to a count.
 
 export const NAV_SECTIONS = [
   {
     key: "sales",
-    name: "Sales & POS",
+    name: "Sales",
     icon: "cart",
     items: [
       {
@@ -28,21 +49,42 @@ export const NAV_SECTIONS = [
         icon: "qr",
         permAny: ["barcode-pos.view", "barcode-pos.create"],
         match: ["/sale-invoices/pos", "/sale-invoices/barcode-pos"],
+        aliases: ["pos", "counter", "billing"],
       },
       {
         name: "Sale Invoices",
         path: "/sale-invoices",
         icon: "docCurrency",
         perm: "sale-invoice.view",
+        activeTabs: [null, "retail"],
+        match: ["/sale-invoices"],
         exactExclude: [
           "/sale-invoices/pos",
           "/sale-invoices/barcode-pos",
           "/sale-invoices/create/wholesale",
           "/sale-invoices/create-wholesale",
         ],
+        aliases: ["retail", "sale bill", "bills"],
         quickCreatePath: "/sale-invoices/create/retail",
         quickCreatePerm: "sale-invoice.create",
         quickCreateLabel: "Create Retail Sale Invoice",
+      },
+      {
+        name: "Wholesale Invoices",
+        path: "/sale-invoices?tab=wholesale",
+        icon: "storefront",
+        perm: "sale-invoice.view",
+        requiresWholesale: true,
+        activeTabs: ["wholesale"],
+        match: [
+          "/wholesale-invoices",
+          "/sale-invoices/create/wholesale",
+          "/sale-invoices/create-wholesale",
+        ],
+        aliases: ["wholesale", "b2b"],
+        quickCreatePath: "/sale-invoices/create/wholesale",
+        quickCreatePerm: "sale-invoice.create",
+        quickCreateLabel: "Create Wholesale Invoice",
       },
       {
         // Customer App desk. Always shown with permission; the badge
@@ -52,6 +94,7 @@ export const NAV_SECTIONS = [
         icon: "bag",
         permAny: ["customer_app.orders.view", "customer_app.orders.manage"],
         badge: "onlineOrders",
+        aliases: ["online", "customer app"],
       },
       {
         // Live Billing — real-time bills per terminal (Phase 1E).
@@ -59,67 +102,17 @@ export const NAV_SECTIONS = [
         path: "/live-billing",
         icon: "bolt",
         permAny: ["live-billing.view", "sale-invoice.view"],
+        aliases: ["live", "terminal"],
       },
       {
         name: "Sale Returns",
         path: "/sale-returns",
         icon: "returnLeft",
         permAny: ["sale-return.view", "sale-return.create"],
+        aliases: ["return", "refund"],
         quickCreatePath: "/sale-returns/create",
         quickCreatePerm: "sale-return.create",
         quickCreateLabel: "Create Sale Return",
-      },
-    ],
-  },
-  {
-    key: "inventory",
-    name: "Inventory",
-    icon: "cube",
-    items: [
-      {
-        name: "Products",
-        path: "/products",
-        icon: "cube",
-        perm: "product.view",
-        quickCreatePath: "/products/create",
-        quickCreatePerm: "product.create",
-        quickCreateLabel: "Add Product",
-      },
-      {
-        name: "Batches & Expiry",
-        path: "/batches",
-        icon: "bolt",
-        permAny: ["product.view", "product.update", "batch-expiry.view"],
-        badge: "expiry",
-        match: ["/batches", "/batch-expiry", "/product-batches"],
-      },
-      {
-        name: "Catalog & Suppliers",
-        path: "/catalog-masters",
-        icon: "squares",
-        permAny: ["category.view", "brand.view", "supplier.view"],
-        match: ["/catalog-masters", "/categories", "/brands", "/suppliers"],
-      },
-      {
-        name: "Barcode Studio",
-        path: "/barcode-labels",
-        icon: "qr",
-        permAny: ["barcode.view", "barcode.print"],
-      },
-      {
-        name: "Stock Operations",
-        path: "/stock-operations",
-        icon: "swap",
-        permAny: ["stock-adjustment.view", "stocktake.view", "stock-disposal.view", "product.view"],
-        match: ["/stock-operations", "/stock-adjustments", "/stocktake-sessions", "/stock-disposals"],
-      },
-      {
-        // Goods taken home: stock out at cost, never a sale — an
-        // inventory movement, so it lives with Inventory.
-        name: "Home / Personal Use",
-        path: "/home-use",
-        icon: "home",
-        permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"],
       },
     ],
   },
@@ -133,25 +126,133 @@ export const NAV_SECTIONS = [
         path: "/purchase-invoices",
         icon: "clipboardList",
         permAny: ["purchase-invoice.view", "purchase-invoice.create"],
+        aliases: ["purchase bill", "grn", "buying"],
         quickCreatePath: "/purchase-invoices/create",
         quickCreatePerm: "purchase-invoice.create",
         quickCreateLabel: "Create Purchase Invoice",
       },
       {
-        name: "Purchasing & Demands",
-        path: "/purchasing",
+        name: "Purchase Orders",
+        path: "/purchasing?tab=purchase-orders",
         icon: "clipboardCheck",
-        permAny: ["user-demands.view", "user-demand.view", "purchase-order.view", "purchase-invoice.view"],
-        match: ["/purchasing", "/purchase-orders", "/user-demands"],
+        perm: "purchase-order.view",
+        activeTabs: ["purchase-orders"],
+        match: ["/purchase-orders"],
+        exactExclude: ["/purchase-orders/forecast"],
+        aliases: ["purchase order", "po"],
+      },
+      {
+        name: "Smart Order Forecast",
+        path: "/purchase-orders/forecast",
+        icon: "chart",
+        perm: "purchase-order.view",
+        aliases: ["forecast", "smart order", "reorder"],
+      },
+      {
+        name: "User Demands",
+        path: "/purchasing?tab=user-demands",
+        icon: "clipboardList",
+        permAny: ["user-demands.view", "user-demand.view"],
+        activeTabs: [null, "user-demands"],
+        match: ["/user-demands"],
+        aliases: ["demand", "demands"],
       },
       {
         name: "Purchase Returns",
         path: "/purchase-returns",
         icon: "returnDown",
         permAny: ["purchase-return.view", "purchase-return.create"],
+        aliases: ["return", "debit note"],
         quickCreatePath: "/purchase-returns/create",
         quickCreatePerm: "purchase-return.create",
         quickCreateLabel: "Create Purchase Return",
+      },
+    ],
+  },
+  {
+    key: "inventory",
+    name: "Inventory",
+    icon: "cube",
+    items: [
+      {
+        name: "Products",
+        path: "/products",
+        icon: "cube",
+        perm: "product.view",
+        aliases: ["items", "medicine", "stock"],
+        quickCreatePath: "/products/create",
+        quickCreatePerm: "product.create",
+        quickCreateLabel: "Add Product",
+      },
+      {
+        name: "Batches & Expiry",
+        path: "/batches",
+        icon: "bolt",
+        permAny: ["product.view", "product.update", "batch-expiry.view"],
+        badge: "expiry",
+        match: ["/batches", "/batch-expiry", "/product-batches"],
+        aliases: ["expiry", "expire", "expired", "batch"],
+      },
+      {
+        name: "Suppliers",
+        path: "/catalog-masters?tab=suppliers",
+        icon: "truck",
+        perm: "supplier.view",
+        activeTabs: ["suppliers"],
+        match: ["/suppliers"],
+        aliases: ["supplier", "vendor", "distributor"],
+      },
+      {
+        name: "Brands & Categories",
+        path: "/catalog-masters",
+        icon: "squares",
+        permAny: ["category.view", "brand.view"],
+        activeTabs: [null, "categories", "brands"],
+        match: ["/catalog-masters", "/categories", "/brands"],
+        aliases: ["brand", "category", "categories", "catalog"],
+      },
+      {
+        name: "Barcode Labels",
+        path: "/barcode-labels",
+        icon: "qr",
+        permAny: ["barcode.view", "barcode.print"],
+        aliases: ["barcode", "labels", "stickers", "studio"],
+      },
+      {
+        name: "Stock Adjustments",
+        path: "/stock-operations?tab=stock-adjustments",
+        icon: "swap",
+        perm: "stock-adjustment.view",
+        activeTabs: [null, "stock-adjustments"],
+        match: ["/stock-adjustments"],
+        aliases: ["adjustment", "stock correction"],
+      },
+      {
+        name: "Stocktake Sessions",
+        path: "/stock-operations?tab=stocktake-sessions",
+        icon: "clipboardCheck",
+        perm: "stocktake.view",
+        activeTabs: ["stocktake-sessions"],
+        match: ["/stocktake-sessions"],
+        aliases: ["stocktake", "physical count"],
+      },
+      {
+        name: "Quarantine & Disposal",
+        path: "/stock-operations?tab=stock-disposals",
+        icon: "shield",
+        perm: "stock-disposal.view",
+        activeTabs: ["stock-disposals"],
+        match: ["/stock-disposals"],
+        aliases: ["disposal", "quarantine", "damaged"],
+      },
+      {
+        // Goods taken home: stock out at cost, never a sale — an
+        // inventory movement, so it lives with Inventory.
+        name: "Home / Personal Use",
+        path: "/home-use",
+        icon: "home",
+        permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"],
+        aliases: ["home use", "personal"],
       },
     ],
   },
@@ -161,17 +262,29 @@ export const NAV_SECTIONS = [
     icon: "users",
     items: [
       {
-        name: "Customers & Doctors",
-        path: "/parties",
+        name: "Customers",
+        path: "/parties?tab=customers",
         icon: "userPlus",
-        permAny: ["customer.view", "doctor.view"],
-        match: ["/parties", "/customers", "/doctors"],
+        perm: "customer.view",
+        activeTabs: [null, "customers"],
+        match: ["/customers"],
+        aliases: ["customer", "patient"],
+      },
+      {
+        name: "Doctors",
+        path: "/parties?tab=doctors",
+        icon: "userPlus",
+        perm: "doctor.view",
+        activeTabs: ["doctors"],
+        match: ["/doctors"],
+        aliases: ["doctor"],
       },
       {
         name: "Refill Reminders",
         path: "/refills",
         icon: "refresh",
         permAny: ["refill.view", "refill.manage", "customer.view"],
+        aliases: ["refill"],
       },
       {
         // WhatsApp — full page; the quick inbox is the Topbar popup.
@@ -180,6 +293,7 @@ export const NAV_SECTIONS = [
         icon: "chat",
         perm: "whatsapp.view",
         badge: "whatsapp",
+        aliases: ["whatsapp", "chat", "messages"],
       },
     ],
   },
@@ -194,12 +308,14 @@ export const NAV_SECTIONS = [
         icon: "storefront",
         permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"],
         match: ["/bookers", "/field-force"],
+        aliases: ["booker", "field force", "order booker"],
       },
       {
         name: "Trade Schemes",
         path: "/trade-schemes",
         icon: "tag",
         perm: "trade-scheme.view",
+        aliases: ["scheme", "discount scheme"],
         quickCreatePath: "/trade-schemes/create",
         quickCreatePerm: "trade-scheme.create",
         quickCreateLabel: "Add Scheme",
@@ -216,25 +332,57 @@ export const NAV_SECTIONS = [
         path: "/customer-ledger",
         icon: "users",
         permAny: ["customer-ledger.view", "customer.view"],
+        aliases: ["udhar", "udhaar", "khata", "receivables"],
       },
       {
         name: "Supplier Ledger",
         path: "/supplier-ledger",
         icon: "storefront",
         permAny: ["supplier-ledger.view", "supplier.view"],
+        aliases: ["supplier ledger", "payables"],
       },
       {
-        name: "Finance & Accounting",
-        path: "/finance",
+        name: "Cash & Bank",
+        path: "/finance?tab=accounts",
         icon: "library",
-        permAny: ["payment.view", "cash-drawer.view", "account.view", "expense.view", "report.net-profit.view", "accounting.view", "finance.view"],
-        match: ["/finance", "/accounting", "/accounts", "/payments", "/cash-drawer", "/expenses"],
+        perm: "account.view",
+        activeTabs: ["accounts"],
+        match: ["/accounts"],
+        aliases: ["cash", "bank", "accounts", "cash in hand"],
+      },
+      {
+        name: "Cash Drawer",
+        path: "/finance?tab=cash-drawer",
+        icon: "banknotes",
+        perm: "cash-drawer.view",
+        activeTabs: ["cash-drawer"],
+        match: ["/cash-drawer"],
+        aliases: ["drawer", "till", "shift"],
+      },
+      {
+        name: "Payments",
+        path: "/finance?tab=payments",
+        icon: "currency",
+        perm: "payment.view",
+        activeTabs: [null, "payments"],
+        match: ["/payments"],
+        aliases: ["payment", "receipt", "voucher"],
+      },
+      {
+        name: "Expenses",
+        path: "/finance?tab=expenses",
+        icon: "clipboardList",
+        perm: "expense.view",
+        activeTabs: ["expenses"],
+        match: ["/expenses"],
+        aliases: ["expense", "kharcha"],
       },
       {
         name: "Party Credits",
         path: "/party-credits",
         icon: "currency",
         permAny: ["payment.view", "party-credit.view", "customer.view"],
+        aliases: ["party credit", "advance"],
       },
       {
         // Claims, payer receivable and aging — a finance desk.
@@ -242,12 +390,22 @@ export const NAV_SECTIONS = [
         path: "/insurance",
         icon: "shield",
         permAny: ["insurance.view", "insurance.manage", "customer.view"],
+        aliases: ["insurance", "tpa", "claims"],
+      },
+      {
+        name: "Accounting",
+        path: "/finance?tab=accounting",
+        icon: "calculator",
+        permAny: ["account.view", "report.net-profit.view"],
+        activeTabs: ["accounting"],
+        match: ["/accounting"],
+        aliases: ["accounting", "gl", "journal", "trial balance"],
       },
     ],
   },
   {
     key: "hr",
-    name: "HR & Payroll",
+    name: "HR",
     icon: "userGroup",
     items: [
       {
@@ -255,6 +413,7 @@ export const NAV_SECTIONS = [
         path: "/hr-payroll",
         icon: "userGroup",
         permAny: ["expense.view", "account.view", "user.view", "hr.view", "payroll.view", "employee.view"],
+        aliases: ["tankhwah", "tankha", "salary", "payroll", "employees", "attendance"],
       },
     ],
   },
@@ -273,6 +432,7 @@ export const NAV_SECTIONS = [
           "account.view",
           "report.outstanding-aging.view",
         ],
+        aliases: ["profit", "tax", "financial report"],
       },
       {
         name: "Sales, Purchases & Returns",
@@ -287,6 +447,7 @@ export const NAV_SECTIONS = [
           "report.cost-of-sale.view",
           "report.cost-of-sale-detail.view",
         ],
+        aliases: ["sale report", "purchase report"],
       },
       {
         name: "Inventory & Stock",
@@ -300,6 +461,7 @@ export const NAV_SECTIONS = [
           "report.stock-adjustment.view",
           "report.narcotics.view",
         ],
+        aliases: ["stock report", "current stock"],
       },
     ],
   },
@@ -313,6 +475,7 @@ export const NAV_SECTIONS = [
         path: "/settings",
         icon: "cog",
         permAny: ["settings.view", "setting.view"],
+        aliases: ["settings", "configuration"],
       },
       {
         name: "Users & Roles",
@@ -320,6 +483,7 @@ export const NAV_SECTIONS = [
         icon: "userGroup",
         permAny: ["user.view", "user.manage", "role.view"],
         match: ["/access-control", "/users", "/roles"],
+        aliases: ["users", "roles", "permissions"],
       },
       {
         name: "Backups & Data",
@@ -327,6 +491,7 @@ export const NAV_SECTIONS = [
         icon: "server",
         permAny: ["backup.view", "sqlite-import.manage", "data-management.view"],
         match: ["/data-management", "/backups"],
+        aliases: ["backup", "restore", "data"],
       },
     ],
   },
@@ -337,8 +502,8 @@ export const NAV_SECTIONS = [
 // the active route always expand their section regardless.
 export const NAV_DEFAULT_EXPANDED = {
   sales: true,
+  purchases: true,
   inventory: true,
-  purchases: false,
   customers: true,
   field: false,
   finance: false,
@@ -350,3 +515,52 @@ export const NAV_DEFAULT_EXPANDED = {
 export const NAV_ALL_ITEMS = NAV_SECTIONS.flatMap((s) =>
   s.items.map((item) => ({ ...item, sectionKey: s.key, sectionName: s.name })),
 );
+
+// Pathname part of a nav path ("/finance?tab=accounts" → "/finance").
+export function navBasePath(path) {
+  return String(path || "").split("?")[0];
+}
+
+// Is this nav item the current page? Split hub entries share one
+// pathname, so on the hub path itself the ?tab= decides (activeTabs);
+// anywhere else the match prefixes (legacy/create/detail routes)
+// decide. exactExclude/exclude always wins.
+export function isNavItemActive(item, pathname, search = "") {
+  if (!item || !pathname) return false;
+  const excluded = item.exactExclude || item.exclude;
+  if (Array.isArray(excluded) && excluded.some((ex) => pathname === ex || pathname.startsWith(`${ex}/`))) {
+    return false;
+  }
+  const base = navBasePath(item.path);
+  if (pathname === base && Array.isArray(item.activeTabs)) {
+    const tab = new URLSearchParams(search || "").get("tab");
+    return item.activeTabs.includes(tab);
+  }
+  const prefixes = Array.isArray(item.match) && item.match.length > 0 ? item.match : [base];
+  return prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
+
+// Sidebar filter match: name, section name, or any alias
+// (udhar/khata/expiry/tankhwah/supplier/wholesale/forecast …).
+export function navItemMatchesSearch(item, sectionName, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return true;
+  if (item.name.toLowerCase().includes(q)) return true;
+  if (sectionName && sectionName.toLowerCase().includes(q)) return true;
+  return (item.aliases || []).some((a) => a.toLowerCase().includes(q));
+}
+
+// Starred/dock paths saved before the Prototype 1 split pointed at
+// merged hub entries; map them to the split entry that now owns the
+// hub's default tab so favourites and dock layouts survive.
+export const NAV_LEGACY_PATH_ALIASES = {
+  "/catalog-masters": "/catalog-masters",
+  "/parties": "/parties?tab=customers",
+  "/purchasing": "/purchasing?tab=user-demands",
+  "/stock-operations": "/stock-operations?tab=stock-adjustments",
+  "/finance": "/finance?tab=payments",
+};
+
+export function resolveNavPath(path) {
+  return NAV_LEGACY_PATH_ALIASES[path] || path;
+}

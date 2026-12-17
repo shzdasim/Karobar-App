@@ -124,7 +124,7 @@ test("desk page separates channels; no wholesale conversion path", () => {
   assert.match(detail, /prescription-accept/);
 });
 
-test("nav entry always visible in Sales & POS; badge from hook", () => {
+test("nav entry always visible in Sales; badge from hook", () => {
   const nav = read("resources/js/utils/navigation.js");
   assert.match(nav, /name: "Online Orders"/);
   assert.match(nav, /\/online-orders/);

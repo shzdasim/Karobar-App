@@ -60,21 +60,27 @@ import { usePermissions } from "@/api/usePermissions";
 import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useTheme } from "@/context/ThemeContext";
 import { preloadRoute } from "@/routes/index.jsx";
-import { NAV_SECTIONS, NAV_DEFAULT_EXPANDED } from "@/utils/navigation.js";
+import {
+  NAV_SECTIONS,
+  NAV_DEFAULT_EXPANDED,
+  isNavItemActive,
+  navItemMatchesSearch,
+  resolveNavPath,
+} from "@/utils/navigation.js";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { SidebarNavSkeleton } from "@/components/PageSkeleton.jsx";
 import { focusElement, rovingNextIndex } from "@/utils/keyboardNav.js";
 
 const FAVORITES_STORAGE_KEY = "karobar_sidebar_favorites";
-// v3: sections regrouped 2026-12-16 (utils/navigation.js) — old keys
-// (items/bookers/invoices/returns) no longer exist, start fresh.
-const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v3";
+// v4: Prototype 1 familiar sections 2026-12-17 (utils/navigation.js).
+const EXPANDED_SECTIONS_STORAGE_KEY = "karobar_sidebar_expanded_sections_v4";
 
 // Section color mapping
 const SECTION_CONFIG = {
   favorites: { key: "primary" },
   sales: { key: "secondary" },
-  inventory: { key: "primary" },
   purchases: { key: "tertiary" },
+  inventory: { key: "primary" },
   customers: { key: "secondary" },
   field: { key: "tertiary" },
   finance: { key: "secondary" },
@@ -139,12 +145,13 @@ export default function ClassicSidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef(null);
 
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { loading: permsLoading, has } = usePermissions();
+  const { hasWholesale } = useSaleSystem();
   // Customer App desk: open-order badge + new-order alert. The nav
-  // entry itself is always visible with permission (Sales & POS);
+  // entry itself is always visible with permission (Sales);
   // ordering OFF only zeroes the badge/alerts. The hook owns the one
   // 30s poll, like Topbar owns the WhatsApp poll.
   const { openCount: onlineOrdersOpen } = useCustomerAppOrders();
@@ -219,18 +226,11 @@ export default function ClassicSidebar({
     []
   );
 
+  // Tab-aware: split hub entries (e.g. Customers vs Doctors on
+  // /parties) light up only for their own ?tab= — see navigation.js.
   const isItemActive = useCallback(
-    (item) => {
-      if (item.exactExclude && item.exactExclude.some((ex) => pathname.startsWith(ex))) {
-        return false;
-      }
-      const matchPaths = item.matchPaths || item.match;
-      if (Array.isArray(matchPaths) && matchPaths.length > 0) {
-        return matchPaths.some((mp) => pathname === mp || pathname.startsWith(mp + "/"));
-      }
-      return pathname === item.path || pathname.startsWith(item.path + "/");
-    },
-    [pathname]
+    (item) => isNavItemActive(item, pathname, search),
+    [pathname, search]
   );
 
   // Filter sections by user permissions and search query
@@ -241,6 +241,7 @@ export default function ClassicSidebar({
       .map((section) => {
         const permittedItems = section.items
           .filter((it) => {
+            if (it.requiresWholesale && !hasWholesale) return false;
             if (it.permAny) {
               return !permsLoading && it.permAny.some((p) => has(p));
             }
@@ -258,12 +259,7 @@ export default function ClassicSidebar({
           }));
 
         const matchingItems = q
-          ? permittedItems.filter(
-              (it) =>
-                it.name.toLowerCase().includes(q) ||
-                section.name.toLowerCase().includes(q) ||
-                (it.subGroup && it.subGroup.toLowerCase().includes(q))
-            )
+          ? permittedItems.filter((it) => navItemMatchesSearch(it, section.name, q))
           : permittedItems;
 
         return {
@@ -277,9 +273,11 @@ export default function ClassicSidebar({
     // Build Starred / Favorites section at the top if user has starred items
     const allPermittedFlat = allowedSections.flatMap((s) => s.allPermittedItems);
     const favItems = favorites
-      .map((favPath) => allPermittedFlat.find((it) => it.path === favPath))
+      .map((favPath) =>
+        allPermittedFlat.find((it) => it.path === resolveNavPath(favPath))
+      )
       .filter(Boolean)
-      .filter((it) => !q || it.name.toLowerCase().includes(q));
+      .filter((it) => navItemMatchesSearch(it, "", q));
 
     if (favItems.length > 0) {
       return [
@@ -294,7 +292,7 @@ export default function ClassicSidebar({
     }
 
     return allowedSections;
-  }, [rawSections, permsLoading, has, searchQuery, favorites]);
+  }, [rawSections, permsLoading, has, hasWholesale, searchQuery, favorites]);
 
   // Automatically expand whichever section owns the currently active route
   useEffect(() => {
@@ -313,7 +311,7 @@ export default function ClassicSidebar({
         return next;
       });
     }
-  }, [pathname, visibleSections, isItemActive]);
+  }, [pathname, search, visibleSections, isItemActive]);
 
   const toggleFavorite = useCallback((e, path) => {
     e.preventDefault();
@@ -564,7 +562,7 @@ export default function ClassicSidebar({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter menu... (/)"
+                  placeholder="Filter menu... udhar, expiry, tankhwah (/)"
                   aria-label="Filter navigation menu"
                   className="w-full h-8.5 pl-8 pr-7 text-base sm:text-sm font-semibold rounded-xl bg-slate-500/8 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 transition-all"
                 />
@@ -772,7 +770,7 @@ export default function ClassicSidebar({
                     {section.items.map((item) => {
                       const uniqueKey = `${section.key}:${item.path}`;
                       const active = isItemActive(item);
-                      const isFav = favorites.includes(item.path);
+                      const isFav = favorites.some((f) => resolveNavPath(f) === item.path);
                       const showSubGroupHeader =
                         !effectiveCollapsed &&
                         item.subGroup &&

@@ -1,59 +1,102 @@
-// Sidebar rearrangement (Malik, 2026-12-16): one shared menu
-// definition (utils/navigation.js) drives ClassicSidebar and the
-// Glass dock More menu. Scattered pages merged into their home
-// section; Online Orders always visible in Sales & POS.
+// Prototype 1 cleaned familiar sidebar (Malik approved 2026-12-17):
+// one shared menu definition (utils/navigation.js) drives
+// ClassicSidebar and the Glass dock More menu. Familiar section
+// names, daily hub pages split into their own ?tab= deep-link
+// entries, search aliases, tab-aware active highlight. Online
+// Orders always visible in Sales.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NAV_SECTIONS, NAV_ALL_ITEMS, NAV_DEFAULT_EXPANDED } from '../../resources/js/utils/navigation.js';
+import {
+  NAV_SECTIONS,
+  NAV_ALL_ITEMS,
+  NAV_DEFAULT_EXPANDED,
+  isNavItemActive,
+  navItemMatchesSearch,
+  resolveNavPath,
+} from '../../resources/js/utils/navigation.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-const sectionOf = (p) => NAV_ALL_ITEMS.find((i) => i.path === p)?.sectionName;
+const byName = (name) => NAV_ALL_ITEMS.find((i) => i.name === name);
+const sectionOf = (name) => byName(name)?.sectionName;
 
-test('sections in logical order', () => {
+test('familiar sections in Prototype 1 order, no subtitles', () => {
   assert.deepEqual(NAV_SECTIONS.map((s) => s.name), [
-    'Sales & POS',
-    'Inventory',
+    'Sales',
     'Purchases',
+    'Inventory',
     'Customers & Pharmacy',
     'Field & Bookers',
     'Finance & Ledgers',
-    'HR & Payroll',
+    'HR',
     'Reports',
     'System',
   ]);
   assert.deepEqual(Object.keys(NAV_DEFAULT_EXPANDED).sort(),
     NAV_SECTIONS.map((s) => s.key).sort());
+  for (const item of NAV_ALL_ITEMS) {
+    assert.ok(!item.subtitle && !item.description, `${item.name} has no subtitle`);
+  }
 });
 
-test('scattered pages merged into their home section', () => {
-  assert.equal(sectionOf('/online-orders'), 'Sales & POS');
-  assert.equal(sectionOf('/insurance'), 'Finance & Ledgers');
-  assert.equal(sectionOf('/refills'), 'Customers & Pharmacy');
-  assert.equal(sectionOf('/home-use'), 'Inventory');
-  assert.equal(sectionOf('/trade-schemes'), 'Field & Bookers');
-  assert.equal(sectionOf('/bookers'), 'Field & Bookers');
-  assert.equal(sectionOf('/whatsapp'), 'Customers & Pharmacy');
-  assert.equal(sectionOf('/hr-payroll'), 'HR & Payroll');
-  assert.equal(sectionOf('/sale-returns'), 'Sales & POS');
-  assert.equal(sectionOf('/purchase-returns'), 'Purchases');
-  assert.equal(sectionOf('/purchase-invoices'), 'Purchases');
-  assert.equal(sectionOf('/products'), 'Inventory');
-  assert.equal(sectionOf('/settings'), 'System');
+test('daily hub pages split into their own deep-link entries', () => {
+  const expected = {
+    'Wholesale Invoices': ['Sales', '/sale-invoices?tab=wholesale'],
+    'Online Orders': ['Sales', '/online-orders'],
+    'Purchase Orders': ['Purchases', '/purchasing?tab=purchase-orders'],
+    'Smart Order Forecast': ['Purchases', '/purchase-orders/forecast'],
+    'User Demands': ['Purchases', '/purchasing?tab=user-demands'],
+    'Suppliers': ['Inventory', '/catalog-masters?tab=suppliers'],
+    'Brands & Categories': ['Inventory', '/catalog-masters'],
+    'Barcode Labels': ['Inventory', '/barcode-labels'],
+    'Stock Adjustments': ['Inventory', '/stock-operations?tab=stock-adjustments'],
+    'Stocktake Sessions': ['Inventory', '/stock-operations?tab=stocktake-sessions'],
+    'Quarantine & Disposal': ['Inventory', '/stock-operations?tab=stock-disposals'],
+    'Customers': ['Customers & Pharmacy', '/parties?tab=customers'],
+    'Doctors': ['Customers & Pharmacy', '/parties?tab=doctors'],
+    'Cash & Bank': ['Finance & Ledgers', '/finance?tab=accounts'],
+    'Cash Drawer': ['Finance & Ledgers', '/finance?tab=cash-drawer'],
+    'Payments': ['Finance & Ledgers', '/finance?tab=payments'],
+    'Expenses': ['Finance & Ledgers', '/finance?tab=expenses'],
+    'Accounting': ['Finance & Ledgers', '/finance?tab=accounting'],
+    'Insurance / TPA': ['Finance & Ledgers', '/insurance'],
+    'Refill Reminders': ['Customers & Pharmacy', '/refills'],
+    'Home / Personal Use': ['Inventory', '/home-use'],
+    'Trade Schemes': ['Field & Bookers', '/trade-schemes'],
+    'WhatsApp Inbox': ['Customers & Pharmacy', '/whatsapp'],
+  };
+  for (const [name, [section, p]] of Object.entries(expected)) {
+    assert.equal(sectionOf(name), section, `${name} section`);
+    assert.equal(byName(name)?.path, p, `${name} path`);
+  }
+  // Merged hub entries are gone.
+  for (const gone of ['Catalog & Suppliers', 'Customers & Doctors',
+    'Purchasing & Demands', 'Finance & Accounting', 'Barcode Studio',
+    'Stock Operations']) {
+    assert.ok(!byName(gone), `${gone} merged entry removed`);
+  }
 });
 
 test('no route lost, no duplicates, every item permission-gated', () => {
   const expected = [
-    '/sale-invoices/pos', '/sale-invoices', '/online-orders', '/live-billing',
-    '/sale-returns', '/products', '/batches', '/catalog-masters',
-    '/barcode-labels', '/stock-operations', '/home-use', '/purchase-invoices',
-    '/purchasing', '/purchase-returns', '/parties', '/refills', '/whatsapp',
+    '/sale-invoices/pos', '/sale-invoices', '/sale-invoices?tab=wholesale',
+    '/online-orders', '/live-billing', '/sale-returns',
+    '/purchase-invoices', '/purchasing?tab=purchase-orders',
+    '/purchase-orders/forecast', '/purchasing?tab=user-demands',
+    '/purchase-returns', '/products', '/batches',
+    '/catalog-masters?tab=suppliers', '/catalog-masters', '/barcode-labels',
+    '/stock-operations?tab=stock-adjustments',
+    '/stock-operations?tab=stocktake-sessions',
+    '/stock-operations?tab=stock-disposals', '/home-use',
+    '/parties?tab=customers', '/parties?tab=doctors', '/refills', '/whatsapp',
     '/bookers', '/trade-schemes', '/customer-ledger', '/supplier-ledger',
-    '/finance', '/party-credits', '/insurance', '/hr-payroll',
+    '/finance?tab=accounts', '/finance?tab=cash-drawer',
+    '/finance?tab=payments', '/finance?tab=expenses', '/party-credits',
+    '/insurance', '/finance?tab=accounting', '/hr-payroll',
     '/reports/financial', '/reports/sales-purchases', '/reports/inventory',
     '/settings', '/access-control', '/data-management',
   ];
@@ -63,22 +106,113 @@ test('no route lost, no duplicates, every item permission-gated', () => {
     assert.ok(item.perm || item.permAny?.length, `${item.path} has a permission`);
     assert.ok(item.icon, `${item.path} has an icon name`);
   }
-  // Badges preserved.
-  assert.equal(NAV_ALL_ITEMS.find((i) => i.path === '/online-orders').badge, 'onlineOrders');
-  assert.equal(NAV_ALL_ITEMS.find((i) => i.path === '/batches').badge, 'expiry');
-  assert.equal(NAV_ALL_ITEMS.find((i) => i.path === '/whatsapp').badge, 'whatsapp');
+  // Split entries carry the hub tab's own permission.
+  assert.equal(byName('Suppliers').perm, 'supplier.view');
+  assert.equal(byName('Doctors').perm, 'doctor.view');
+  assert.equal(byName('Cash & Bank').perm, 'account.view');
+  assert.equal(byName('Smart Order Forecast').perm, 'purchase-order.view');
+  // Wholesale only when the wholesale sale system is on.
+  assert.equal(byName('Wholesale Invoices').requiresWholesale, true);
+  // Badges and quick-create preserved.
+  assert.equal(byName('Online Orders').badge, 'onlineOrders');
+  assert.equal(byName('Batches & Expiry').badge, 'expiry');
+  assert.equal(byName('WhatsApp Inbox').badge, 'whatsapp');
+  assert.equal(byName('Sale Invoices').quickCreatePath, '/sale-invoices/create/retail');
+  assert.equal(byName('Wholesale Invoices').quickCreatePath, '/sale-invoices/create/wholesale');
+  assert.equal(byName('Products').quickCreatePath, '/products/create');
+});
+
+test('active highlight respects ?tab= on split hub entries', () => {
+  const active = (name, pathname, search = '') =>
+    isNavItemActive(byName(name), pathname, search);
+  // Sales hub: retail default vs wholesale tab.
+  assert.equal(active('Sale Invoices', '/sale-invoices'), true);
+  assert.equal(active('Sale Invoices', '/sale-invoices', '?tab=retail'), true);
+  assert.equal(active('Sale Invoices', '/sale-invoices', '?tab=wholesale'), false);
+  assert.equal(active('Wholesale Invoices', '/sale-invoices', '?tab=wholesale'), true);
+  assert.equal(active('Wholesale Invoices', '/sale-invoices'), false);
+  assert.equal(active('Sale Invoices', '/sale-invoices/pos'), false);
+  assert.equal(active('Wholesale Invoices', '/sale-invoices/create/wholesale'), true);
+  assert.equal(active('Sale Invoices', '/sale-invoices/42'), true);
+  // Parties hub.
+  assert.equal(active('Customers', '/parties'), true);
+  assert.equal(active('Customers', '/parties', '?tab=doctors'), false);
+  assert.equal(active('Doctors', '/parties', '?tab=doctors'), true);
+  assert.equal(active('Doctors', '/doctors/3/edit'), true);
+  // Finance hub: exactly one of the split entries lights up.
+  const finance = ['Cash & Bank', 'Cash Drawer', 'Payments', 'Expenses', 'Accounting'];
+  for (const tab of ['accounts', 'cash-drawer', 'payments', 'expenses', 'accounting']) {
+    const lit = finance.filter((n) => active(n, '/finance', `?tab=${tab}`));
+    assert.equal(lit.length, 1, `one finance entry lit for tab=${tab}`);
+  }
+  assert.equal(active('Payments', '/finance'), true, 'finance default tab is payments');
+  // Catalog + stock + purchasing hubs.
+  assert.equal(active('Brands & Categories', '/catalog-masters'), true);
+  assert.equal(active('Brands & Categories', '/catalog-masters', '?tab=brands'), true);
+  assert.equal(active('Suppliers', '/catalog-masters', '?tab=suppliers'), true);
+  assert.equal(active('Brands & Categories', '/catalog-masters', '?tab=suppliers'), false);
+  assert.equal(active('Stock Adjustments', '/stock-operations'), true);
+  assert.equal(active('Stocktake Sessions', '/stock-operations', '?tab=stocktake-sessions'), true);
+  assert.equal(active('Stock Adjustments', '/stock-operations', '?tab=stocktake-sessions'), false);
+  assert.equal(active('Purchase Orders', '/purchasing', '?tab=purchase-orders'), true);
+  assert.equal(active('User Demands', '/purchasing'), true);
+  assert.equal(active('Purchase Orders', '/purchase-orders/forecast'), false);
+  assert.equal(active('Smart Order Forecast', '/purchase-orders/forecast'), true);
+  assert.equal(active('Purchase Orders', '/purchase-orders/9/edit'), true);
+});
+
+test('sidebar search aliases: udhar/khata/expiry/tankhwah/supplier/wholesale/forecast', () => {
+  const hits = (q) => NAV_ALL_ITEMS
+    .filter((i) => navItemMatchesSearch(i, i.sectionName, q))
+    .map((i) => i.name);
+  assert.ok(hits('udhar').includes('Customer Ledger'));
+  assert.ok(hits('khata').includes('Customer Ledger'));
+  assert.ok(hits('expiry').includes('Batches & Expiry'));
+  assert.ok(hits('tankhwah').includes('HR, Payroll & Commissions'));
+  assert.ok(hits('supplier').includes('Suppliers'));
+  assert.ok(hits('wholesale').includes('Wholesale Invoices'));
+  assert.ok(hits('forecast').includes('Smart Order Forecast'));
+  assert.ok(hits('drawer').includes('Cash Drawer'));
+});
+
+test('legacy starred/dock hub paths resolve to split entries', () => {
+  assert.equal(resolveNavPath('/parties'), '/parties?tab=customers');
+  assert.equal(resolveNavPath('/finance'), '/finance?tab=payments');
+  assert.equal(resolveNavPath('/stock-operations'),
+    '/stock-operations?tab=stock-adjustments');
+  assert.equal(resolveNavPath('/purchasing'), '/purchasing?tab=user-demands');
+  assert.equal(resolveNavPath('/products'), '/products');
 });
 
 test('sidebar and Glass dock More both render the shared definition', () => {
   const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /from "@\/utils\/navigation\.js"/);
   assert.match(sidebar, /NAV_SECTIONS\.map/);
+  assert.match(sidebar, /isNavItemActive\(item, pathname, search\)/);
+  assert.match(sidebar, /navItemMatchesSearch/);
+  assert.match(sidebar, /requiresWholesale/);
+  // Keyboard roving + scrollbar-follows-focus preserved.
+  assert.match(sidebar, /rovingNextIndex/);
+  assert.match(sidebar, /focusElement\(itemRefs\.current\[key\]\)/);
   assert.ok(!sidebar.includes('Bookers & Schemes'), 'old scattered section gone');
   const dock = read('resources/js/components/GlassBottomDock.jsx');
   assert.match(dock, /from "@\/utils\/navigation\.js"/);
   assert.match(dock, /NAV_SECTIONS\.map/);
+  assert.match(dock, /dockItemMatches\(item, pathname, search\)/);
+  assert.match(dock, /resolveNavPath/);
   assert.ok(!dock.includes('Bookers & Schemes'), 'dock old section gone');
   assert.match(dock, /useCustomerAppOrders/, 'dock owns online-orders badge poll');
+});
+
+test('PageSearchModal aliases and split entries', () => {
+  const search = read('resources/js/components/PageSearchModal.jsx');
+  assert.match(search, /udhar udhaar khata/);
+  assert.match(search, /tankhwah tankha/);
+  assert.match(search, /name: "Smart Order Forecast"/);
+  assert.match(search, /name: "Doctors"/);
+  assert.match(search, /name: "Cash & Bank"/);
+  assert.match(search, /name: "Barcode Labels"/);
+  assert.match(search, /\/sale-invoices\?tab=wholesale/);
 });
 
 test('Online Orders entry always visible; OFF only zeroes badge', () => {

@@ -46,7 +46,8 @@ import {
 import { MapPinIcon as MapPinSolidIcon } from "@heroicons/react/24/solid";
 import { MapPinIcon as MapPinOutlineIcon } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
-import { NAV_SECTIONS } from "@/utils/navigation.js";
+import { NAV_SECTIONS, isNavItemActive, resolveNavPath } from "@/utils/navigation.js";
+import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useCustomerAppOrders } from "@/hooks/useCustomerAppOrders.js";
 import { useAuth } from "@/context/AuthContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
@@ -111,8 +112,14 @@ export const DOCK_MAIN_ITEMS = [
     path: "/sale-invoices",
     icon: icon(DocumentTextIcon),
     permAny: ["sale-invoice.view", "sale-invoice.create"],
+    activeTabs: [null, "retail"],
     match: ["/sale-invoices"],
-    exclude: ["/sale-invoices/pos", "/sale-invoices/barcode-pos"],
+    exclude: [
+      "/sale-invoices/pos",
+      "/sale-invoices/barcode-pos",
+      "/sale-invoices/create/wholesale",
+      "/sale-invoices/create-wholesale",
+    ],
   },
   {
     name: "WhatsApp",
@@ -123,10 +130,11 @@ export const DOCK_MAIN_ITEMS = [
   },
   {
     name: "Customers",
-    path: "/parties",
+    path: "/parties?tab=customers",
     icon: icon(UsersIcon),
     permAny: ["customer.view", "doctor.view"],
-    match: ["/parties", "/customers", "/doctors"],
+    activeTabs: [null, "customers"],
+    match: ["/customers"],
   },
   {
     name: "Reports",
@@ -150,10 +158,10 @@ export const DOCK_MORE_GROUPS = NAV_SECTIONS.map((section) => ({
     .map((item) => ({ ...item, icon: icon(NAV_ICONS[item.icon] || CubeIcon) })),
 })).filter((g) => g.items.length > 0);
 
-export function dockItemMatches(item, pathname) {
-  const prefixes = item.match || [item.path];
-  if ((item.exclude || []).some((p) => pathname === p || pathname.startsWith(`${p}/`))) return false;
-  return prefixes.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+// Tab-aware (Prototype 1 split entries): on a hub pathname the ?tab=
+// decides, so e.g. Cash & Bank and Payments don't both light up.
+export function dockItemMatches(item, pathname, search = "") {
+  return isNavItemActive(item, pathname, search);
 }
 
 function Badge({ count, label }) {
@@ -176,16 +184,26 @@ const ITEM_BY_PATH = new Map(ALL_DOCK_ITEMS.map((i) => [i.path, i]));
 function loadDockConfig(storageKey) {
   try {
     const raw = localStorage.getItem(storageKey);
-    return sanitizeDockConfig(raw ? JSON.parse(raw) : null, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
+    const parsed = raw ? JSON.parse(raw) : null;
+    // Migrate pre-split hub paths (e.g. /parties, /finance) saved in
+    // older dock layouts to the split entry owning the default tab.
+    if (parsed && Array.isArray(parsed.order)) {
+      parsed.order = parsed.order.map((path) => resolveNavPath(path));
+      if (Array.isArray(parsed.pinned)) {
+        parsed.pinned = parsed.pinned.map((path) => resolveNavPath(path));
+      }
+    }
+    return sanitizeDockConfig(parsed, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
   } catch {
     return sanitizeDockConfig(null, ALL_DOCK_PATHS, DEFAULT_DOCK_PATHS);
   }
 }
 
 export default function GlassBottomDock() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { user } = useAuth();
   const { loading: permsLoading, has } = usePermissions();
+  const { hasWholesale } = useSaleSystem();
   const storageKey = dockStorageKey(user);
   const [config, setConfig] = useState(() => loadDockConfig(storageKey));
   const [moreOpen, setMoreOpen] = useState(false);
@@ -246,7 +264,7 @@ export default function GlassBottomDock() {
     };
   }, []);
 
-  useEffect(() => setMoreOpen(false), [pathname]);
+  useEffect(() => setMoreOpen(false), [pathname, search]);
 
   // Close More on outside click / Escape, returning focus to the button.
   // While dragging, Escape cancels the drag instead.
@@ -272,12 +290,13 @@ export default function GlassBottomDock() {
 
   const allowed = useCallback(
     (item) => {
+      if (item.requiresWholesale && !hasWholesale) return false;
       if (permsLoading) return true;
       if (item.perm) return has(item.perm);
       if (item.permAny) return item.permAny.some((p) => has(p));
       return true;
     },
-    [permsLoading, has]
+    [permsLoading, has, hasWholesale]
   );
 
   const dockItems = useMemo(
@@ -307,7 +326,7 @@ export default function GlassBottomDock() {
     ],
     [removedDefaults, moreGroups]
   );
-  const moreActive = allMoreGroups.some((g) => g.items.some((i) => dockItemMatches(i, pathname)));
+  const moreActive = allMoreGroups.some((g) => g.items.some((i) => dockItemMatches(i, pathname, search)));
   const badgeFor = (item) =>
     item.badge === "whatsapp" ? whatsappCount
       : item.badge === "expiry" ? expiryCount
@@ -570,7 +589,7 @@ export default function GlassBottomDock() {
         config.order.every((p) => config.pinned.includes(p))));
 
   const renderDockItem = (item) => {
-    const active = dockItemMatches(item, pathname);
+    const active = dockItemMatches(item, pathname, search);
     const badge = badgeFor(item);
     const pinned = config.pinned.includes(item.path);
     const isDragging = drag?.active && drag.path === item.path;
@@ -646,7 +665,7 @@ export default function GlassBottomDock() {
             <div key={group.name} className="glass-dock-menu-group">
               <div className="glass-dock-menu-heading" aria-hidden="true">{group.name}</div>
               {group.items.map((item) => {
-                const active = dockItemMatches(item, pathname);
+                const active = dockItemMatches(item, pathname, search);
                 const badge = badgeFor(item);
                 const isDragging = drag?.active && drag.path === item.path;
                 return (
