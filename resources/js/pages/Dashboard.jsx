@@ -47,7 +47,7 @@ import {
   PlusIcon,
   BuildingStorefrontIcon,
   ChevronRightIcon,
-  QrCodeIcon,
+  ReceiptPercentIcon,
 } from "@heroicons/react/24/outline";
 
 /* ===================== Helpers ===================== */
@@ -908,9 +908,9 @@ export default function Dashboard() {
   const counterCards = [
     {
       label: "Make a Bill",
-      description: "Barcode POS — retail counter sale.",
-      to: "/sale-invoices/pos",
-      icon: QrCodeIcon,
+      description: "Retail sale invoice — standard bill form.",
+      to: "/sale-invoices/create/retail",
+      icon: ReceiptPercentIcon,
       hero: true,
     },
     {
@@ -1132,9 +1132,9 @@ export default function Dashboard() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
+                className={`karobar-tab inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
                   isActive
-                    ? "theme-btn-primary shadow-xs"
+                    ? "is-active shadow-xs"
                     : "text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_8%,transparent)]"
                 }`}
               >
@@ -1382,9 +1382,9 @@ export default function Dashboard() {
                       key={btn.id}
                       type="button"
                       onClick={() => setChartMetric(btn.id)}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
+                      className={`karobar-tab px-3 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
                         chartMetric === btn.id
-                          ? "theme-btn-primary shadow-2xs"
+                          ? "is-active shadow-2xs"
                           : "text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]"
                       }`}
                     >
@@ -1484,9 +1484,9 @@ export default function Dashboard() {
                     <button
                       type="button"
                       onClick={() => setTopMoversView("products")}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
+                      className={`karobar-tab px-2.5 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
                         topMoversView === "products"
-                          ? "theme-btn-primary shadow-2xs"
+                          ? "is-active shadow-2xs"
                           : "text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]"
                       }`}
                     >
@@ -1495,9 +1495,9 @@ export default function Dashboard() {
                     <button
                       type="button"
                       onClick={() => setTopMoversView("brands")}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
+                      className={`karobar-tab px-2.5 py-1 text-xs font-semibold rounded-md transition-all cursor-pointer ${
                         topMoversView === "brands"
-                          ? "theme-btn-primary shadow-2xs"
+                          ? "is-active shadow-2xs"
                           : "text-[var(--workspace-muted)] hover:text-[var(--workspace-ink)]"
                       }`}
                     >

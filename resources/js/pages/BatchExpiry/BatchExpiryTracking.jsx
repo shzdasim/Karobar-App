@@ -722,12 +722,12 @@ export default function BatchExpiryTracking() {
                   setStatusFilter(tab.id);
                   setPage(1);
                 }}
-                className={`px-3.5 py-2 flex items-center gap-2 text-xs font-semibold transition-all ${
+                className={`karobar-tab px-3.5 py-2 flex items-center gap-2 text-xs font-semibold transition-all ${
                   isActive
-                    ? `theme-btn-primary ${btnPrimary.className}`
+                    ? "is-active"
                     : `theme-btn-secondary ${btnSecondary.className}`
                 }`}
-                style={isActive ? btnPrimary.style : btnSecondary.style}
+                style={isActive ? undefined : btnSecondary.style}
               >
                 {tab.dot && <span className={`w-2 h-2 rounded-full shrink-0 ${tab.dot}`} />}
                 <span>{tab.label}</span>
@@ -1250,12 +1250,12 @@ export default function BatchExpiryTracking() {
                         key={preset}
                         type="button"
                         onClick={() => setNewGlobalDays(preset)}
-                        className={`px-3 py-1 text-xs font-semibold transition-all ${
+                        className={`karobar-tab px-3 py-1 text-xs font-semibold transition-all ${
                           isSelected
-                            ? `theme-btn-primary ${btnPrimary.className}`
+                            ? "is-active"
                             : `theme-btn-secondary ${btnSecondary.className}`
                         }`}
-                        style={isSelected ? btnPrimary.style : btnSecondary.style}
+                        style={isSelected ? undefined : btnSecondary.style}
                       >
                         {preset}d
                       </button>
@@ -1359,12 +1359,12 @@ export default function BatchExpiryTracking() {
                             key={preset}
                             type="button"
                             onClick={() => setProductDaysInput(String(preset))}
-                            className={`px-3 py-1 text-xs font-semibold transition-all ${
+                            className={`karobar-tab px-3 py-1 text-xs font-semibold transition-all ${
                               isSelected
-                                ? `theme-btn-primary ${btnPrimary.className}`
+                                ? "is-active"
                                 : `theme-btn-secondary ${btnSecondary.className}`
                             }`}
-                            style={isSelected ? btnPrimary.style : btnSecondary.style}
+                            style={isSelected ? undefined : btnSecondary.style}
                           >
                             {preset}d
                           </button>

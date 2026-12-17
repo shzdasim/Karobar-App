@@ -53,11 +53,8 @@ export default function TabbedHub({ tabs = [], defaultTab, label = "Sections" })
               aria-controls={`hub-panel-${t.key}`}
               {...tabProps(isActive)}
               onClick={() => handleSelect(t.key)}
-              style={isActive ? { backgroundColor: 'var(--color-brand-primary)' } : undefined}
-              className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
-                isActive
-                  ? 'text-white shadow-sm'
-                  : 'text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800'
+              className={`karobar-tab shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
+                isActive ? 'is-active shadow-sm' : ''
               }`}
             >
               {Icon && <Icon className="w-4 h-4" />}

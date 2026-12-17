@@ -693,9 +693,9 @@ export default function LiveBilling() {
                 type="button"
                 onClick={() => setTypeFilter(f.key)}
                 aria-pressed={typeFilter === f.key}
-                className={`px-3 py-2 text-xs font-semibold ${
+                className={`karobar-tab px-3 py-2 text-xs font-semibold ${
                   typeFilter === f.key
-                    ? "bg-blue-600 text-white"
+                    ? "is-active"
                     : "bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700"
                 }`}
               >
@@ -708,9 +708,9 @@ export default function LiveBilling() {
             type="button"
             onClick={() => setDiscountedOnly((v) => !v)}
             aria-pressed={discountedOnly}
-            className={`px-3 py-2 rounded-xl text-xs font-semibold border ${
+            className={`karobar-tab px-3 py-2 rounded-xl text-xs font-semibold border ${
               discountedOnly
-                ? "bg-amber-500 border-amber-500 text-white"
+                ? "is-active"
                 : "bg-white dark:bg-slate-800 border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700"
             }`}
           >

@@ -554,13 +554,12 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
                   setErrorMsg("");
                   setSuccessMsg("");
                 }}
-                className={`flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap ${
+                className={`karobar-tab karobar-tab-underline flex items-center gap-2 px-3.5 py-3 text-xs font-bold border-b-2 transition-all whitespace-nowrap ${
                   isActive
                     ? "border-blue-500 text-blue-600 dark:text-blue-400"
                     : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
                 }`}
-                style={isActive ? { borderColor: theme?.primary_color || "#3b82f6", color: theme?.primary_color || "#3b82f6" } : {}}
-              >
+                              >
                 <Icon className="w-4 h-4" />
                 {tab.label}
               </button>
@@ -982,7 +981,7 @@ export default function AccountsModal({ isOpen, onClose, onAccountUpdated, onOpe
                   onClick={() => setAdjustType("withdrawal")}
                   className={`py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
                     adjustType === "withdrawal"
-                      ? "bg-red-500 text-white border-red-600 shadow-md"
+                      ? "bg-red-600 text-white border-red-700 shadow-md"
                       : isDark ? "border-slate-700 text-slate-300 hover:bg-slate-800" : "border-slate-200 text-slate-700 hover:bg-slate-100"
                   }`}
                 >

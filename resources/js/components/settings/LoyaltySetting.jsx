@@ -208,9 +208,9 @@ export default function LoyaltySetting({ form, setForm, disableInputs }) {
                     disabled={disableInputs}
                     aria-pressed={active}
                     onClick={() => toggleCategory(id)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors disabled:opacity-50 ${
+                    className={`karobar-tab px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors disabled:opacity-50 ${
                       active
-                        ? "bg-red-500 border-red-500 text-white"
+                        ? "is-active"
                         : "bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-700 dark:text-slate-300 hover:border-red-400"
                     }`}
                     title={active ? "Excluded — click to include" : "Click to exclude"}

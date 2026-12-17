@@ -21,7 +21,7 @@ assert.ok(cardsStart >= 0, "counterCards definition exists");
 const cardsBlock = src.slice(cardsStart, src.indexOf("\n  ];", cardsStart));
 
 const EXPECTED = [
-  ["Make a Bill", "Barcode POS — retail counter sale.", "/sale-invoices/pos"],
+  ["Make a Bill", "Retail sale invoice — standard bill form.", "/sale-invoices/create/retail"],
   ["Wholesale Bill", "Credit bill for a shop customer.", "/sale-invoices/create/wholesale"],
   ["Receive Payment", "Customer udhar payment, cash/bank.", "/customer-ledger"],
   ["Add Purchase", "Supplier bill entry.", "/purchase-invoices/create"],

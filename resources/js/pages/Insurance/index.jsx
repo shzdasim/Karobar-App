@@ -266,7 +266,7 @@ export default function InsurancePage() {
               aria-selected={tab === id}
               {...tabProps(tab === id)}
               onClick={() => setTab(id)}
-              className={tab === id ? btnPrimary : btnGhost}
+              className={`karobar-tab ${tab === id ? "is-active" : ""} ${btnGhost}`}
             >
               <Icon className="w-3.5 h-3.5" /> {label}
             </button>

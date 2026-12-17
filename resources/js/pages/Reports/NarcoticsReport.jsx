@@ -611,8 +611,7 @@ export default function NarcoticsReport() {
             role="tab"
             aria-selected={activeTab === t.key}
             onClick={() => setActiveTab(t.key)}
-            className={`products-action ${activeTab === t.key ? "theme-btn-primary" : "theme-btn-tertiary"}`}
-            style={activeTab === t.key ? { background: themeColors.primary } : undefined}
+            className={`karobar-tab products-action ${activeTab === t.key ? "is-active" : ""}`}
           >
             {t.label} ({hasLoaded ? tabCounts[t.key] : "—"})
           </button>

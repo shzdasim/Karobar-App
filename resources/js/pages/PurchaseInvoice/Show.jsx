@@ -466,8 +466,8 @@ export default function PurchaseInvoiceShow() {
                 return (
                   <span
                     key={type}
-                    className={`purchase-entry-type-button inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded ${
-                      active ? "is-active theme-btn-primary shadow-xs" : "opacity-60"
+                    className={`karobar-tab purchase-entry-type-button inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded ${
+                      active ? "is-active shadow-xs" : ""
                     }`}
                   >
                     <span>{type === "debit" ? "Debit" : "Credit"}</span>

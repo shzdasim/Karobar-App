@@ -1693,10 +1693,10 @@ const contRect = container.getBoundingClientRect();
                     aria-checked={active}
                     aria-pressed={active}
                     onClick={() => handleInvoiceTypeChange(type)}
-                    className={`purchase-entry-type-button inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded transition-all duration-150 cursor-pointer ${
+                    className={`karobar-tab purchase-entry-type-button inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] font-semibold rounded transition-all duration-150 cursor-pointer ${
                       active
-                        ? "is-active theme-btn-primary shadow-xs"
-                        : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
+                        ? "is-active shadow-xs"
+                        : "hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
                     }`}
                   >
                     {active && <CheckIcon className="w-3 h-3 shrink-0" aria-hidden="true" />}

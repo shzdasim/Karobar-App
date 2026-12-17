@@ -245,7 +245,7 @@ export default function NotificationCenter({ open, onClose, initialTab = null })
           ].map(({ id, label, icon: Icon, total }) => (
             <button key={id} id={`activity-tab-${id}`} type="button" role="tab"
               aria-selected={tab === id} aria-controls="activity-tab-panel" tabIndex={tab === id ? 0 : -1}
-              onClick={() => setTab(id)} className={`activity-tab ${tab === id ? "activity-tab-active" : ""}`}
+              onClick={() => setTab(id)} className={`karobar-tab karobar-tab-surface activity-tab ${tab === id ? "activity-tab-active is-active" : ""}`}
               onKeyDown={(event) => {
                 if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
                   event.preventDefault();

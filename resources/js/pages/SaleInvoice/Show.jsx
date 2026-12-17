@@ -597,10 +597,10 @@ export default function SaleInvoiceShow({ defaultSaleType = null }) {
                   <span
                     key={type}
                     className={`px-3.5 py-1.5 text-[11px] font-semibold rounded-md ${
-                      active ? "text-white shadow-sm" : "text-white/70"
+                      active ? "bg-white text-slate-900 shadow-sm" : "text-white"
                     }`}
                     style={{
-                      backgroundColor: active ? "rgba(255,255,255,0.22)" : "transparent",
+                      backgroundColor: active ? "#FFFFFF" : "transparent",
                       backdropFilter: active ? "blur(4px)" : "none",
                     }}
                   >

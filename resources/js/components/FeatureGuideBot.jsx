@@ -2473,9 +2473,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setBlueprintTab(tb.id)}
-                  className={`px-1.5 py-1 rounded-lg text-[11px] font-extrabold truncate transition-all cursor-pointer ${
+                  className={`karobar-tab px-1.5 py-1 rounded-lg text-[11px] font-extrabold truncate transition-all cursor-pointer ${
                     active
-                      ? "bg-blue-600 text-white shadow-2xs"
+                      ? "is-active shadow-2xs"
                       : isDark
                       ? "text-slate-300 hover:bg-slate-800 hover:text-white"
                       : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -3855,9 +3855,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                   key={tab.id}
                   type="button"
                   onClick={() => setReportFilterTab(tab.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition-all cursor-pointer ${
+                  className={`karobar-tab px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold transition-all cursor-pointer ${
                     active
-                      ? "bg-indigo-600 text-white shadow-2xs"
+                      ? "is-active shadow-2xs"
                       : isDark
                       ? "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
                       : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
@@ -4481,9 +4481,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 setShowDirectory(false);
                 setActiveMainTab("chat");
               }}
-              className={`px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
+              className={`karobar-tab px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
                 !showDirectory && activeMainTab === "chat"
-                  ? "bg-blue-600 text-white shadow-2xs"
+                  ? "is-active shadow-2xs"
                   : isDark
                   ? "text-slate-300 hover:bg-slate-800 hover:text-white"
                   : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -4501,14 +4501,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 setShowDirectory(false);
                 setActiveMainTab("formulation");
               }}
-              style={
+              className={`karobar-tab px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
                 !showDirectory && activeMainTab === "formulation"
-                  ? { backgroundColor: "var(--color-brand-primary)" }
-                  : undefined
-              }
-              className={`px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
-                !showDirectory && activeMainTab === "formulation"
-                  ? "text-white shadow-2xs"
+                  ? "is-active shadow-2xs"
                   : isDark
                   ? "text-slate-300 hover:bg-slate-800 hover:text-white"
                   : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -4526,9 +4521,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 setShowDirectory(false);
                 setActiveMainTab("guide");
               }}
-              className={`px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
+              className={`karobar-tab px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
                 !showDirectory && activeMainTab === "guide"
-                  ? "bg-blue-600 text-white shadow-2xs"
+                  ? "is-active shadow-2xs"
                   : isDark
                   ? "text-slate-300 hover:bg-slate-800 hover:text-white"
                   : "text-slate-600 hover:bg-white hover:text-slate-900"
@@ -4546,9 +4541,9 @@ export default function FeatureGuideBot({ isOpen, onClose }) {
                 setShowDirectory(false);
                 setActiveMainTab("tasks");
               }}
-              className={`px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
+              className={`karobar-tab px-2 py-1.5 rounded-lg text-[11.5px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer truncate ${
                 !showDirectory && activeMainTab === "tasks"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "is-active shadow-2xs"
                   : isDark
                   ? "text-slate-300 hover:bg-slate-800 hover:text-white"
                   : "text-slate-600 hover:bg-white hover:text-slate-900"

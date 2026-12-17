@@ -422,9 +422,9 @@ export default function BookerOrderRequests({ embedded = false } = {}) {
                   setStatusFilter(f.id);
                   setPage(1);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                className={`karobar-tab px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
                   statusFilter === f.id
-                    ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30"
+                    ? "is-active border border-transparent"
                     : "text-gray-500 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 border border-transparent"
                 }`}
               >

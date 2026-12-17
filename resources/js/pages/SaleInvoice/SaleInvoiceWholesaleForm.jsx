@@ -2581,10 +2581,10 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
                       role="radio"
                       aria-checked={active}
                       onClick={() => handleInvoiceTypeChange(type)}
-                      className={`sale-type-option text-xs font-semibold ${
+                      className={`karobar-tab sale-type-option text-xs font-semibold ${
                         active
-                          ? "is-active theme-btn-primary shadow-sm"
-                          : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"
+                          ? "is-active shadow-sm"
+                          : "hover:bg-black/5 dark:hover:bg-white/5"
                       }`}
                       aria-pressed={active}
                     >

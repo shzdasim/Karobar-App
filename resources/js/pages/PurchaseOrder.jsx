@@ -1013,9 +1013,9 @@ ${
                 type="button"
                 onClick={() => applyLookbackPreset(preset.days)}
                 aria-pressed={activePresetId === preset.id}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                className={`karobar-tab px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                   activePresetId === preset.id
-                    ? "theme-btn-primary shadow-xs"
+                    ? "is-active shadow-xs"
                     : "bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]"
                 }`}
               >

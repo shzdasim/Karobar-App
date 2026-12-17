@@ -5962,3 +5962,57 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
   /* Icon-only buttons: minimum 32px target (was 26px at xs). */
   .ui-btn-icon-only { min-width: 32px; min-height: 32px; }
 }
+
+/* ============================================================================
+   Shared tab contrast contract (2026-12-17, Malik readable-text iron rule).
+   A tab's background and ink are one inseparable pair. Theme sheets used to
+   recolour [role="tab"][aria-selected="true"] with ordinary page ink while
+   components kept a filled blue/brand background inline — black text on blue.
+   Every filled tab now uses .karobar-tab + .is-active (or aria-selected),
+   so --btn-primary-bg and --btn-primary-ink always travel together in
+   Apothecary, Neumorphism, Windows and every Glass gem, light and dark.
+   Underline/surface variants keep their shape but use surface-safe ink.
+   ========================================================================== */
+@media screen {
+  html[data-theme] .karobar-tab {
+    color: var(--color-text-secondary);
+  }
+  html[data-theme] .karobar-tab:hover:not(:disabled):not(.is-active):not([aria-selected="true"]) {
+    background-color: var(--color-surface-hover);
+    color: var(--color-text-primary);
+  }
+  html[data-theme] .karobar-tab:is(.is-active, [aria-selected="true"]) {
+    background-color: var(--btn-primary-bg);
+    background-image: none;
+    border-color: transparent;
+    color: var(--btn-primary-ink);
+  }
+  html[data-theme="glass"] .karobar-tab:is(.is-active, [aria-selected="true"]) {
+    background: var(--glass-gradient);
+    color: #FFFFFF;
+  }
+  /* Count badges inside a filled tab inherit the paired ink instead of
+     assuming white text (Windows dark / light brand colours use dark ink). */
+  html[data-theme] .karobar-tab:is(.is-active, [aria-selected="true"]) > span[class*="bg-white/"] {
+    background-color: color-mix(in srgb, currentColor 18%, transparent);
+    color: inherit;
+  }
+  html[data-theme] .karobar-tab.karobar-tab-underline:is(.is-active, [aria-selected="true"]) {
+    background: transparent;
+    border-color: var(--color-brand-primary-ink);
+    color: var(--color-brand-primary-ink);
+  }
+  html[data-theme] .karobar-tab.karobar-tab-surface:is(.is-active, [aria-selected="true"]) {
+    background: var(--color-surface);
+    border-color: var(--color-border-default);
+    color: var(--color-text-primary);
+  }
+  html[data-theme] .karobar-tab:focus-visible {
+    outline: 2px solid var(--color-brand-primary-ink);
+    outline-offset: 2px;
+  }
+  /* WhatsApp greens: white initials on #25D366 were 1.98:1 and on
+     #00A884 3.03:1 — dark ink on the bright green, deeper green under white. */
+  html[data-theme] .bg-\[\#25D366\].text-white { color: #06382B; }
+  html[data-theme] :is(button, a, [role="button"]).bg-\[\#00A884\] { background-color: #007A63; }
+}

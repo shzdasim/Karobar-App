@@ -1498,7 +1498,7 @@ export default function BarcodePos() {
                                 }
                                 className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold transition ${
                                   Number(it.total_stock) <= 0
-                                    ? "bg-amber-500 text-white hover:bg-amber-600 animate-pulse"
+                                    ? "bg-amber-400 text-slate-950 hover:bg-amber-300 animate-pulse"
                                     : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25"
                                 }`}
                                 title="Find Generic / Salt Substitutes"

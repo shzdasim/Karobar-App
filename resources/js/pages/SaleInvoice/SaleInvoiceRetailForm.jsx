@@ -2195,7 +2195,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                     key={type}
                     type="button"
                     onClick={() => handleInvoiceTypeChange(type)}
-                    className={`sale-type-option text-xs font-semibold ${active ? "is-active theme-btn-primary shadow-sm" : "opacity-75 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/5"}`}
+                    className={`karobar-tab sale-type-option text-xs font-semibold ${active ? "is-active shadow-sm" : "hover:bg-black/5 dark:hover:bg-white/5"}`}
                     aria-pressed={active}
                   >
                     {active && <CheckIcon aria-hidden="true" />}
@@ -2484,7 +2484,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                             }
                             className={`h-7 px-1.5 rounded-md border text-[10px] font-bold flex items-center gap-0.5 shrink-0 transition ${
                               Number(it.current_quantity) <= 0
-                                ? "bg-amber-500 text-white border-amber-600 animate-pulse"
+                                ? "bg-amber-400 text-slate-950 border-amber-600 animate-pulse"
                                 : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20"
                             }`}
                             title="Find Generic / Salt Formulation Substitutes"

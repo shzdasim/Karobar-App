@@ -396,8 +396,8 @@ export function ImageFinderBatch({ embedded = false } = {}) {
           {[["product", "Products only"], ["brand", "Brands only"], ["all", "All (products + brands)"]].map(([value, label]) => (
             <button key={value} type="button" role="tab" aria-selected={typeFilter === value}
               onClick={() => setTypeFilter(value)}
-              className={`px-3 py-2 text-sm font-bold ${typeFilter === value
-                ? "bg-indigo-600 text-white"
+              className={`karobar-tab px-3 py-2 text-sm font-bold ${typeFilter === value
+                ? "is-active"
                 : "bg-white dark:bg-slate-800 text-gray-800 dark:text-slate-100"}`}>
               {label}
             </button>

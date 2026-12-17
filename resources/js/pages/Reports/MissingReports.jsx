@@ -495,10 +495,10 @@ export default function MissingReports({ type }) {
               <button
                 type="button"
                 onClick={() => { setAgingTab("aging"); setPayload(null); }}
-                className={`px-3 py-1 text-xs font-semibold rounded-md transition-all ${
+                className={`karobar-tab karobar-tab-surface px-3 py-1 text-xs font-semibold rounded-md transition-all ${
                   agingTab === "aging"
-                    ? "bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-300 shadow-sm"
-                    : "text-gray-600 dark:text-gray-400 hover:text-gray-900"
+                    ? "is-active shadow-sm"
+                    : "hover:text-gray-900 dark:hover:text-white"
                 }`}
               >
                 Aging Matrix
@@ -506,10 +506,10 @@ export default function MissingReports({ type }) {
               <button
                 type="button"
                 onClick={() => { setAgingTab("work_queue"); setWorkQueuePayload(null); }}
-                className={`px-3 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
+                className={`karobar-tab karobar-tab-surface px-3 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
                   agingTab === "work_queue"
-                    ? "bg-white dark:bg-slate-800 text-red-600 dark:text-red-300 shadow-sm"
-                    : "text-gray-600 dark:text-gray-400 hover:text-gray-900"
+                    ? "is-active shadow-sm"
+                    : "hover:text-gray-900 dark:hover:text-white"
                 }`}
               >
                 <ExclamationCircleIcon className="w-3.5 h-3.5 text-red-500" />

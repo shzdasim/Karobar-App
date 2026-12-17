@@ -463,7 +463,7 @@ export default function PrintPopup() {
               {[["fit", "Fit page"], ["100", "100%"]].map(([v, label]) => (
                 <button key={v} type="button" aria-pressed={zoom === v}
                   onClick={() => setZoom(v)}
-                  className={`products-action ${zoom === v ? "products-action-primary theme-btn-primary" : "theme-btn-secondary"}`}>
+                  className={`karobar-tab products-action ${zoom === v ? "is-active" : "theme-btn-secondary"}`}>
                   {label}
                 </button>
               ))}

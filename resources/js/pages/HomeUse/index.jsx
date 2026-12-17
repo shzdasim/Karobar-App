@@ -156,9 +156,9 @@ export default function HomeUsePage() {
       <div className="flex flex-wrap gap-1.5">
         {TABS.map(({ key, label, icon: Icon }) => (
           <button key={key} type="button" onClick={() => setTab(key)}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-bold border ${
+            className={`karobar-tab inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-bold border ${
               tab === key
-                ? "bg-emerald-600 border-emerald-600 text-white"
+                ? "is-active"
                 : "bg-white dark:bg-slate-900 border-gray-300 dark:border-slate-600 text-gray-800 dark:text-slate-100"
             }`}>
             <Icon className="w-4 h-4" /> {label}

@@ -84,14 +84,9 @@ export default function FinanceHub() {
               key={t.key}
               type="button"
               onClick={() => handleTabChange(t.key)}
-              style={
+              className={`karobar-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
                 isActive
-                  ? { backgroundColor: 'var(--color-brand-primary)' }
-                  : undefined
-              }
-              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-2 ${
-                isActive
-                  ? 'text-white shadow-sm'
+                  ? 'is-active shadow-sm'
                   : 'text-gray-600 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800'
               }`}
             >

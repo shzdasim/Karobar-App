@@ -1061,18 +1061,12 @@ export default function Setting() {
                         selectSettingsTab(item.id, e.currentTarget);
                         setSettingsSearch("");
                       }}
-                      className="settings-tab cursor-pointer"
+                      className={`karobar-tab settings-tab cursor-pointer ${isActive ? "is-active" : ""}`}
                       style={{
                         padding: "8px 10px",
                         gap: 6,
                         fontSize: 13,
-                        ...(isActive
-                          ? {
-                              backgroundColor: themeColors.primary,
-                              color: primaryTextColor,
-                              boxShadow: "none",
-                            }
-                          : {}),
+                        ...(isActive ? { boxShadow: "none" } : {}),
                       }}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
