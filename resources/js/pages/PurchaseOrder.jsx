@@ -1,5 +1,7 @@
+import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // resources/js/pages/PurchaseOrder.jsx
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
@@ -60,6 +62,229 @@ function getLocalDateOffset(daysBack = 0) {
   return toISODate(d);
 }
 
+// Memoised forecast row: typing Order Packs re-renders only the edited
+// row (updateForecastRowPacks preserves every other row's identity),
+// not the whole rendered window.
+const ForecastRow = memo(function ForecastRow({
+  r, idx, isActive, lowThresholdNum, formatCurrency, rowRefs, inputRefs,
+  onSelectRow, ensureRowVisible, onPacksChange, onPacksBlur, onStepPacks, onRowKeyDown,
+}) {
+
+                
+                const stock = Number(r.current_stock_units || 0);
+                const onOrderUnits = Number(r.on_order_units || 0);
+                const dailyRate = Number(r.policy?.daily_units || 0);
+                const orderPacksVal = Number(r.order_packs || 0);
+                const isEdited = orderPacksVal !== Number(r.suggested_packs || 0);
+
+                const stockBadgeClass =
+                  stock <= 0
+                    ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                    : stock <= lowThresholdNum
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                    : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300";
+
+                return (
+                  <tr
+                    key={r._rowId}
+                    ref={(el) => {
+                      if (el) rowRefs.current[r._rowId] = el;
+                      else delete rowRefs.current[r._rowId];
+                    }}
+onClick={() => onSelectRow(r._rowId)}
+                    className={`purchase-order-row transition-colors ${
+                      isActive
+                        ? "is-active"
+                        : "hover:bg-[color-mix(in_srgb,var(--workspace-accent)_4%,transparent)]"
+                    }`}
+                  >
+                    <td className="px-3 py-2.5 text-gray-500 dark:text-gray-400 tabular-nums">
+                      {idx + 1}
+                    </td>
+
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-start gap-2">
+                        {Number(r.has_purchase_return) === 1 && (
+                          <span
+                            className="shrink-0 mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-rose-100 dark:bg-rose-900/40"
+                            title={`Purchase Return: ${r.purchase_return_units || 0} unit(s)${
+                              r.last_purchase_return_date ? ` on ${r.last_purchase_return_date}` : ""
+                            }`}
+                            aria-label="Returned via purchase return"
+                          >
+                            <ArrowUturnLeftIcon className="w-3 h-3 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div
+                            className={`font-semibold text-xs truncate max-w-[300px] ${
+                              Number(r.has_purchase_return) === 1
+                                ? "text-rose-600 dark:text-rose-400"
+                                : "text-gray-900 dark:text-gray-100"
+                            }`}
+                            title={r.product_name}
+                          >
+                            {r.product_name}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {r.product_code && (
+                              <span className="text-[10px] font-mono text-gray-500 dark:text-gray-400">
+                                {r.product_code}
+                              </span>
+                            )}
+                            {r.brand_name && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 text-[10px] font-medium">
+                                <TagIcon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate max-w-[110px]">{r.brand_name}</span>
+                              </span>
+                            )}
+                            {r.supplier_name && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-medium">
+                                <BuildingStorefrontIcon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate max-w-[130px]">{r.supplier_name}</span>
+                              </span>
+                            )}
+                          </div>
+
+                          {Number(r.is_user_demand) === 1 && (
+                            <div
+                              className="text-[11px] font-medium text-violet-600 dark:text-violet-400 flex items-center gap-1 mt-1"
+                              title={
+                                r.user_demand_customers
+                                  ? `Customer demand: ${r.user_demand_customers} (${r.user_demand_quantity || 0} units)`
+                                  : `Customer shortage demand (${r.user_demand_quantity || 0} units)`
+                              }
+                            >
+                              <HandRaisedIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              <span className="truncate max-w-[260px]">
+                                Demand: {r.user_demand_quantity || 0}u
+                                {r.user_demand_customers ? ` · ${r.user_demand_customers}` : ""}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-600 dark:text-gray-300">
+                      {r.pack_size}
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      <div className="font-semibold text-gray-800 dark:text-gray-200">
+                        {Number(r.units_sold || 0).toLocaleString()}
+                      </div>
+                      {dailyRate > 0 && (
+                        <div className="text-[10px] text-gray-400 dark:text-gray-500">
+                          {dailyRate.toFixed(1)}/day
+                        </div>
+                      )}
+                    </td>
+
+                    <td className="px-3 py-2.5 text-center tabular-nums whitespace-nowrap">
+                      <div className="flex flex-col items-center gap-0.5">
+                        <span
+                          className={`inline-flex items-center justify-center min-w-11 px-2 py-0.5 rounded-full text-[11px] font-bold ${stockBadgeClass}`}
+                        >
+                          {stock.toLocaleString()}
+                        </span>
+                        {onOrderUnits > 0 && (
+                          <span
+                            className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                            title={`${onOrderUnits} unit(s) (${r.on_order_packs || 0} packs) currently on open Purchase Orders`}
+                          >
+                            +{onOrderUnits} on PO
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
+                      {formatCurrency(r.pack_price)}
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPacksChange(r._rowId, String(r.suggested_packs || 0));
+                        }}
+                        className={`inline-flex items-center justify-center min-w-9 px-2 py-0.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                          Number(r.suggested_packs || 0) > 0
+                            ? "bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
+                            : "text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800"
+                        }`}
+                        title="Click to apply suggested packs"
+                      >
+                        {r.suggested_packs}
+                      </button>
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      <div
+                        className="inline-flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => onStepPacks(r._rowId, -1)}
+                          disabled={orderPacksVal <= 0}
+                          aria-label={`Decrease order packs for ${r.product_name}`}
+                          className="w-7 h-8 inline-flex items-center justify-center rounded-md border border-[var(--workspace-border)] bg-[var(--workspace-reading-fill)] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          <MinusIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <input
+                          ref={(el) => {
+                            if (el) inputRefs.current[r._rowId] = el;
+                            else delete inputRefs.current[r._rowId];
+                          }}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          enterKeyHint="next"
+                          autoComplete="off"
+                          aria-label={`Order packs for ${r.product_name}`}
+                          value={r.order_packs_input ?? String(orderPacksVal)}
+                          onFocus={() => {
+                            onSelectRow(r._rowId);
+                            requestAnimationFrame(() => ensureRowVisible(r._rowId));
+                          }}
+                          onChange={(e) => onPacksChange(r._rowId, e.target.value)}
+                          onBlur={() => onPacksBlur(r._rowId)}
+                          onKeyDown={(e) => onRowKeyDown(e, idx)}
+                          className={`w-16 h-8 px-2 rounded-md border text-right text-xs font-bold tabular-nums bg-[var(--workspace-surface)] text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-2 focus:ring-[var(--workspace-accent)] ${
+                            isEdited
+                              ? "border-amber-400 dark:border-amber-500"
+                              : "border-[var(--workspace-border)]"
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => onStepPacks(r._rowId, 1)}
+                          aria-label={`Increase order packs for ${r.product_name}`}
+                          className="w-7 h-8 inline-flex items-center justify-center rounded-md border border-[var(--workspace-border)] bg-[var(--workspace-reading-fill)] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <PlusIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
+                      {Number(r.order_units || 0).toLocaleString()}
+                    </td>
+
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap font-bold text-gray-900 dark:text-gray-100">
+                      {formatCurrency(r.order_amount)}
+                    </td>
+                  </tr>
+                );
+});
+
 export default function PurchaseOrder() {
   const navigate = useNavigate();
   const baseId = useId();
@@ -112,6 +337,17 @@ export default function PurchaseOrder() {
   const [appliedBrands, setAppliedBrands] = useState([]);
 
   // === Client-side Result Filters ===
+  useDirtyFormGuard({
+    id: "purchase-order-forecast",
+    label: "Purchase Order Forecast (edited Order Packs)",
+    dirty: rows.some((r) => Number(r.order_packs || 0) !== Number(r.suggested_packs || 0)),
+    getSnapshot: () => rows.map((r) => ({ product_id: r.product_id, order_packs: r.order_packs })),
+    restore: (snap) => {
+      if (!Array.isArray(snap)) return;
+      const byId = new Map(snap.map((x) => [String(x.product_id), x.order_packs]));
+      setRows((prev) => prev.map((r) => (byId.has(String(r.product_id)) ? { ...r, order_packs: byId.get(String(r.product_id)) } : r)));
+    },
+  });
   const [searchQuery, setSearchQuery] = useState("");
   const [resultSupplierKey, setResultSupplierKey] = useState("all");
   const [resultBrandKey, setResultBrandKey] = useState("all");
@@ -150,7 +386,7 @@ export default function PurchaseOrder() {
   const [pendingFocusRowId, setPendingFocusRowId] = useState(null);
   // Render in windows so a forecast of thousands of products stays fast;
   // scrolling near the bottom (or keyboarding past the window) grows it.
-  const RENDER_WINDOW = 200;
+  const RENDER_WINDOW = 60;
   const [renderedCount, setRenderedCount] = useState(RENDER_WINDOW);
   const tableWrapRef = useRef(null);
   const inputRefs = useRef({});
@@ -717,7 +953,7 @@ ${
   // Ctrl+Enter: generate forecast
   useEffect(() => {
     const onKey = (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (!hasShortcutModifier(e)) return;
       if (e.key !== "Enter") return;
       if (!canGenerate || loading) return;
       e.preventDefault();
@@ -786,24 +1022,27 @@ ${
     setIncludeSecondarySuppliers(false);
   };
 
-  const handleOrderPacksChange = (rowId, rawValue) => {
+  const handleOrderPacksChange = useCallback((rowId, rawValue) => {
     setRows((prev) => updateForecastRowPacks(prev, rowId, rawValue));
-  };
+  }, []);
 
-  const handleOrderPacksBlur = (rowId) => {
+  const handleOrderPacksBlur = useCallback((rowId) => {
     setRows((prev) => finalizeForecastRowPacks(prev, rowId));
-  };
+  }, []);
 
-  const stepOrderPacks = (rowId, delta) => {
+  const stepOrderPacks = useCallback((rowId, delta) => {
     setRows((prev) => {
       const target = prev.find((r) => r._rowId === rowId);
       if (!target) return prev;
       const nextPacks = Math.max(0, Number(target.order_packs || 0) + delta);
       return updateForecastRowPacks(prev, rowId, String(nextPacks));
     });
-  };
+  }, []);
 
-  const handleRowInputKeyDown = (e, idx) => {
+  const navStateRef = useRef({});
+  navStateRef.current = { visibleRows, renderedCount };
+  const handleRowInputKeyDown = useCallback((e, idx) => {
+    const { visibleRows, renderedCount } = navStateRef.current;
     if (e.nativeEvent?.isComposing) return;
     const jump =
       e.key === "ArrowDown" || e.key === "Enter"
@@ -825,9 +1064,14 @@ ${
     }
     setSelectedRowId(targetRow._rowId);
     setPendingFocusRowId(targetRow._rowId);
-  };
+  }, []);
 
   // Grow the rendered window as the user scrolls toward the bottom.
+  const selectRow = useCallback((rowId) => {
+    setSelectedRowId(rowId);
+    ensureRowVisible(rowId);
+  }, [ensureRowVisible]);
+
   const handleTableScroll = () => {
     const wrap = tableWrapRef.current;
     if (!wrap || renderedCount >= visibleRows.length) return;
@@ -1721,225 +1965,24 @@ ${
             </thead>
 
             <tbody className="divide-y divide-[var(--workspace-border)]">
-              {renderedRows.map((r, idx) => {
-                const isActive = r._rowId === selectedRowId;
-                const stock = Number(r.current_stock_units || 0);
-                const onOrderUnits = Number(r.on_order_units || 0);
-                const dailyRate = Number(r.policy?.daily_units || 0);
-                const orderPacksVal = Number(r.order_packs || 0);
-                const isEdited = orderPacksVal !== Number(r.suggested_packs || 0);
-
-                const stockBadgeClass =
-                  stock <= 0
-                    ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
-                    : stock <= lowThresholdNum
-                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                    : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300";
-
-                return (
-                  <tr
-                    key={r._rowId}
-                    ref={(el) => {
-                      if (el) rowRefs.current[r._rowId] = el;
-                      else delete rowRefs.current[r._rowId];
-                    }}
-                    onClick={() => {
-                      setSelectedRowId(r._rowId);
-                      ensureRowVisible(r._rowId);
-                    }}
-                    className={`purchase-order-row transition-colors ${
-                      isActive
-                        ? "is-active"
-                        : "hover:bg-[color-mix(in_srgb,var(--workspace-accent)_4%,transparent)]"
-                    }`}
-                  >
-                    <td className="px-3 py-2.5 text-gray-500 dark:text-gray-400 tabular-nums">
-                      {idx + 1}
-                    </td>
-
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-start gap-2">
-                        {Number(r.has_purchase_return) === 1 && (
-                          <span
-                            className="shrink-0 mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-rose-100 dark:bg-rose-900/40"
-                            title={`Purchase Return: ${r.purchase_return_units || 0} unit(s)${
-                              r.last_purchase_return_date ? ` on ${r.last_purchase_return_date}` : ""
-                            }`}
-                            aria-label="Returned via purchase return"
-                          >
-                            <ArrowUturnLeftIcon className="w-3 h-3 text-rose-600 dark:text-rose-400" aria-hidden="true" />
-                          </span>
-                        )}
-                        <div className="min-w-0">
-                          <div
-                            className={`font-semibold text-xs truncate max-w-[300px] ${
-                              Number(r.has_purchase_return) === 1
-                                ? "text-rose-600 dark:text-rose-400"
-                                : "text-gray-900 dark:text-gray-100"
-                            }`}
-                            title={r.product_name}
-                          >
-                            {r.product_name}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                            {r.product_code && (
-                              <span className="text-[10px] font-mono text-gray-500 dark:text-gray-400">
-                                {r.product_code}
-                              </span>
-                            )}
-                            {r.brand_name && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 text-[10px] font-medium">
-                                <TagIcon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                <span className="truncate max-w-[110px]">{r.brand_name}</span>
-                              </span>
-                            )}
-                            {r.supplier_name && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-medium">
-                                <BuildingStorefrontIcon className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                                <span className="truncate max-w-[130px]">{r.supplier_name}</span>
-                              </span>
-                            )}
-                          </div>
-
-                          {Number(r.is_user_demand) === 1 && (
-                            <div
-                              className="text-[11px] font-medium text-violet-600 dark:text-violet-400 flex items-center gap-1 mt-1"
-                              title={
-                                r.user_demand_customers
-                                  ? `Customer demand: ${r.user_demand_customers} (${r.user_demand_quantity || 0} units)`
-                                  : `Customer shortage demand (${r.user_demand_quantity || 0} units)`
-                              }
-                            >
-                              <HandRaisedIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
-                              <span className="truncate max-w-[260px]">
-                                Demand: {r.user_demand_quantity || 0}u
-                                {r.user_demand_customers ? ` · ${r.user_demand_customers}` : ""}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-600 dark:text-gray-300">
-                      {r.pack_size}
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
-                      <div className="font-semibold text-gray-800 dark:text-gray-200">
-                        {Number(r.units_sold || 0).toLocaleString()}
-                      </div>
-                      {dailyRate > 0 && (
-                        <div className="text-[10px] text-gray-400 dark:text-gray-500">
-                          {dailyRate.toFixed(1)}/day
-                        </div>
-                      )}
-                    </td>
-
-                    <td className="px-3 py-2.5 text-center tabular-nums whitespace-nowrap">
-                      <div className="flex flex-col items-center gap-0.5">
-                        <span
-                          className={`inline-flex items-center justify-center min-w-11 px-2 py-0.5 rounded-full text-[11px] font-bold ${stockBadgeClass}`}
-                        >
-                          {stock.toLocaleString()}
-                        </span>
-                        {onOrderUnits > 0 && (
-                          <span
-                            className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
-                            title={`${onOrderUnits} unit(s) (${r.on_order_packs || 0} packs) currently on open Purchase Orders`}
-                          >
-                            +{onOrderUnits} on PO
-                          </span>
-                        )}
-                      </div>
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
-                      {formatCurrency(r.pack_price)}
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOrderPacksChange(r._rowId, String(r.suggested_packs || 0));
-                        }}
-                        className={`inline-flex items-center justify-center min-w-9 px-2 py-0.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
-                          Number(r.suggested_packs || 0) > 0
-                            ? "bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300"
-                            : "text-gray-400 hover:bg-gray-100 dark:hover:bg-slate-800"
-                        }`}
-                        title="Click to apply suggested packs"
-                      >
-                        {r.suggested_packs}
-                      </button>
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                      <div
-                        className="inline-flex items-center gap-1"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => stepOrderPacks(r._rowId, -1)}
-                          disabled={orderPacksVal <= 0}
-                          aria-label={`Decrease order packs for ${r.product_name}`}
-                          className="w-7 h-8 inline-flex items-center justify-center rounded-md border border-[var(--workspace-border)] bg-[var(--workspace-reading-fill)] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-                        >
-                          <MinusIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <input
-                          ref={(el) => {
-                            if (el) inputRefs.current[r._rowId] = el;
-                            else delete inputRefs.current[r._rowId];
-                          }}
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          enterKeyHint="next"
-                          autoComplete="off"
-                          aria-label={`Order packs for ${r.product_name}`}
-                          value={r.order_packs_input ?? String(orderPacksVal)}
-                          onFocus={() => {
-                            setSelectedRowId(r._rowId);
-                            ensureRowVisible(r._rowId);
-                            requestAnimationFrame(() => ensureRowVisible(r._rowId));
-                          }}
-                          onChange={(e) => handleOrderPacksChange(r._rowId, e.target.value)}
-                          onBlur={() => handleOrderPacksBlur(r._rowId)}
-                          onKeyDown={(e) => handleRowInputKeyDown(e, idx)}
-                          className={`w-16 h-8 px-2 rounded-md border text-right text-xs font-bold tabular-nums bg-[var(--workspace-surface)] text-gray-900 dark:text-gray-100 focus:outline-hidden focus:ring-2 focus:ring-[var(--workspace-accent)] ${
-                            isEdited
-                              ? "border-amber-400 dark:border-amber-500"
-                              : "border-[var(--workspace-border)]"
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => stepOrderPacks(r._rowId, 1)}
-                          aria-label={`Increase order packs for ${r.product_name}`}
-                          className="w-7 h-8 inline-flex items-center justify-center rounded-md border border-[var(--workspace-border)] bg-[var(--workspace-reading-fill)] text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-slate-700 cursor-pointer"
-                        >
-                          <PlusIcon className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap text-gray-700 dark:text-gray-300">
-                      {Number(r.order_units || 0).toLocaleString()}
-                    </td>
-
-                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap font-bold text-gray-900 dark:text-gray-100">
-                      {formatCurrency(r.order_amount)}
-                    </td>
-                  </tr>
-                );
-              })}
+              {renderedRows.map((r, idx) => (
+                <ForecastRow
+                  key={r._rowId}
+                  r={r}
+                  idx={idx}
+                  isActive={r._rowId === selectedRowId}
+                  lowThresholdNum={lowThresholdNum}
+                  formatCurrency={formatCurrency}
+                  rowRefs={rowRefs}
+                  inputRefs={inputRefs}
+                  onSelectRow={selectRow}
+                  ensureRowVisible={ensureRowVisible}
+                  onPacksChange={handleOrderPacksChange}
+                  onPacksBlur={handleOrderPacksBlur}
+                  onStepPacks={stepOrderPacks}
+                  onRowKeyDown={handleRowInputKeyDown}
+                />
+              ))}
 
               {!rows.length && (
                 <tr>
