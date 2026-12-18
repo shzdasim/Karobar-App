@@ -25,7 +25,10 @@ import com.citypharmacy.customer.model.OtpPurpose
 import com.citypharmacy.customer.model.OtpRequestUpdate
 import com.citypharmacy.customer.model.OtpStatus
 import com.citypharmacy.customer.model.Product
+import com.citypharmacy.customer.model.InfoPage
+import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.QuantitySelection
+import com.citypharmacy.customer.model.ShellLogic
 import com.citypharmacy.customer.model.WhatsAppOtp
 import com.citypharmacy.customer.model.SellOption
 import com.google.firebase.firestore.ListenerRegistration
@@ -43,7 +46,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-enum class Screen { PRODUCTS, CART, CHECKOUT, STATUS, ACCOUNT }
+enum class Screen {
+    HOME, DEALS, PRODUCTS, CART, CHECKOUT, PRESCRIPTION,
+    STATUS, ACCOUNT, INFO, FAVOURITES, AUTH,
+}
 
 enum class AuthStep { REGISTER, LOGIN, OTP, RESET_OTP, DONE }
 
@@ -54,7 +60,13 @@ data class UiState(
     val query: String = "",
     val category: String = "All",
     val cart: List<CartLine> = emptyList(),
-    val screen: Screen = Screen.PRODUCTS,
+    val screen: Screen = Screen.HOME,
+    /** First-launch onboarding shown once, then persisted (Phase 1). */
+    val onboardingSeen: Boolean = true,
+    /** Drawer info page currently open (Screen.INFO). */
+    val infoPage: InfoPage = InfoPage.OUR_SHOP,
+    /** Where to return after login / guest browsing (auth gate). */
+    val authReturn: Screen = Screen.HOME,
     val submitting: Boolean = false,
     val submitError: String? = null,
     val lastOrderKey: String? = null,
@@ -90,9 +102,14 @@ data class UiState(
         }
     val hasUnfinishedPrescriptionUploads: Boolean
         get() = prescriptionAttachments.any { it.state != PrescriptionUploadState.UPLOADED }
+    /** Real categories only, published category_order first. */
+    val realCategories: List<String>
+        get() = MerchandisingParser.orderedCategories(
+            catalogue.products.map { it.category }.filter { it.isNotBlank() },
+            catalogue.profile.merchandising.categoryOrder,
+        )
     val categories: List<String>
-        get() = listOf("All") + catalogue.products.map { it.category }
-            .filter { it.isNotBlank() }.distinct().sorted()
+        get() = listOf("All") + realCategories
     val visibleProducts: List<Product>
         get() {
             val q = query.trim().lowercase()
@@ -125,7 +142,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val uploadJobs = mutableMapOf<String, Job>()
 
     private val _state = MutableStateFlow(
-        UiState(lastOrderKey = prefs.getString(KEY_LAST_ORDER, null))
+        UiState(
+            lastOrderKey = prefs.getString(KEY_LAST_ORDER, null),
+            onboardingSeen = prefs.getBoolean(KEY_ONBOARDING_SEEN, false),
+        )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -151,9 +171,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     pendingPhone = account?.phoneE164 ?: "",
                 )
             }
+            // Guest browsing (Malik, Phase 1): catalogue loads for
+            // everyone; login+WhatsApp OTP gates checkout / prescription
+            // upload / account actions only. An unverified account is
+            // NOT trapped on the OTP screen — the gate resumes it later.
+            loadCatalogue()
             if (account != null && account.phoneVerified) {
                 hydrateProfile()
-                loadCatalogue()
                 _state.value.lastOrderKey?.let { listenStatus(it) }
             }
         }
@@ -370,7 +394,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     prescriptionAttachments = emptyList(),
                     lastOrderKey = null,
                     orderStatus = null,
-                    screen = Screen.PRODUCTS,
+                    screen = Screen.HOME,
+                    authReturn = Screen.HOME,
                 )
             }
         }
@@ -724,11 +749,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 otpStatus = null,
                 otpCustomerMessage = null,
                 otpAttemptsLeft = null,
-                screen = Screen.PRODUCTS,
+                // Return to whatever the auth gate interrupted
+                // (checkout, prescription, account…), else HOME.
+                screen = if (it.authReturn == Screen.AUTH) Screen.HOME else it.authReturn,
             )
         }
         hydrateProfile()
-        loadCatalogue()
+        if (_state.value.catalogue.products.isEmpty()) loadCatalogue()
         _state.value.lastOrderKey?.let { listenStatus(it) }
     }
 
@@ -785,7 +812,66 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setQuery(query: String) = _state.update { it.copy(query = query) }
     fun setCategory(category: String) = _state.update { it.copy(category = category) }
-    fun go(screen: Screen) = _state.update { it.copy(screen = screen, submitError = null) }
+    fun go(screen: Screen) {
+        val s = _state.value
+        if (ShellLogic.requiresLogin(screen.name) && !s.isRegistered) {
+            requestAuth(screen)
+            return
+        }
+        _state.update { it.copy(screen = screen, submitError = null) }
+    }
+
+    fun openInfo(page: InfoPage) =
+        _state.update { it.copy(screen = Screen.INFO, infoPage = page, submitError = null) }
+
+    fun openCategory(category: String) =
+        _state.update { it.copy(category = category, screen = Screen.PRODUCTS, submitError = null) }
+
+    /**
+     * Auth gate: remember where the customer was heading, then show
+     * login/register (or resume WhatsApp OTP for an unverified account).
+     * Cart and browsing state are untouched.
+     */
+    fun requestAuth(returnTo: Screen) {
+        val s = _state.value
+        if (s.isRegistered) {
+            _state.update { it.copy(screen = returnTo, submitError = null) }
+            return
+        }
+        _state.update {
+            it.copy(
+                screen = Screen.AUTH,
+                authReturn = returnTo,
+                authStep = when {
+                    it.account != null && !it.account.phoneVerified -> AuthStep.OTP
+                    it.authStep == AuthStep.DONE -> AuthStep.LOGIN
+                    else -> it.authStep
+                },
+                pendingPhone = if (it.account != null && !it.account.phoneVerified) {
+                    it.account.phoneE164
+                } else {
+                    it.pendingPhone
+                },
+                submitError = null,
+            )
+        }
+    }
+
+    /** "Browse as guest": leave auth without logging in. */
+    fun browseAsGuest() {
+        val target = ShellLogic.guestBrowseTarget(_state.value.authReturn.name)
+        _state.update {
+            it.copy(
+                screen = Screen.valueOf(target),
+                authError = null,
+            )
+        }
+    }
+
+    fun completeOnboarding() {
+        prefs.edit().putBoolean(KEY_ONBOARDING_SEEN, true).apply()
+        _state.update { it.copy(onboardingSeen = true) }
+    }
 
     fun addToCart(product: Product, option: SellOption) {
         if (!product.available) return
@@ -853,6 +939,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fallbackContentType: String? = null,
     ) {
         if (uris.isEmpty()) return
+        // Prescription upload is account-gated (guest browsing is not):
+        // uploads live under the verified customer's uid.
+        if (!_state.value.isRegistered) {
+            requestAuth(Screen.CHECKOUT)
+            return
+        }
         viewModelScope.launch {
             val problems = mutableListOf<String>()
             for (uri in uris) {
@@ -1117,6 +1209,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val repository = repo ?: return
         val s = _state.value
         if (s.cart.isEmpty() || s.submitting) return
+        if (!s.isRegistered) {
+            // Defence in depth: ordering needs a WhatsApp-verified login.
+            requestAuth(Screen.CHECKOUT)
+            return
+        }
         if (!s.catalogue.profile.orderingEnabled) {
             _state.update {
                 it.copy(submitError =
@@ -1234,6 +1331,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val KEY_LAST_ORDER = "last_order_key"
+        private const val KEY_ONBOARDING_SEEN = "onboarding_seen_v1"
         private const val KEY_PENDING_ORDER = "pending_order_key"
     }
 }

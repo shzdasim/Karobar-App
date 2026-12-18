@@ -15,18 +15,22 @@ import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
 import {
   DevicePhoneMobileIcon, ShieldCheckIcon, ExclamationTriangleIcon,
-  ArrowUpTrayIcon,
+  ArrowUpTrayIcon, PlusIcon, TrashIcon, ArrowUpIcon, ArrowDownIcon,
 } from "@heroicons/react/24/solid";
 import { ClinicalToggle } from "@/components/settings/PharmacyClinicalSetting.jsx";
 import {
   parseCustomerAppSettings, buildCustomerAppSettingsPayload,
   apiErrorMessages, CUSTOMER_APP_GREEN, CUSTOMER_APP_GOLD,
+  CUSTOMER_APP_MAX_BANNERS, CUSTOMER_APP_MAX_CATEGORY_ORDER,
+  emptyMerchandisingBanner, moveListItem,
 } from "@/utils/customerApp.js";
 
 const inputClass =
   "w-full h-10 border rounded-lg px-2.5 text-sm font-semibold bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-900 dark:text-slate-100 disabled:opacity-50";
 const labelClass = "block text-sm font-bold text-gray-800 dark:text-slate-200 mb-1";
 const hintClass = "mt-1 text-[13px] leading-snug text-gray-600 dark:text-slate-400";
+const smallButtonClass =
+  "inline-flex items-center gap-1.5 rounded-lg border border-gray-300 dark:border-slate-600 px-3 py-1.5 text-sm font-semibold text-gray-800 dark:text-slate-200 disabled:opacity-40";
 
 function ToggleField({ label, hint, checked, onChange, disabled }) {
   return (
@@ -106,8 +110,39 @@ export default function CustomerAppSetting() {
   const [blockReason, setBlockReason] = useState("");
   const [blockBusy, setBlockBusy] = useState(false);
   const [watcherBusy, setWatcherBusy] = useState(false);
+  const [categoryNames, setCategoryNames] = useState([]);
+  const [newCategoryOrderName, setNewCategoryOrderName] = useState("");
 
   const set = (name, value) => setForm((s) => ({ ...s, [name]: value }));
+
+  // Merchandising (app home screen): banners / promise / category order.
+  const merchandising = form.merchandising
+    || { banners: [], promise_text: "", category_order: [] };
+  const setMerchandising = (patch) => setForm((s) => ({
+    ...s,
+    merchandising: { ...(s.merchandising || merchandising), ...patch },
+  }));
+  const updateBanner = (index, patch) => setMerchandising({
+    banners: merchandising.banners.map(
+      (b, i) => (i === index ? { ...b, ...patch } : b)),
+  });
+  const addCategoryToOrder = () => {
+    const name = newCategoryOrderName.trim();
+    if (!name) return;
+    if (merchandising.category_order
+      .some((c) => c.toLowerCase() === name.toLowerCase())) {
+      toast.error(`"${name}" is already in the category order.`);
+      return;
+    }
+    if (merchandising.category_order.length >= CUSTOMER_APP_MAX_CATEGORY_ORDER) {
+      toast.error(`Category order can list at most ${CUSTOMER_APP_MAX_CATEGORY_ORDER} categories.`);
+      return;
+    }
+    setMerchandising({
+      category_order: [...merchandising.category_order, name],
+    });
+    setNewCategoryOrderName("");
+  };
 
   const loadPublishStatus = useCallback(async () => {
     try {
@@ -155,6 +190,23 @@ export default function CustomerAppSetting() {
   }, []);
 
   useEffect(() => { load(); loadBlocklist(); }, [load, loadBlocklist]);
+
+  // Category names only feed the banner/category-order pickers
+  // (datalist suggestions). Without category.view the fields stay
+  // plain text inputs — merchandising still works.
+  useEffect(() => {
+    let cancelled = false;
+    axios.get("/api/categories")
+      .then(({ data }) => {
+        if (cancelled) return;
+        const list = Array.isArray(data) ? data : data?.data || [];
+        setCategoryNames(list
+          .map((c) => (typeof c?.name === "string" ? c.name.trim() : ""))
+          .filter(Boolean));
+      })
+      .catch(() => { if (!cancelled) setCategoryNames([]); });
+    return () => { cancelled = true; };
+  }, []);
 
   const restartWatcher = async () => {
     if (watcherBusy) return;
@@ -628,6 +680,296 @@ export default function CustomerAppSetting() {
                   checked={form.show_license_number}
                   onChange={(v) => set("show_license_number", v)}
                 />
+              </div>
+            </Section>
+
+            {/* App home screen merchandising */}
+            <Section
+              title="App home screen — banners & categories"
+              note="What customers see first in the app: a short promise line, offer banners, and the order of category tiles. Everything is optional — leave it blank and the app shows none of it. Save here, then press “Publish catalogue now” above so the app picks it up."
+            >
+              <datalist id="customer-app-category-names">
+                {categoryNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className={labelClass} htmlFor="customer-app-promise-text">
+                    Promise line (optional)
+                  </label>
+                  <input
+                    id="customer-app-promise-text" type="text" maxLength={120}
+                    value={merchandising.promise_text}
+                    placeholder="e.g. Delivery in 60–90 minutes nearby"
+                    onChange={(e) => setMerchandising({ promise_text: e.target.value })}
+                    className={inputClass}
+                  />
+                  <p className={hintClass}>
+                    One short, honest line shown on the app home screen.
+                    Only promise what the shop really does — blank shows nothing.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <span className="settings-note-title">
+                  Offer banners (up to {CUSTOMER_APP_MAX_BANNERS})
+                </span>
+                <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+                  Banners slide across the top of the app home screen and
+                  fill the Deals tab, in the order below. A percent off is
+                  only an advertisement — it does not change prices — so
+                  only add one if that discount really applies at the counter.
+                </p>
+                {merchandising.banners.length === 0 ? (
+                  <p className="mt-2 text-sm text-gray-600 dark:text-slate-400">
+                    No banners yet — the app home screen shows no offers.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-3">
+                    {merchandising.banners.map((banner, i) => (
+                      <div
+                        key={i}
+                        className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
+                            Banner {i + 1}
+                            {banner.title.trim() ? ` — ${banner.title.trim()}` : ""}
+                            {banner.percent_off !== "" && banner.percent_off !== null
+                              ? ` · ${banner.percent_off}% OFF` : ""}
+                            {!banner.active ? " · hidden" : ""}
+                          </span>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button" className={smallButtonClass}
+                              disabled={i === 0}
+                              aria-label={`Move banner ${i + 1} up`}
+                              onClick={() => setMerchandising({
+                                banners: moveListItem(merchandising.banners, i, -1),
+                              })}
+                            >
+                              <ArrowUpIcon className="w-4 h-4" aria-hidden="true" />
+                              Up
+                            </button>
+                            <button
+                              type="button" className={smallButtonClass}
+                              disabled={i === merchandising.banners.length - 1}
+                              aria-label={`Move banner ${i + 1} down`}
+                              onClick={() => setMerchandising({
+                                banners: moveListItem(merchandising.banners, i, 1),
+                              })}
+                            >
+                              <ArrowDownIcon className="w-4 h-4" aria-hidden="true" />
+                              Down
+                            </button>
+                            <button
+                              type="button" className={smallButtonClass}
+                              aria-label={`Remove banner ${i + 1}`}
+                              onClick={() => setMerchandising({
+                                banners: merchandising.banners
+                                  .filter((_, j) => j !== i),
+                              })}
+                            >
+                              <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className={labelClass} htmlFor={`customer-app-banner-${i}-title`}>
+                              Title *
+                            </label>
+                            <input
+                              id={`customer-app-banner-${i}-title`} type="text"
+                              maxLength={60} value={banner.title}
+                              placeholder="e.g. Vitamins Week"
+                              onChange={(e) => updateBanner(i, { title: e.target.value })}
+                              className={inputClass}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelClass} htmlFor={`customer-app-banner-${i}-subtitle`}>
+                              Subtitle (optional)
+                            </label>
+                            <input
+                              id={`customer-app-banner-${i}-subtitle`} type="text"
+                              maxLength={120} value={banner.subtitle}
+                              placeholder="e.g. On selected multivitamins"
+                              onChange={(e) => updateBanner(i, { subtitle: e.target.value })}
+                              className={inputClass}
+                            />
+                          </div>
+                          <div>
+                            <label className={labelClass} htmlFor={`customer-app-banner-${i}-percent`}>
+                              Percent off (optional)
+                            </label>
+                            <input
+                              id={`customer-app-banner-${i}-percent`} type="number"
+                              inputMode="decimal" min="0" max="90" step="1"
+                              value={banner.percent_off ?? ""}
+                              placeholder="Blank = no % shown"
+                              onChange={(e) => updateBanner(i, { percent_off: e.target.value })}
+                              className={inputClass}
+                            />
+                            <p className={hintClass}>0–90. Shown as “10% OFF” on the banner.</p>
+                          </div>
+                          <div>
+                            <label className={labelClass} htmlFor={`customer-app-banner-${i}-category`}>
+                              Tapping opens category (optional)
+                            </label>
+                            <input
+                              id={`customer-app-banner-${i}-category`} type="text"
+                              maxLength={80} value={banner.category}
+                              list="customer-app-category-names"
+                              placeholder="Blank = banner does not open a category"
+                              onChange={(e) => updateBanner(i, { category: e.target.value })}
+                              className={inputClass}
+                            />
+                            <p className={hintClass}>
+                              Type the category name exactly as it appears in Products.
+                            </p>
+                          </div>
+                        </div>
+                        <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox" checked={Boolean(banner.active)}
+                            onChange={(e) => updateBanner(i, { active: e.target.checked })}
+                            className="h-5 w-5 rounded"
+                            style={{ accentColor: CUSTOMER_APP_GREEN }}
+                          />
+                          <span className="text-sm font-semibold text-gray-800 dark:text-slate-200">
+                            Show this banner in the app
+                          </span>
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    className="products-action products-action-primary"
+                    style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+                    disabled={merchandising.banners.length >= CUSTOMER_APP_MAX_BANNERS}
+                    onClick={() => setMerchandising({
+                      banners: [...merchandising.banners, emptyMerchandisingBanner()],
+                    })}
+                  >
+                    <PlusIcon className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {merchandising.banners.length >= CUSTOMER_APP_MAX_BANNERS
+                        ? `Maximum ${CUSTOMER_APP_MAX_BANNERS} banners`
+                        : "Add banner"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <span className="settings-note-title">Category tile order</span>
+                <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+                  Categories listed here appear first on the app home
+                  screen, in this order; every other category follows
+                  A–Z. Leave the list empty for plain A–Z order.
+                </p>
+                {merchandising.category_order.length === 0 ? (
+                  <p className="mt-2 text-sm text-gray-600 dark:text-slate-400">
+                    No order set — categories show A–Z.
+                  </p>
+                ) : (
+                  <ol className="mt-2 divide-y divide-gray-200 dark:divide-slate-700 rounded-lg border border-gray-200 dark:border-slate-700">
+                    {merchandising.category_order.map((name, i) => (
+                      <li key={`${name}-${i}`} className="flex items-center gap-3 px-3 py-2">
+                        <span className="text-sm font-bold text-gray-500 dark:text-slate-400 w-6">
+                          {i + 1}.
+                        </span>
+                        <span className="min-w-0 flex-1 text-sm font-bold text-gray-900 dark:text-slate-100">
+                          {name}
+                        </span>
+                        <button
+                          type="button" className={smallButtonClass}
+                          disabled={i === 0}
+                          aria-label={`Move category ${name} up`}
+                          onClick={() => setMerchandising({
+                            category_order: moveListItem(
+                              merchandising.category_order, i, -1),
+                          })}
+                        >
+                          <ArrowUpIcon className="w-4 h-4" aria-hidden="true" />
+                          Up
+                        </button>
+                        <button
+                          type="button" className={smallButtonClass}
+                          disabled={i === merchandising.category_order.length - 1}
+                          aria-label={`Move category ${name} down`}
+                          onClick={() => setMerchandising({
+                            category_order: moveListItem(
+                              merchandising.category_order, i, 1),
+                          })}
+                        >
+                          <ArrowDownIcon className="w-4 h-4" aria-hidden="true" />
+                          Down
+                        </button>
+                        <button
+                          type="button" className={smallButtonClass}
+                          aria-label={`Remove category ${name} from the order`}
+                          onClick={() => setMerchandising({
+                            category_order: merchandising.category_order
+                              .filter((_, j) => j !== i),
+                          })}
+                        >
+                          <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label className={labelClass} htmlFor="customer-app-category-order-add">
+                      Add a category to the front order
+                    </label>
+                    <input
+                      id="customer-app-category-order-add" type="text" maxLength={80}
+                      value={newCategoryOrderName}
+                      list="customer-app-category-names"
+                      placeholder="Start typing a category name"
+                      onChange={(e) => setNewCategoryOrderName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addCategoryToOrder();
+                        }
+                      }}
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="flex items-end gap-2">
+                    <button
+                      type="button"
+                      className="products-action products-action-primary"
+                      style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+                      disabled={!newCategoryOrderName.trim()}
+                      onClick={addCategoryToOrder}
+                    >
+                      <PlusIcon className="w-4 h-4" aria-hidden="true" />
+                      <span>Add to order</span>
+                    </button>
+                    {merchandising.category_order.length > 0 && (
+                      <button
+                        type="button" className={smallButtonClass}
+                        onClick={() => setMerchandising({ category_order: [] })}
+                      >
+                        Clear order (A–Z)
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             </Section>
 

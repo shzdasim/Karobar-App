@@ -62,17 +62,38 @@ data class Product(
 
 data class ShopProfile(
     val name: String = "City Pharmacy",
+    val tagline: String = "",
     val phone: String = "",
+    val whatsappPhone: String = "",
     val address: String = "",
+    val licenseNumber: String = "",
+    val openTime: String = "",
+    val closeTime: String = "",
+    /** Null = not published; never guess open/closed. */
+    val openNow: Boolean? = null,
     val deliveryFee: Double? = null,
     val freeDeliveryAbove: Double? = null,
     val minimumOrder: Double? = null,
+    val deliveryAreasNote: String = "",
+    val pickupEnabled: Boolean = true,
+    val deliveryEnabled: Boolean = true,
     // Published by desktop Settings -> Customer App. Default true so
     // older snapshots without the field keep ordering; when the shop
     // turns ordering OFF the app must say so instead of placing an
     // order the desktop silently holds (2026-12-18).
     val orderingEnabled: Boolean = true,
-)
+    val merchandising: Merchandising = Merchandising(),
+) {
+    /** Best number for WhatsApp (published WhatsApp number wins). */
+    val contactPhone: String get() = whatsappPhone.ifBlank { phone }
+
+    val hoursLabel: String
+        get() = if (openTime.isNotBlank() && closeTime.isNotBlank()) {
+            "$openTime – $closeTime"
+        } else {
+            ""
+        }
+}
 
 data class Catalogue(
     val version: String = "",

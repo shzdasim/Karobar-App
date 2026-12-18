@@ -24,9 +24,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Medication
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -61,70 +69,57 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun AuthGate(state: UiState, viewModel: AppViewModel) {
-    Box(Modifier.fillMaxSize().background(CityBackground), contentAlignment = Alignment.TopCenter) {
+    // DVAGO-pattern login restyle (Phase 1), auth flows unchanged:
+    // back + title, illustration area, Name/Phone/Email fields,
+    // uppercase SEND CODE. Guests can leave and keep browsing —
+    // login is required only to order / upload a prescription.
+    Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = CityDimens.formMaxWidth).fillMaxSize().imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = CityDimens.screenPadding, vertical = CityDimens.gapLg),
+                .padding(horizontal = CityDimens.screenPadding, vertical = 10.dp),
             verticalArrangement = Arrangement.Top,
         ) {
-            // Deep-green brand hero: the flat logo sits on a white pill so
-            // both green and gold halves stay readable.
-            Surface(
-                color = CityGreen,
-                shape = RoundedCornerShape(28.dp),
-                shadowElevation = 4.dp,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(20.dp)) {
-                    Surface(color = Color.White, shape = RoundedCornerShape(18.dp)) {
-                        CityPharmacyLogo(
-                            Modifier.widthIn(max = CityDimens.logoMaxWidth)
-                                .fillMaxWidth(0.82f).padding(horizontal = 16.dp, vertical = 10.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        "Medicines, ordered simply.",
-                        color = Color.White,
-                        style = MaterialTheme.typography.headlineSmall,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { viewModel.browseAsGuest() }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to browsing",
+                        tint = CityGreen,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Register once, verify on WhatsApp, then order from City Pharmacy.",
-                        color = Color.White.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(50)) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.Chat, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("WhatsApp code", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Filled.VerifiedUser, null, tint = CityGold, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Verified mobile", color = CityGold, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
                 }
+                Text(
+                    when (state.authStep) {
+                        AuthStep.REGISTER -> "Register"
+                        AuthStep.LOGIN -> "Login"
+                        AuthStep.OTP -> "Verify mobile"
+                        AuthStep.RESET_OTP -> "Reset password"
+                        AuthStep.DONE -> "Login"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = CityHeading,
+                    fontWeight = FontWeight.ExtraBold,
+                )
             }
+            AuthIllustration()
+            Text(
+                when (state.authReturn) {
+                    Screen.CHECKOUT ->
+                        "Login to place your order — your cart is saved."
+                    Screen.ACCOUNT ->
+                        "Login to see your account and orders."
+                    else ->
+                        "Welcome to City Pharmacy — genuine medicines, pharmacist-checked."
+                },
+                color = CityInactive,
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Spacer(Modifier.height(16.dp))
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color.White),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                shape = RoundedCornerShape(24.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, CityBorder),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(Modifier.padding(20.dp)) {
@@ -160,8 +155,112 @@ fun AuthGate(state: UiState, viewModel: AppViewModel) {
                     }
                 }
             }
+            if (state.authStep != AuthStep.DONE) {
+                Spacer(Modifier.height(16.dp))
+                SecondaryButton(
+                    "Browse as guest",
+                    onClick = { viewModel.browseAsGuest() },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "No account needed to browse, search, or fill your cart. " +
+                        "Login is only needed to place an order.",
+                    color = CityInactive,
+                    fontSize = 13.sp,
+                )
+            }
             // Scroll room so the last field can always rise above the keyboard.
             Spacer(Modifier.height(64.dp))
+        }
+    }
+}
+
+/** Own illustration treatment: phone + icons on a green ellipse. */
+@Composable
+private fun AuthIllustration() {
+    Box(
+        Modifier.fillMaxWidth().height(190.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawOval(
+                color = CityGreenSoft,
+                topLeft = Offset(size.width * 0.18f, size.height * 0.55f),
+                size = Size(size.width * 0.64f, size.height * 0.40f),
+            )
+            drawOval(
+                color = CityGoldSoft,
+                topLeft = Offset(size.width * 0.66f, size.height * 0.04f),
+                size = Size(size.width * 0.20f, size.height * 0.34f),
+            )
+        }
+        Surface(
+            color = Color.White,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 6.dp,
+            border = BorderStroke(2.dp, CityBorder),
+            modifier = Modifier.width(118.dp).height(164.dp),
+        ) {
+            Column(
+                Modifier.fillMaxSize().padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                CityPharmacyLogo(Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                Surface(color = CityGreen, shape = RoundedCornerShape(16.dp)) {
+                    Icon(
+                        Icons.Filled.Chat,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.padding(12.dp).size(30.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.VerifiedUser,
+                        null,
+                        tint = CityGold,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        "WhatsApp code",
+                        color = CityGold,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+        Surface(
+            color = CityGold,
+            shape = RoundedCornerShape(50),
+            shadowElevation = 5.dp,
+            modifier = Modifier.align(Alignment.TopEnd)
+                .padding(end = 34.dp, top = 18.dp),
+        ) {
+            Icon(
+                Icons.Filled.Medication,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.padding(11.dp).size(24.dp),
+            )
+        }
+        Surface(
+            color = CityGreenSoft,
+            shape = RoundedCornerShape(50),
+            modifier = Modifier.align(Alignment.BottomStart)
+                .padding(start = 30.dp, bottom = 22.dp),
+        ) {
+            Icon(
+                Icons.Filled.PhoneAndroid,
+                contentDescription = null,
+                tint = CityGreen,
+                modifier = Modifier.padding(9.dp).size(20.dp),
+            )
         }
     }
 }
@@ -174,19 +273,19 @@ private fun RegisterForm(state: UiState, viewModel: AppViewModel) {
     var password by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
 
-    Text("Create your account", style = MaterialTheme.typography.titleLarge)
+    Text("Create your account", style = MaterialTheme.typography.titleLarge, color = CityHeading)
     Spacer(Modifier.height(6.dp))
-    Text("We will send a 6-digit code on WhatsApp to your mobile number to verify it.",
+    Text("Set a password, then we send a 6-digit code on WhatsApp to verify your mobile number.",
         fontSize = 13.sp, color = CityMuted)
     Spacer(Modifier.height(18.dp))
 
-    OutlinedTextField(name, { name = it }, label = { Text("Your name *") },
+    OutlinedTextField(name, { name = it }, label = { Text("Your Name *") },
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         keyboardActions = nextFieldActions())
     Spacer(Modifier.height(12.dp))
     OutlinedTextField(
-        phone, { phone = it }, label = { Text("Mobile number *") },
+        phone, { phone = it }, label = { Text("Phone Number *") },
         placeholder = { Text("0300 1234567") },
         supportingText = { Text("Use a number that is on WhatsApp") },
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
@@ -195,7 +294,7 @@ private fun RegisterForm(state: UiState, viewModel: AppViewModel) {
     )
     Spacer(Modifier.height(12.dp))
     OutlinedTextField(
-        email, { email = it }, label = { Text("Email (optional)") },
+        email, { email = it }, label = { Text("Email Address (optional)") },
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Email),
         keyboardActions = nextFieldActions(),
@@ -229,12 +328,12 @@ private fun RegisterForm(state: UiState, viewModel: AppViewModel) {
             CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
             Spacer(Modifier.width(10.dp))
         }
-        Text("Register & send WhatsApp code")
+        Text("SEND CODE", fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(10.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Already registered?", color = CityMuted)
-        TextButton(onClick = { viewModel.showLogin() }) { Text("Log in") }
+        TextButton(onClick = { viewModel.showLogin() }) { Text("LOG IN", fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -243,10 +342,10 @@ private fun LoginForm(state: UiState, viewModel: AppViewModel) {
     var phone by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
-    Text("Welcome back", style = MaterialTheme.typography.titleLarge)
+    Text("Welcome back", style = MaterialTheme.typography.titleLarge, color = CityHeading)
     Spacer(Modifier.height(18.dp))
     OutlinedTextField(
-        phone, { phone = it }, label = { Text("Mobile number *") },
+        phone, { phone = it }, label = { Text("Phone Number *") },
         placeholder = { Text("0300 1234567") },
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Phone),
@@ -272,7 +371,7 @@ private fun LoginForm(state: UiState, viewModel: AppViewModel) {
             CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
             Spacer(Modifier.width(10.dp))
         }
-        Text("Log in")
+        Text("LOG IN", fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(6.dp))
     TextButton(onClick = { viewModel.showReset() }) { Text("Forgot password?") }
@@ -314,7 +413,7 @@ private fun OtpForm(state: UiState, viewModel: AppViewModel) {
             CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
             Spacer(Modifier.width(10.dp))
         }
-        Text("Verify & continue")
+        Text("VERIFY & CONTINUE", fontWeight = FontWeight.Bold)
     }
     Spacer(Modifier.height(10.dp))
     ResendCodeButton(state, cooldown) { viewModel.resendOtp() }
@@ -347,7 +446,7 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
     }
     Spacer(Modifier.height(18.dp))
     OutlinedTextField(
-        phone, { phone = it }, label = { Text("Mobile number *") },
+        phone, { phone = it }, label = { Text("Phone Number *") },
         placeholder = { Text("0300 1234567") },
         supportingText = { Text("Use a number that is on WhatsApp") },
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
@@ -368,7 +467,7 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
                 CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
                 Spacer(Modifier.width(10.dp))
             }
-            Text("Send code on WhatsApp")
+            Text("SEND CODE", fontWeight = FontWeight.Bold)
         }
     } else {
         Spacer(Modifier.height(12.dp))
@@ -409,7 +508,7 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
                 CircularProgressIndicator(Modifier.size(22.dp), color = Color.White)
                 Spacer(Modifier.width(10.dp))
             }
-            Text("Set new password")
+            Text("SET NEW PASSWORD", fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(10.dp))
         ResendCodeButton(state, cooldown) { viewModel.resendOtp() }

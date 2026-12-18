@@ -40,6 +40,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storefront
@@ -56,7 +58,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -77,6 +83,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +103,10 @@ import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.QuantitySelection
 import com.citypharmacy.customer.model.SellOption
+import com.citypharmacy.customer.model.InfoPage
+import com.citypharmacy.customer.model.ShellLogic
 import com.citypharmacy.customer.model.formatRs
+import kotlinx.coroutines.launch
 
 @Composable
 fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
@@ -125,8 +135,6 @@ private fun CityPharmacyContent(
         return
     }
 
-    // Register first, then login (Malik): no catalogue/cart until the
-    // mobile number is WhatsApp-OTP-verified on a registered account.
     if (!state.authReady) {
         Column(
             Modifier.fillMaxSize().background(CityGreen).padding(24.dp),
@@ -156,120 +164,90 @@ private fun CityPharmacyContent(
         }
         return
     }
-    if (!state.isRegistered) {
-        AuthGate(state, viewModel)
+
+    // First launch only: 3-slide onboarding, skippable, persisted.
+    if (ShellLogic.shouldShowOnboarding(state.onboardingSeen)) {
+        OnboardingScreen(onDone = viewModel::completeOnboarding)
         return
     }
 
-    Scaffold(
-        containerColor = CityBackground,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
-                            CityPharmacyLogo(
-                                Modifier.height(30.dp).padding(horizontal = 8.dp, vertical = 4.dp),
-                                contentDescription = state.catalogue.profile.name,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                when (state.screen) {
-                                    Screen.PRODUCTS -> "Medicines"
-                                    Screen.CART -> "Your cart"
-                                    Screen.CHECKOUT -> "Checkout"
-                                    Screen.STATUS -> "My order"
-                                    Screen.ACCOUNT -> "My account"
-                                },
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                            )
-                            Text(
-                                "City Pharmacy · order medicines",
-                                color = Color.White.copy(alpha = 0.82f),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CityGreen),
-                navigationIcon = {
-                    if (state.screen == Screen.CHECKOUT || state.screen == Screen.CART) {
-                        IconButton(onClick = {
-                            viewModel.go(
-                                if (state.screen == Screen.CHECKOUT) Screen.CART else Screen.PRODUCTS
-                            )
-                        }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
-                        }
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            Surface(
-                color = Color.White,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                shadowElevation = 10.dp,
+    // Phase 1 shell: guest browsing is the default. Login is a screen
+    // the auth gate opens (checkout / prescription / account), never a
+    // wall in front of the catalogue.
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val mainScreens = setOf(
+        Screen.HOME, Screen.DEALS, Screen.PRESCRIPTION, Screen.ACCOUNT,
+    )
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = state.screen in mainScreens,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = Color.White,
+                modifier = Modifier.width(320.dp),
             ) {
-                NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
-                    val navColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = CityGreenDark,
-                        selectedTextColor = CityGreenDark,
-                        indicatorColor = CityGoldSoft,
-                        unselectedIconColor = CityMuted,
-                        unselectedTextColor = CityMuted,
-                    )
-                    NavigationBarItem(
-                        selected = state.screen == Screen.PRODUCTS,
-                        onClick = { viewModel.go(Screen.PRODUCTS) },
-                        icon = { Icon(Icons.Filled.Medication, contentDescription = null) },
-                        label = { Text("Medicines") },
-                        colors = navColors,
-                    )
-                    NavigationBarItem(
-                        selected = state.screen == Screen.CART || state.screen == Screen.CHECKOUT,
-                        onClick = { viewModel.go(Screen.CART) },
-                        icon = {
-                            BadgedBox(badge = {
-                                if (state.cartCount > 0) Badge { Text("${state.cartCount}") }
-                            }) { Icon(Icons.Filled.ShoppingCart, contentDescription = null) }
-                        },
-                        label = { Text("Cart") },
-                        colors = navColors,
-                    )
-                    NavigationBarItem(
-                        selected = state.screen == Screen.STATUS,
-                        onClick = { viewModel.go(Screen.STATUS) },
-                        icon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null) },
-                        label = { Text("My order") },
-                        colors = navColors,
-                    )
-                    NavigationBarItem(
-                        selected = state.screen == Screen.ACCOUNT,
-                        onClick = { viewModel.go(Screen.ACCOUNT) },
-                        icon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                        label = { Text("Account") },
-                        colors = navColors,
-                    )
+                CityDrawerContent(state, viewModel) {
+                    scope.launch { drawerState.close() }
                 }
             }
         },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
-          ResponsiveContent {
-            when (state.screen) {
-                Screen.PRODUCTS -> ProductsScreen(state, viewModel)
-                Screen.CART -> CartScreen(state, viewModel)
-                Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
-                Screen.STATUS -> StatusScreen(state, viewModel)
-                Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
+    ) {
+        Scaffold(
+            containerColor = CityBackground,
+            topBar = {
+                when (state.screen) {
+                    Screen.HOME, Screen.DEALS, Screen.PRESCRIPTION, Screen.ACCOUNT ->
+                        CityHeader(
+                            state = state,
+                            onMenu = { scope.launch { drawerState.open() } },
+                            onDeliverTo = { viewModel.openInfo(InfoPage.DELIVERY) },
+                            onFavourites = { viewModel.go(Screen.FAVOURITES) },
+                        )
+                    Screen.AUTH -> Unit // auth screen carries its own back + title
+                    else -> CitySubHeader(
+                        title = when (state.screen) {
+                            Screen.PRODUCTS -> "Medicines"
+                            Screen.CART -> "Your cart"
+                            Screen.CHECKOUT -> "Checkout"
+                            Screen.STATUS -> "My order"
+                            Screen.INFO -> state.infoPage.title
+                            Screen.FAVOURITES -> "Favourites"
+                            else -> state.catalogue.profile.name
+                        },
+                        onBack = {
+                            viewModel.go(
+                                when (state.screen) {
+                                    Screen.CHECKOUT -> Screen.CART
+                                    Screen.CART, Screen.PRODUCTS,
+                                    Screen.INFO, Screen.FAVOURITES -> Screen.HOME
+                                    Screen.STATUS -> Screen.ACCOUNT
+                                    else -> Screen.HOME
+                                }
+                            )
+                        },
+                    )
+                }
+            },
+            bottomBar = { CityBottomNav(state, viewModel) },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
+                ResponsiveContent {
+                    when (state.screen) {
+                        Screen.HOME -> HomeScreen(state, viewModel)
+                        Screen.DEALS -> DealsScreen(state, viewModel)
+                        Screen.PRODUCTS -> ProductsScreen(state, viewModel)
+                        Screen.CART -> CartScreen(state, viewModel)
+                        Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
+                        Screen.PRESCRIPTION -> PrescriptionTabScreen(state, viewModel)
+                        Screen.STATUS -> StatusScreen(state, viewModel)
+                        Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
+                        Screen.INFO -> InfoScreen(state, viewModel)
+                        Screen.FAVOURITES -> FavouritesScreen(viewModel)
+                        Screen.AUTH -> AuthGate(state, viewModel)
+                    }
+                }
             }
-          }
         }
     }
 }
@@ -410,7 +388,7 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun EmptyStateCard(
+fun EmptyStateCard(
     title: String,
     body: String,
     action: String? = null,
@@ -458,7 +436,7 @@ private fun EmptyStateCard(
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun QuantityPopup(
+fun QuantityPopup(
     product: Product,
     cart: List<CartLine>,
     onDismiss: () -> Unit,
@@ -602,7 +580,7 @@ private fun QuantityPopup(
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun ProductCard(
+fun ProductCard(
     product: Product,
     inCartQty: Int = 0,
     inCartKind: String? = null,
@@ -695,7 +673,7 @@ private fun ProductCard(
 }
 
 @Composable
-private fun ProductImage(product: Product) {
+fun ProductImage(product: Product) {
     Box(
         Modifier.size(CityDimens.productImage).clip(RoundedCornerShape(18.dp)).background(CityGreenSoft),
         contentAlignment = Alignment.Center,
@@ -718,7 +696,7 @@ private fun ProductImage(product: Product) {
 }
 
 @Composable
-private fun AvailabilityBadge(available: Boolean) {
+fun AvailabilityBadge(available: Boolean) {
     Surface(
         color = if (available) CityGreenSoft else Color(0xFFF3E2E2),
         shape = RoundedCornerShape(50),
@@ -790,7 +768,13 @@ private fun CartScreen(state: UiState, viewModel: AppViewModel) {
                         contentColor = CityGreenDark,
                     ),
                     shape = RoundedCornerShape(16.dp),
-                ) { Text("Checkout") }
+                ) {
+                    Text(
+                        if (state.isRegistered) "CHECKOUT"
+                        else "LOGIN & CHECKOUT",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
@@ -1054,8 +1038,8 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                 Text("Sending order…")
             } else {
                 Text(
-                    if (state.catalogue.profile.orderingEnabled) "Place order"
-                    else "Ordering paused"
+                    if (state.catalogue.profile.orderingEnabled) "PLACE ORDER"
+                    else "ORDERING PAUSED"
                 )
             }
         }
@@ -1218,7 +1202,7 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
-        ) { Text("Order more medicines") }
+        ) { Text("ORDER MORE MEDICINES", fontWeight = FontWeight.Bold) }
     }
     }
 }
@@ -1229,6 +1213,91 @@ private fun AccountScreen(
     viewModel: AppViewModel,
     updateController: UpdateController,
 ) {
+    // USER tab as guest: login prompt, never a dead end. Browsing and
+    // cart stay open; account actions ask for the verified login.
+    if (!state.isRegistered) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(CityDimens.screenPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("My account", style = MaterialTheme.typography.headlineSmall, color = CityHeading)
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CityGreen),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(Modifier.padding(20.dp)) {
+                    Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
+                        Icon(
+                            Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = CityGold,
+                            modifier = Modifier.padding(14.dp).size(28.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "You are browsing as a guest",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Login with your mobile number (verified on WhatsApp) " +
+                            "to place orders, upload a prescription for " +
+                            "controlled medicines, and track your order.",
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    state.authNotice?.let {
+                        Spacer(Modifier.height(10.dp))
+                        Text(it, color = CityGoldSoft, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            PrimaryButton(
+                "Login / Register",
+                onClick = { viewModel.requestAuth(Screen.ACCOUNT) },
+            )
+            SecondaryButton(
+                "Browse medicines",
+                onClick = { viewModel.openCategory("All") },
+            )
+            SecondaryButton(
+                "Our shop",
+                onClick = { viewModel.openInfo(InfoPage.OUR_SHOP) },
+            )
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("App", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(8.dp))
+                    AccountDetailRow(
+                        "Version",
+                        updateController.currentVersionName.ifBlank { "—" },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { updateController.manualCheck() },
+                        enabled = !updateController.isChecking,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(
+                            if (updateController.isChecking) "CHECKING…"
+                            else "CHECK FOR UPDATES",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     val account = state.account
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -1283,7 +1352,7 @@ private fun AccountScreen(
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                if (account?.phoneVerified == true) "Mobile verified" else "Mobile not verified",
+                                if (account?.phoneVerified == true) "VERIFIED" else "NOT VERIFIED",
                                 color = if (account?.phoneVerified == true) CityGold else CityErrorText,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -1292,10 +1361,25 @@ private fun AccountScreen(
                 }
             }
         }
+        // Profile tiles (DVAGO pattern): orders / deals / shop / feedback.
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccountTile("My order", Icons.Filled.ReceiptLong, Modifier.weight(1f)) {
+                viewModel.go(Screen.STATUS)
+            }
+            AccountTile("Deals", Icons.Filled.LocalOffer, Modifier.weight(1f)) {
+                viewModel.go(Screen.DEALS)
+            }
+            AccountTile("Our Shop", Icons.Filled.Storefront, Modifier.weight(1f)) {
+                viewModel.openInfo(InfoPage.OUR_SHOP)
+            }
+            AccountTile("Feedback", Icons.Filled.Chat, Modifier.weight(1f)) {
+                viewModel.openInfo(InfoPage.FEEDBACK)
+            }
+        }
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Account details", style = MaterialTheme.typography.titleMedium)
@@ -1334,11 +1418,36 @@ private fun AccountScreen(
                 }
             }
         }
-        OutlinedButton(
-            onClick = { viewModel.logout() },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(16.dp),
-        ) { Text("Log out") }
+        PrimaryButton("Logout", onClick = { viewModel.logout() })
+    }
+}
+
+@Composable
+private fun AccountTile(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(16.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, CityBorder),
+        modifier = modifier.clickable { onClick() },
+    ) {
+        Column(
+            Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, contentDescription = null, tint = CityGreen, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = CityHeading,
+                maxLines = 1,
+            )
+        }
     }
 }
 

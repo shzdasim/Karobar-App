@@ -18,9 +18,10 @@ class UiTokensTest {
         assertTrue(CityDimens.logoMaxWidth < CityDimens.maxContentWidth)
     }
     @Test fun redesignRadiiAreVisibleAndConsistent() {
-        assertEquals(20.dp, CityDimens.cardRadius)
-        assertEquals(28.dp, CityDimens.sheetRadius)
-        assertEquals(16.dp, CityDimens.fieldRadius)
+        // Phase 1 design system: 12-16dp rounded cards/fields.
+        assertEquals(16.dp, CityDimens.cardRadius)
+        assertEquals(20.dp, CityDimens.sheetRadius)
+        assertEquals(12.dp, CityDimens.fieldRadius)
         assertEquals(72.dp, CityDimens.productImage)
     }
     @Test fun spacingOn4dpGrid() {

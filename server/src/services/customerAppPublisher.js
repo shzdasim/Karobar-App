@@ -202,7 +202,7 @@ function openNow(settings, now) {
     : cur >= open || cur < close;
 }
 
-function shopProfile(settings, { version, publishedAt, now, logoPath }) {
+function shopProfile(settings, { version, publishedAt, now, logoPath, merchandising }) {
   const eff = settings.effective || {};
   return {
     v: 1,
@@ -228,6 +228,12 @@ function shopProfile(settings, { version, publishedAt, now, logoPath }) {
     min_order: money(settings.min_order),
     delivery_areas_note: settings.delivery_areas_note ?? null,
     payment_methods: ['cod', 'pay_at_pickup'],
+    // Home-screen merchandising (Phase 1 DVAGO redesign): banners /
+    // promise_text / category_order, already whitelist-sanitized by
+    // customerAppSettings.normalizeMerchandising. Display-only —
+    // percent_off advertises an offer, it never changes a price.
+    // Older apps ignore the unknown key.
+    merchandising,
     catalogue_version: version,
     published_at: publishedAt,
   };
@@ -307,12 +313,40 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
     rows.push(row);
   }
 
+  // Re-sanitize here even though settings were validated on save: a
+  // hand-edited DB row or stale caller must not push markup, over-long
+  // text or unknown (e.g. stock) keys into the snapshot. The banned-
+  // field scan in publishCatalogue is the second net.
+  const normalizedMerchandising = customerAppSettings
+    .normalizeMerchandising(settings.merchandising);
+  // Only ACTIVE banners are published: a banner the shop switched off
+  // must never reach a phone, whatever the client does with the flag.
+  // (Settings still stores inactive banners for later re-use; the
+  // published `active` field is therefore always true.)
+  const merchandising = {
+    ...normalizedMerchandising,
+    banners: normalizedMerchandising.banners.filter((b) => b.active),
+  };
+  // Manifest categories honour the shop's tile order first (matched
+  // case-insensitively, only categories that really have products),
+  // then the rest A-Z. Empty order = the old plain A-Z list.
+  const orderRank = new Map(
+    merchandising.category_order.map((name, i) => [name.toLowerCase(), i]));
   const categories = [...new Set(rows.map((r) => r.category).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+    .sort((a, b) => {
+      const ra = orderRank.get(a.toLowerCase());
+      const rb = orderRank.get(b.toLowerCase());
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return a.localeCompare(b);
+    });
   const brands = [...new Set(rows.map((r) => r.brand).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b));
   const chunks = chunkProducts(rows, version, publishedAt);
-  const profile = shopProfile(settings, { version, publishedAt, now, logoPath });
+  const profile = shopProfile(settings, {
+    version, publishedAt, now, logoPath, merchandising,
+  });
   const manifest = {
     v: 1,
     version,
@@ -321,6 +355,9 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
     chunk_count: chunks.length,
     categories,
     brands,
+    // Same merchandising document as the profile, so the app can read
+    // it from whichever doc it loads first. Older apps ignore it.
+    merchandising,
   };
   return { profile, manifest, chunks, categories, brands };
 }

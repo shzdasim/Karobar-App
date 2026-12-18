@@ -102,7 +102,7 @@ const SETTING_GROUPS = [
       { id: "pharmacy_clinical", label: "Pharmacy & Compliance", subtitle: "Rx enforcement, prescriptions, stickers & cold chain", icon: BeakerIcon,
         keywords: "pharmacy rx prescription enforcement controlled doctor patient sticker dosage cold chain fridge interaction clinical compliance allergy allergies pregnancy refill reminder chronic repeat medicine" },
       { id: "customer-app", label: "Customer App", subtitle: "Online ordering, catalogue, delivery & pickup", icon: DevicePhoneMobileIcon,
-        keywords: "customer app online order ordering catalogue catalog publish delivery pickup cod cash on delivery retail shop profile branding blocklist anti abuse" },
+        keywords: "customer app online order ordering catalogue catalog publish delivery pickup cod cash on delivery retail shop profile branding blocklist anti abuse banner banners offer offers deals home screen merchandising promise category order tiles" },
     ],
   },
   {

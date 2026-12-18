@@ -26,6 +26,82 @@ const STRING_FIELDS = [
   "display_address",
 ];
 
+// Home-screen merchandising (DVAGO Phase 1): mirrors
+// MERCHANDISING_LIMITS / normalizeMerchandising in
+// server/src/services/customerAppSettings.js. The server re-validates
+// and strips HTML on save; these helpers only shape form state.
+export const CUSTOMER_APP_MAX_BANNERS = 5;
+export const CUSTOMER_APP_MAX_CATEGORY_ORDER = 50;
+
+export function emptyMerchandisingBanner() {
+  return { title: "", subtitle: "", percent_off: "", category: "", active: true };
+}
+
+export function emptyMerchandising() {
+  return { banners: [], promise_text: "", category_order: [] };
+}
+
+// API merchandising -> form state (percent_off/category become "" for
+// empty inputs). Tolerant: missing/garbage data = safe empty defaults,
+// unknown banner keys dropped.
+export function parseMerchandising(data) {
+  const d = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  const banners = (Array.isArray(d.banners) ? d.banners : [])
+    .filter((b) => b && typeof b === "object")
+    .slice(0, CUSTOMER_APP_MAX_BANNERS)
+    .map((b) => ({
+      title: typeof b.title === "string" ? b.title : "",
+      subtitle: typeof b.subtitle === "string" ? b.subtitle : "",
+      percent_off: b.percent_off === null || b.percent_off === undefined
+        || b.percent_off === "" || !Number.isFinite(Number(b.percent_off))
+        ? "" : Number(b.percent_off),
+      category: typeof b.category === "string" ? b.category : "",
+      active: b.active === undefined ? true : Boolean(b.active),
+    }));
+  const seen = new Set();
+  const categoryOrder = [];
+  for (const entry of Array.isArray(d.category_order) ? d.category_order : []) {
+    if (typeof entry !== "string") continue;
+    const name = entry.trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    categoryOrder.push(name);
+    if (categoryOrder.length >= CUSTOMER_APP_MAX_CATEGORY_ORDER) break;
+  }
+  return {
+    banners,
+    promise_text: typeof d.promise_text === "string" ? d.promise_text : "",
+    category_order: categoryOrder,
+  };
+}
+
+// Form merchandising -> PUT body shape (blank percent/category = null).
+export function buildMerchandisingPayload(merchandising) {
+  const m = parseMerchandising(merchandising);
+  return {
+    banners: m.banners.map((b) => ({
+      title: b.title.trim(),
+      subtitle: b.subtitle.trim(),
+      percent_off: b.percent_off === "" ? null : Number(b.percent_off),
+      category: b.category.trim() ? b.category.trim() : null,
+      active: Boolean(b.active),
+    })),
+    promise_text: m.promise_text.trim(),
+    category_order: [...m.category_order],
+  };
+}
+
+// Move one list item up (-1) / down (+1); out-of-range = unchanged copy.
+export function moveListItem(list, index, direction) {
+  const out = Array.isArray(list) ? [...list] : [];
+  const target = index + direction;
+  if (index < 0 || index >= out.length || target < 0 || target >= out.length) {
+    return out;
+  }
+  [out[index], out[target]] = [out[target], out[index]];
+  return out;
+}
+
 export const CUSTOMER_APP_DEFAULTS = {
   ordering_enabled: false,
   delivery_fee: 150,
@@ -50,6 +126,7 @@ export const CUSTOMER_APP_DEFAULTS = {
   display_whatsapp: "",
   display_address: "",
   show_license_number: true,
+  merchandising: emptyMerchandising(),
 };
 
 // API settings (bools 0/1, nullable strings) -> form state.
@@ -67,6 +144,7 @@ export function parseCustomerAppSettings(data) {
   for (const f of STRING_FIELDS) {
     if (d[f] !== undefined && d[f] !== null) out[f] = String(d[f]);
   }
+  out.merchandising = parseMerchandising(d.merchandising);
   out.effective = d.effective && typeof d.effective === "object" ? d.effective : {};
   out.last_published_at = d.last_published_at || null;
   out.last_published_version = d.last_published_version || null;
@@ -95,6 +173,7 @@ export function buildCustomerAppSettingsPayload(form) {
       out[field] = v ? v : null;
     }
   }
+  out.merchandising = buildMerchandisingPayload(f.merchandising);
   return out;
 }
 

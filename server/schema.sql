@@ -2856,6 +2856,7 @@ CREATE TABLE IF NOT EXISTS customer_app_settings (
   display_whatsapp VARCHAR(32) NULL,
   display_address TEXT NULL,
   show_license_number TINYINT(1) NOT NULL DEFAULT 1,
+  merchandising_json TEXT NULL,
   last_published_at DATETIME NULL,
   last_published_version VARCHAR(64) NULL,
   last_published_count INT NOT NULL DEFAULT 0,

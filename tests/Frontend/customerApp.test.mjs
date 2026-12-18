@@ -10,6 +10,8 @@ import {
   apiErrorMessages, allowedOrderActions, channelMeta, flagLabel,
   linePriceWarning, CUSTOMER_APP_DEFAULTS, isPrescriptionHold,
   statusLabel, orderTimeline, lineUnits,
+  parseMerchandising, buildMerchandisingPayload, moveListItem,
+  emptyMerchandisingBanner, CUSTOMER_APP_MAX_BANNERS,
 } from "../../resources/js/utils/customerApp.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -199,4 +201,78 @@ test("order detail is a full page route, not a popup", () => {
   const form = read("resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx");
   assert.match(form, /customer_order_id/);
   assert.match(form, /Invoice Generated \/ Packed/);
+});
+
+test("merchandising parse: safe defaults, tolerant, unknown keys dropped", () => {
+  assert.deepEqual(parseCustomerAppSettings({}).merchandising,
+    { banners: [], promise_text: "", category_order: [] });
+  assert.deepEqual(parseMerchandising(null),
+    { banners: [], promise_text: "", category_order: [] });
+  assert.deepEqual(parseMerchandising("junk"),
+    { banners: [], promise_text: "", category_order: [] });
+  const parsed = parseMerchandising({
+    banners: [
+      { title: "Sale", subtitle: "Sub", percent_off: 10, category: "Vitamins", active: false, quantity: 5 },
+      { title: "No percent", percent_off: null, category: null },
+      "junk",
+      ...Array.from({ length: 6 }, (_, i) => ({ title: `Extra ${i}` })),
+    ],
+    promise_text: "Fast delivery",
+    category_order: ["Vitamins", "vitamins", " Baby Care ", "", 42],
+  });
+  assert.equal(parsed.banners.length, CUSTOMER_APP_MAX_BANNERS);
+  assert.deepEqual(parsed.banners[0], {
+    title: "Sale", subtitle: "Sub", percent_off: 10,
+    category: "Vitamins", active: false,
+  });
+  assert.equal(parsed.banners[1].percent_off, "");
+  assert.equal(parsed.banners[1].category, "");
+  assert.equal(parsed.banners[1].active, true);
+  assert.equal(parsed.promise_text, "Fast delivery");
+  assert.deepEqual(parsed.category_order, ["Vitamins", "Baby Care"]);
+});
+
+test("merchandising payload: blanks become null, trims, rides settings payload", () => {
+  const form = parseCustomerAppSettings({
+    merchandising: {
+      banners: [{ title: "  Sale ", subtitle: " Sub ", percent_off: "15", category: " Vitamins ", active: true }],
+      promise_text: "  Fast  ",
+      category_order: ["Vitamins"],
+    },
+  });
+  form.merchandising.banners.push(emptyMerchandisingBanner());
+  form.merchandising.banners[1].title = "Plain banner";
+  const payload = buildCustomerAppSettingsPayload(form);
+  assert.deepEqual(payload.merchandising, {
+    banners: [
+      { title: "Sale", subtitle: "Sub", percent_off: 15, category: "Vitamins", active: true },
+      { title: "Plain banner", subtitle: "", percent_off: null, category: null, active: true },
+    ],
+    promise_text: "Fast",
+    category_order: ["Vitamins"],
+  });
+  assert.deepEqual(buildMerchandisingPayload(undefined),
+    { banners: [], promise_text: "", category_order: [] });
+});
+
+test("moveListItem reorders banners/categories, edges are no-ops", () => {
+  assert.deepEqual(moveListItem(["a", "b", "c"], 1, -1), ["b", "a", "c"]);
+  assert.deepEqual(moveListItem(["a", "b", "c"], 1, 1), ["a", "c", "b"]);
+  assert.deepEqual(moveListItem(["a", "b"], 0, -1), ["a", "b"]);
+  assert.deepEqual(moveListItem(["a", "b"], 1, 1), ["a", "b"]);
+  assert.deepEqual(moveListItem(null, 0, 1), []);
+});
+
+test("settings tab has merchandising editor wired to the payload", () => {
+  const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
+  assert.match(card, /App home screen — banners & categories/);
+  assert.match(card, /Promise line \(optional\)/);
+  assert.match(card, /Add banner/);
+  assert.match(card, /Show this banner in the app/);
+  assert.match(card, /Category tile order/);
+  assert.match(card, /customer-app-category-names/);
+  assert.match(card, /aria-label=\{`Move banner/);
+  assert.match(card, /Publish catalogue now/);
+  const setting = read("resources/js/pages/Setting.jsx");
+  assert.match(setting, /banner banners offer offers deals home screen merchandising/);
 });

@@ -13,6 +13,19 @@
 // (store_name / phone_number / address / license_number). getSettings()
 // returns both the raw fields and an `effective` block with fallbacks
 // applied, so the publisher and Settings UI never re-implement the rule.
+//
+// Merchandising (DVAGO-matching Phase 1, 2026-12-18): home-screen
+// banners, a short promise line and the category tile order, stored as
+// one JSON document in merchandising_json (NULL = safe empty defaults).
+// The API shape is `merchandising: { banners: [{ title, subtitle,
+// percent_off, category, active }], promise_text, category_order }` and
+// the publisher copies that shape into the profile + manifest with
+// only the active banners (inactive ones stay on the shop PC).
+// Banners are display-only in Phase 1 — percent_off advertises an offer,
+// it does not change any price. Every string is plain text: HTML is
+// stripped on save and again on read/publish, lengths are capped, and
+// unknown banner keys are dropped by whitelist rebuild, so no quantity /
+// stock field can ever be stored here or reach the relay.
 'use strict';
 
 const { pool } = require('../db');
@@ -75,10 +88,242 @@ const STRING_FIELDS = {
 };
 const WRITABLE_FIELDS = [
   ...BOOL_FIELDS, ...MONEY_FIELDS, ...Object.keys(INT_FIELDS),
-  ...TIME_FIELDS, ...Object.keys(STRING_FIELDS),
+  ...TIME_FIELDS, ...Object.keys(STRING_FIELDS), 'merchandising',
 ];
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+// ---- Merchandising ---------------------------------------------------------
+
+const MERCHANDISING_LIMITS = {
+  max_banners: 5,
+  banner_title: 60,
+  banner_subtitle: 120,
+  banner_category: 80,
+  percent_off_max: 90,
+  promise_text: 120,
+  max_category_order: 50,
+  category_name: 80,
+};
+
+function defaultMerchandising() {
+  return { banners: [], promise_text: '', category_order: [] };
+}
+
+// Plain text only: drop tags/comments, stray angle brackets and control
+// characters, collapse whitespace. Applied on save (validation measures
+// the stripped text) and again on read/publish, so even a hand-edited
+// DB row cannot smuggle markup into the app.
+function stripHtmlText(value) {
+  return String(value ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/?[a-zA-Z][^>]*>/g, ' ')
+    .replace(/[<>]/g, ' ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function merchBool(value, fallback) {
+  if (value === true || value === 1 || value === '1') return true;
+  if (value === false || value === 0 || value === '0') return false;
+  return fallback;
+}
+
+// Tolerant banner cleanup for stored / caller-supplied data: anything
+// unusable is dropped, never thrown. Whitelist rebuild — only the five
+// published keys survive.
+function normalizeBanner(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const title = stripHtmlText(raw.title)
+    .slice(0, MERCHANDISING_LIMITS.banner_title);
+  if (!title) return null;
+  const pct = Number(raw.percent_off);
+  return {
+    title,
+    subtitle: stripHtmlText(raw.subtitle)
+      .slice(0, MERCHANDISING_LIMITS.banner_subtitle),
+    percent_off: raw.percent_off === null || raw.percent_off === undefined
+      || raw.percent_off === '' || !Number.isFinite(pct)
+      || pct < 0 || pct > MERCHANDISING_LIMITS.percent_off_max
+      ? null : Math.round(pct * 100) / 100,
+    category: stripHtmlText(raw.category)
+      .slice(0, MERCHANDISING_LIMITS.banner_category) || null,
+    active: merchBool(raw.active, true),
+  };
+}
+
+// Stored JSON string / object / anything -> the one published shape.
+// Invalid JSON or wrong types degrade to the safe empty defaults; an
+// old DB without the column (undefined) does the same.
+function normalizeMerchandising(raw) {
+  let value = raw;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { value = null; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return defaultMerchandising();
+  }
+  const banners = Array.isArray(value.banners)
+    ? value.banners.map(normalizeBanner).filter(Boolean)
+      .slice(0, MERCHANDISING_LIMITS.max_banners)
+    : [];
+  const seen = new Set();
+  const categoryOrder = [];
+  if (Array.isArray(value.category_order)) {
+    for (const entry of value.category_order) {
+      if (typeof entry !== 'string') continue;
+      const name = stripHtmlText(entry)
+        .slice(0, MERCHANDISING_LIMITS.category_name);
+      if (!name || seen.has(name.toLowerCase())) continue;
+      seen.add(name.toLowerCase());
+      categoryOrder.push(name);
+      if (categoryOrder.length >= MERCHANDISING_LIMITS.max_category_order) break;
+    }
+  }
+  return {
+    banners,
+    promise_text: typeof value.promise_text === 'string'
+      ? stripHtmlText(value.promise_text)
+        .slice(0, MERCHANDISING_LIMITS.promise_text)
+      : '',
+    category_order: categoryOrder,
+  };
+}
+
+// Strict validation for a PUT `merchandising` value. Returns a PARTIAL
+// merchandising patch (only the keys the caller sent; updateSettings
+// merges it over the stored value) or null for an explicit reset.
+// Errors are collected through `fail` in the 422 shape.
+function validateMerchandising(input, fail) {
+  if (input === null) return defaultMerchandising();
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    fail('merchandising', 'The merchandising field must be an object.');
+    return null;
+  }
+  const patch = {};
+  if (input.banners !== undefined) {
+    if (!Array.isArray(input.banners)) {
+      fail('merchandising.banners', 'Banners must be a list.');
+    } else if (input.banners.length > MERCHANDISING_LIMITS.max_banners) {
+      fail('merchandising.banners',
+        `You can show at most ${MERCHANDISING_LIMITS.max_banners} banners. Remove one first.`);
+    } else {
+      const banners = [];
+      input.banners.forEach((raw, i) => {
+        const at = `Banner ${i + 1}`;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          fail('merchandising.banners', `${at} is not valid.`);
+          return;
+        }
+        const title = typeof raw.title === 'string' ? stripHtmlText(raw.title) : '';
+        if (!title) {
+          fail('merchandising.banners', `${at} needs a title.`);
+        } else if (title.length > MERCHANDISING_LIMITS.banner_title) {
+          fail('merchandising.banners',
+            `${at} title must not exceed ${MERCHANDISING_LIMITS.banner_title} characters.`);
+        }
+        let subtitle = '';
+        if (raw.subtitle !== undefined && raw.subtitle !== null) {
+          if (typeof raw.subtitle !== 'string') {
+            fail('merchandising.banners', `${at} subtitle must be text.`);
+          } else {
+            subtitle = stripHtmlText(raw.subtitle);
+            if (subtitle.length > MERCHANDISING_LIMITS.banner_subtitle) {
+              fail('merchandising.banners',
+                `${at} subtitle must not exceed ${MERCHANDISING_LIMITS.banner_subtitle} characters.`);
+            }
+          }
+        }
+        let percentOff = null;
+        if (raw.percent_off !== undefined && raw.percent_off !== null
+          && raw.percent_off !== '') {
+          const n = Number(raw.percent_off);
+          if (!Number.isFinite(n) || n < 0
+            || n > MERCHANDISING_LIMITS.percent_off_max) {
+            fail('merchandising.banners',
+              `${at} percent off must be a number between 0 and ${MERCHANDISING_LIMITS.percent_off_max}, or blank.`);
+          } else {
+            percentOff = Math.round(n * 100) / 100;
+          }
+        }
+        let category = null;
+        if (raw.category !== undefined && raw.category !== null
+          && raw.category !== '') {
+          if (typeof raw.category !== 'string') {
+            fail('merchandising.banners', `${at} category must be text.`);
+          } else {
+            category = stripHtmlText(raw.category) || null;
+            if (category
+              && category.length > MERCHANDISING_LIMITS.banner_category) {
+              fail('merchandising.banners',
+                `${at} category must not exceed ${MERCHANDISING_LIMITS.banner_category} characters.`);
+            }
+          }
+        }
+        let active = true;
+        if (raw.active !== undefined) {
+          active = merchBool(raw.active, null);
+          if (active === null) {
+            fail('merchandising.banners', `${at} show/hide must be true or false.`);
+            active = true;
+          }
+        }
+        // Whitelist rebuild: unknown keys (quantity, stock, ...) die here.
+        banners.push({
+          title, subtitle, percent_off: percentOff, category, active,
+        });
+      });
+      patch.banners = banners;
+    }
+  }
+  if (input.promise_text !== undefined) {
+    if (input.promise_text === null) {
+      patch.promise_text = '';
+    } else if (typeof input.promise_text !== 'string') {
+      fail('merchandising.promise_text', 'The promise line must be text.');
+    } else {
+      const v = stripHtmlText(input.promise_text);
+      if (v.length > MERCHANDISING_LIMITS.promise_text) {
+        fail('merchandising.promise_text',
+          `The promise line must not exceed ${MERCHANDISING_LIMITS.promise_text} characters.`);
+      } else {
+        patch.promise_text = v;
+      }
+    }
+  }
+  if (input.category_order !== undefined) {
+    if (!Array.isArray(input.category_order)) {
+      fail('merchandising.category_order', 'Category order must be a list of category names.');
+    } else if (input.category_order.length
+      > MERCHANDISING_LIMITS.max_category_order) {
+      fail('merchandising.category_order',
+        `Category order can list at most ${MERCHANDISING_LIMITS.max_category_order} categories.`);
+    } else {
+      const seen = new Set();
+      const order = [];
+      for (const entry of input.category_order) {
+        if (typeof entry !== 'string' || !stripHtmlText(entry)) {
+          fail('merchandising.category_order',
+            'Every entry in the category order must be a category name.');
+          break;
+        }
+        const name = stripHtmlText(entry);
+        if (name.length > MERCHANDISING_LIMITS.category_name) {
+          fail('merchandising.category_order',
+            `Category names in the order must not exceed ${MERCHANDISING_LIMITS.category_name} characters.`);
+          break;
+        }
+        if (seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        order.push(name);
+      }
+      patch.category_order = order;
+    }
+  }
+  return patch;
+}
 
 // DB row (either driver) -> one API shape: bools as 0/1, money as numbers.
 // Legacy exclusion columns on the row are not copied into the API shape.
@@ -103,6 +348,8 @@ function normalizeSettings(row) {
   for (const f of Object.keys(STRING_FIELDS)) {
     out[f] = r[f] === undefined || r[f] === null || r[f] === '' ? null : String(r[f]);
   }
+  out.merchandising = normalizeMerchandising(
+    r.merchandising_json !== undefined ? r.merchandising_json : r.merchandising);
   out.last_published_at = r.last_published_at || null;
   out.last_published_version = r.last_published_version || null;
   out.last_published_count = Number(r.last_published_count) || 0;
@@ -199,6 +446,10 @@ function validatePatch(body) {
     if (v.length > maxLen) fail(f, `The ${f} field must not exceed ${maxLen} characters.`);
     else patch[f] = v === '' ? null : v;
   }
+  if (b.merchandising !== undefined) {
+    const merch = validateMerchandising(b.merchandising, fail);
+    if (merch) patch.merchandising = merch;
+  }
   if (Object.keys(errors).length) {
     const err = new Error('The given data was invalid.');
     err.status = 422;
@@ -216,11 +467,20 @@ function validatePatch(body) {
 async function updateSettings(body, { userId = null, terminalId = null } = {}) {
   const patch = validatePatch(body);
   const before = normalizeSettings(await loadRow());
-  if (Object.keys(patch).length) {
-    const cols = Object.keys(patch);
+  // `merchandising` is a partial object patch, not a column: merge it
+  // over the stored value (sending only promise_text must not wipe the
+  // banners) and persist the merged document as JSON.
+  const { merchandising: merchPatch, ...columnPatch } = patch;
+  if (merchPatch) {
+    columnPatch.merchandising_json = JSON.stringify(normalizeMerchandising({
+      ...before.merchandising, ...merchPatch,
+    }));
+  }
+  if (Object.keys(columnPatch).length) {
+    const cols = Object.keys(columnPatch);
     await pool.query(
       `UPDATE customer_app_settings SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = 1`,
-      cols.map((c) => patch[c]));
+      cols.map((c) => columnPatch[c]));
   }
   const after = normalizeSettings(await loadRow());
   await recordHistory({
@@ -240,6 +500,11 @@ async function updateSettings(body, { userId = null, terminalId = null } = {}) {
 module.exports = {
   DEFAULTS,
   WRITABLE_FIELDS,
+  MERCHANDISING_LIMITS,
+  defaultMerchandising,
+  stripHtmlText,
+  normalizeMerchandising,
+  validateMerchandising,
   normalizeSettings,
   validatePatch,
   getSettings,

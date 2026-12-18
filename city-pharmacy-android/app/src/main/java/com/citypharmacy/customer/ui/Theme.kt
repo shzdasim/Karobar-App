@@ -25,7 +25,13 @@ val CityMint = Color(0xFFEFF8F2)
 val CityTrustBlue = Color(0xFF0369A1)
 val CityGold = Color(0xFFB45309)
 val CityGoldSoft = Color(0xFFFBF0DC)
-val CityBackground = Color(0xFFF0F7F2)
+/** Phase 1 shell: plain white background (DVAGO-pattern), cards bordered. */
+val CityBackground = Color.White
+/** Grey-blue inactive nav/icons (slate; >=4.5:1 on white for labels). */
+val CityInactive = Color(0xFF64748B)
+val CityHeading = Color(0xFF1F2937)
+val CityHeart = Color(0xFFE11D63)
+val CityBorder = Color(0xFFE2E8F0)
 /** Muted text: >=4.5:1 on cream/white (plain Color.Gray failed on cream). */
 val CityMuted = Color(0xFF55645B)
 val CityErrorSoft = Color(0xFFF6E3E3)
@@ -53,9 +59,9 @@ object CityDimens {
     val formMaxWidth = 560.dp
     val logoMaxWidth = 260.dp
     val productImage = 72.dp
-    val cardRadius = 20.dp
-    val sheetRadius = 28.dp
-    val fieldRadius = 16.dp
+    val cardRadius = 16.dp
+    val sheetRadius = 20.dp
+    val fieldRadius = 12.dp
 }
 
 private val CityColors = lightColorScheme(
@@ -69,18 +75,18 @@ private val CityColors = lightColorScheme(
     tertiary = CityTrustBlue,
     tertiaryContainer = Color(0xFFE0F2FE),
     onTertiaryContainer = Color(0xFF075985),
-    surfaceVariant = CityMint,
+    surfaceVariant = Color(0xFFF1F5F9),
     surfaceContainer = Color.White,
-    surfaceContainerLow = Color(0xFFF7FBF8),
+    surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainerHigh = CityGreenSoft,
     onSecondaryContainer = Color(0xFF5C3204),
     background = CityBackground,
     surface = Color.White,
-    onBackground = Color(0xFF1C2420),
-    onSurface = Color(0xFF1C2420),
+    onBackground = CityHeading,
+    onSurface = CityHeading,
     onSurfaceVariant = CityMuted,
-    outline = Color(0xFF9DB5A7),
-    outlineVariant = Color(0xFFD4E3D9),
+    outline = Color(0xFF94A3B8),
+    outlineVariant = CityBorder,
     error = CityErrorText,
 )
 
@@ -100,11 +106,11 @@ private val CityTypography = Typography(
 )
 
 private val CityShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp),
 )
 
 @Composable

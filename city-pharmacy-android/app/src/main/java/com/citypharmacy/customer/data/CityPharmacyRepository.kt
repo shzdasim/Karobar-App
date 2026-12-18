@@ -10,6 +10,7 @@ import com.citypharmacy.customer.model.PrescriptionAttachment
 import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.SellOption
+import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -54,7 +55,9 @@ class CityPharmacyRepository(
         @Suppress("UNCHECKED_CAST")
         val manifest = (root["manifest"] as? Map<String, Any?>) ?: root
         @Suppress("UNCHECKED_CAST")
-        val profileMap = (root["profile"] as? Map<String, Any?>) ?: emptyMap()
+        val profileMap = (root["profile"] as? Map<String, Any?>)
+            ?: (manifest["profile"] as? Map<String, Any?>)
+            ?: emptyMap()
 
         val chunkIds = (manifest["chunk_ids"] as? List<*>)
             ?.mapNotNull { it?.toString() }
@@ -77,7 +80,7 @@ class CityPharmacyRepository(
 
         return Catalogue(
             version = manifest["version"]?.toString() ?: manifest["catalogue_version"]?.toString() ?: "",
-            profile = parseProfile(profileMap),
+            profile = parseProfile(profileMap, root, manifest),
             products = products,
         )
     }
@@ -293,15 +296,45 @@ class CityPharmacyRepository(
         )
     }
 
-    private fun parseProfile(map: Map<String, Any?>): ShopProfile = ShopProfile(
-        name = map["name"]?.toString()?.takeIf { it.isNotBlank() } ?: "City Pharmacy",
-        phone = map["phone"]?.toString() ?: "",
-        address = map["address"]?.toString() ?: "",
-        deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
-        freeDeliveryAbove = (map["free_delivery_above"] as? Number)?.toDouble(),
-        minimumOrder = ((map["minimum_order"] ?: map["min_order"]) as? Number)?.toDouble(),
-        orderingEnabled = map["ordering_enabled"] as? Boolean ?: true,
-    )
+    private fun parseProfile(
+        map: Map<String, Any?>,
+        root: Map<String, Any?> = emptyMap(),
+        manifest: Map<String, Any?> = emptyMap(),
+    ): ShopProfile {
+        // Published profile (desktop customerAppPublisher.shopProfile):
+        // name/tagline/phone/whatsapp_phone/address/license_number/
+        // hours{open_time,close_time}/open_now/ordering_enabled/
+        // pickup_enabled/delivery_enabled/delivery_fee/
+        // free_delivery_above/min_order/delivery_areas_note/
+        // payment_methods + Phase 1 merchandising (tolerant parse).
+        @Suppress("UNCHECKED_CAST")
+        val hours = (map["hours"] as? Map<String, Any?>) ?: emptyMap()
+        fun str(vararg keys: String): String =
+            keys.firstNotNullOfOrNull { MerchandisingParser.cleanString(map[it]) } ?: ""
+        return ShopProfile(
+            name = str("name").ifBlank { "City Pharmacy" },
+            tagline = str("tagline"),
+            phone = str("phone", "phone_number"),
+            whatsappPhone = str("whatsapp_phone", "whatsapp"),
+            address = str("address"),
+            licenseNumber = str("license_number", "licence_number"),
+            openTime = MerchandisingParser.cleanString(
+                hours["open_time"] ?: map["open_time"] ?: map["shop_open_time"]
+            ) ?: "",
+            closeTime = MerchandisingParser.cleanString(
+                hours["close_time"] ?: map["close_time"] ?: map["shop_close_time"]
+            ) ?: "",
+            openNow = map["open_now"] as? Boolean,
+            deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
+            freeDeliveryAbove = (map["free_delivery_above"] as? Number)?.toDouble(),
+            minimumOrder = ((map["minimum_order"] ?: map["min_order"]) as? Number)?.toDouble(),
+            deliveryAreasNote = str("delivery_areas_note", "delivery_areas"),
+            pickupEnabled = map["pickup_enabled"] as? Boolean ?: true,
+            deliveryEnabled = map["delivery_enabled"] as? Boolean ?: true,
+            orderingEnabled = map["ordering_enabled"] as? Boolean ?: true,
+            merchandising = MerchandisingParser.parse(map, manifest, root),
+        )
+    }
 
     private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus = OrderStatus(
         idempotencyKey = key,
