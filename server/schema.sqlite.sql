@@ -2242,6 +2242,11 @@ CREATE TABLE IF NOT EXISTS whatsapp_contacts (
   automation_paused INTEGER NOT NULL DEFAULT 0,
   automation_paused_at DATETIME NULL,
   linked_customer_id INTEGER NULL,
+  blocked INTEGER NOT NULL DEFAULT 0,
+  disappearing_seconds INTEGER NULL,
+  remote_jid VARCHAR(128) NULL,
+  is_group INTEGER NOT NULL DEFAULT 0,
+  is_status INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT whatsapp_contacts_customer_fk FOREIGN KEY (linked_customer_id) REFERENCES customers (id) ON DELETE SET NULL
@@ -2270,6 +2275,14 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   reaction VARCHAR(64) NULL,
   edited_at INTEGER NULL,
   deleted_at INTEGER NULL,
+  starred INTEGER NOT NULL DEFAULT 0,
+  quoted_provider_id VARCHAR(128) NULL,
+  quoted_body TEXT NULL,
+  forwarded INTEGER NOT NULL DEFAULT 0,
+  view_once INTEGER NOT NULL DEFAULT 0,
+  participant_phone VARCHAR(32) NULL,
+  participant_jid VARCHAR(128) NULL,
+  sender_name VARCHAR(255) NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -2277,6 +2290,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_messages_provider_id_unique ON whatsa
 CREATE INDEX IF NOT EXISTS whatsapp_messages_shop_idx ON whatsapp_messages ("shop_id");
 CREATE INDEX IF NOT EXISTS whatsapp_messages_phone_ts_idx ON whatsapp_messages ("phone", "message_timestamp");
 CREATE INDEX IF NOT EXISTS whatsapp_messages_remote_jid_idx ON whatsapp_messages ("remote_jid");
+
+CREATE TABLE IF NOT EXISTS whatsapp_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+  shop_id INTEGER NOT NULL DEFAULT 1,
+  call_id VARCHAR(128) NOT NULL,
+  from_jid VARCHAR(128) NULL, phone VARCHAR(32) NULL,
+  direction VARCHAR(16) NOT NULL DEFAULT 'incoming',
+  is_video INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0,
+  status VARCHAR(32) NOT NULL DEFAULT 'offer',
+  started_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NULL,
+  created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_calls_call_id_unique ON whatsapp_calls (call_id);
 
 -- WhatsApp product-inquiry automation, Phase A (2026-12-09):
 -- deterministic engine store (see

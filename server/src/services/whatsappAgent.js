@@ -915,6 +915,46 @@ async function reviveDeadOutbox() {
   return { ok: false, status: res.status || 422, message: String(res.data?.message || res.error || `sidecar_http_${res.status}`) };
 }
 
+// Full-features action proxy (2026-12-18): the sidecar gains
+// POST /action { action, jid?, phone?, ... } -> { ok, message_id?, data? }
+// covering react/edit/star, chat state, groups, broadcast/status,
+// profile/privacy, newsletters and communities. This is a thin proxy —
+// the route layer owns the action allowlist, jid resolution and the
+// local DB effects; here we only forward with the per-boot api key
+// (callAgent/agentHeaders, same as every other sidecar call) and
+// normalize the result. Never throws: a down sidecar is
+// { ok:false, status:422 }, an agent refusal keeps its HTTP status.
+async function agentAction(payload) {
+  const res = await callAgent('/action', {
+    method: 'POST',
+    body: payload && typeof payload === 'object' ? payload : {},
+    // Media sends / group operations can legitimately take a while.
+    timeoutMs: 60000,
+  });
+  if (res.status === 0) {
+    return { ok: false, status: 422, message: 'WhatsApp agent is not running. Start it in Settings first.', data: null };
+  }
+  const data = res.data && typeof res.data === 'object' ? res.data : {};
+  if (res.ok && data.ok !== false) {
+    return {
+      ok: true,
+      status: res.status,
+      message_id: data.message_id || data.messageId || null,
+      message: data.message || null,
+      data: data.data !== undefined ? data.data : null,
+      raw: data,
+    };
+  }
+  return {
+    ok: false,
+    status: res.status || 422,
+    message: String(data.message || data.reason || res.error || `sidecar_http_${res.status}`),
+    message_id: data.message_id || null,
+    data: data.data !== undefined ? data.data : null,
+    raw: data,
+  };
+}
+
 async function resyncChatStates() {
   const res = await callAgent('/resync-app-state', { method: 'POST', body: {}, timeoutMs: 30000 });
   if (res.ok && res.data?.ok) return { ok: true, message: res.data.message };
@@ -935,6 +975,7 @@ module.exports = {
   refreshProfilePhoto,
   fetchOlderMessages,
   markChatRead,
+  agentAction,
   resyncChatStates,
   reviveDeadOutbox,
   getAgentApiKey,

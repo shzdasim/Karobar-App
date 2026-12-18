@@ -258,15 +258,15 @@ test('avatars render the stored photo in all three spots, with an onError initia
   const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
   assert.match(inbox, /import WhatsAppAvatar from "\.\/WhatsAppAvatar\.jsx"/);
   // All three spots pass the conversation's photo_url to the avatar.
-  assert.equal((inbox.match(/<WhatsAppAvatar/g) || []).length, 3, 'strip + list row + thread header');
+  assert.equal((inbox.match(/<WhatsAppAvatar/g) || []).length, 3, 'list row + thread header + contact details');
   assert.match(inbox, /photoUrl=\{c\.photo_url \|\| null\}/);
   assert.match(inbox, /photoUrl=\{selectedConv\.photo_url \|\| null\}/);
   // The old initials-only avatar spans are gone (no hand-rolled circles).
   assert.doesNotMatch(inbox, /inline-grid h-12 w-12 place-items-center/);
   assert.doesNotMatch(inbox, /inline-grid h-11 w-11 place-items-center/);
   assert.doesNotMatch(inbox, /inline-grid h-9 w-9 place-items-center/);
-  // Unread rows carry the 8px unread dot (research pattern) next to New.
-  assert.match(inbox, /w-2 h-2 rounded-full bg-\[#25D366\]/);
+  // Unread rows carry the iOS green count badge.
+  assert.match(inbox, /whatsapp-unread-badge/);
 });
 
 test('inbox refreshes missing photos once per mount, debounced and silent', () => {
@@ -300,7 +300,7 @@ test('server exposes photo_url on conversations and serves photos through its ow
     'profile_photo_path must be validated as a media/profiles/<phone>.<ext> relative path');
   // No WhatsApp CDN URL is ever stored or served.
   assert.doesNotMatch(route, /profilePictureUrl/);
-  assert.doesNotMatch(route, /whatsapp\.net/);
+  assert.doesNotMatch(route, /pps\.whatsapp|https:\/\/[^'" ]*whatsapp\.net/); // JID suffix @s.whatsapp.net is addressing, not a CDN URL
   // The sidecar is the ONLY place that calls profilePictureUrl (via the
   // shared lib — the socket lives in the sidecar process, nowhere else).
   const agent = readSrc('scripts/whatsapp-agent.mjs');
@@ -341,7 +341,7 @@ test('compact inbox stacks list/thread at all widths; page mode keeps two-pane',
   // 2026-12-09: the pane must fill the panel height so its list scrolls
   // internally instead of growing the page) — the full-width intent is
   // unchanged, only the literal class string moved.
-  assert.match(inbox, /compact \? "w-full flex-1 min-h-0" : "w-full md:w-76 shrink-0"/);
+  assert.match(inbox, /compact \? "w-full flex-1 min-h-0" : "w-full md:w-\[340px\] shrink-0"/);
   // The Back button is not hidden at md+ widths in compact mode (it only
   // renders in compact mode, so md:hidden would strand the user in the
   // thread with no way back).

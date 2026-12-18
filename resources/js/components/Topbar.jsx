@@ -1308,10 +1308,10 @@ export default function Topbar({
               setPendingWhatsAppDocument(null);
               setWhatsappPopupOpen(false);
             }}
-            onOpenFullPage={() => {
+            onOpenFullPage={(tab) => {
               setPendingWhatsAppDocument(null);
               setWhatsappPopupOpen(false);
-              navigate("/whatsapp");
+              navigate(tab && tab !== "inbox" ? `/whatsapp?tab=${tab}` : "/whatsapp");
             }}
           />
         )}

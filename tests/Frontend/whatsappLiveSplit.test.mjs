@@ -9,8 +9,9 @@
 //   (2) the /whatsapp page has Inbox + Settings tabs; the Inbox tab is
 //       the unchanged inbox, the Settings tab hosts the connection
 //       panel via WhatsAppSettingsTab (never a second copy of it);
-//   (3) the connection Control Center ALSO still lives in Settings →
-//       Document Sharing → WhatsApp Integration (same component).
+//   (3) the connection Control Center does NOT live in Settings anymore
+//       (Malik 2026-12-14) — WhatsApp page Settings tab only (wizard
+//       first-run excepted); PDF sharing sits under Settings → Printing.
 // Live behaviour is proven in the packaged-app verification (see
 // ~/workspace/karobar-whatsapp-crm/whatsapp-live-autostart-split/NOTES.md),
 // not here, because there is no DOM/React harness in this repo.
@@ -57,7 +58,7 @@ test('whatsapp page: inbox tab unchanged, settings tab hosts the panel', () => {
   assert.doesNotMatch(page, /import WhatsAppSetting from/, 'panel must come via the tab host');
   assert.doesNotMatch(page, /<WhatsAppSetting[\s/>]/, 'panel must not render directly here');
   assert.match(page, /<WhatsAppSettingsTab \/>/);
-  assert.match(page, /role="tablist"/);
+  assert.match(page, /<WaTabBar/);
   assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state in the page');
   // The inbox itself is unchanged: shared component, ?phone= deep-link.
   // (2026-12-09: the render also passes historySync from the page's
@@ -73,30 +74,28 @@ test('whatsapp page: inbox tab unchanged, settings tab hosts the panel', () => {
 });
 
 // --- (3) Connection panel is back in Settings --------------------------------
-test('Settings Document Sharing WhatsApp tab renders the connection panel', () => {
+test('Settings has no WhatsApp connection panel; PDF sharing under Printing', () => {
   const sharing = readSrc('resources/js/components/settings/DocumentSharingSetting.jsx');
-  assert.match(sharing, /import WhatsAppSetting from "\.\/WhatsAppSetting\.jsx"/);
-  assert.match(sharing, /<WhatsAppSetting/);
-  assert.match(sharing, /form=\{form\}/);
-  assert.match(sharing, /setForm=\{setForm\}/);
-  // The panel is saved through the Settings form (same GET/POST
-  // /api/settings flow the unified page used for these fields).
-  assert.match(sharing, /Save WhatsApp Settings/);
-  assert.match(sharing, /onClick=\{handleSave\}/);
-  // The link card that replaced the panel is gone.
-  assert.doesNotMatch(sharing, /WhatsApp lives on its own page now/);
-  assert.doesNotMatch(sharing, /now on the WhatsApp page/);
-  // The sub-tab still advertises connection, not the inbox.
-  assert.match(sharing, /desc: "Connection, QR linking, provider & status"/);
+  // Connection panel only when explicitly opted in (Setup Wizard).
+  assert.match(sharing, /showWhatsAppConnection = false/);
+  assert.match(sharing, /showWhatsAppConnection && subTab === "whatsapp"/);
+  assert.match(sharing, /filter\(\(item\) => showWhatsAppConnection \|\| item\.id !== "whatsapp"\)/);
+  const setting = readSrc('resources/js/pages/Setting.jsx');
+  assert.doesNotMatch(setting, /WhatsApp & Sharing/);
+  assert.match(setting, /label: "Printing & PDF Sharing"/);
+  assert.match(setting, /hash === "whatsapp"[\s\S]*?redirect: "\/whatsapp\?tab=settings"/);
+  const wizard = readSrc('resources/js/pages/SetupWizard.jsx');
+  assert.match(wizard, /showWhatsAppConnection/);
 });
 
-// --- (3b) Settings loads + saves the whatsapp_* fields ----------------------
-test('Settings form still loads and saves the whatsapp_* fields', () => {
+// --- (3b) Settings must not clobber whatsapp_* connection fields --------
+test('Settings form does not post whatsapp connection fields (no clobber)', () => {
   const setting = readSrc('resources/js/pages/Setting.jsx');
-  assert.match(setting, /whatsapp_enabled: Boolean\(data\.whatsapp_enabled\)/);
-  assert.match(setting, /fd\.append\("whatsapp_enabled", form\.whatsapp_enabled \? "1" : "0"\)/);
-  assert.match(setting, /fd\.append\("whatsapp_provider"/);
-  assert.match(setting, /fd\.append\(\s*"whatsapp_media_retention_days"/);
+  assert.doesNotMatch(setting, /fd\.append\("whatsapp_enabled"/);
+  assert.doesNotMatch(setting, /fd\.append\("whatsapp_provider"/);
+  assert.doesNotMatch(setting, /fd\.append\(\s*"whatsapp_media_retention_days"/);
+  // Message templates (PDF sharing) still save from Settings.
+  assert.match(setting, /fd\.append\("whatsapp_message_en"/);
 });
 
 // --- (1b/2b) Server data path + auto-start rule, pinned at the source -------

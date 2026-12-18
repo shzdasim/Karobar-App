@@ -34,6 +34,16 @@
  *   POST /fetch-older    -> Ask phone for older messages in one chat { remote_jid, oldest_message_id, oldest_timestamp, oldest_from_me, count } (rate-limited; answer arrives via messaging-history.set)
  *   POST /resync-app-state -> Re-pull read/archive/pin/mute chat states (rate-limited 1/min)
  *   POST /read-messages  -> Send read receipts for one chat { phone, keys[] } (sock.readMessages + chatModify markRead, best-effort)
+ *   POST /action         -> Full-features action dispatch { action, jid?, phone?, ...payload }
+ *                            -> { ok:true, message_id, data? } | 422 { ok:false, message }
+ *                            (send-text/react/edit/delete/forward/star/pin, chat archive/mute/pin/
+ *                            clear/delete/mark-unread, block/blocklist, disappearing, media/poll/
+ *                            location/contact, groups, broadcast-send, status-post, profile/privacy,
+ *                            presence, reject-call, newsletters, communities, Business
+ *                            profile/catalog/quick-replies/labels — see
+ *                            WHATSAPP_ACTIONS in whatsapp-agent-lib.mjs).
+ *                            Business accounts ONLY: a personal account is unlinked
+ *                            on connect (status 'personal_blocked', fresh QR).
  *   POST /logout         -> Unlink current WhatsApp device & clear auth state
  *   POST /restart        -> Restart WhatsApp socket & refresh QR code
  *   POST /shutdown       -> Flush the outbox, close the socket, stop the agent
@@ -120,11 +130,18 @@ import {
   normalizeReadMessageKeys,
   buildMarkReadModification,
   extractEditedText,
+  extractReaction,
   isRevokeUpdate,
   MAX_HISTORY_MEDIA_PER_RUN,
   HISTORY_MEDIA_PACE_MS,
   MAX_HISTORY_PROFILE_PHOTOS_PER_RUN,
   Outbox,
+  executeWhatsAppAction,
+  ActionError,
+  detectAccountType,
+  PERSONAL_ACCOUNT_MESSAGE,
+  chatKindForJid,
+  normalizeActionJid,
 } from "./whatsapp-agent-lib.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -221,7 +238,19 @@ function baileysDiagnostics() {
 const BAILEYS_DIAGNOSTICS = baileysDiagnostics();
 
 let sock = null;
-let connectionStatus = "starting"; // 'starting' | 'connecting' | 'qr_ready' | 'connected' | 'disconnected' | 'error'
+let connectionStatus = "starting"; // 'starting' | 'connecting' | 'qr_ready' | 'connected' | 'disconnected' | 'error' | 'personal_blocked'
+// Business-only enforcement (2026-12-18): Karobar connects WhatsApp
+// Business accounts only. On every connection open the account type is
+// detected via getBusinessProfile(ownJid) (lib detectAccountType):
+// business -> allowed; definitively personal (void/empty profile) ->
+// logout + clear auth + fresh QR in 'personal_blocked' state;
+// inconclusive (network error) -> 'unknown', allowed, retried next open.
+let accountType = "unknown"; // 'business' | 'personal' | 'unknown'
+let businessProfile = null; // normalized summary for /status + runtime meta
+let businessCoverPhotoId = null; // last cover id WE uploaded (remove needs it)
+let accountDetectionPending = false;
+let personalBlocked = false; // sticky until a Business account links
+let personalBlockGeneration = null; // close handler must not fight teardown
 let qrRaw = null;
 let qrDataUrl = null;
 let qrUpdatedAt = null;
@@ -295,8 +324,11 @@ function logDiagnostics(event) {
 let isStartingSocket = false;
 let shuttingDown = false;
 
-// Inbound skip counters — nothing is skipped silently (Phase 1 scope: no
-// groups, no status broadcasts, no echoes of our own phone sends).
+// Inbound skip counters — nothing is skipped silently. Group, status,
+// newsletter and broadcast-list messages are FORWARDED as events with
+// remote_jid + chat_kind + participant preserved (2026-12-18 full
+// features; the server owns storage). group/broadcast stay in the shape
+// for /status compatibility and now remain 0.
 const skipped = { group: 0, broadcast: 0, no_key: 0, no_content: 0 };
 // Sync-completeness counters (2026-12-11), surfaced in /status.
 const syncCounters = {
@@ -315,6 +347,12 @@ const syncCounters = {
   on_demand_last_answer_session_id: null,
   on_demand_last_answer_messages: null,
   app_state_resyncs: 0,
+  group_stored: 0,
+  status_stored: 0,
+  newsletter_stored: 0,
+  broadcast_stored: 0,
+  actions_executed: 0,
+  actions_failed: 0,
 };
 const historyMedia = { queued: 0, downloaded: 0, failed: 0, skipped_old: 0, skipped_cap: 0 };
 let fetchOlderInFlight = false;
@@ -436,6 +474,11 @@ async function postHistoryBatch(payload) {
 }
 
 async function flushHistoryBatch() {
+  // Same Business-only hold as the outbox: a personal account's history
+  // is never imported (the pending batch is cleared on block).
+  if (accountType === "personal" || accountDetectionPending) {
+    return { ok: false, held: true, error: "account_type_pending_or_personal" };
+  }
   if (pendingHistory.chats.size === 0 && pendingHistory.contacts.size === 0 && pendingHistory.messages.size === 0) {
     return { ok: true, empty: true };
   }
@@ -692,6 +735,21 @@ function mergeHistorySet({ chats, contacts, messages, lidPnMappings, isLatest, p
       continue;
     }
     rememberMessage(wamessage);
+    const histReaction = extractReaction(wamessage);
+    if (histReaction) {
+      syncCounters.reactions += 1;
+      outbox.enqueue({
+        event_type: "reaction",
+        provider_message_id: histReaction.targetId,
+        remote_jid: remoteJid,
+        phone: extractPhoneFromKey(key),
+        account_phone: connectedUser?.phone || null,
+        reaction: histReaction.text || null,
+        message_timestamp: Math.floor(Date.now() / 1000),
+      });
+      scheduleOutboxFlush();
+      continue;
+    }
     const event = buildHistoryEvent(wamessage);
     if (!event.phone) {
       historySkipped.no_key += 1;
@@ -810,6 +868,9 @@ const outbox = new Outbox({
 });
 
 function scheduleOutboxFlush() {
+  // Business-only: never deliver/flush for a personal account, and hold
+  // while detection is still deciding (it flushes once allowed).
+  if (accountType === "personal" || accountDetectionPending) return;
   // Fire-and-forget: the outbox persists first, delivery retries on its own.
   outbox.flush().catch(() => {});
 }
@@ -866,6 +927,8 @@ function writeRuntimeMeta() {
           host: HOST,
           port: PORT,
           status: connectionStatus,
+          account_type: accountType,
+          business_profile: businessProfile,
           user: connectedUser,
           outbox_pending: outbox.pendingCount,
           outbox_dead: outbox.deadCount,
@@ -977,20 +1040,38 @@ async function downloadInboundMedia(wamessage, providerMessageId, { reupload = t
   }
 }
 
+// Phone for an event key: only DMs have one (see buildInboundEvent).
+function eventPhoneForKey(key) {
+  return chatKindForJid(key?.remoteJid) === "dm" ? extractPhoneFromKey(key) : "";
+}
+
 function buildInboundEvent(wamessage) {
   const key = wamessage.key || {};
   const remoteJid = String(key.remoteJid || "");
   const providerMessageId = String(key.id || "");
   const tsRaw = wamessage.messageTimestamp;
   const messageTimestamp = typeof tsRaw === "number" ? tsRaw : Number(tsRaw || 0) || Math.floor(Date.now() / 1000);
+  const chatKind = chatKindForJid(remoteJid);
+  // Author inside a group/status/broadcast/newsletter chat. participantAlt
+  // carries the real phone JID when participant is LID-addressed.
+  const participantJid = String(key.participant || "") || null;
+  const participantPhone = participantJid
+    ? extractPhoneFromJid(key.participantAlt || participantJid)
+    : "";
   return {
     event_type: "message",
     provider_message_id: providerMessageId,
     remote_jid: remoteJid,
+    chat_kind: chatKind,
+    participant_jid: participantJid,
+    participant_phone: participantPhone || null,
     // LID addressing: remoteJid may be `<lid>@lid` — extractPhoneFromKey
     // prefers remoteJidAlt (the real phone JID) for those, so the stored
     // phone is a real number and replies go to a routable JID.
-    phone: extractPhoneFromKey(key),
+    // Non-DM chats have no phone: a group/status/newsletter id is NOT a
+    // phone number, and storing its digits as one would collide with a
+    // real customer's DM thread. The author is participant_phone.
+    phone: chatKind === "dm" ? extractPhoneFromKey(key) : "",
     account_phone: connectedUser?.phone || null,
     direction: "inbound",
     message_type: extractMessageType(wamessage),
@@ -1022,15 +1103,31 @@ async function handleUpsertMessage(wamessage, upsertType = "notify") {
   // server already recorded, so the UNIQUE dedupe absorbs them — no
   // double row, and phone-sent messages finally appear in the thread.
   const fromMe = Boolean(key.fromMe);
-  if (isGroupJid(remoteJid)) {
-    skipped.group += 1;
-    return;
-  }
-  if (isBroadcastJid(remoteJid) || isStatusJid(remoteJid)) {
-    skipped.broadcast += 1;
-    return;
-  }
+  // Group / status@broadcast / newsletter / broadcast-list messages are
+  // forwarded like DMs (2026-12-18): remote_jid, chat_kind and the author
+  // (participant_jid/participant_phone) ride on the event and the server
+  // decides storage. Dropping them here made group/status chats invisible.
+  const chatKind = chatKindForJid(remoteJid);
   rememberMessage(wamessage);
+  // Reaction frame (not a message): emoji on an earlier message. Forward
+  // as a reaction event keyed on the TARGET id; never store a row.
+  const reaction = extractReaction(wamessage);
+  if (reaction) {
+    syncCounters.reactions += 1;
+    outbox.enqueue({
+      event_type: "reaction",
+      provider_message_id: reaction.targetId,
+      remote_jid: remoteJid,
+      chat_kind: chatKind,
+      participant_jid: String(key.participant || "") || null,
+      phone: chatKind === "dm" ? extractPhoneFromKey(key) : "",
+      account_phone: connectedUser?.phone || null,
+      reaction: reaction.text || null,
+      message_timestamp: Math.floor(Date.now() / 1000),
+    });
+    scheduleOutboxFlush();
+    return;
+  }
   const event = buildInboundEvent(wamessage);
   if (fromMe) {
     event.direction = "outbound";
@@ -1065,7 +1162,11 @@ async function handleUpsertMessage(wamessage, upsertType = "notify") {
   liveness.last_message_stored_at = new Date().toISOString();
   if (fromMe) syncCounters.from_me_stored += 1;
   if (event.source === "offline") syncCounters.offline_stored += 1;
-  console.log(`[WhatsApp Agent] ${fromMe ? "Outbound(phone)" : "Inbound"} ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)} source=${event.source}`);
+  if (chatKind === "group") syncCounters.group_stored += 1;
+  else if (chatKind === "status") syncCounters.status_stored += 1;
+  else if (chatKind === "newsletter") syncCounters.newsletter_stored += 1;
+  else if (chatKind === "broadcast") syncCounters.broadcast_stored += 1;
+  console.log(`[WhatsApp Agent] ${fromMe ? "Outbound(phone)" : "Inbound"} ${event.message_type} id=${event.provider_message_id} from=${hashId(remoteJid)} kind=${chatKind} source=${event.source}`);
   scheduleOutboxFlush();
 }
 
@@ -1089,7 +1190,9 @@ function handleMessageUpdate(update) {
       event_type: "revoke",
       provider_message_id: String(key.id),
       remote_jid: String(key.remoteJid || ""),
-      phone: extractPhoneFromKey(key),
+      chat_kind: chatKindForJid(key.remoteJid),
+      participant_jid: String(key.participant || "") || null,
+      phone: eventPhoneForKey(key),
       account_phone: connectedUser?.phone || null,
       message_timestamp: Math.floor(Date.now() / 1000),
     });
@@ -1103,7 +1206,9 @@ function handleMessageUpdate(update) {
       event_type: "edit",
       provider_message_id: String(key.id),
       remote_jid: String(key.remoteJid || ""),
-      phone: extractPhoneFromKey(key),
+      chat_kind: chatKindForJid(key.remoteJid),
+      participant_jid: String(key.participant || "") || null,
+      phone: eventPhoneForKey(key),
       account_phone: connectedUser?.phone || null,
       body: editedText,
       message_timestamp: Math.floor(Date.now() / 1000),
@@ -1124,7 +1229,9 @@ function handleMessageUpdate(update) {
       event_type: "receipt",
       provider_message_id: String(key.id),
       remote_jid: String(key.remoteJid || ""),
-      phone: extractPhoneFromKey(key),
+      chat_kind: chatKindForJid(key.remoteJid),
+      participant_jid: String(key.participant || "") || null,
+      phone: eventPhoneForKey(key),
       account_phone: connectedUser?.phone || null,
       status: "failed",
       error: errCode ? `server_rejected:${errCode}` : "server_rejected",
@@ -1140,7 +1247,9 @@ function handleMessageUpdate(update) {
     event_type: "receipt",
     provider_message_id: String(key.id),
     remote_jid: String(key.remoteJid || ""),
-    phone: extractPhoneFromKey(key),
+    chat_kind: chatKindForJid(key.remoteJid),
+    participant_jid: String(key.participant || "") || null,
+    phone: eventPhoneForKey(key),
     account_phone: connectedUser?.phone || null,
     status,
     message_timestamp: Math.floor(Date.now() / 1000),
@@ -1159,7 +1268,9 @@ function handleReceiptUpdate(update) {
     event_type: "receipt",
     provider_message_id: String(key.id),
     remote_jid: String(key.remoteJid || ""),
-    phone: extractPhoneFromKey(key),
+    chat_kind: chatKindForJid(key.remoteJid),
+    participant_jid: String(key.participant || "") || null,
+    phone: eventPhoneForKey(key),
     account_phone: connectedUser?.phone || null,
     status,
     message_timestamp: Math.floor(Date.now() / 1000),
@@ -1179,7 +1290,9 @@ function handleReactionUpdate(entry) {
     event_type: "reaction",
     provider_message_id: String(key.id),
     remote_jid: String(key.remoteJid || ""),
-    phone: extractPhoneFromKey(key),
+    chat_kind: chatKindForJid(key.remoteJid),
+    participant_jid: String(key.participant || "") || null,
+    phone: eventPhoneForKey(key),
     account_phone: connectedUser?.phone || null,
     reaction: text || null,
     message_timestamp: Math.floor(Date.now() / 1000),
@@ -1245,6 +1358,102 @@ function handleChatDeletes(ids) {
   queueChatStates(states);
 }
 
+// ---------------------------------------------------------------------------
+// Business-only enforcement (2026-12-18). detectBusinessAccount runs on
+// every connection open; blockPersonalAccount tears a personal session
+// down (logout/end + clear auth) and brings up a fresh QR socket while
+// the status stays 'personal_blocked' with the explanation, so the UI
+// shows WHY and the next scan must be the WhatsApp Business app.
+// ---------------------------------------------------------------------------
+async function blockPersonalAccount(currentSock, generation) {
+  personalBlocked = true;
+  personalBlockGeneration = generation;
+  accountType = "personal";
+  businessProfile = null;
+  businessCoverPhotoId = null;
+  accountDetectionPending = false;
+  connectionStatus = "personal_blocked";
+  lastError = PERSONAL_ACCOUNT_MESSAGE;
+  qrRaw = null;
+  qrDataUrl = null;
+  pairingCode = null;
+  pairingCodeExpiresAt = null;
+  // A personal account's queued history is never imported.
+  pendingHistory.chats.clear();
+  pendingHistory.contacts.clear();
+  pendingHistory.messages.clear();
+  console.log(
+    `[WhatsApp Agent] Personal WhatsApp account detected (phone hash ${hashId(connectedUser?.phone || "")}) — unlinking; Karobar only connects WhatsApp Business.`
+  );
+  writeRuntimeMeta();
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => currentSock.logout()),
+      new Promise((resolve) => setTimeout(resolve, 5000).unref?.()),
+    ]);
+  } catch { /* already gone — end() below still runs */ }
+  try { currentSock.end(undefined); } catch { /* ignore */ }
+  // Detach listeners BEFORE clearing auth: a late creds.update from the
+  // personal session must not rewrite its auth files after the clear
+  // (that would resurrect the personal session on the fresh socket).
+  try {
+    for (const ev of [
+      "connection.update", "creds.update", "messages.upsert", "messages.update",
+      "message-receipt.update", "messaging-history.set", "messaging-history.status",
+      "contacts.upsert", "contacts.update", "chats.update", "chats.upsert",
+      "chats.delete", "messages.reaction", "call",
+    ]) currentSock.ev.removeAllListeners(ev);
+  } catch { /* ignore */ }
+  if (!socketGuard.isCurrent(generation)) return; // a newer socket owns state
+  if (sock === currentSock) sock = null;
+  connectedUser = null;
+  clearAuthDirectory();
+  connectionStatus = "personal_blocked";
+  lastError = PERSONAL_ACCOUNT_MESSAGE;
+  writeRuntimeMeta();
+  // Fresh QR for the Business app. initWhatsAppSocket keeps the
+  // personal_blocked status/message sticky until a Business (or
+  // inconclusive-unknown) account actually links.
+  setTimeout(() => { initWhatsAppSocket(); }, 500).unref?.();
+}
+
+async function detectBusinessAccount(currentSock, generation) {
+  accountDetectionPending = true;
+  const ownJid = currentSock?.user?.id || connectedUser?.id || null;
+  const result = await detectAccountType({
+    sock: currentSock,
+    ownJid,
+    ownName: connectedUser?.name || null,
+  });
+  // A replaced socket's late answer must not mutate the new session.
+  if (!socketGuard.isCurrent(generation) || sock !== currentSock) return;
+  if (result.account_type === "personal") {
+    await blockPersonalAccount(currentSock, generation);
+    return;
+  }
+  accountDetectionPending = false;
+  accountType = result.account_type; // 'business' | 'unknown'
+  businessProfile = result.profile;
+  if (result.profile?.cover_photo_id) {
+    businessCoverPhotoId = String(result.profile.cover_photo_id);
+  }
+  personalBlocked = false;
+  personalBlockGeneration = null;
+  if (result.account_type === "business") {
+    console.log(
+      `[WhatsApp Agent] WhatsApp Business account confirmed (category=${result.profile?.category || "unknown"})`
+    );
+  } else {
+    // Inconclusive is allowed, never blocked — and said out loud.
+    console.log(
+      `[WhatsApp Agent] Business-account check inconclusive (${result.error || "unknown"}) — allowing as unknown; will retry on next connection.`
+    );
+  }
+  writeRuntimeMeta();
+  scheduleOutboxFlush();
+  flushHistoryBatch().catch(() => {});
+}
+
 async function initWhatsAppSocket() {
   if (isStartingSocket || shuttingDown) return;
   // Persistent cooldown: no registration attempt (auto, manual Connect,
@@ -1300,7 +1509,11 @@ async function initWhatsAppSocket() {
       sock = null;
     }
 
-    connectionStatus = "connecting";
+    connectionStatus = personalBlocked ? "personal_blocked" : "connecting";
+    if (personalBlocked) lastError = PERSONAL_ACCOUNT_MESSAGE;
+    // A fresh socket has no detection running yet (open re-arms it); a
+    // restart during detection must not leave sends/outbox held forever.
+    accountDetectionPending = false;
     sawQrOrOpen = false;
     writeRuntimeMeta();
 
@@ -1480,6 +1693,32 @@ async function initWhatsAppSocket() {
     currentSock.ev.on("chats.delete", (ids) => {
       try { handleChatDeletes(ids); } catch { /* best-effort */ }
     });
+    // Call signalling (2026-12-18, Calls tab): Baileys emits `call`
+    // events but cannot answer/place calls (no call-media API). Forward
+    // each state change so Karobar shows honest history and can reject a
+    // ringing call; never pretend a call can be taken here.
+    currentSock.ev.on("call", (calls) => {
+      touchEvent("call");
+      for (const c of calls || []) {
+        try {
+          if (!c?.id) continue;
+          outbox.enqueue({
+            event_type: "call",
+            provider_message_id: String(c.id),
+            call_id: String(c.id),
+            from_jid: String(c.from || c.chatId || "") || null,
+            phone: extractPhoneFromJid(c.from || c.chatId || "") || "",
+            call_status: String(c.status || "offer"),
+            is_video: c.isVideo ? 1 : 0,
+            is_group: c.isGroup ? 1 : 0,
+            direction: "incoming",
+            account_phone: connectedUser?.phone || null,
+            message_timestamp: Math.floor((c.date ? new Date(c.date).getTime() : Date.now()) / 1000),
+          });
+        } catch { /* one bad call event never breaks the socket */ }
+      }
+      scheduleOutboxFlush();
+    });
     currentSock.ev.on("messages.reaction", (entries) => {
       for (const e of entries || []) {
         try { handleReactionUpdate(e); } catch { /* ignore */ }
@@ -1514,8 +1753,8 @@ async function initWhatsAppSocket() {
           lastError = `QR generation error: ${qrErr?.message || qrErr}`;
           console.error(`[WhatsApp Agent] ${lastError}`);
         }
-        connectionStatus = "qr_ready";
-        lastError = null;
+        connectionStatus = personalBlocked ? "personal_blocked" : "qr_ready";
+        lastError = personalBlocked ? PERSONAL_ACCOUNT_MESSAGE : null;
         writeRuntimeMeta();
       }
 
@@ -1545,12 +1784,32 @@ async function initWhatsAppSocket() {
         console.log(
           `[WhatsApp Agent] Connected as +${connectedUser.phone} (${connectedUser.name})`
         );
+        // Business-only check before anything is flushed or sent. The
+        // previous account's type must not leak into this session.
+        accountType = "unknown";
+        businessProfile = null;
+        accountDetectionPending = true;
         writeRuntimeMeta();
-        // Flush anything queued while offline.
-        scheduleOutboxFlush();
+        detectBusinessAccount(currentSock, generation).catch((err) => {
+          // detectAccountType never throws by contract; if it somehow
+          // does, fail OPEN as unknown (never block a possible Business
+          // account on our own bug) and say so.
+          console.error(`[WhatsApp Agent] business detection failed open: ${err?.message || err}`);
+          if (socketGuard.isCurrent(generation)) {
+            accountDetectionPending = false;
+            accountType = "unknown";
+            personalBlocked = false;
+            writeRuntimeMeta();
+            scheduleOutboxFlush();
+          }
+        });
       }
 
       if (connection === "close") {
+        if (generation === personalBlockGeneration) {
+          console.log("[WhatsApp Agent] Personal-account socket closed (expected during unlink).");
+          return;
+        }
         const statusCode =
           lastDisconnect?.error?.output?.statusCode ??
           lastDisconnect?.error?.statusCode ??
@@ -1567,6 +1826,7 @@ async function initWhatsAppSocket() {
           statusCode === DisconnectReason.multideviceMismatch ||
           statusCode === DisconnectReason.badSession;
 
+        accountDetectionPending = false;
         lastDisconnectDetail = { ...describeDisconnect(lastDisconnect?.error), at: new Date().toISOString(), saw_qr_or_open: sawQrOrOpen };
         console.log(`[WhatsApp Agent] Connection closed: ${JSON.stringify(lastDisconnectDetail)}`);
         refreshDiagnostics({
@@ -1722,6 +1982,10 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       status: connectionStatus,
+      account_type: accountType,
+      business_profile: businessProfile,
+      personal_blocked: personalBlocked,
+      account_detection_pending: accountDetectionPending,
       qr_data_url: qrDataUrl,
       qr_updated_at: qrUpdatedAt,
       pairing_code: pairingCode,
@@ -1821,6 +2085,7 @@ const server = http.createServer(async (req, res) => {
       const deadline = Date.now() + 10000;
       while (
         connectionStatus !== "qr_ready" &&
+        connectionStatus !== "personal_blocked" &&
         connectionStatus !== "connected" &&
         Date.now() < deadline
       ) {
@@ -1831,7 +2096,8 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 200, { ok: true, code: "already_connected", status: "connected", message: "WhatsApp is already connected.", user: connectedUser });
         return;
       }
-      if (!sock || typeof sock.requestPairingCode !== "function" || connectionStatus !== "qr_ready") {
+      if (!sock || typeof sock.requestPairingCode !== "function"
+        || (connectionStatus !== "qr_ready" && connectionStatus !== "personal_blocked")) {
         sendJson(res, 429, {
           ok: false,
           code: "registration_refused",
@@ -1893,9 +2159,12 @@ const server = http.createServer(async (req, res) => {
   //   (timeout) keeps the old best-effort behaviour — the send proceeds,
   //   and a server rejection surfaces later via the ERROR receipt.
   async function resolveSendTarget({ phone, jid }) {
-    const jidInput = String(jid || "").trim();
-    if (/^\d+@(lid|s\.whatsapp\.net)$/.test(jidInput)) {
-      return { jid: jidInput };
+    // Explicit JID wins for every chat kind the action layer addresses:
+    // DM/LID, group (@g.us), newsletter, broadcast list, status@broadcast.
+    // Device suffixes are normalised away.
+    const explicitJid = normalizeActionJid(jid);
+    if (explicitJid) {
+      return { jid: explicitJid };
     }
     const rawPhone = String(phone || "").replace(/\D+/g, "");
     if (!rawPhone) return { error: "Recipient phone number is required." };
@@ -1943,6 +2212,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (accountType === "personal") {
+        sendJson(res, 422, { ok: false, status: connectionStatus, account_type: accountType, message: PERSONAL_ACCOUNT_MESSAGE });
+        return;
+      }
       if (connectionStatus !== "connected" || !sock) {
         sendJson(res, 422, {
           ok: false,
@@ -1950,6 +2223,10 @@ const server = http.createServer(async (req, res) => {
           message:
             "Built-in Free WhatsApp Agent is not linked yet. Open Settings -> WhatsApp API and scan the QR code with your phone.",
         });
+        return;
+      }
+      if (accountDetectionPending) {
+        sendJson(res, 422, { ok: false, status: connectionStatus, message: "Verifying the WhatsApp Business account — try again in a few seconds." });
         return;
       }
 
@@ -2012,6 +2289,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      if (accountType === "personal") {
+        sendJson(res, 422, { ok: false, status: connectionStatus, account_type: accountType, message: PERSONAL_ACCOUNT_MESSAGE });
+        return;
+      }
       if (connectionStatus !== "connected" || !sock) {
         sendJson(res, 422, {
           ok: false,
@@ -2019,6 +2300,10 @@ const server = http.createServer(async (req, res) => {
           message:
             "Built-in Free WhatsApp Agent is not linked yet. Open Settings -> WhatsApp API and scan the QR code with your phone.",
         });
+        return;
+      }
+      if (accountDetectionPending) {
+        sendJson(res, 422, { ok: false, status: connectionStatus, message: "Verifying the WhatsApp Business account — try again in a few seconds." });
         return;
       }
 
@@ -2241,6 +2526,81 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Full-features action dispatch (2026-12-18). Shared contract:
+  // { action, jid?, phone?, ...payload }
+  //   -> 200 { ok:true, message_id, data? } | 422 { ok:false, message }
+  // All validation + Baileys calls live in executeWhatsAppAction
+  // (whatsapp-agent-lib.mjs, unit-tested with a fake socket); this handler
+  // only guards connected, injects the onWhatsApp-backed target resolver
+  // and maps errors. Log carries action + hashed target + provider id —
+  // never bodies or payloads.
+  if (req.method === "POST" && pathname === "/action") {
+    let actionName = "";
+    try {
+      const body = await parseJsonBody(req);
+      actionName = String(body?.action || "").slice(0, 64);
+      if (accountType === "personal") {
+        sendJson(res, 422, {
+          ok: false,
+          status: connectionStatus,
+          account_type: accountType,
+          message: PERSONAL_ACCOUNT_MESSAGE,
+        });
+        return;
+      }
+      if (!sock || connectionStatus !== "connected") {
+        sendJson(res, 422, {
+          ok: false,
+          status: connectionStatus,
+          message: "WhatsApp is not connected. Open Settings -> WhatsApp and link the shop phone first.",
+        });
+        return;
+      }
+      if (accountDetectionPending) {
+        sendJson(res, 422, {
+          ok: false,
+          status: connectionStatus,
+          message: "Verifying the WhatsApp Business account — try again in a few seconds.",
+        });
+        return;
+      }
+      const result = await executeWhatsAppAction({
+        sock,
+        body,
+        resolveTarget: resolveSendTarget,
+        ownJid: connectedUser?.id || null,
+        ownName: connectedUser?.name || null,
+        accountType,
+        coverPhotoId: businessCoverPhotoId,
+        onSent: rememberMessage,
+      });
+      if (actionName === "business-cover-photo" && result?.data?.cover_photo_id) {
+        businessCoverPhotoId = String(result.data.cover_photo_id);
+      }
+      if (actionName === "business-cover-remove") businessCoverPhotoId = null;
+      if (actionName === "business-profile-get" && result?.data?.is_business) {
+        businessProfile = result.data;
+        accountType = "business";
+        writeRuntimeMeta();
+      }
+      syncCounters.actions_executed += 1;
+      console.log(
+        `[WhatsApp Agent] action=${actionName} ok target=${hashId(body?.jid || body?.phone || "")} id=${result?.message_id || "-"}`,
+      );
+      sendJson(res, 200, {
+        ok: true,
+        message_id: result?.message_id ?? null,
+        ...(result?.data !== undefined ? { data: result.data } : {}),
+      });
+    } catch (err) {
+      syncCounters.actions_failed += 1;
+      const status = err instanceof ActionError ? err.status : 422;
+      console.log(`[WhatsApp Agent] action=${actionName || "?"} failed: ${String(err?.message || err).slice(0, 200)}`);
+      sendJson(res, status, { ok: false, message: String(err?.message || err) });
+    }
+    return;
+  }
+
   // Logout & unlink current WhatsApp session
   if (req.method === "POST" && pathname === "/logout") {
     try {
@@ -2252,6 +2612,12 @@ const server = http.createServer(async (req, res) => {
         }
       }
       connectedUser = null;
+      accountType = "unknown";
+      businessProfile = null;
+      businessCoverPhotoId = null;
+      accountDetectionPending = false;
+      personalBlocked = false;
+      personalBlockGeneration = null;
       qrRaw = null;
       qrDataUrl = null;
       pairingCode = null;
@@ -2344,7 +2710,7 @@ async function shutdown() {
     } catch { /* ignore */ }
     try {
       await Promise.race([
-        outbox.flush(),
+        accountType === "personal" ? Promise.resolve() : outbox.flush(),
         new Promise((r) => setTimeout(r, 1200)),
       ]);
     } catch { /* outbox persists on disk regardless */ }
