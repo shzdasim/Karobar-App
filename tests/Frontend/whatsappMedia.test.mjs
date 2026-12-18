@@ -64,7 +64,7 @@ test('media: voice notes render the WhatsApp-style player, never a native <audio
 });
 
 test('media: documents render a download card with the sender filename + size', () => {
-  assert.ok(media.includes('download={name}'), 'document card must download with the filename');
+  assert.ok(media.includes('viewer("document", name)') || media.includes('setPdfOpen(true)'), 'document card opens a viewer with download');
   assert.ok(media.includes('m.media_name'), 'document card must use the stored media_name');
   assert.ok(media.includes('formatBytes'), 'document card must show the file size');
 });
