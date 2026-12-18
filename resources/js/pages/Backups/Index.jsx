@@ -1006,7 +1006,7 @@ export default function BackupsIndex() {
           {/* Backups Table */}
           <div className="products-panel bg-white/70 dark:bg-slate-900/70 backdrop-blur-md rounded-2xl border border-slate-200/80 dark:border-slate-800/80 shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="index-table w-full text-left text-xs">
                 <thead className="bg-slate-50/80 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 uppercase tracking-wider font-semibold text-[11px]">
                   <tr>
                     <th className="px-4 py-3">Archive Details</th>

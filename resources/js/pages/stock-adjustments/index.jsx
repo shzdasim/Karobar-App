@@ -425,7 +425,7 @@ export default function StockAdjustmentsIndex() {
         </div>
 
         <div className="max-h-[65vh] overflow-auto" role="region" aria-label="Stock adjustment list" tabIndex={0}>
-          <table className="w-full text-sm">
+          <table className="index-table w-full text-sm">
             <thead className="sticky top-0 bg-white dark:bg-slate-800 z-10 shadow-xs">
               <tr className="text-left">
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">#</th>

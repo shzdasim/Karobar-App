@@ -616,7 +616,7 @@ export default function CurrentStockReport() {
                   aria-label="Current stock items"
                   aria-busy={loading}
                 >
-                  <table className="report-table">
+                  <table className="index-table report-table">
                     <thead>
                       <tr>
                         <th scope="col">#</th>

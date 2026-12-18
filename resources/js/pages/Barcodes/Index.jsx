@@ -1847,7 +1847,7 @@ export default function BarcodeIndex() {
 
                     {/* PO Items Mini Table */}
                     <div className="max-h-56 overflow-y-auto border border-slate-100 dark:border-slate-700/60 rounded-lg">
-                      <table className="w-full text-left text-xs">
+                      <table className="index-table w-full text-left text-xs">
                         <thead className="bg-slate-50/80 dark:bg-slate-900/50 text-slate-500 uppercase text-[10px] font-semibold sticky top-0">
                           <tr>
                             <th className="p-2 w-8 text-center">
@@ -2022,7 +2022,7 @@ export default function BarcodeIndex() {
                 </div>
               ) : (
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                  <table className="w-full text-left text-xs">
+                  <table className="index-table w-full text-left text-xs">
                     <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
                       <tr>
                         <th className="px-3.5 py-2.5">Item &amp; Barcode</th>

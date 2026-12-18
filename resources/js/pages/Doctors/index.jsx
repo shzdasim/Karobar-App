@@ -336,7 +336,7 @@ export default function DoctorsPage() {
 
         <div className="p-3">
           <div className="directory-table-scroll">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead className="bg-white/90 dark:bg-slate-800/90 sticky top-0 z-10">
                 <tr className="border-b border-slate-200/70 dark:border-slate-700 text-left text-xs uppercase text-slate-500 dark:text-slate-300">
                   <th className="px-3 py-2.5 w-12 text-center">#</th>

@@ -508,7 +508,7 @@ export default function PurchaseInvoicesIndex() {
         </div>
 
         <div className="purchase-invoice-table-scroll" tabIndex={0} role="region" aria-label="Purchase invoice list" aria-busy={loading}>
-          <table className="w-full text-sm">
+          <table className="index-table w-full text-sm">
             <thead className="sticky top-0 bg-white dark:bg-slate-800 z-10 shadow-xs">
               <tr className="text-left">
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider w-12">#</th>

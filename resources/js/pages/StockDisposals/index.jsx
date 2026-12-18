@@ -512,7 +512,7 @@ export default function StockDisposalsIndex() {
 
         {/* Table */}
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="index-table w-full text-left text-xs">
             <thead>
               <tr
                 className={`border-b uppercase tracking-wider font-semibold ${

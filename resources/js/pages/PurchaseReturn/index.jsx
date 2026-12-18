@@ -463,7 +463,7 @@ export default function PurchaseReturnsIndex() {
         </div>
 
         <div className="max-h-[65vh] overflow-auto">
-          <table className="w-full text-sm">
+          <table className="index-table w-full text-sm">
             <thead className="sticky top-0 bg-white dark:bg-slate-800 z-10 shadow-xs">
               <tr className="text-left">
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">#</th>
@@ -836,7 +836,7 @@ export default function PurchaseReturnsIndex() {
 
                   {/* Items Table */}
                   <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
-                    <table className="w-full text-xs">
+                    <table className="index-table w-full text-xs">
                       <thead className="bg-gray-100 dark:bg-slate-700/70 text-gray-600 dark:text-gray-300 uppercase">
                         <tr>
                           <th className="px-3 py-2.5 text-left">#</th>

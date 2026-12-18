@@ -773,7 +773,7 @@ export default function AccountingPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[560px]">
+            <table className="index-table w-full text-left border-collapse min-w-[560px]">
               <thead>
                 <tr className="bg-gray-50/80 dark:bg-slate-800/60 border-b border-gray-200/70 dark:border-slate-800 text-[11px] font-bold uppercase text-gray-500 dark:text-slate-400">
                   <th className="py-3 px-4">Code</th>
@@ -897,7 +897,7 @@ export default function AccountingPage() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs border-collapse min-w-[540px]">
+                  <table className="index-table w-full text-xs border-collapse min-w-[540px]">
                     <thead>
                       <tr className="text-[10px] uppercase text-gray-400 dark:text-slate-500 border-b border-gray-100 dark:border-slate-800/60">
                         <th className="py-2 px-4 text-left w-24">Code</th>

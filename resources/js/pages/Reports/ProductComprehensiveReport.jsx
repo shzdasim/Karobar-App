@@ -517,7 +517,7 @@ export default function ProductComprehensiveReport() {
               aria-label="Product transactions"
               aria-busy={loading}
             >
-              <table className="report-table report-table-medium">
+              <table className="index-table report-table report-table-medium">
                 <thead>
                   <tr>
                     <th scope="col">#</th>

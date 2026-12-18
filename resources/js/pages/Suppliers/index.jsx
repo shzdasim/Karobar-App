@@ -335,7 +335,7 @@ export default function SuppliersIndex() {
       <GlassCard className="directory-panel directory-list">
         <div className="p-3">
           <div className="directory-table-scroll">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead className="bg-white/80 dark:bg-slate-700/80 sticky top-0">
                 <tr className="border-b border-gray-200/70 dark:border-slate-600/70 text-left">
                   <th className="px-3.5 py-2.5 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase">

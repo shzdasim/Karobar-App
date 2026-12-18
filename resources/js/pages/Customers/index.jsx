@@ -686,7 +686,7 @@ export default function CustomersIndex() {
 
         <div className="p-3">
           <div className="directory-table-scroll">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead className="bg-white/90 dark:bg-slate-800/90 sticky top-0 z-10">
                 <tr className="border-b border-slate-200/70 dark:border-slate-700 text-left text-xs uppercase text-slate-500 dark:text-slate-300">
                   <th className="px-3 py-2.5">Customer</th>
@@ -1296,7 +1296,7 @@ export default function CustomersIndex() {
                 </div>
               ) : (
                 <div className="border border-gray-200 dark:border-slate-700 rounded-xl overflow-x-auto">
-                  <table className="w-full text-xs">
+                  <table className="index-table w-full text-xs">
                     <thead className="bg-gray-100 dark:bg-slate-700/70 text-gray-600 dark:text-gray-300 uppercase">
                       <tr>
                         <th className="px-3 py-2.5 text-left">Product</th>

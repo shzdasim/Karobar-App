@@ -488,7 +488,7 @@ export default function CostOfSaleDetailReport() {
 
               {/* Items table */}
               <div className="report-invoice-table-scroll">
-                <table className="report-table">
+                <table className="index-table report-table">
                   <thead>
                     <tr>
                       <th scope="col">#</th>

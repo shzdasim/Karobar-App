@@ -655,7 +655,7 @@ function SessionLedger({
 
               {/* Cash In Transactions List */}
               <div className="overflow-x-auto max-h-[540px] overflow-y-auto flex-1">
-                <table className="w-full text-sm border-separate border-spacing-0">
+                <table className="index-table w-full text-sm border-separate border-spacing-0">
                   <thead className="sticky top-0 z-10">
                     <tr className={`text-[11px] uppercase tracking-wide ${
                       isDark ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500"
@@ -805,7 +805,7 @@ function SessionLedger({
 
               {/* Cash Out Transactions List */}
               <div className="overflow-x-auto max-h-[540px] overflow-y-auto flex-1">
-                <table className="w-full text-sm border-separate border-spacing-0">
+                <table className="index-table w-full text-sm border-separate border-spacing-0">
                   <thead className="sticky top-0 z-10">
                     <tr className={`text-[11px] uppercase tracking-wide ${
                       isDark ? "bg-slate-800 text-slate-400" : "bg-slate-100 text-slate-500"
@@ -904,7 +904,7 @@ function SessionLedger({
       ) : (
         /* ── CHRONOLOGICAL RUNNING LEDGER VIEW ────────────────────────────── */
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[900px]">
+          <table className="index-table w-full text-sm min-w-[900px]">
             <thead>
               <tr className={`text-xs uppercase tracking-wide ${isDark ? "bg-slate-800 text-slate-400" : "bg-slate-50 text-slate-500"}`}>
                 <th className="px-4 py-3 text-center w-10">#</th>
@@ -2159,7 +2159,7 @@ export default function CashDrawerPage() {
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-sm min-w-[900px]">
+              <table className="index-table w-full text-sm min-w-[900px]">
                 <thead>
                   <tr className={`text-xs uppercase tracking-wide ${isDark ? "bg-slate-800 text-slate-400" : "bg-slate-50 text-slate-500"}`}>
                     <th className="px-4 py-3 text-left">Session</th>

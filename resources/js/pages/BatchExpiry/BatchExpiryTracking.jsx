@@ -919,7 +919,7 @@ export default function BatchExpiryTracking() {
 
         {/* Batches Table */}
         <div className="overflow-x-auto min-h-[350px]">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="index-table w-full text-left border-collapse text-xs">
             <thead>
               <tr className={`border-b ${isDark ? "bg-slate-800 text-slate-400 border-slate-700" : "bg-slate-50 text-slate-600 border-slate-200"}`}>
                 <th className="py-3 px-3.5 font-semibold">#</th>

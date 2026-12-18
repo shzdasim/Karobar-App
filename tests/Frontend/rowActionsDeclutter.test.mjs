@@ -37,19 +37,9 @@ test("RowActionsMenu is a keyboard-accessible menu button", () => {
   assert.match(menu, /filter\(Boolean\)/);
 });
 
-test("row colour CSS: debit, credit, reversed, hover, left bar, print reset", () => {
-  for (const cls of ["row-debit", "row-credit", "row-reversed"]) {
-    assert.match(css, new RegExp(`tr\\.${cls} > td \\{`), `${cls} tint`);
-    assert.match(css, new RegExp(`tr\\.${cls}:hover > td`), `${cls} hover`);
-    assert.match(css, new RegExp(`tr\\.${cls} > td:first-child \\{ box-shadow: inset 3px`), `${cls} left bar`);
-  }
-  // Colours derive from themed tokens (light/dark/glass all re-skin).
-  assert.match(css, /tr\.row-debit > td \{ background: color-mix\(in srgb, var\(--color-success-fg\)/);
-  assert.match(css, /tr\.row-credit > td \{ background: color-mix\(in srgb, var\(--color-warning-fg\)/);
-  // Reversed rules come after debit/credit so muted wins.
-  assert.ok(css.indexOf("tr.row-reversed > td") > css.indexOf("tr.row-credit > td"));
-  assert.match(css, /@media print \{[^}]*tr\.row-debit > td, tr\.row-credit > td, tr\.row-reversed > td \{ background: transparent/);
-  // Menu surface uses themed tokens, danger + disabled states styled.
+test("row colours removed: plain unified index table, menu tokens kept", () => {
+  assert.doesNotMatch(css, /tr\.row-(debit|credit) > td \{ background: color-mix/);
+  assert.match(css, /table\.index-table tr:is\(\.row-debit, \.row-credit, \.row-reversed/);
   assert.match(css, /\.row-actions-menu \{[^}]*background: var\(--color-surface-elevated/);
   assert.match(css, /\.row-actions-item-danger \{ color: var\(--color-danger-fg\)/);
   assert.match(css, /\.row-actions-item-disabled \{ opacity: \.45/);
@@ -148,13 +138,13 @@ test("products: Edit primary, Print barcode/Home issue/Delete in More", () => {
   assert.match(actions, /title: deleteTitle/);
 });
 
-test("ledgers: invoice/payment rows coloured by Dr/Cr side, mirrored per party", () => {
+test("ledgers: Dr/Cr hooks kept, rows plain under unified index table", () => {
   // Customer: invoice/manual debit the customer, payments credit them.
   assert.match(PAGES.customerLedger, /!isPayment \? "row-debit" : "row-credit"/);
   // Supplier: invoice/manual credit the supplier, payments debit them.
   assert.match(PAGES.supplierLedger, /isPayment \? "row-debit" : "row-credit"/);
-  // Unsaved rows keep amber pending treatment over Dr/Cr.
-  assert.match(css, /tr\[data-pending="true"\] > td/);
+  // Unsaved rows are plain too (no amber pending tint).
+  assert.match(css, /\[data-pending="true"\]\) > td/);
 });
 
 test("purchase orders: View/Edit/Share primary, Receive/Receipts/Print barcodes/Delete in More", () => {

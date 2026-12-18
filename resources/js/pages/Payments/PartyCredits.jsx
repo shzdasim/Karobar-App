@@ -398,7 +398,7 @@ export default function PartyCreditsPage() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="index-table w-full text-left border-collapse">
               <thead>
                 <tr className={`border-b text-xs font-semibold uppercase tracking-wider ${muted} ${isDark ? "border-slate-700 bg-slate-900/50" : "border-slate-200 bg-slate-50"}`}>
                   <th className="py-3 px-4">Party</th>
@@ -566,7 +566,7 @@ export default function PartyCreditsPage() {
                 <div className={`py-10 text-center text-sm ${muted}`}>No open due items found for this party.</div>
               ) : (
                 <div className={`overflow-x-auto border rounded-xl ${isDark ? "border-slate-700" : "border-gray-200"}`}>
-                  <table className="w-full text-left border-collapse">
+                  <table className="index-table w-full text-left border-collapse">
                     <thead>
                       <tr className={`border-b text-xs font-semibold uppercase tracking-wider ${muted} ${isDark ? "border-slate-700 bg-slate-900/60" : "border-gray-200 bg-gray-50"}`}>
                         <th className="py-2.5 px-3.5">Date</th>

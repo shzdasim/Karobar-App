@@ -669,7 +669,7 @@ export default function MissingReports({ type }) {
         <div className="report-table-scroll" tabIndex={0} role="region" aria-label={`${report.title} data`} aria-busy={loading}>
           {type === "outstanding-aging" ? (
             agingTab === "work_queue" ? (
-              <table className="report-table report-table-medium">
+              <table className="index-table report-table report-table-medium">
                 <thead>
                   <tr>
                     <th>{selectedPartyType === "customers" ? "Customer" : "Supplier"}</th>
@@ -711,7 +711,7 @@ export default function MissingReports({ type }) {
                               </summary>
                               <div className="mt-2 max-w-[calc(100vw-4rem)] sm:max-w-none overflow-x-auto p-2 bg-gray-50 dark:bg-slate-800 rounded border border-gray-200 dark:border-slate-700">
                                 <h4 className="text-xs font-semibold mb-1 text-gray-700 dark:text-gray-300">Overdue Unpaid Invoices:</h4>
-                                <table className="report-table">
+                                <table className="index-table report-table">
                                   <thead>
                                     <tr>
                                       <th>Reference</th>
@@ -826,7 +826,7 @@ export default function MissingReports({ type }) {
                 </tbody>
               </table>
             ) : (
-              <table className="report-table report-table-medium">
+              <table className="index-table report-table report-table-medium">
                 <thead>
                   <tr>
                     <th>{selectedPartyType === "customers" ? "Customer" : "Supplier"}</th>
@@ -868,7 +868,7 @@ export default function MissingReports({ type }) {
                               )}
                             </summary>
                             <div className="mt-2 max-w-[calc(100vw-4rem)] sm:max-w-none overflow-x-auto p-2 bg-gray-50 dark:bg-slate-800 rounded border border-gray-200 dark:border-slate-700">
-                              <table className="report-table">
+                              <table className="index-table report-table">
                                 <thead>
                                   <tr>
                                     <th>Reference</th>
@@ -985,19 +985,19 @@ export default function MissingReports({ type }) {
               </table>
             )
           ) : type === "reorder" ? (
-            <table className="report-table report-table-medium">
+            <table className="index-table report-table report-table-medium">
               <thead><tr><th>Product</th><th>Category</th><th>Brand</th><th className="report-num">On hand</th><th className="report-num">Pack size</th><th className="report-num">Suggested reorder</th><th className="report-num">Unit cost</th><th className="report-num">Estimated value</th></tr></thead>
               <tbody>{rows.length ? rows.map((row) => <tr key={row.id}><td><strong>{row.name}</strong><span className="block text-xs opacity-70">{row.product_code}</span></td><td>{row.category_name || "—"}</td><td>{row.brand_name || "—"}</td><td className="report-num">{number(row.quantity).toLocaleString()}</td><td className="report-num">{number(row.pack_size).toLocaleString()}</td><td className="report-num report-strong">{number(row.suggested_reorder_quantity).toLocaleString()}</td><td className="report-num">{money(row.unit_purchase_price)}</td><td className="report-num">{money(row.estimated_reorder_value)}</td></tr>) : <tr><td colSpan={8} className="report-muted">{supplier ? "No products for this supplier are currently below the reorder threshold." : "Select a supplier, then load the report."}</td></tr>}</tbody>
             </table>
           ) : (
-            <table className="report-table report-table-medium">
+            <table className="index-table report-table report-table-medium">
               <thead><tr>{report.columns.map(([, label]) => <th key={label}>{label}</th>)}<th>Items</th></tr></thead>
               <tbody>{rows.length ? rows.map((row) => (
                 <tr key={row.id}>
                   {report.columns.map(([field, , isMoney]) => <td key={field} className={isMoney ? "report-num" : ""}>{isMoney ? money(row[field]) : field === "item_count" ? row.item_count ?? row.items?.length ?? 0 : field === "quantity" ? row.quantity ?? row.items?.reduce((sum, item) => sum + number(item.quantity ?? item.return_unit_quantity), 0) ?? 0 : row[field] || "—"}</td>)}
                   <td><details><summary className="cursor-pointer">View items ({row.items?.length || 0})</summary>
                     <div className="mt-2 max-w-[calc(100vw-4rem)] sm:max-w-none overflow-x-auto">
-                      <table className="report-table"><thead><tr><th>Product</th><th>Batch</th><th className="report-num">Qty</th><th className="report-num">Unit price</th><th className="report-num">Line total</th></tr></thead>
+                      <table className="index-table report-table"><thead><tr><th>Product</th><th>Batch</th><th className="report-num">Qty</th><th className="report-num">Unit price</th><th className="report-num">Line total</th></tr></thead>
                         <tbody>{(row.items || []).map((item) => <tr key={item.id}><td>{item.product_name || "—"}<span className="block text-xs opacity-70">{item.product_code}</span></td><td>{item.batch || "—"}</td><td className="report-num">{number(item.quantity ?? item.return_unit_quantity).toLocaleString()}</td><td className="report-num">{money(item.sale_price ?? item.unit_purchase_price)}</td><td className="report-num">{money(item.sub_total)}</td></tr>)}</tbody>
                       </table>
                     </div>

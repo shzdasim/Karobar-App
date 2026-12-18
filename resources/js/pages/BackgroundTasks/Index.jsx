@@ -671,7 +671,7 @@ export function BackgroundTaskDetailView({
           }`}
           style={{ containerType: "inline-size" }}
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="index-table w-full text-left border-collapse text-xs">
             <thead
               className={`sticky top-0 z-10 text-[11px] font-extrabold uppercase tracking-wider border-b ${
                 isDark

@@ -704,7 +704,7 @@ export default function PrescriptionsReport() {
         ) : (
           <>
             <div className="report-invoice-table-scroll">
-              <table className="report-table report-table-wide">
+              <table className="index-table report-table report-table-wide">
                 <thead>
                   <tr>
                     <th>Prescription</th>

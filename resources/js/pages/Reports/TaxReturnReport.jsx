@@ -528,7 +528,7 @@ export default function TaxReturnReport() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-xs sm:text-sm border-collapse min-w-[580px]">
+              <table className="index-table w-full text-xs sm:text-sm border-collapse min-w-[580px]">
                 <thead>
                   <tr className="bg-gray-50/60 dark:bg-slate-800/40 border-b border-gray-200/60 dark:border-slate-800 text-[11px] font-bold uppercase text-gray-500">
                     <th className="py-3 px-5 text-left">Return Box & Statutory Description</th>
@@ -626,7 +626,7 @@ export default function TaxReturnReport() {
                 </h3>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse min-w-[600px]">
+                <table className="index-table w-full text-xs border-collapse min-w-[600px]">
                   <thead>
                     <tr className="bg-gray-50 dark:bg-slate-800/50 text-[10px] font-bold uppercase text-gray-500">
                       <th className="py-2.5 px-4 text-left">Tax Rate Tier</th>
@@ -673,7 +673,7 @@ export default function TaxReturnReport() {
             </h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
+            <table className="index-table w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-gray-50 dark:bg-slate-800/50 text-[10px] font-bold uppercase text-gray-500">
                   <th className="py-2.5 px-4 text-left">Date</th>
@@ -720,7 +720,7 @@ export default function TaxReturnReport() {
             </h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
+            <table className="index-table w-full text-xs border-collapse">
               <thead>
                 <tr className="bg-gray-50 dark:bg-slate-800/50 text-[10px] font-bold uppercase text-gray-500">
                   <th className="py-2.5 px-4 text-left">Date</th>
@@ -768,7 +768,7 @@ export default function TaxReturnReport() {
               </h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse min-w-[480px]">
+              <table className="index-table w-full text-xs border-collapse min-w-[480px]">
                 <thead>
                   <tr className="bg-gray-50 dark:bg-slate-800/50 text-[10px] font-bold uppercase text-gray-500">
                     <th className="py-2.5 px-4 text-left">Customer</th>
@@ -802,7 +802,7 @@ export default function TaxReturnReport() {
               </h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-xs border-collapse min-w-[480px]">
+              <table className="index-table w-full text-xs border-collapse min-w-[480px]">
                 <thead>
                   <tr className="bg-gray-50 dark:bg-slate-800/50 text-[10px] font-bold uppercase text-gray-500">
                     <th className="py-2.5 px-4 text-left">Supplier</th>
