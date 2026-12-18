@@ -71,6 +71,83 @@ const channelSep = require('../services/channelSeparation');
 const insurance = require('../services/insurance');
 const advanceTax = require('../services/advanceTax');
 
+// City Pharmacy online order -> sale invoice (Malik 2026-12-18): the
+// desk moves an order into this form prefilled; SAVING the invoice is
+// what marks the order "Invoice generated / Packed" and notifies the
+// customer's phone. Lazy requires: customerAppStatus -> relay ->
+// bookerFirebase is heavy and only needed for order-linked saves.
+const CUSTOMER_ORDER_PRE_INVOICE = ['received', 'under_review', 'accepted', 'packing'];
+async function validateCustomerOrderForInvoice(orderId) {
+  const svc = require('../services/customerAppOrders');
+  const loaded = await svc.loadCustomerOrder(pool, orderId);
+  if (!loaded || loaded.order.channel !== 'customer_app') {
+    return { error: { status: 422, body: {
+      message: 'That online order was not found. Go back to Online Orders and open it again.',
+      errors: { customer_order_id: ['Online order not found.'] },
+    } } };
+  }
+  const order = loaded.order;
+  if (order.sale_invoice_id) {
+    return { error: { status: 422, body: {
+      message: `Order ${order.reference} already has a sale invoice — a second invoice cannot be created for the same order.`,
+      errors: { customer_order_id: ['Already invoiced.'] },
+      sale_invoice_id: order.sale_invoice_id,
+    } } };
+  }
+  if (!CUSTOMER_ORDER_PRE_INVOICE.includes(order.status)) {
+    return { error: { status: 422, body: {
+      message: `Order ${order.reference} is ${order.status} and cannot be invoiced.`,
+      errors: { customer_order_id: [`Cannot invoice a ${order.status} order.`] },
+    } } };
+  }
+  if (svc.prescriptionHoldFor(order, loaded.items)) {
+    return { error: { status: 422, body: {
+      message: svc.prescriptionHoldReasonFor(order, loaded.items)
+        || 'This order is held: narcotic medicine without an accepted prescription.',
+      errors: { customer_order_id: ['Prescription hold.'] },
+    } } };
+  }
+  return { order };
+}
+// After commit: push the new stage to the customer's phone and attach
+// any uploaded prescription files to the invoice. Best-effort — the
+// sale already committed; a relay failure self-heals on the next
+// transition and must never fail the save response.
+async function afterCustomerOrderInvoiced(orderId, invoiceId) {
+  try {
+    const svc = require('../services/customerAppOrders');
+    const rxFiles = require('../services/customerAppPrescriptions');
+    const loaded = await svc.loadCustomerOrder(pool, orderId);
+    if (loaded) {
+      await rxFiles.attachPrescriptionFilesToInvoice(loaded.order, invoiceId)
+        .catch(() => 0);
+    }
+    const { syncOrderStatus } = require('../services/customerAppStatus');
+    await syncOrderStatus(orderId);
+  } catch (e) {
+    console.error('[customer-app] post-invoice status sync failed (sale unaffected):', e.message);
+  }
+}
+// Invoice deleted/reversed while the order is still only packed:
+// unlink and put the order back to Accepted so staff can move it to a
+// fresh invoice. Once dispatched/delivered the order history stands
+// (flagged in the audit trail by the caller response).
+async function unlinkCustomerOrderFromInvoice(conn, invoiceId) {
+  const [rows] = await conn.query(
+    `SELECT id, reference, status FROM order_requests
+      WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`, [invoiceId])
+    .catch(() => [[]]);
+  if (!rows.length) return null;
+  const order = rows[0];
+  if (order.status === 'invoiced') {
+    await conn.query(
+      `UPDATE order_requests SET sale_invoice_id = NULL, status = 'accepted',
+         invoiced_at = NULL, updated_at = NOW() WHERE id = ?`, [order.id]);
+    return { ...order, unlinked: true };
+  }
+  return { ...order, unlinked: false };
+}
+
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
   if (!/^\d+$/.test(String(val))) return res.status(404).json({ message: 'Sale invoice not found' });
@@ -1390,6 +1467,17 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     const body = req.body || {};
     const data = { ...body };
     data._channel = await channelSep.enforceChannel(pool, { saleType: data.sale_type || 'retail', user: req.user });
+    // Online-order-linked save: validate the order BEFORE any money
+    // moves (already invoiced / held narcotic / terminal stage all
+    // refuse here; the in-tx guard below is the race backstop).
+    data.customer_order_id = body.customer_order_id
+      ? Number(body.customer_order_id) : null;
+    let customerOrder = null;
+    if (data.customer_order_id) {
+      const checked = await validateCustomerOrderForInvoice(data.customer_order_id);
+      if (checked.error) return res.status(checked.error.status).json(checked.error.body);
+      customerOrder = checked.order;
+    }
     // SQ4-BUG-01: idempotency key (body `idempotency_key`, else the
     // `Idempotency-Key` header), following the payments precedent. A fresh
     // key per checkout/invoice; retries reuse it. Empty/absent = no dedup.
@@ -1842,7 +1930,38 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       if (Array.isArray(data.prescription_upload_ids) && data.prescription_upload_ids.length) {
         await attachStagedPrescriptions(conn, invoiceId, data.prescription_upload_ids, req.user.id);
       }
+      // Online order link, same tx as the sale: order -> Invoice
+      // generated / Packed. The guarded UPDATE is the double-invoice
+      // backstop — if another terminal invoiced this order first,
+      // affectedRows is 0 and the whole sale rolls back instead of
+      // creating a second invoice for one order.
+      let customerOrderBody = null;
+      if (data.customer_order_id) {
+        const [upd] = await conn.query(
+          `UPDATE order_requests SET sale_invoice_id = ?, status = 'invoiced',
+             invoiced_at = NOW(), updated_at = NOW()
+            WHERE id = ? AND channel = 'customer_app'
+              AND sale_invoice_id IS NULL
+              AND status IN ('received', 'under_review', 'accepted', 'packing')`,
+          [invoiceId, data.customer_order_id]);
+        if (!upd.affectedRows) {
+          const err = new Error(
+            `Order ${customerOrder?.reference || data.customer_order_id} was already invoiced or changed — this invoice was not saved. Open the order to see its current stage.`);
+          err.status = 422;
+          err.body = { message: err.message, errors: { customer_order_id: ['Already invoiced or changed.'] } };
+          throw err;
+        }
+        await conn.query(
+          'UPDATE sale_invoices SET order_request_id = ? WHERE id = ? AND (order_request_id IS NULL OR order_request_id = ?)',
+          [data.customer_order_id, invoiceId, data.customer_order_id]).catch(() => {});
+        customerOrderBody = {
+          id: data.customer_order_id,
+          reference: customerOrder?.reference || null,
+          status: 'invoiced',
+        };
+      }
       return { status: 201, body: {
+        ...(customerOrderBody ? { customer_order: customerOrderBody } : {}),
         message: 'Sale Invoice created', id: invoiceId, posted_number: posted,
         loyalty: data._loyalty || null,
         loyalty_points_earned: data._loyalty?.earned ?? 0,
@@ -1947,6 +2066,9 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
     }
     if (result && result.status === 201) {
       wakeLiveBillingPublisher();
+      if (data.customer_order_id) {
+        await afterCustomerOrderInvoiced(data.customer_order_id, result.body.id);
+      }
       // FBR auto-sync (enabled + fbr_auto_sync only; fire-and-forget —
       // the queue row records the outcome, the sale never waits on FBR).
       maybeTriggerFbrAutoSync(result.body.id).catch(() => {});
@@ -2602,10 +2724,12 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
         discountPercentage: locked.discount_percentage ?? 0,
         detail: { reason, original_user_id: locked.user_id, original_terminal_id: locked.terminal_id ?? null },
       });
+      const customerOrder = await unlinkCustomerOrderFromInvoice(conn, id);
       const fresh = await loadInvoice(conn, id);
       return { status: 200, body: {
         message: 'Sale invoice reversed successfully.', invoice: serializeSaleInvoice(fresh),
         loyalty: loyaltyReversal, insurance: insuranceCancellation,
+        ...(customerOrder ? { customer_order: customerOrder } : {}),
       } };
     });
     if (result) {
@@ -2613,6 +2737,10 @@ router.post('/:id/reverse', requirePerm('sale-invoice.delete'), async (req, res,
       // answered by the authoritative DB lookup WITH the reversed
       // status — the key itself is never released.
       if (result.status === 200) wakeLiveBillingPublisher();
+      if (result.status === 200 && result.body.customer_order?.unlinked) {
+        const { syncOrderStatus } = require('../services/customerAppStatus');
+        await syncOrderStatus(result.body.customer_order.id).catch(() => {});
+      }
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
       return res.status(result.status).json(result.body);
     }
@@ -2830,14 +2958,22 @@ router.delete('/:id', requirePerm('sale-invoice.delete'), async (req, res, next)
         await conn.query('DELETE FROM sale_invoice_prescriptions WHERE sale_invoice_id = ?', [id]);
         deletedPrescriptionRows = rxRows;
       }
+      const customerOrder = await unlinkCustomerOrderFromInvoice(conn, id);
       await conn.query('DELETE FROM sale_invoices WHERE id = ?', [id]);
-      return { status: 200, body: { message: 'Sale Invoice deleted' } };
+      return { status: 200, body: {
+        message: 'Sale Invoice deleted',
+        ...(customerOrder ? { customer_order: customerOrder } : {}),
+      } };
     });
     if (result) {
       // Correction 2: the tombstone written in the delete tx keeps the
       // key permanently claimed; forget the in-memory dedup entries so
       // a retry is answered from the tombstone, never from memory.
       if (result.status === 200 && invoice.idempotency_key) evictIdemKey(invoice.idempotency_key);
+      if (result.status === 200 && result.body.customer_order?.unlinked) {
+        const { syncOrderStatus } = require('../services/customerAppStatus');
+        await syncOrderStatus(result.body.customer_order.id).catch(() => {});
+      }
       if (result.status === 200) {
         const { removeStoredFile } = require('../services/prescriptions');
         for (const row of deletedPrescriptionRows) removeStoredFile(row.stored_path);

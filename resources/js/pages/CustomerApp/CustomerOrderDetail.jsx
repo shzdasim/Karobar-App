@@ -1,15 +1,20 @@
-// Customer App order detail modal (Phase 1 Slice D). Every action calls
-// the real desk API (server/src/routes/customerAppOrders.js); errors are
-// shown plainly. Retail only — there is deliberately no wholesale
-// conversion path here; convert-to-invoice creates the retail invoice
-// server-side and shows its SI number.
+// Customer App order FULL PAGE (Malik 2026-12-18 redesign — the old
+// small popup is gone). Clicking an order opens this proper page:
+// customer, products with quantity IN UNITS, unit price, subtotals —
+// sale-invoice clarity — plus the stage timeline. Primary flow:
+// Move to Sale Invoice (opens the retail invoice form prefilled,
+// nothing saved yet) -> saving that invoice marks the order
+// Invoice Generated / Packed and notifies the phone -> Mark
+// Dispatched -> Mark Delivered, each stage syncing to mobile.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { ReceiptsIcon, ViewIcon } from "@/components/ActionIcons.jsx";
 import {
-  XMarkIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  TruckIcon,
   ExclamationTriangleIcon,
   CheckCircleIcon,
   PhoneIcon,
@@ -19,10 +24,13 @@ import { useCurrency } from "@/context/CurrencyContext.jsx";
 import {
   apiErrorMessages, flagLabel, allowedOrderActions, ACTION_LABELS,
   ACTION_ENDPOINTS, fulfilmentLabel, paymentLabel, linePriceWarning,
-  channelMeta, isPrescriptionHold,
+  channelMeta, isPrescriptionHold, orderTimeline, lineUnits,
+  PRE_INVOICE_STATUSES, statusLabel,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
-import useModalFocusTrap from "@/hooks/useModalFocusTrap.js";
+import { GlassCard } from "@/components/Glass.jsx";
+import { usePermissions } from "@/api/usePermissions.js";
+import { usePageTitle } from "@/utils/usePageTitle.js";
 
 function formatDateTime(v) {
   if (!v) return "—";
@@ -38,15 +46,19 @@ const LINE_STATE_LABELS = {
   substitute: "Substitute agreed",
 };
 
-export default function CustomerOrderDetail({ orderId, canManage, onClose, onChanged }) {
+export default function CustomerOrderDetail() {
+  const { id } = useParams();
+  const orderId = Number(id);
+  const navigate = useNavigate();
+  const { loading: permsLoading, has } = usePermissions();
+  const canManage = !permsLoading && has("customer_app.orders.manage");
+  const canView = !permsLoading
+    && (has("customer_app.orders.view") || canManage);
   const { formatCurrency } = useCurrency();
+  usePageTitle("Online Order - Karobar App");
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
-  const modalRef = useModalFocusTrap({
-    isOpen: true,
-    onClose: () => { if (!busy) onClose(); },
-  });
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [callNote, setCallNote] = useState("");
@@ -76,6 +88,11 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
   }, [orderId]);
 
   useEffect(() => { load(); }, [load]);
+  // Keep the page live while open (another terminal may dispatch).
+  useEffect(() => {
+    const t = setInterval(() => { if (!busy) load(); }, 15000);
+    return () => clearInterval(t);
+  }, [load, busy]);
 
   const run = async (key, fn, successMessage) => {
     if (busy) return;
@@ -84,7 +101,6 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
       const { data } = await fn();
       if (data && data.id) setOrder(data);
       if (successMessage) toast.success(successMessage(data));
-      onChanged?.();
       return data;
     } catch (err) {
       apiErrorMessages(err, "Action failed").forEach((m) => toast.error(m));
@@ -95,13 +111,23 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
   };
 
   if (!orderId) return null;
+  if (!permsLoading && !canView) {
+    return (
+      <GlassCard className="p-8 text-center">
+        <h2 className="text-base font-bold text-gray-900 dark:text-white">Access Restricted</h2>
+        <p className="text-sm text-gray-600 dark:text-slate-400 mt-1">
+          You don&apos;t have permission to view online orders.
+        </p>
+      </GlassCard>
+    );
+  }
 
   const linesEditable = order
     && ["received", "under_review", "accepted"].includes(order.status);
   const prescriptionHold = order ? isPrescriptionHold(order) : false;
   const actions = order
     ? allowedOrderActions(order.status, order.fulfilment, prescriptionHold) : [];
-  const canConvert = order && ["accepted", "packing"].includes(order.status)
+  const canMove = order && PRE_INVOICE_STATUSES.includes(order.status)
     && !order.sale_invoice_id && !prescriptionHold;
 
   const transition = (target) => {
@@ -199,34 +225,48 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
       .then((d) => { if (d) setRxRefDraft(""); });
   };
 
-  const convert = () => {
-    run("convert",
-      () => axios.post(`/api/customer-app/orders/${order.id}/convert-to-invoice`, {}),
-      (d) => d?.sale_invoice?.posted_number
-        ? `Invoice ${d.sale_invoice.posted_number} created for order ${order.reference}.`
-        : `Order ${order.reference} converted to invoice.`);
+  // Move to Sale Invoice: fetch the prefill, stash it for the form,
+  // open the retail invoice form. Nothing is saved and the order
+  // stage does not change until staff save that invoice.
+  const moveToInvoice = async () => {
+    if (busy) return;
+    setBusy("move");
+    try {
+      const { data } = await axios.post(
+        `/api/customer-app/orders/${order.id}/invoice-prefill`, {});
+      try {
+        sessionStorage.setItem(
+          `customer-order-prefill-${order.id}`, JSON.stringify(data));
+      } catch { /* form re-fetches by query param */ }
+      navigate(`/sale-invoices/create/retail?customer_order_id=${order.id}`);
+    } catch (err) {
+      apiErrorMessages(err, "Could not move this order to a sale invoice")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
-    <div
-      ref={modalRef}
-      tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
-      aria-label={order ? `Order ${order.reference}` : "Order detail"}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-      onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}
-    >
-      <div className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4">
+    <div className="w-full max-w-none space-y-5">
+      <div>
+        <Link
+          to="/online-orders"
+          className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-800 dark:text-emerald-300 hover:underline"
+        >
+          <ArrowLeftIcon className="w-4 h-4" /> Back to Online Orders
+        </Link>
+      </div>
+      <GlassCard className="p-5 sm:p-6 space-y-5">
         {loading || !order ? (
-          <p className="text-sm text-gray-600 dark:text-slate-400">Loading order detail…</p>
+          <p className="text-base text-gray-600 dark:text-slate-400">Loading order…</p>
         ) : (
           <>
             {/* Header */}
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-white">{order.reference}</h3>
+                  <h1 className="text-2xl font-extrabold tracking-tight text-gray-900 dark:text-white">Order {order.reference}</h1>
                   <ChannelBadge channel="customer_app" />
                   <StatusBadge status={order.status} />
                   {(order.flags || []).map((f) => (
@@ -246,8 +286,8 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                     </span>
                   )}
                 </div>
-                <p className="text-sm text-gray-700 dark:text-slate-300 mt-1.5">
-                  <span className="font-bold text-gray-900 dark:text-white">{order.customer?.name || "—"}</span>
+                <p className="text-base text-gray-700 dark:text-slate-300 mt-2">
+                  <span className="font-extrabold text-lg text-gray-900 dark:text-white">{order.customer?.name || "—"}</span>
                   {order.customer?.phone ? ` · ${order.customer.phone}` : ""}
                   {" · "}{fulfilmentLabel(order)} · {paymentLabel(order)}
                   {" · Received "}{formatDateTime(order.received_at || order.created_at)}
@@ -286,13 +326,124 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                   </p>
                 )}
               </div>
-              <button
-                type="button" onClick={() => !busy && onClose()} aria-label="Close order detail"
-                className="p-1 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-slate-200 shrink-0"
-              >
-                <XMarkIcon className="w-5 h-5" />
-              </button>
             </div>
+
+            {/* Stage timeline — same stages the customer sees on mobile */}
+            <div className="rounded-xl border border-gray-200 dark:border-slate-700 p-4" aria-label="Order stage">
+              {["rejected", "cancelled"].includes(order.status) ? (
+                <p className="text-base font-bold text-rose-700 dark:text-rose-300">
+                  {statusLabel(order.status)}
+                  {order.rejected_reason ? ` — ${order.rejected_reason}` : ""}
+                </p>
+              ) : (
+                <ol className="flex flex-wrap items-start gap-y-3">
+                  {orderTimeline(order).map((step, i, arr) => (
+                    <li key={step.id} className="flex items-start">
+                      <div className="flex flex-col items-center text-center w-36">
+                        <span className={`flex items-center justify-center w-9 h-9 rounded-full border-2 text-sm font-extrabold ${
+                          step.state === "done"
+                            ? "bg-emerald-700 border-emerald-700 text-white"
+                            : step.state === "current"
+                              ? "border-emerald-700 text-emerald-800 dark:text-emerald-300 bg-emerald-500/10"
+                              : "border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-400"
+                        }`}>
+                          {step.state === "done"
+                            ? <CheckCircleIcon className="w-5 h-5" /> : i + 1}
+                        </span>
+                        <span className={`mt-1.5 text-sm font-bold ${
+                          step.state === "upcoming"
+                            ? "text-gray-500 dark:text-slate-400"
+                            : "text-gray-900 dark:text-white"}`}>
+                          {step.label}
+                        </span>
+                        {step.at && (
+                          <span className="text-xs text-gray-500 dark:text-slate-400">
+                            {formatDateTime(step.at)}
+                          </span>
+                        )}
+                      </div>
+                      {i < arr.length - 1 && (
+                        <span aria-hidden="true" className={`mt-4 h-0.5 w-8 sm:w-14 ${
+                          step.state === "done" ? "bg-emerald-700" : "bg-gray-300 dark:bg-slate-600"}`} />
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <p className="text-sm text-gray-600 dark:text-slate-400 mt-3">
+                Every stage change is sent to the customer&apos;s phone automatically.
+              </p>
+            </div>
+
+            {/* Primary next step */}
+            {canManage && (canMove || order.status === "invoiced" || order.status === "dispatched") && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl bg-emerald-700/5 dark:bg-emerald-500/10 border border-emerald-700/20 p-4">
+                {canMove && (
+                  <>
+                    <button
+                      type="button" disabled={busy !== null} onClick={moveToInvoice}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-base font-extrabold"
+                    >
+                      <ReceiptsIcon className="w-5 h-5" />
+                      {busy === "move" ? "Opening invoice…" : "Move to Sale Invoice"}
+                      <ArrowRightIcon className="w-5 h-5" />
+                    </button>
+                    <span className="text-sm text-gray-700 dark:text-slate-300 max-w-xl">
+                      Opens the sale invoice form with these products filled in.
+                      Nothing is saved yet — add discount or change anything,
+                      then save. Saving marks this order
+                      {" "}<strong>Invoice Generated / Packed</strong> and notifies the customer.
+                    </span>
+                  </>
+                )}
+                {order.status === "invoiced" && order.fulfilment !== "pickup" && (
+                  <>
+                    <button
+                      type="button" disabled={busy !== null}
+                      onClick={() => transition("dispatched")}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-base font-extrabold"
+                    >
+                      <TruckIcon className="w-5 h-5" />
+                      {busy === "dispatched" ? "Working…" : "Mark Dispatched"}
+                    </button>
+                    <span className="text-sm text-gray-700 dark:text-slate-300">
+                      Packed and invoiced. Mark dispatched when it leaves the pharmacy —
+                      the customer&apos;s phone updates automatically.
+                    </span>
+                  </>
+                )}
+                {order.status === "invoiced" && order.fulfilment === "pickup" && (
+                  <>
+                    <button
+                      type="button" disabled={busy !== null}
+                      onClick={() => transition("delivered")}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-base font-extrabold"
+                    >
+                      <CheckCircleIcon className="w-5 h-5" />
+                      {busy === "delivered" ? "Working…" : "Mark Collected"}
+                    </button>
+                    <span className="text-sm text-gray-700 dark:text-slate-300">
+                      Ready for pickup — mark collected when the customer takes it.
+                    </span>
+                  </>
+                )}
+                {order.status === "dispatched" && (
+                  <>
+                    <button
+                      type="button" disabled={busy !== null}
+                      onClick={() => transition("delivered")}
+                      className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-60 text-white text-base font-extrabold"
+                    >
+                      <CheckCircleIcon className="w-5 h-5" />
+                      {busy === "delivered" ? "Working…" : "Mark Delivered"}
+                    </button>
+                    <span className="text-sm text-gray-700 dark:text-slate-300">
+                      Out for delivery — mark delivered when the customer receives it.
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Narcotic prescription hold */}
             {prescriptionHold && (
@@ -481,13 +632,13 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
 
             {/* Lines */}
             <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
-              <table className="w-full text-sm">
+              <table className="w-full text-base">
                 <thead>
                   <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-slate-400">
                     <th className="px-4 py-3">Product</th>
-                    <th className="px-4 py-3 text-right">Qty</th>
-                    <th className="px-4 py-3 text-right">Price</th>
-                    <th className="px-4 py-3 text-right">Line Total</th>
+                    <th className="px-4 py-3 text-right">Qty (Units)</th>
+                    <th className="px-4 py-3 text-right">Unit Price</th>
+                    <th className="px-4 py-3 text-right">Subtotal</th>
                     <th className="px-4 py-3">Desk Check</th>
                   </tr>
                 </thead>
@@ -495,6 +646,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                   {(order.lines || []).map((l) => {
                     const warning = linePriceWarning(l);
                     const draft = lineDraft[l.id] || {};
+                    const u = lineUnits(l);
                     return (
                       <tr key={l.id} className={l.line_state === "unavailable" ? "opacity-60" : ""}>
                         <td className="px-4 py-3 align-top">
@@ -514,8 +666,8 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                               </span>
                             ) : null}
                           </div>
-                          <div className="text-xs text-gray-600 dark:text-slate-400">
-                            {l.sell_kind === "pack" ? `Pack of ${l.pack_size}` : "Per unit"}
+                          <div className="text-sm text-gray-600 dark:text-slate-400">
+                            {u.packNote ? `${u.packNote} units` : "Per unit"}
                             {l.needs_stock_confirmation ? " · needs stock confirmation" : ""}
                           </div>
                           {l.line_note && (
@@ -530,24 +682,20 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right align-top text-gray-800 dark:text-slate-200">
-                          {l.qty}
-                          {l.line_state === "reduced" && l.confirmed_qty !== null && (
+                        <td className="px-4 py-3 text-right align-top font-extrabold text-lg text-gray-900 dark:text-white">
+                          {u.units}
+                          <span className="text-sm font-semibold text-gray-500 dark:text-slate-400"> units</span>
+                          {l.line_state === "reduced" && (
                             <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                              → {l.confirmed_qty} confirmed
+                              reduced from {l.sell_kind === "pack" ? l.qty * Math.max(1, l.pack_size || 1) : l.qty}
                             </div>
                           )}
                         </td>
                         <td className="px-4 py-3 text-right align-top text-gray-800 dark:text-slate-200 whitespace-nowrap">
-                          {formatCurrency(l.price)}
-                          {l.price_seen !== null && l.price_seen !== undefined && (
-                            <div className="text-xs text-gray-500 dark:text-slate-400">
-                              saw {formatCurrency(l.price_seen)}
-                            </div>
-                          )}
+                          {formatCurrency(u.unitPrice)}
                         </td>
-                        <td className="px-4 py-3 text-right align-top font-semibold text-gray-900 dark:text-white whitespace-nowrap">
-                          {formatCurrency(l.confirmed_line_total ?? l.line_total)}
+                        <td className="px-4 py-3 text-right align-top font-extrabold text-gray-900 dark:text-white whitespace-nowrap">
+                          {formatCurrency(u.subtotal)}
                         </td>
                         <td className="px-4 py-3 align-top">
                           <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
@@ -625,7 +773,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                 <tfoot className="text-sm">
                   <tr className="border-t border-gray-200 dark:border-slate-700">
                     <td colSpan={3} className="px-4 py-2 text-right font-semibold text-gray-600 dark:text-slate-400">
-                      Items subtotal (confirmed lines)
+                      Items Subtotal
                     </td>
                     <td className="px-4 py-2 text-right font-semibold text-gray-900 dark:text-white">
                       {formatCurrency(order.confirmed_subtotal ?? order.subtotal)}
@@ -643,9 +791,9 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                   </tr>
                   <tr className="border-t border-gray-200 dark:border-slate-700">
                     <td colSpan={3} className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-slate-400">
-                      Confirmed total to collect
+                      Total to Collect
                     </td>
-                    <td className="px-4 py-3 text-right text-base font-extrabold text-gray-900 dark:text-white">
+                    <td className="px-4 py-3 text-right text-xl font-extrabold text-gray-900 dark:text-white">
                       {formatCurrency(order.confirmed_total)}
                     </td>
                     <td />
@@ -730,7 +878,9 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
             <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-gray-200/80 dark:border-slate-700/80">
               {canManage ? (
                 <>
-                  {actions.map((target) => (
+                  {actions
+                    .filter((target) => !["dispatched", "delivered"].includes(target))
+                    .map((target) => (
                     <GlassBtn
                       key={target}
                       variant={target === "accepted" ? "primary" : "ghost"}
@@ -742,22 +892,12 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
                       {busy === target ? "Working…" : ACTION_LABELS[target]}
                     </GlassBtn>
                   ))}
-                  {canConvert && (
-                    <GlassBtn variant="primary" disabled={busy !== null} onClick={convert}>
-                      <ReceiptsIcon className="w-4 h-4" />
-                      {busy === "convert" ? "Creating invoice…" : "Convert to Retail Invoice"}
-                    </GlassBtn>
-                  )}
                   {prescriptionHold && (
                     <span className="text-sm font-semibold text-rose-700 dark:text-rose-300">
                       Held — an accepted prescription is required to accept, pack or invoice this order.
                     </span>
                   )}
-                  {order.status === "invoiced" && order.fulfilment === "pickup" && (
-                    <span className="text-sm text-gray-600 dark:text-slate-400">
-                      Ready for pickup — mark Delivered when the customer collects.
-                    </span>
-                  )}
+
                 </>
               ) : (
                 <span className="text-sm text-gray-600 dark:text-slate-400">
@@ -797,7 +937,7 @@ export default function CustomerOrderDetail({ orderId, canManage, onClose, onCha
             </p>
           </>
         )}
-      </div>
+      </GlassCard>
     </div>
   );
 }

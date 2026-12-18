@@ -9,6 +9,7 @@ import {
   parseCustomerAppSettings, buildCustomerAppSettingsPayload,
   apiErrorMessages, allowedOrderActions, channelMeta, flagLabel,
   linePriceWarning, CUSTOMER_APP_DEFAULTS, isPrescriptionHold,
+  statusLabel, orderTimeline, lineUnits,
 } from "../../resources/js/utils/customerApp.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -114,7 +115,8 @@ test("desk page separates channels; no wholesale conversion path", () => {
   assert.match(desk, /Booker · Wholesale/);
   assert.doesNotMatch(desk, /sale-invoices\/create\/wholesale/);
   const detail = read("resources/js/pages/CustomerApp/CustomerOrderDetail.jsx");
-  assert.match(detail, /convert-to-invoice/);
+  assert.match(detail, /invoice-prefill/);
+  assert.match(detail, /Move to Sale Invoice/);
   assert.doesNotMatch(detail, /sale-invoices\/create\/wholesale/);
   assert.match(detail, /prescription-view/);
   assert.match(detail, /Held — narcotic medicine, no prescription/);
@@ -142,4 +144,59 @@ test("desk channel cards: aria labels defined (no undefined ch ReferenceError)",
   assert.match(desk, /aria-label="Show Customer App orders awaiting action"/);
   assert.match(desk, /aria-label="Show Booker orders awaiting action"/);
   assert.doesNotMatch(desk, /\$\{ch ===/);
+});
+
+test("stage labels + timeline: Received -> Packed -> Dispatched -> Delivered", () => {
+  assert.equal(statusLabel("invoiced"), "Invoice Generated / Packed");
+  assert.equal(statusLabel("dispatched"), "Dispatched");
+  const at = (status, fulfilment = "delivery") =>
+    orderTimeline({ status, fulfilment }).map((s) => s.state);
+  assert.deepEqual(at("received"), ["current", "upcoming", "upcoming", "upcoming"]);
+  assert.deepEqual(at("invoiced"), ["done", "current", "upcoming", "upcoming"]);
+  assert.deepEqual(at("dispatched"), ["done", "done", "current", "upcoming"]);
+  assert.deepEqual(at("delivered"), ["done", "done", "done", "current"]);
+  // Pickup skips Dispatched.
+  const pickup = orderTimeline({ status: "invoiced", fulfilment: "pickup" });
+  assert.equal(pickup.length, 3);
+  assert.match(pickup[1].label, /Ready for Pickup/);
+  assert.deepEqual(at("cancelled"), ["done", "upcoming", "upcoming", "upcoming"]);
+});
+
+test("lineUnits: pack line shows units + unit price + subtotal", () => {
+  const pack = lineUnits({
+    sell_kind: "pack", qty: 5, pack_size: 30, price: 395, line_state: "pending",
+  });
+  assert.equal(pack.units, 150);
+  assert.equal(Math.round(pack.unitPrice * 100) / 100, 13.17);
+  assert.equal(pack.subtotal, 1975);
+  assert.match(pack.packNote, /5 packs × 30/);
+  const unit = lineUnits({
+    sell_kind: "unit", qty: 20, pack_size: 1, price: 217.71, line_state: "pending",
+  });
+  assert.equal(unit.units, 20);
+  assert.equal(unit.subtotal, 4354.2);
+  const reduced = lineUnits({
+    sell_kind: "unit", qty: 20, pack_size: 1, price: 100,
+    line_state: "reduced", confirmed_qty: 7,
+  });
+  assert.equal(reduced.units, 7);
+  assert.equal(lineUnits({
+    sell_kind: "unit", qty: 3, price: 100, line_state: "unavailable",
+  }).units, 0);
+});
+
+test("order detail is a full page route, not a popup", () => {
+  const routes = read("resources/js/routes/index.jsx");
+  assert.match(routes, /path="\/online-orders\/:id"/);
+  const desk = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
+  assert.match(desk, /navigate\(`\/online-orders\/\$\{id\}`\)/);
+  assert.doesNotMatch(desk, /CustomerOrderDetail/);
+  const detail = read("resources/js/pages/CustomerApp/CustomerOrderDetail.jsx");
+  assert.doesNotMatch(detail, /role="dialog"|aria-modal/);
+  assert.match(detail, /Qty \(Units\)/);
+  assert.match(detail, /Mark Dispatched/);
+  assert.match(detail, /Mark Delivered/);
+  const form = read("resources/js/pages/SaleInvoice/SaleInvoiceRetailForm.jsx");
+  assert.match(form, /customer_order_id/);
+  assert.match(form, /Invoice Generated \/ Packed/);
 });

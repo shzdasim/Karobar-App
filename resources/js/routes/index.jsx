@@ -75,6 +75,7 @@ const BookersIndex = registerLazy(() => import("../pages/Bookers/index.jsx"), ["
 const WhatsApp = registerLazy(() => import("../pages/WhatsApp.jsx"), ["/whatsapp"]);
 const BookerOrderRequests = registerLazy(() => import("../pages/Bookers/OrderRequests.jsx"), ["/bookers/order-requests"]);
 const OnlineOrders = registerLazy(() => import("../pages/CustomerApp/OnlineOrders.jsx"), ["/online-orders"]);
+const CustomerOrderDetail = registerLazy(() => import("../pages/CustomerApp/CustomerOrderDetail.jsx"), ["/online-orders"]);
 const BookerShopApprovals = registerLazy(() => import("../pages/Bookers/ShopApprovals.jsx"), ["/bookers/shop-approvals"]);
 const CreateTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Create.jsx"), ["/trade-schemes/create"]);
 const EditTradeScheme = registerLazy(() => import("../pages/TradeSchemes/Edit.jsx"));
@@ -297,6 +298,7 @@ export default function AppRoutes() {
           <Route path="/home-use" element={<HomeUsePage />} />
           <Route path="/bookers" element={<BookersIndex />} />
           <Route path="/online-orders" element={<OnlineOrders />} />
+          <Route path="/online-orders/:id" element={<CustomerOrderDetail />} />
           <Route path="/whatsapp" element={<WhatsApp />} />
           <Route path="/bookers/routes" element={<LegacyRedirect to="/bookers?tab=routes" />} />
           <Route path="/bookers/order-requests" element={<LegacyRedirect to="/bookers?tab=order-requests" />} />

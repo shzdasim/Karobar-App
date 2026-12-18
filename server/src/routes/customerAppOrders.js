@@ -808,6 +808,8 @@ async function allocateRetailItems(orderItems) {
       if (units <= 0) return;
       invoiceItems.push({
         product_id: Number(item.product_id),
+        product_name: item.product_name || product?.name || null,
+        current_quantity: avail ? avail.available_units : 0,
         pack_size: packSize,
         pack_quantity: svc.r2(units / packSize),
         unit_quantity: units,
@@ -875,6 +877,94 @@ async function resolveInvoiceCustomer(order) {
       (order.customer_address || '').slice(0, 255) || null]);
   return ins.insertId;
 }
+
+// ---- move to sale invoice (Malik 2026-12-18) ------------------------------
+// "Move to Sale Invoice" does NOT create/save an invoice and does NOT
+// change the order status. It returns everything the retail sale
+// invoice form needs prefilled (customer, products in UNITS, unit
+// prices, FEFO batches, delivery fee). The invoice save is the only
+// stock/cash event; saving with customer_order_id links the order and
+// marks it invoiced/packed (routes/saleInvoices.js). Abandoning the
+// form leaves the order exactly as it was. The only write here is
+// resolving/creating the named customer row (COD credit needs one;
+// walk-in credit is blocked) — no stock, cash or status movement.
+const PRE_INVOICE_STATUSES = ['received', 'under_review', 'accepted', 'packing'];
+
+router.post('/customer-app/orders/:id/invoice-prefill',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const loaded = await loadCustomerOr404(req, res);
+      if (!loaded) return undefined;
+      const order = loaded.order;
+      if (order.sale_invoice_id) {
+        return res.status(422).json({
+          message: `Order ${order.reference} already has a sale invoice. Open the order to see it — a second invoice cannot be created for the same order.`,
+          errors: { order: ['Already invoiced.'] },
+          sale_invoice_id: order.sale_invoice_id,
+        });
+      }
+      if (svc.prescriptionHoldFor(order, loaded.items)) {
+        return sendHoldError(res, order, loaded.items);
+      }
+      if (!PRE_INVOICE_STATUSES.includes(order.status)) {
+        return res.status(422).json({
+          message: `Order ${order.reference} is ${order.status} and cannot be moved to a sale invoice.`,
+          errors: { order: [`Cannot invoice a ${order.status} order.`] },
+        });
+      }
+      const confirmedItems = loaded.items.filter(
+        (i) => svc.lineEffectiveQty(i) > 0 && i.line_state !== 'unavailable');
+      if (!confirmedItems.length) {
+        return res.status(422).json({
+          message: 'No lines to invoice. Mark unavailable lines first, or build the prescription order at the counter.',
+          errors: { lines: ['No lines to invoice.'] },
+        });
+      }
+      const allocated = await allocateRetailItems(confirmedItems);
+      if (allocated.shortfall) {
+        const names = allocated.shortfall
+          .map((s) => `${s.product_name || `Product #${s.product_id}`} (need ${s.requested_units} units, have ${s.available_units})`)
+          .join(', ');
+        return res.status(422).json({
+          message: `Not enough stock: ${names}. Reduce the quantity or mark the line unavailable on the order page first.`,
+          errors: { stock: ['Not enough stock for this order.'] },
+          shortfall: allocated.shortfall,
+        });
+      }
+      const totals = await svc.recomputeConfirmedTotal(pool, order, loaded.items);
+      const customerId = await resolveInvoiceCustomer(order);
+      if (!order.customer_id) {
+        await pool.query(
+          'UPDATE order_requests SET customer_id = ?, updated_at = NOW() WHERE id = ?',
+          [customerId, order.id]).catch(() => {});
+      }
+      await svc.auditOrder(actorOf(req), order, 'moved_to_invoice_form',
+        `Order ${order.reference} moved to the sale invoice form (not saved yet)`,
+        { status: order.status }, { status: order.status, customer_id: customerId });
+      return res.json({
+        customer_order_id: order.id,
+        reference: order.reference,
+        status: order.status,
+        fulfilment: order.fulfilment,
+        payment_method: order.payment_method,
+        customer: {
+          id: customerId,
+          name: order.customer_name || null,
+          phone: order.customer_phone || null,
+          address: order.customer_address || null,
+          area: order.customer_area || null,
+        },
+        delivery_fee: totals.delivery_fee,
+        confirmed_subtotal: totals.confirmed_subtotal,
+        confirmed_total: totals.confirmed_total,
+        remarks: `Order ${order.reference} (customer app, ${order.fulfilment})`.slice(0, 255),
+        patient_name: (order.customer_name || '').slice(0, 255) || null,
+        patient_address: (order.customer_address || '').slice(0, 500) || null,
+        items: allocated.invoiceItems,
+      });
+    } catch (e) { return next(e); }
+  });
 
 router.post('/customer-app/orders/:id/convert-to-invoice',
   requirePerm('customer_app.orders.manage'),

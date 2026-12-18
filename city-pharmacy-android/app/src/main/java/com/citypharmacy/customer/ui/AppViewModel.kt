@@ -59,6 +59,8 @@ data class UiState(
     val submitError: String? = null,
     val lastOrderKey: String? = null,
     val orderStatus: OrderStatus? = null,
+    val orderRefreshing: Boolean = false,
+    val orderRefreshError: String? = null,
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
     // ---- account (register first, then login; WhatsApp-OTP-verified) ----
@@ -1176,6 +1178,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         submitting = false,
                         submitError = "Order could not be sent. Check your internet and tap Place order again — " +
                             "it will not be duplicated." + (e.message?.let { m -> "\n($m)" } ?: "")
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Pull-to-refresh on order tracking: fetch the latest stage from
+     * the server now and re-attach the live listener, so the screen
+     * never needs an app restart to show Packed/Dispatched/Delivered.
+     */
+    fun refreshOrderStatus() {
+        val key = _state.value.lastOrderKey ?: return
+        val repository = repo ?: return
+        if (_state.value.orderRefreshing) return
+        _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
+        viewModelScope.launch {
+            try {
+                val status = repository.fetchOrderStatusOnce(key)
+                _state.update {
+                    it.copy(orderStatus = status, orderRefreshing = false)
+                }
+                listenStatus(key)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        orderRefreshing = false,
+                        orderRefreshError =
+                            "Could not refresh just now — check your internet and pull down again.",
                     )
                 }
             }

@@ -186,10 +186,92 @@ export const ACTION_LABELS = {
   accepted: "Accept Order",
   rejected: "Reject",
   packing: "Mark Packing",
-  dispatched: "Mark Out for Delivery",
+  dispatched: "Mark Dispatched",
   delivered: "Mark Delivered",
   cancelled: "Cancel Order",
 };
+
+// Malik 2026-12-18 stage names, same words on desk and phone:
+// Received -> Invoice generated / Packed -> Dispatched -> Delivered.
+export const STATUS_LABELS = {
+  received: "Received",
+  under_review: "Under Review",
+  accepted: "Accepted",
+  packing: "Packing",
+  invoiced: "Invoice Generated / Packed",
+  dispatched: "Dispatched",
+  delivered: "Delivered",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+};
+
+export function statusLabel(status) {
+  return STATUS_LABELS[status]
+    || String(status || "").replace(/_/g, " ");
+}
+
+export const PRE_INVOICE_STATUSES = ["received", "under_review", "accepted", "packing"];
+
+// Timeline steps for the order page (and mirrored on mobile).
+// Pickup orders skip Dispatched: packed -> collected (Delivered).
+export function orderTimeline(order) {
+  const pickup = order?.fulfilment === "pickup";
+  const steps = [
+    { id: "received", label: "Received", at: order?.received_at || order?.created_at || null },
+    {
+      id: "invoiced",
+      label: pickup ? "Invoice Generated / Ready for Pickup" : "Invoice Generated / Packed",
+      at: order?.invoiced_at || null,
+    },
+    ...(pickup ? [] : [{
+      id: "dispatched", label: "Dispatched", at: order?.dispatched_at || null,
+    }]),
+    {
+      id: "delivered",
+      label: pickup ? "Collected" : "Delivered",
+      at: order?.delivered_at || null,
+    },
+  ];
+  const status = order?.status || "received";
+  const terminalBad = ["rejected", "cancelled"].includes(status);
+  // accepted/packing sit between Received and Invoiced.
+  const stageIndex = {
+    received: 0, under_review: 0, accepted: 0, packing: 0,
+    invoiced: 1,
+    dispatched: pickup ? 1 : 2,
+    delivered: steps.length - 1,
+  }[status] ?? 0;
+  return steps.map((step, i) => ({
+    ...step,
+    state: terminalBad
+      ? (i === 0 ? "done" : "upcoming")
+      : i < stageIndex ? "done" : i === stageIndex ? "current" : "upcoming",
+  }));
+}
+
+// Line quantity/price in UNITS, sale-invoice clarity: a pack line of
+// 5 packs x 30 shows 150 units at the per-unit price.
+export function lineUnits(line) {
+  const packSize = Math.max(1, Number(line?.pack_size) || 1);
+  const effectiveQty = line?.line_state === "unavailable"
+    ? 0
+    : line?.line_state === "reduced" && line?.confirmed_qty !== null
+      && line?.confirmed_qty !== undefined
+      ? Number(line.confirmed_qty)
+      : Number(line?.qty) || 0;
+  const units = line?.sell_kind === "pack" ? effectiveQty * packSize : effectiveQty;
+  const unitPrice = line?.sell_kind === "pack"
+    ? (Number(line?.price) || 0) / packSize
+    : Number(line?.price) || 0;
+  return {
+    units,
+    unitPrice,
+    subtotal: Math.round(units * unitPrice * 100) / 100,
+    packNote: line?.sell_kind === "pack"
+      ? `${effectiveQty} pack${effectiveQty === 1 ? "" : "s"} × ${packSize}`
+      : null,
+  };
+}
 
 // Endpoint suffix per transition (routes/customerAppOrders.js).
 export const ACTION_ENDPOINTS = {

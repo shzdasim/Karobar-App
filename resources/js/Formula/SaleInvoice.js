@@ -177,7 +177,10 @@ export function recalcFooter(form, changedField = null) {
   const advAmount = advRate > 0 && ["charge", "absorb"].includes(advMode)
     ? r2(Math.max(0, taxableBase) * advRate / 100)
     : 0;
-  const totalFloat = taxableBase + taxAmt + (advMode === "charge" ? advAmount : 0);
+  // Delivery fee (City Pharmacy online orders): added to the bill
+  // total exactly as the server calc does; 0/absent on normal sales.
+  const deliveryFee = Math.max(0, n(form.delivery_fee));
+  const totalFloat = taxableBase + taxAmt + deliveryFee + (advMode === "charge" ? advAmount : 0);
   const totalRounded = Math.round(totalFloat); // integer total
 
   const nextForm = {

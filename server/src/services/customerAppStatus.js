@@ -24,6 +24,37 @@ const { getRelayAdapter, resolveRelayMode } = require('./customerAppRelay');
 
 // serialized: svc.serializeCustomerOrder() output.
 // orderRow: the raw order_requests row (idempotency_key / relay_uid).
+// Plain customer-facing line per stage (Malik 2026-12-18 timeline:
+// Received -> Invoice generated / Packed -> Dispatched -> Delivered).
+function statusMessage(s) {
+  const pickup = s.fulfilment === 'pickup';
+  switch (s.status) {
+    case 'received':
+    case 'under_review':
+      return 'Order received — waiting for the pharmacy.';
+    case 'accepted':
+      return 'Accepted by City Pharmacy.';
+    case 'packing':
+      return 'Your medicines are being packed.';
+    case 'invoiced':
+      return pickup
+        ? 'Invoice generated — your medicines are packed and ready for pickup.'
+        : 'Invoice generated — your medicines are packed.';
+    case 'dispatched':
+      return 'Dispatched — your medicines are on the way.';
+    case 'delivered':
+      return pickup ? 'Collected. Thank you!' : 'Delivered. Thank you!';
+    case 'rejected':
+      return s.rejected_reason
+        ? `Could not be accepted: ${s.rejected_reason}`
+        : 'Could not be accepted — please call the pharmacy.';
+    case 'cancelled':
+      return 'This order was cancelled.';
+    default:
+      return null;
+  }
+}
+
 function buildStatusDoc(serialized, orderRow = {}) {
   const s = serialized || {};
   return {
@@ -32,6 +63,8 @@ function buildStatusDoc(serialized, orderRow = {}) {
     idempotency_key: orderRow.idempotency_key || s.idempotency_key || null,
     uid: orderRow.relay_uid || s.relay_uid || null,
     status: s.status || null,
+    message: statusMessage(s),
+    sale_invoice_number: s.sale_invoice?.posted_number || null,
     fulfilment: s.fulfilment || null,
     payment_method: s.payment_method || null,
     subtotal: s.confirmed_subtotal ?? s.subtotal ?? null,
@@ -81,7 +114,9 @@ async function syncOrderStatus(loadedOrId, { relay = null } = {}) {
     if (!loaded || !loaded.order || loaded.order.channel !== 'customer_app') {
       return { ok: false, skipped: 'not-customer-order' };
     }
-    const serialized = svc.serializeCustomerOrder(loaded.order, loaded.items, null);
+    const invoice = await svc.loadSaleInvoiceLink(pool, loaded.order.sale_invoice_id)
+      .catch(() => null);
+    const serialized = svc.serializeCustomerOrder(loaded.order, loaded.items, invoice);
     const doc = buildStatusDoc(serialized, loaded.order);
     await adapter.writeOrderStatus(loaded.order.reference, doc);
     return { ok: true, reference: loaded.order.reference, status: doc.status };

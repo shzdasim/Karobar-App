@@ -136,23 +136,64 @@ data class CustomerDetails(
 /** Status written back by desktop Karobar into customer_order_status/<key>. */
 data class OrderStatus(
     val idempotencyKey: String,
-    val status: String = "pending",      // pending|accepted|packing|dispatched|delivered|cancelled|rejected...
+    val status: String = "pending",
     val reference: String = "",          // e.g. CP-2026-0001, once the desk accepts
     val message: String = "",
     val confirmedTotal: Double? = null,
     val deliveryFee: Double? = null,
+    val fulfilment: String = "",         // delivery | pickup
+    val invoiceNumber: String = "",      // sale invoice no. once packed
+    val rejectedReason: String = "",
 ) {
+    val isPickup: Boolean get() = fulfilment.equals("pickup", ignoreCase = true)
+    val isCancelledOrRejected: Boolean
+        get() = status.lowercase() in setOf("cancelled", "rejected", "failed")
+
+    // Malik 2026-12-18 stages, same words as the desk:
+    // Received -> Invoice generated / Packed -> Dispatched -> Delivered.
     val friendlyStatus: String
         get() = when (status.lowercase()) {
-            "pending", "received" -> "Order received — waiting for the pharmacy"
+            "pending", "received", "under_review" ->
+                "Order received — waiting for the pharmacy"
             "accepted", "confirmed" -> "Accepted by City Pharmacy"
             "packing" -> "Being packed"
-            "dispatched", "on_the_way" -> "On the way"
-            "delivered" -> "Delivered"
+            "invoiced" -> if (isPickup) {
+                "Invoice generated — ready for pickup"
+            } else {
+                "Invoice generated — your medicines are packed"
+            }
             "ready_for_pickup" -> "Ready for pickup"
+            "dispatched", "on_the_way" -> "Dispatched — on the way"
+            "delivered" -> if (isPickup) "Collected" else "Delivered"
             "cancelled" -> "Cancelled"
-            "rejected", "failed" -> "Could not be accepted — please call the pharmacy"
+            "rejected", "failed" -> if (rejectedReason.isNotBlank()) {
+                "Could not be accepted: $rejectedReason"
+            } else {
+                "Could not be accepted — please call the pharmacy"
+            }
             else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+
+    /** Timeline labels for this order (pickup skips Dispatched). */
+    val timelineLabels: List<String>
+        get() = if (isPickup) {
+            listOf("Received", "Invoice generated / Ready for pickup", "Collected")
+        } else {
+            listOf("Received", "Invoice generated / Packed", "Dispatched", "Delivered")
+        }
+
+    /** Index of the current timeline step; earlier steps are done. */
+    val timelineStep: Int
+        get() {
+            val last = timelineLabels.lastIndex
+            return when (status.lowercase()) {
+                "pending", "received", "under_review", "accepted",
+                "confirmed", "packing" -> 0
+                "invoiced", "ready_for_pickup" -> 1
+                "dispatched", "on_the_way" -> if (isPickup) 1 else 2
+                "delivered" -> last
+                else -> 0
+            }
         }
 }
 

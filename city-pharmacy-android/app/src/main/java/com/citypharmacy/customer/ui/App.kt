@@ -58,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -1065,6 +1066,7 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
 
 // ------------------------------------------------------------------ status
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
     val status = state.orderStatus
@@ -1079,12 +1081,28 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
         }
         return
     }
+    // Pull down to refresh; the live listener also updates this
+    // screen automatically when the pharmacy changes the stage.
+    PullToRefreshBox(
+        isRefreshing = state.orderRefreshing,
+        onRefresh = { viewModel.refreshOrderStatus() },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(CityDimens.screenPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Order tracking", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "Pull down to refresh — updates also arrive automatically.",
+            color = CityMuted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        state.orderRefreshError?.let { error ->
+            Text(error, color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium)
+        }
         Card(
             colors = CardDefaults.cardColors(containerColor = CityGreen),
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
@@ -1116,6 +1134,12 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                         fontWeight = FontWeight.Bold,
                     )
                 }
+                if (status.invoiceNumber.isNotBlank()) {
+                    Text(
+                        "Invoice no: ${status.invoiceNumber}",
+                        color = Color.White.copy(alpha = 0.9f),
+                    )
+                }
                 if (status.message.isNotBlank()) {
                     Text(status.message, color = Color.White.copy(alpha = 0.9f))
                 }
@@ -1127,26 +1151,53 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
             shape = RoundedCornerShape(20.dp),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("What happens next", style = MaterialTheme.typography.titleMedium)
-                listOf(
-                    "Pharmacy confirms your order by phone",
-                    "Medicines are packed and checked",
-                    "Delivery or pickup is completed",
-                ).forEachIndexed { index, label ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = if (index == 0) CityGreen else CityGreenSoft,
-                            shape = RoundedCornerShape(50),
-                        ) {
+                Text("Order stages", style = MaterialTheme.typography.titleMedium)
+                if (status.isCancelledOrRejected) {
+                    Text(
+                        status.friendlyStatus,
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    status.timelineLabels.forEachIndexed { index, label ->
+                        val done = index < status.timelineStep
+                        val current = index == status.timelineStep
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = when {
+                                    done || current -> CityGreen
+                                    else -> CityGreenSoft
+                                },
+                                shape = RoundedCornerShape(50),
+                            ) {
+                                if (done) {
+                                    Icon(
+                                        Icons.Filled.CheckCircle, null,
+                                        tint = Color.White,
+                                        modifier = Modifier.padding(6.dp).size(18.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        "${index + 1}",
+                                        color = if (current) Color.White else CityGreenDark,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
                             Text(
-                                "${index + 1}",
-                                color = if (index == 0) Color.White else CityGreenDark,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                color = if (done || current) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    CityMuted
+                                },
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(label, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 status.confirmedTotal?.let {
@@ -1168,6 +1219,7 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
         ) { Text("Order more medicines") }
+    }
     }
 }
 

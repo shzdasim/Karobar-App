@@ -14,6 +14,7 @@ import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Source
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.UploadTask
@@ -234,6 +235,22 @@ class CityPharmacyRepository(
                 }
             }
 
+    /**
+     * One-shot status fetch from the server (pull-to-refresh). The
+     * live listener keeps the screen updated automatically; this is
+     * the customer's manual "check now" and re-syncs after any gap.
+     */
+    suspend fun fetchOrderStatusOnce(idempotencyKey: String): OrderStatus {
+        ensureSignedIn()
+        val snap = db.collection(COL_STATUS).document(idempotencyKey)
+            .get(Source.SERVER).await()
+        return if (!snap.exists()) {
+            OrderStatus(idempotencyKey = idempotencyKey, status = "pending")
+        } else {
+            parseStatus(idempotencyKey, snap.data ?: emptyMap())
+        }
+    }
+
     // ---- parsing (defensive: desktop publisher owns the exact shape) ----
 
     private fun parseChunk(chunk: Map<String, Any?>): List<Product> {
@@ -293,6 +310,9 @@ class CityPharmacyRepository(
         message = map["message"]?.toString() ?: map["note"]?.toString() ?: "",
         confirmedTotal = (map["confirmed_total"] as? Number)?.toDouble(),
         deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
+        fulfilment = map["fulfilment"]?.toString() ?: "",
+        invoiceNumber = map["sale_invoice_number"]?.toString() ?: "",
+        rejectedReason = map["rejected_reason"]?.toString() ?: "",
     )
 
     companion object {

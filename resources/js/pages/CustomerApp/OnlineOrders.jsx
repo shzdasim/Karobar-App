@@ -14,7 +14,7 @@
 // the WhatsApp 10s poll; orders are less chatty than messages). The
 // nav badge + new-order alert live in hooks/useCustomerAppOrders.js.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { ViewIcon } from "@/components/ActionIcons.jsx";
@@ -35,7 +35,6 @@ import {
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { usePageTitle } from "@/utils/usePageTitle.js";
 import useRovingTabs from "@/hooks/useRovingTabs.js";
-import CustomerOrderDetail from "./CustomerOrderDetail.jsx";
 
 export const ONLINE_ORDERS_POLL_MS = 30000;
 
@@ -44,8 +43,8 @@ const STATUS_FILTERS = [
   { id: "received,under_review", label: "Awaiting Action" },
   { id: "accepted", label: "Accepted" },
   { id: "packing", label: "Packing" },
-  { id: "invoiced", label: "Invoiced" },
-  { id: "dispatched", label: "Out for Delivery" },
+  { id: "invoiced", label: "Invoice Generated / Packed" },
+  { id: "dispatched", label: "Dispatched" },
   { id: "delivered", label: "Delivered" },
   { id: "rejected", label: "Rejected" },
   { id: "cancelled", label: "Cancelled" },
@@ -77,7 +76,8 @@ export default function OnlineOrders() {
   const [counts, setCounts] = useState(null);
   const [loading, setLoading] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
-  const [selectedId, setSelectedId] = useState(null);
+  const navigate = useNavigate();
+  const openOrder = (id) => navigate(`/online-orders/${id}`);
   // Ordering switch state for the OFF banner (null = unknown / no
   // settings permission — then no banner, desk works as before).
   const [orderingEnabled, setOrderingEnabled] = useState(null);
@@ -200,7 +200,7 @@ export default function OnlineOrders() {
               </h1>
               <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
                 Customer App orders are retail — confirm lines, call the customer,
-                then convert to a retail invoice. Booker orders are wholesale and
+                then move it to a sale invoice. Booker orders are wholesale and
                 stay on the Bookers desk.
               </p>
             </div>
@@ -391,7 +391,7 @@ export default function OnlineOrders() {
                       onKeyDown: (e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setSelectedId(o.id);
+                          openOrder(o.id);
                         } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                           e.preventDefault();
                           const rows = [...e.currentTarget.closest("tbody").querySelectorAll("[data-order-row]")];
@@ -402,7 +402,7 @@ export default function OnlineOrders() {
                       },
                     } : {})}
                     className={`hover:bg-gray-50/60 dark:hover:bg-slate-800/40 transition-colors ${isCustomer ? "cursor-pointer focus:outline-none focus:bg-emerald-500/10" : ""}`}
-                    onClick={() => isCustomer && setSelectedId(o.id)}
+                    onClick={() => isCustomer && openOrder(o.id)}
                   >
                     <td className="px-4 py-3 font-mono text-sm font-semibold text-gray-900 dark:text-white">
                       {o.reference}
@@ -448,7 +448,7 @@ export default function OnlineOrders() {
                     </td>
                     <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                       {isCustomer ? (
-                        <GlassBtn onClick={() => setSelectedId(o.id)}>
+                        <GlassBtn onClick={() => openOrder(o.id)}>
                           <ViewIcon className="w-4 h-4" />
                           View
                         </GlassBtn>
@@ -507,14 +507,6 @@ export default function OnlineOrders() {
         </div>
       </GlassCard>
 
-      {selectedId !== null && (
-        <CustomerOrderDetail
-          orderId={selectedId}
-          canManage={canManage}
-          onClose={() => setSelectedId(null)}
-          onChanged={() => fetchOrders({ silent: true })}
-        />
-      )}
     </div>
   );
 }

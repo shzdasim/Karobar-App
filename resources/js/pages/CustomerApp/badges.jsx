@@ -2,7 +2,7 @@
 // Channel badge is deliberately unmistakable: Customer App = retail
 // (City Pharmacy green), Booker = wholesale (blue).
 import React from "react";
-import { channelMeta } from "@/utils/customerApp.js";
+import { channelMeta, statusLabel } from "@/utils/customerApp.js";
 
 const STATUS_BADGE = {
   received: "bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30",
@@ -19,7 +19,7 @@ const STATUS_BADGE = {
 export function StatusBadge({ status }) {
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${STATUS_BADGE[status] || STATUS_BADGE.cancelled}`}>
-      {String(status || "").replace(/_/g, " ")}
+      {statusLabel(status)}
     </span>
   );
 }

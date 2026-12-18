@@ -99,6 +99,10 @@ const normalizeFormLoaded = (f) => {
   safe.tax_amount = safe.tax_amount ?? "";
   safe.item_discount = safe.item_discount ?? "";
   safe.gross_amount = safe.gross_amount ?? "";
+  safe.delivery_fee = safe.delivery_fee ?? "";
+  safe.customer_order_id = safe.customer_order_id ?? null;
+  safe.customer_order_reference = safe.customer_order_reference ?? "";
+  safe.patient_address = safe.patient_address ?? "";
   safe.total = safe.total ?? "";
   safe.total_receive =
     safe.invoice_type !== "credit" && safe.total !== ""
@@ -201,6 +205,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     cash_given: "",
     payment_method: "cash",
     account_id: null,
+    delivery_fee: "",
+    customer_order_id: null,
+    customer_order_reference: "",
+    patient_address: "",
     items: [
       {
         id: generateRowId(),
@@ -390,10 +398,14 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     (async () => {
       const params = new URLSearchParams(window.location.search);
       const regularCustomerId = params.get("regular_customer_id");
+      const customerOrderId = params.get("customer_order_id");
 
       await Promise.all([fetchCustomers(), fetchProducts()]);
       if (saleId) {
         await fetchSale();
+      } else if (customerOrderId) {
+        focusedOnce.current = true;
+        await loadCustomerOrderPrefill(customerOrderId);
       } else if (regularCustomerId) {
         focusedOnce.current = true;
         await loadRegularCustomerItems(regularCustomerId);
@@ -401,7 +413,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       // focus first product on brand new form (unless resuming a draft from URL)
       setTimeout(() => {
         const hasDraftInUrl = Boolean(params.get("draft_id"));
-        if (hasDraftInUrl || regularCustomerId) {
+        if (hasDraftInUrl || regularCustomerId || customerOrderId) {
           focusedOnce.current = true;
           return;
         }
@@ -758,6 +770,85 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     } catch {
       setBatchesByProduct((m) => ({ ...m, [key]: [] }));
       return [];
+    }
+  };
+
+
+  // City Pharmacy online order -> this form (Malik 2026-12-18):
+  // "Move to Sale Invoice" stashes the prefill and navigates here with
+  // ?customer_order_id=. Nothing is saved by opening this form; the
+  // order is marked Invoice Generated / Packed only when staff save,
+  // via customer_order_id in the payload (server links + notifies).
+  const loadCustomerOrderPrefill = async (customerOrderId) => {
+    try {
+      let prefill = null;
+      try {
+        const raw = sessionStorage.getItem(
+          `customer-order-prefill-${customerOrderId}`);
+        if (raw) prefill = JSON.parse(raw);
+      } catch { /* re-fetch below */ }
+      if (!prefill || Number(prefill.customer_order_id) !== Number(customerOrderId)) {
+        const { data } = await axios.post(
+          `/api/customer-app/orders/${customerOrderId}/invoice-prefill`, {});
+        prefill = data;
+      }
+      const rows = (prefill.items || []).map((it) => recalcItem({
+        id: generateRowId(),
+        product_id: it.product_id,
+        product_name: it.product_name || "",
+        pack_size: it.pack_size ?? "",
+        batch_number: it.batch_number || "",
+        is_unbatched: !it.batch_number,
+        expiry: it.expiry || "",
+        current_quantity: it.current_quantity ?? "",
+        quantity: String(it.quantity ?? ""),
+        price: String(it.price ?? ""),
+        item_discount_percentage: "",
+        sub_total: "",
+        is_narcotic: false,
+        is_custom_price: false,
+      }, "product_select"));
+      if (prefill.customer?.id) {
+        setCustomers((prev) => {
+          const list = Array.isArray(prev) ? prev : [];
+          if (list.some((c) => String(c.id) === String(prefill.customer.id))) return list;
+          const next = [...list, {
+            id: prefill.customer.id,
+            name: prefill.customer.name || "Customer App Customer",
+            phone: prefill.customer.phone || "",
+            address: prefill.customer.address || "",
+          }];
+          customersRef.current = next;
+          return next;
+        });
+      }
+      await ensureProductsForItems(rows);
+      await ensureBatchesForItems(rows);
+      setReceiveTouched(false);
+      setForm((prev) => {
+        const next = recalcFooter({
+          ...prev,
+          invoice_type: "credit",
+          customer_id: prefill.customer?.id || prev.customer_id,
+          customer_order_id: Number(prefill.customer_order_id),
+          customer_order_reference: prefill.reference || "",
+          delivery_fee: prefill.delivery_fee ?? "",
+          remarks: prefill.remarks || prev.remarks || "",
+          patient_name: prefill.patient_name || prev.patient_name || "",
+          patient_address: prefill.patient_address || "",
+          total_receive: "",
+          cash_given: "",
+          items: rows.length ? rows : prev.items,
+        }, "items");
+        next.total_receive = "";
+        return next;
+      });
+      toast.success(
+        `Order ${prefill.reference} moved into the sale invoice — check, add discount if needed, then save.`);
+    } catch (err) {
+      toast.error(
+        err?.response?.data?.message
+        || "Could not load the online order into this invoice");
     }
   };
 
@@ -1233,6 +1324,7 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       "discount_amount",
       "tax_percentage",
       "tax_amount",
+      "delivery_fee",
     ]);
     const v = decimalFields.has(name)
       ? sanitizeNumberInput(value, true, allowNegative)
@@ -1859,6 +1951,13 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       }),
     };
     delete payload.cash_given;
+    payload.delivery_fee = Number(form.delivery_fee) || 0;
+    if (!saleId && form.customer_order_id) {
+      payload.customer_order_id = Number(form.customer_order_id);
+    } else {
+      delete payload.customer_order_id;
+    }
+    delete payload.customer_order_reference;
     if (!saleId && prescriptionIdsRef.current.length) {
       payload.prescription_upload_ids = [...prescriptionIdsRef.current];
     }
@@ -1903,6 +2002,10 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
               `This identical sale was already created as ${res?.data?.posted_number || `#${id}`} — no new sale was created.`,
               { duration: 6000 }
             );
+          } else if (res?.data?.customer_order) {
+            toast.success(
+              `Invoice ${res.data.posted_number || ""} saved — order ${res.data.customer_order.reference || ""} is Invoice Generated / Packed and the customer has been notified.`,
+              { duration: 6000 });
           } else {
             toast.success("Sale invoice created");
             if (res?.data?.loyalty && (res.data.loyalty.earned > 0 || res.data.loyalty.redeemed > 0)) {
@@ -1929,7 +2032,14 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
             prescriptionIdsRef.current = [];
           }
           if (id) saleIdemKeyRef.current = null;
-          if (id) { guard.allowLeave(); navigate(`/sale-invoices/${id}`); }
+          if (id && form.customer_order_id) {
+            try {
+              sessionStorage.removeItem(
+                `customer-order-prefill-${form.customer_order_id}`);
+            } catch { /* ignore */ }
+            guard.allowLeave();
+            navigate(`/online-orders/${form.customer_order_id}`);
+          } else if (id) { guard.allowLeave(); navigate(`/sale-invoices/${id}`); }
           else invoiceErrors.showMessage("Missing invoice ID from server response.");
         }
       } catch (err) {
@@ -2160,6 +2270,15 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         }}
       >
       <DraftRecoveryBanner guard={guard} />
+      {form.customer_order_id && !saleId && (
+        <div className="mx-2 mt-2 rounded-xl border border-emerald-700/30 bg-emerald-700/5 dark:bg-emerald-500/10 px-4 py-3 text-sm text-gray-800 dark:text-slate-200" role="status">
+          <strong>Online order {form.customer_order_reference || ""}</strong>
+          {" "}moved into this invoice. Nothing is saved yet — add discount or
+          change anything, then save. Saving marks the order{" "}
+          <strong>Invoice Generated / Packed</strong> and notifies the
+          customer&apos;s phone. Leaving without saving changes nothing.
+        </div>
+      )}
       <InvoiceErrorSummary errors={invoiceErrors} />
       {/* Header */}
       <div ref={formArrowRef} className={`sale-entry-header shrink-0 sticky top-0 z-20 border-b ${isDark ? "border-slate-700" : "border-gray-200"}`}>
@@ -2800,6 +2919,26 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
                   />
                 </div>
               </div>
+
+              {/* Delivery Fee (online orders) */}
+              {(form.customer_order_id || Number(form.delivery_fee) > 0) && (
+                <div className="flex items-center justify-between gap-1.5 pt-1">
+                  <label className={`font-semibold text-xs shrink-0 ${isDark ? "text-slate-400" : "text-gray-500"}`}>Delivery Fee</label>
+                  <input
+                    type="text"
+                    name="delivery_fee"
+                    value={form.delivery_fee ?? ""}
+                    onChange={handleHeaderChange}
+                    autoComplete="off"
+                    aria-label="Delivery fee"
+                    className={`w-24 h-6.5 border rounded-md px-2 text-right font-semibold text-xs ${
+                      isDark
+                        ? "border-slate-600 bg-slate-700 text-slate-200"
+                        : "border-gray-200 text-gray-800"
+                    }`}
+                  />
+                </div>
+              )}
 
               {/* Totals Banner */}
               <div

@@ -636,3 +636,158 @@ test('convert to retail invoice: SI invoice, fee in total, stock once, idempoten
     { method: 'POST', body: {} });
   assert.equal(del.json.status, 'delivered');
 });
+
+test('move to sale invoice: prefill only, save packs order, discount, dispatch, deliver', async () => {
+  const qtyBefore = Number(dbq(`SELECT quantity FROM products WHERE id=${P.otc};`));
+  const invBefore = Number(dbq('SELECT COUNT(*) FROM sale_invoices;'));
+  // 1 pack of 10 @ pack price 1800 -> prefill must be 10 UNITS @ 180.
+  const r = await importOrder(orderPayload({
+    lines: [{ product_id: P.otc, sell_kind: 'pack', qty: 1, price_seen: 1800 }],
+  }));
+  assert.equal(r.status, 201, r.text);
+  const id = r.json.id;
+  assert.equal(r.json.status, 'received');
+
+  // Move: prefill only — no invoice, no stock, no status change.
+  const pre = await api(adminToken,
+    `/api/customer-app/orders/${id}/invoice-prefill`, { method: 'POST', body: {} });
+  assert.equal(pre.status, 200, pre.text);
+  assert.equal(pre.json.customer_order_id, id);
+  assert.equal(pre.json.reference, r.json.reference);
+  assert.ok(pre.json.customer.id, 'named customer resolved for COD credit');
+  assert.equal(pre.json.delivery_fee, 150);
+  assert.equal(pre.json.items.length, 1);
+  assert.equal(pre.json.items[0].quantity, 10, 'quantity in units');
+  assert.equal(pre.json.items[0].price, 180, 'unit price');
+  assert.equal(Number(dbq('SELECT COUNT(*) FROM sale_invoices;')), invBefore,
+    'moving creates no invoice');
+  assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${P.otc};`)), qtyBefore,
+    'moving does not move stock');
+  const still = await api(adminToken, `/api/customer-app/orders/${id}`);
+  assert.equal(still.json.status, 'received', 'abandoning the form changes nothing');
+  assert.equal(still.json.sale_invoice_id, null);
+
+  // Save the invoice form with a 10% discount, linked to the order.
+  const save = await api(adminToken, '/api/sale-invoices', {
+    method: 'POST',
+    body: {
+      customer_id: pre.json.customer.id,
+      customer_order_id: id,
+      date: new Date().toISOString().slice(0, 10),
+      sale_type: 'retail',
+      wholesale_type: 'unit',
+      invoice_type: 'credit',
+      total_receive: 0,
+      payment_method: 'cash',
+      remarks: pre.json.remarks,
+      patient_name: pre.json.patient_name,
+      delivery_fee: pre.json.delivery_fee,
+      discount_percentage: 10,
+      items: pre.json.items.map((it) => ({
+        product_id: it.product_id,
+        pack_size: it.pack_size,
+        batch_number: it.batch_number || '',
+        is_unbatched: !it.batch_number,
+        expiry: it.expiry || '',
+        current_quantity: it.current_quantity,
+        quantity: it.quantity,
+        price: it.price,
+        item_discount_percentage: '',
+        sub_total: it.quantity * it.price,
+      })),
+    },
+  });
+  assert.equal(save.status, 201, save.text);
+  assert.equal(save.json.customer_order.status, 'invoiced');
+  assert.equal(save.json.customer_order.reference, r.json.reference);
+  const after = await api(adminToken, `/api/customer-app/orders/${id}`);
+  assert.equal(after.json.status, 'invoiced', 'save marks Invoice Generated / Packed');
+  assert.equal(after.json.sale_invoice.id, save.json.id);
+  assert.ok(after.json.invoiced_at);
+  // 1800 - 10% + 150 fee = 1770.
+  assert.equal(Number(dbq(`SELECT total FROM sale_invoices WHERE id=${save.json.id};`)), 1770);
+  assert.equal(Number(dbq(`SELECT quantity FROM products WHERE id=${P.otc};`)),
+    qtyBefore - 10, 'stock moves once, on save');
+
+  // Status doc the phone listens to carries stage + invoice number.
+  const { createRequire } = await import('node:module');
+  const require2 = createRequire(import.meta.url);
+  const { buildStatusDoc } = require2('../src/services/customerAppStatus.js');
+  const doc = buildStatusDoc(after.json, {});
+  assert.equal(doc.status, 'invoiced');
+  assert.match(doc.message, /Invoice generated/);
+  assert.equal(doc.sale_invoice_number, after.json.sale_invoice.posted_number);
+
+  // Double-invoice prevention: prefill and a second linked save refuse.
+  const pre2 = await api(adminToken,
+    `/api/customer-app/orders/${id}/invoice-prefill`, { method: 'POST', body: {} });
+  assert.equal(pre2.status, 422, pre2.text);
+  const save2 = await api(adminToken, '/api/sale-invoices', {
+    method: 'POST',
+    body: {
+      customer_id: pre.json.customer.id,
+      customer_order_id: id,
+      date: new Date().toISOString().slice(0, 10),
+      sale_type: 'retail', wholesale_type: 'unit',
+      invoice_type: 'credit', total_receive: 0, payment_method: 'cash',
+      items: [{
+        product_id: P.otc, pack_size: 10, batch_number: '', is_unbatched: true,
+        expiry: '', current_quantity: 1000, quantity: 1, price: 200,
+        item_discount_percentage: '', sub_total: 200,
+      }],
+    },
+  });
+  assert.equal(save2.status, 422, save2.text);
+  assert.equal(Number(dbq(
+    `SELECT COUNT(*) FROM sale_invoices WHERE order_request_id=${id};`)), 1);
+
+  // Dispatch -> deliver sync stages.
+  const disp = await api(adminToken, `/api/customer-app/orders/${id}/dispatched`,
+    { method: 'POST', body: {} });
+  assert.equal(disp.json.status, 'dispatched');
+  assert.ok(disp.json.dispatched_at);
+  const del = await api(adminToken, `/api/customer-app/orders/${id}/delivered`,
+    { method: 'POST', body: {} });
+  assert.equal(del.json.status, 'delivered');
+});
+
+test('deleting the linked invoice while packed returns order to accepted', async () => {
+  const r = await importOrder(orderPayload({
+    lines: [{ product_id: P.otc, sell_kind: 'unit', qty: 2, price_seen: 200 }],
+  }));
+  assert.equal(r.status, 201, r.text);
+  const id = r.json.id;
+  const pre = await api(adminToken,
+    `/api/customer-app/orders/${id}/invoice-prefill`, { method: 'POST', body: {} });
+  assert.equal(pre.status, 200, pre.text);
+  const save = await api(adminToken, '/api/sale-invoices', {
+    method: 'POST',
+    body: {
+      customer_id: pre.json.customer.id,
+      customer_order_id: id,
+      date: new Date().toISOString().slice(0, 10),
+      sale_type: 'retail', wholesale_type: 'unit',
+      invoice_type: 'credit', total_receive: 0, payment_method: 'cash',
+      delivery_fee: pre.json.delivery_fee,
+      items: pre.json.items.map((it) => ({
+        product_id: it.product_id, pack_size: it.pack_size,
+        batch_number: it.batch_number || '', is_unbatched: !it.batch_number,
+        expiry: it.expiry || '', current_quantity: it.current_quantity,
+        quantity: it.quantity, price: it.price,
+        item_discount_percentage: '', sub_total: it.quantity * it.price,
+      })),
+    },
+  });
+  assert.equal(save.status, 201, save.text);
+  const del = await api(adminToken, `/api/sale-invoices/${save.json.id}`,
+    { method: 'DELETE' });
+  assert.equal(del.status, 200, del.text);
+  assert.equal(del.json.customer_order.unlinked, true);
+  const after = await api(adminToken, `/api/customer-app/orders/${id}`);
+  assert.equal(after.json.status, 'accepted');
+  assert.equal(after.json.sale_invoice_id, null);
+  // And it can be moved to a fresh invoice again.
+  const pre2 = await api(adminToken,
+    `/api/customer-app/orders/${id}/invoice-prefill`, { method: 'POST', body: {} });
+  assert.equal(pre2.status, 200, pre2.text);
+});
