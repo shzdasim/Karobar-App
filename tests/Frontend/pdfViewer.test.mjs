@@ -28,9 +28,9 @@ test('media: tapping a PDF opens the in-chat viewer instead of downloading', () 
   assert.ok(media.includes('Tap to view'), 'the PDF card must say it opens instead of downloading');
 });
 
-test('media: non-PDF documents still download on tap', () => {
-  assert.ok(media.includes('download={name}'), 'non-PDF document cards must keep the download link with the filename');
-  assert.ok(media.includes('Tap to download'), 'non-PDF cards must still say download');
+test('media: non-PDF documents open the media viewer (download inside)', () => {
+  assert.ok(media.includes('viewer("document", name)'), 'non-PDF cards open WhatsAppMediaViewer');
+  assert.ok(media.includes('Tap to open'), 'non-PDF cards say open');
 });
 
 // --- The viewer shows the PDF with download + close ------------------------

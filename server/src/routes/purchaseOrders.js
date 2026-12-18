@@ -1064,7 +1064,8 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       `SELECT purchase_orders.*,
               ${totalAmountSub} AS total_amount,
               (SELECT COUNT(*) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_count,
-              (SELECT COALESCE(SUM(ordered_quantity), 0) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_sum_ordered_quantity
+              (SELECT COALESCE(SUM(ordered_quantity), 0) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS items_sum_ordered_quantity,
+              (SELECT COALESCE(SUM(ordered_quantity * 1.0 / CASE WHEN pack_size > 0 THEN pack_size ELSE 1 END), 0) FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id) AS total_packs
        FROM purchase_orders WHERE ${where.join(' AND ')}
        ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
       [...params, perPage, offset]);
@@ -1086,7 +1087,45 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       supplier: supById.get(Number(r.supplier_id)) || null,
       invoices_count: invCountByOrder.get(Number(r.id)) || 0,
     }));
-    res.json(paginate(req, Number(countRow.n), data, perPage, page));
+    // Card summary over ALL open orders (not just this page): value of
+    // goods ordered but not yet received = the supplier bills to plan
+    // cash for. Cancelled/received excluded; partially received counts
+    // only the remaining quantity. Respects the supplier search.
+    const summaryWhere = ["po.status IN ('ordered', 'partially_received')"];
+    const summaryParams = [];
+    if (supplier !== '') {
+      summaryWhere.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)`);
+      summaryParams.push(`%${supplier}%`);
+    }
+    const receivedSub = `(SELECT COALESCE(SUM(pii.unit_quantity), 0)
+       FROM purchase_invoice_items pii
+       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+       WHERE pi.purchase_order_id = po.id AND (pi.status IS NULL OR pi.status != 'reversed')
+         AND (pii.purchase_order_item_id = poi.id
+              OR (pii.purchase_order_item_id IS NULL AND pii.product_id = poi.product_id)))`;
+    const remainingExpr = `(CASE WHEN poi.ordered_quantity > ${receivedSub} THEN poi.ordered_quantity - ${receivedSub} ELSE 0 END)`;
+    const today = todayStr();
+    const [[sumRow]] = await pool.query(
+      `SELECT
+         COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 THEN po.id END) AS active_orders,
+         COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date IS NOT NULL AND po.expected_received_date < ? THEN po.id END) AS overdue_orders,
+         COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date = ? THEN po.id END) AS due_today_orders,
+         COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date > ? THEN po.id END) AS upcoming_orders,
+         COALESCE(SUM(${remainingExpr} * poi.unit_purchase_price * (1 - COALESCE(poi.item_discount_percentage, 0) / 100.0)), 0) AS committed_value,
+         COALESCE(SUM(${remainingExpr} * 1.0 / CASE WHEN poi.pack_size > 0 THEN poi.pack_size ELSE 1 END), 0) AS packs_in_pipeline
+       FROM purchase_orders po
+       LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
+       WHERE ${summaryWhere.join(' AND ')}`,
+      [today, today, today, ...summaryParams]);
+    const summary = {
+      active_orders: Number(sumRow?.active_orders || 0),
+      overdue_orders: Number(sumRow?.overdue_orders || 0),
+      due_today_orders: Number(sumRow?.due_today_orders || 0),
+      upcoming_orders: Number(sumRow?.upcoming_orders || 0),
+      committed_value: Math.round(Number(sumRow?.committed_value || 0) * 100) / 100,
+      packs_in_pipeline: Number(sumRow?.packs_in_pipeline || 0),
+    };
+    res.json({ ...paginate(req, Number(countRow.n), data, perPage, page), summary });
   } catch (e) { next(e); }
 });
 

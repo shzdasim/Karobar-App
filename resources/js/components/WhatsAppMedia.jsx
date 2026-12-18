@@ -20,13 +20,15 @@
 //   sticker -> <img>, small
 //   document -> card with the sender's filename + size. PDFs open in the
 //              in-chat viewer (PdfViewerModal.jsx) on tap; other documents
-//              still download on tap. The viewer download button keeps the
-//              old behaviour as a secondary action.
+//              open WhatsAppMediaViewer (text inline, others download).
+// Clicking an image/GIF/sticker/video opens WhatsAppMediaViewer full
+// screen (zoom/download/close) — WhatsApp-mobile behaviour.
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { DocumentIcon } from "@heroicons/react/24/outline";
+import { DocumentIcon, ArrowsPointingOutIcon } from "@heroicons/react/24/outline";
 import VoiceNotePlayer from "./VoiceNotePlayer.jsx";
 import PdfViewerModal from "./PdfViewerModal.jsx";
+import WhatsAppMediaViewer from "./WhatsAppMediaViewer.jsx";
 
 // One network fetch per message id per session, shared by every mount of
 // the same message (thread re-renders, popup + page both mounted).
@@ -86,6 +88,7 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   const [src, setSrc] = useState(null);
   const [failed, setFailed] = useState(false);
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -131,31 +134,41 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   const notifyLoaded = () => {
     if (typeof onMediaLoad === "function") onMediaLoad();
   };
+  const openViewer = () => setViewerOpen(true);
+  const viewer = (kind, name) =>
+    viewerOpen ? (
+      <WhatsAppMediaViewer
+        src={src}
+        kind={kind}
+        name={name}
+        size={formatBytes(m.media_size)}
+        caption={m.body || ""}
+        mime={mime}
+        onClose={() => setViewerOpen(false)}
+      />
+    ) : null;
 
   if (type === "gif") {
     return (
-      <video
-        src={src}
-        loop
-        muted
-        autoPlay
-        playsInline
-        preload="metadata"
-        onLoadedMetadata={notifyLoaded}
-        className="max-h-64 w-full rounded-lg object-contain bg-black/10 dark:bg-white/10"
-      />
+      <>
+        <button type="button" onClick={openViewer} aria-label="Open GIF full screen" title="Click to open" className="block w-full cursor-zoom-in">
+          <video src={src} loop muted autoPlay playsInline preload="metadata" onLoadedMetadata={notifyLoaded} className="pointer-events-none max-h-64 w-full rounded-lg object-contain bg-black/10 dark:bg-white/10" />
+        </button>
+        {viewer("gif", m.media_name || fallbackName(m))}
+      </>
     );
   }
   if (type === "video" || mime.startsWith("video/")) {
     return (
-      <video
-        src={src}
-        controls
-        playsInline
-        preload="metadata"
-        onLoadedMetadata={notifyLoaded}
-        className="max-h-64 w-full rounded-lg object-contain bg-black"
-      />
+      <>
+        <span className="relative block">
+          <video src={src} controls playsInline preload="metadata" onLoadedMetadata={notifyLoaded} onDoubleClick={openViewer} title="Double-click to open full screen" className="max-h-64 w-full rounded-lg object-contain bg-black" />
+          <button type="button" onClick={openViewer} aria-label="Open video full screen" title="Open full screen" className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75">
+            <ArrowsPointingOutIcon className="h-[18px] w-[18px]" aria-hidden="true" />
+          </button>
+        </span>
+        {viewer("video", m.media_name || fallbackName(m))}
+      </>
     );
   }
   if (type === "audio" || mime.startsWith("audio/")) {
@@ -169,12 +182,12 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
   }
   if (type === "sticker") {
     return (
-      <img
-        src={src}
-        alt="Sticker"
-        onLoad={notifyLoaded}
-        className="h-28 w-28 object-contain"
-      />
+      <>
+        <button type="button" onClick={openViewer} aria-label="Open sticker full screen" title="Click to open" className="cursor-zoom-in">
+          <img src={src} alt="Sticker" onLoad={notifyLoaded} className="h-28 w-28 object-contain" />
+        </button>
+        {viewer("sticker", m.media_name || fallbackName(m))}
+      </>
     );
   }
   if (type === "document" || mime === "application/pdf" || mime.startsWith("application/") || mime.startsWith("text/")) {
@@ -214,31 +227,35 @@ export default function WhatsAppMedia({ message, onMediaLoad }) {
       );
     }
     return (
-      <a
-        href={src}
-        download={name}
-        className="flex items-center gap-2.5 rounded-lg bg-black/5 dark:bg-white/10 px-3 py-2.5 hover:bg-black/10 dark:hover:bg-white/15"
-      >
-        <DocumentIcon className="h-6 w-6 shrink-0 text-[#008069] dark:text-[#25D366]" aria-hidden="true" />
-        <span className="min-w-0">
-          <span className="block truncate text-[13px] font-medium">
-            {name}
+      <>
+        <button type="button" onClick={openViewer} className="flex w-full items-center gap-2.5 rounded-lg bg-black/5 dark:bg-white/10 px-3 py-2.5 text-left hover:bg-black/10 dark:hover:bg-white/15">
+          <DocumentIcon className="h-6 w-6 shrink-0 text-[#008069] dark:text-[#25D366]" aria-hidden="true" />
+          <span className="min-w-0">
+            <span className="block truncate text-[13px] font-medium">{name}</span>
+            <span className="block text-[11px] text-[#667781] dark:text-[#8696A0]">
+              {size ? `${size} · ` : ""}Tap to open
+            </span>
           </span>
-          <span className="block text-[11px] text-[#667781] dark:text-[#8696A0]">
-            {size ? `${size} · ` : ""}Tap to download
-          </span>
-        </span>
-      </a>
+        </button>
+        {viewer("document", name)}
+      </>
     );
   }
-  // image (and anything else with an image mime): show the picture.
+  // image (and anything else with an image mime): click opens the full
+  // viewer; drag still attaches it as a prescription on a sale invoice.
+  const imageName = m.media_name || fallbackName(m);
   return (
-    <img
-      src={src}
-      alt={m.body || label}
-      onLoad={notifyLoaded}
-      {...mediaDragProps(m, m.media_name || `prescription-${m.id}.${String(mime).split("/")[1] || "jpg"}`)}
-      className="max-h-64 w-full cursor-grab rounded-lg object-contain bg-black/5 dark:bg-white/5"
-    />
+    <>
+      <button type="button" onClick={openViewer} aria-label="Open image full screen" title="Click to open · drag onto a sale invoice to attach as prescription" className="block w-full cursor-zoom-in">
+        <img
+          src={src}
+          alt={m.body || label}
+          onLoad={notifyLoaded}
+          {...mediaDragProps(m, m.media_name || `prescription-${m.id}.${String(mime).split("/")[1] || "jpg"}`)}
+          className="max-h-64 w-full rounded-lg object-contain bg-black/5 dark:bg-white/5"
+        />
+      </button>
+      {viewer("image", imageName)}
+    </>
   );
 }

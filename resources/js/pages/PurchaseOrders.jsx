@@ -600,7 +600,7 @@ export default function PurchaseOrders() {
     let totalPacks = 0;
     let totalItems = 0;
 
-    visibleOrders.forEach(po => {
+    visibleOrders.filter(po => po.status !== 'cancelled').forEach(po => {
       const urg = getDeliveryUrgency(po.expected_received_date, po.status);
       if (urg.type === 'overdue') overdue++;
       else if (urg.type === 'today') today++;
@@ -611,14 +611,17 @@ export default function PurchaseOrders() {
       totalItems += Number(po.items_count || 0);
     });
 
+    // Server summary covers ALL open orders; the page-local sums above
+    // are only a fallback for an older server response.
+    const sum = listing?.summary;
     return {
       total: listing?.total ?? visibleOrders.length,
-      active: visibleOrders.length,
-      overdue,
-      today,
-      upcoming,
-      totalCommitted,
-      totalPacks,
+      active: sum ? Number(sum.active_orders || 0) : visibleOrders.filter(po => po.status !== 'cancelled').length,
+      overdue: sum ? Number(sum.overdue_orders || 0) : overdue,
+      today: sum ? Number(sum.due_today_orders || 0) : today,
+      upcoming: sum ? Number(sum.upcoming_orders || 0) : upcoming,
+      totalCommitted: sum ? Number(sum.committed_value || 0) : totalCommitted,
+      totalPacks: sum ? Number(sum.packs_in_pipeline || 0) : totalPacks,
       totalItems,
     };
   }, [visibleOrders, listing]);
@@ -809,10 +812,10 @@ export default function PurchaseOrders() {
             </div>
           </div>
 
-          <div className="g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between">
+          <div className="g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between" title="Value of goods ordered but not yet received on open purchase orders. When these deliveries arrive, this is roughly the supplier bill to pay — use it to plan cash. Cancelled and fully received orders are not counted; partly received orders count only what is still to come.">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                Committed Value
+                Still to Receive (Value)
               </span>
               <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
                 <BanknotesIcon className="w-4 h-4" />
@@ -823,7 +826,7 @@ export default function PurchaseOrders() {
                 {formatCurrency(counts.totalCommitted)}
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Total committed purchase value
+                Ordered, not yet received — plan cash for these supplier bills
               </p>
             </div>
           </div>
@@ -839,10 +842,10 @@ export default function PurchaseOrders() {
             </div>
             <div>
               <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
-                {Number(counts.totalPacks).toLocaleString()}
+                {Number(counts.totalPacks).toLocaleString(undefined, { maximumFractionDigits: 1 })}
               </p>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Total packs awaiting delivery
+                Packs still to arrive on open orders
               </p>
             </div>
           </div>
@@ -1021,7 +1024,7 @@ export default function PurchaseOrders() {
                   {' • '}
                   {Number(daySupplyStats?.totalPacks || 0).toLocaleString()} packs
                   {' • '}
-                  {formatCurrency(daySupplyStats?.totalAmount || 0)} committed value
+                  {formatCurrency(daySupplyStats?.totalAmount || 0)} still to receive
                 </span>
               </div>
               <button
