@@ -1602,7 +1602,7 @@ export default function ProductBatchWorkbench() {
                 </div>
               </div>
             ) : (
-              <table className="w-full text-left border-collapse text-xs">
+              <table className="index-table w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
                     <th className="py-2 px-2.5 font-semibold">Batch & Exp</th>
@@ -1842,7 +1842,7 @@ export default function ProductBatchWorkbench() {
 
         {/* Global Batches Table */}
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="index-table w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                 <th className="py-2.5 px-3.5 font-semibold">Product</th>

@@ -726,7 +726,7 @@ export default function AccountsPage() {
 
           {/* Transaction table */}
           <div className="overflow-x-auto">
-            <table className="w-full text-sm min-w-[640px]">
+            <table className="index-table w-full text-sm min-w-[640px]">
               <thead>
                 <tr className={`border-b text-xs font-semibold uppercase tracking-wide ${isDark ? "border-slate-700 bg-slate-800/60 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"}`}>
                   <th className="py-3 px-4 text-left">Date</th>

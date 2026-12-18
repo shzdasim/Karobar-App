@@ -529,7 +529,7 @@ export default function NearExpiryProductReport() {
                   aria-label="Near expiry products"
                   aria-busy={loading}
                 >
-                  <table className="report-table">
+                  <table className="index-table report-table">
                     <thead>
                       <tr>
                         <th scope="col">#</th>

@@ -462,7 +462,7 @@ export default function CostOfSaleReport() {
           aria-label="Cost of sale by day"
           aria-busy={loading}
         >
-          <table className="report-table report-table-medium">
+          <table className="index-table report-table report-table-medium">
             <thead>
               <tr>
                 <th scope="col">Date</th>

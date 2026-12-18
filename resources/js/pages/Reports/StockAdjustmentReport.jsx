@@ -436,7 +436,7 @@ export default function StockAdjustmentReport() {
               aria-label="Stock adjustments"
               aria-busy={loading}
             >
-              <table className="report-table report-table-wide">
+              <table className="index-table report-table report-table-wide">
                 <thead>
                   <tr>
                     <th scope="col">#</th>

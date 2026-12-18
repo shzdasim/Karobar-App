@@ -274,7 +274,7 @@ export default function VisitHistory() {
         </div>
       ) : (
         <GlassCard className="p-4 overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="index-table w-full text-xs text-left">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-700 text-slate-500">
                 <th className="py-2 pr-3">Booker</th>

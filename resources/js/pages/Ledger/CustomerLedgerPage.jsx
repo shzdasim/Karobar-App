@@ -1103,7 +1103,7 @@ return (
         </div>
 
         <div className="ledger-table-scroll" role="region" aria-label="Customer ledger entries" tabIndex={0}>
-          <table className="w-full text-xs tabular-nums border-collapse">
+          <table className="index-table w-full text-xs tabular-nums border-collapse">
             <thead className={`sticky top-0 z-10 border-b ${isDark ? "bg-slate-700" : "bg-gray-100"}`}>
               <tr className="text-left text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400">
                 <th className="px-2 py-2 w-20 text-center font-semibold">Paid</th>

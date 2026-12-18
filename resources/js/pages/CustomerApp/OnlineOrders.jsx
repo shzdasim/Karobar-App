@@ -238,7 +238,7 @@ export default function OnlineOrders() {
             role="button"
             tabIndex={0}
             aria-pressed={channel === "customer_app"}
-            aria-label={`Show ${ch === "customer_app" ? "Customer App" : "Booker"} orders awaiting action`}
+            aria-label="Show Customer App orders awaiting action"
             onClick={() => { setChannel("customer_app"); setPage(1); }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -262,7 +262,7 @@ export default function OnlineOrders() {
             role="button"
             tabIndex={0}
             aria-pressed={channel === "booker"}
-            aria-label={`Show ${ch === "customer_app" ? "Customer App" : "Booker"} orders awaiting action`}
+            aria-label="Show Booker orders awaiting action"
             onClick={() => { setChannel("booker"); setPage(1); }}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -328,7 +328,7 @@ export default function OnlineOrders() {
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
-          <table className="w-full text-sm">
+          <table className="index-table w-full text-sm">
             <thead>
               <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-slate-400">
                 <th className="px-4 py-3">Reference</th>

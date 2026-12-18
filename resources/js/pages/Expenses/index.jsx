@@ -763,7 +763,7 @@ export default function ExpensesIndex() {
       {/* Expenses Table Card (Fully Responsive Scroll) */}
       <div className="w-full overflow-hidden rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-gray-100 dark:border-slate-800 shadow-sm backdrop-blur-xl">
         <div className="w-full overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[680px]">
+          <table className="index-table w-full text-left border-collapse min-w-[680px]">
             <thead>
               <tr className="border-b border-gray-100 dark:border-slate-800/80 bg-gray-50/50 dark:bg-slate-800/30 text-[11px] font-semibold text-gray-500 dark:text-slate-400 uppercase tracking-wider">
                 <th className="py-3 px-4">Date / Number</th>

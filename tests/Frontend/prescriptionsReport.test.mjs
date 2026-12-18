@@ -36,7 +36,7 @@ test('page gates on report.prescriptions and follows report design', () => {
   assert.match(page, /className="products-heading"/);
   assert.match(page, /className="products-filter-panel"/);
   assert.match(page, /className="report-filters"/);
-  assert.match(page, /className="report-table report-table-wide"/);
+  assert.match(page, /className="index-table report-table report-table-wide"/);
   assert.match(page, /import ReportPagination from "\.\/ReportPagination\.jsx"/);
   assert.match(page, /<ReportPagination/);
 });

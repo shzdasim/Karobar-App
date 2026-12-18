@@ -136,3 +136,10 @@ test("nav entry always visible in Sales; badge from hook", () => {
   const routes = read("resources/js/routes/index.jsx");
   assert.match(routes, /path="\/online-orders"/);
 });
+
+test("desk channel cards: aria labels defined (no undefined ch ReferenceError)", () => {
+  const desk = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
+  assert.match(desk, /aria-label="Show Customer App orders awaiting action"/);
+  assert.match(desk, /aria-label="Show Booker orders awaiting action"/);
+  assert.doesNotMatch(desk, /\$\{ch ===/);
+});

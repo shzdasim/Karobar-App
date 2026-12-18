@@ -304,7 +304,7 @@ export default function RefillsPage() {
                 </p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="index-table w-full text-sm">
                     <thead>
                       <tr className="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-slate-400">
                         <th className="py-2 pr-3">Patient</th><th className="py-2 pr-3">Medicine</th>
@@ -378,7 +378,7 @@ export default function RefillsPage() {
       {tab === "plans" && (
         <div className={cardClass}>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead>
                 <tr className="text-left text-[11px] uppercase tracking-wide text-gray-500 dark:text-slate-400">
                   <th className="py-2 pr-3">Patient</th><th className="py-2 pr-3">Medicine</th>

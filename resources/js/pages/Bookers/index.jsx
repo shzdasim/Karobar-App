@@ -1023,7 +1023,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
 
           {/* Bookers Table */}
           <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead>
                 <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
                   <th className="px-4 py-3">Booker</th>
@@ -1197,7 +1197,7 @@ export default function BookersIndex({ initialTab = null } = {}) {
             </div>
 
             <div className="overflow-x-auto rounded-xl border border-gray-200/80 dark:border-slate-700/80">
-              <table className="w-full text-sm">
+              <table className="index-table w-full text-sm">
                 <thead>
                   <tr className="bg-gray-50/80 dark:bg-slate-800/70 border-b border-gray-200/80 dark:border-slate-700 text-left text-[11px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
                     <th className="px-4 py-3">Booker</th>

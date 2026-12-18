@@ -505,7 +505,7 @@ export default function PurchaseDetailReport() {
 
               {/* Items table */}
               <div className="report-invoice-table-scroll">
-                <table className="report-table">
+                <table className="index-table report-table">
                   <thead>
                     <tr>
                       <th scope="col">Product Name</th>

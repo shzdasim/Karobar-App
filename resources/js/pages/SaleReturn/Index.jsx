@@ -446,7 +446,7 @@ export default function SaleReturnsIndex() {
         </div>
 
         <div className="max-h-[65vh] overflow-auto">
-          <table className="w-full text-sm">
+          <table className="index-table w-full text-sm">
             <thead className="sticky top-0 bg-white dark:bg-slate-800 z-10 shadow-xs">
               <tr className="text-left">
                 <th className="px-3 py-2 font-semibold text-gray-600 dark:text-gray-300 text-xs uppercase tracking-wider">#</th>
@@ -807,7 +807,7 @@ export default function SaleReturnsIndex() {
                 </div>
 
                 <div className={`rounded-xl border overflow-x-auto ${isDark ? "border-slate-700" : "border-gray-200"}`}>
-                  <table className="w-full text-xs text-left">
+                  <table className="index-table w-full text-xs text-left">
                     <thead className={isDark ? "bg-slate-800 text-slate-300 border-b border-slate-700" : "bg-gray-50 text-gray-600 border-b border-gray-200"}>
                       <tr>
                         <th className="px-3 py-2.5 font-semibold">#</th>

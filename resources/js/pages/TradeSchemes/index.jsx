@@ -302,7 +302,7 @@ export default function TradeSchemesIndex() {
 
       <GlassCard>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left border-collapse">
+          <table className="index-table w-full text-xs text-left border-collapse">
             <thead>
               <tr className="border-b text-[10px] font-bold uppercase tracking-wider bg-gray-50 dark:bg-slate-800 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-700">
                 <th className="px-4 py-2.5 w-24">Status</th>

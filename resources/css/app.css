@@ -6597,12 +6597,7 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
    menu. Menu colours come from the global --color-* tokens so every theme
    (Apothecary light/dark, Glass gem workspaces, Windows, Neumorphism)
    re-skins it without per-theme rules.
-   Debit rows = settled/cash side (emerald, matching the Debit badge);
-   credit rows = udhar/open side (amber, matching the Credit badge).
-   Tint is mixed into --color-surface so text keeps its themed ink and
-   stays readable; the 3px left bar carries the distinction even where a
-   theme's surface is translucent glass. Reversed rows override both with
-   a muted neutral treatment.
+   Row colours: none — plain unified index-table design (end of file).
    ========================================================================== */
 .row-actions { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .row-actions .products-row-action { flex: none; }
@@ -6633,20 +6628,74 @@ html:not([data-btn-style]) :is(.theme-btn-success, .products-action-success) {
 .row-actions-item-disabled { opacity: .45; cursor: not-allowed; }
 .row-actions-item-disabled:hover { background: transparent; }
 
-tr.row-debit > td { background: color-mix(in srgb, var(--color-success-fg) 7%, var(--color-surface)); }
-tr.row-credit > td { background: color-mix(in srgb, var(--color-warning-fg) 9%, var(--color-surface)); }
-tr.row-debit:hover > td { background: color-mix(in srgb, var(--color-success-fg) 13%, var(--color-surface)); }
-tr.row-credit:hover > td { background: color-mix(in srgb, var(--color-warning-fg) 16%, var(--color-surface)); }
-tr.row-debit > td:first-child { box-shadow: inset 3px 0 0 var(--color-success-solid); }
-tr.row-credit > td:first-child { box-shadow: inset 3px 0 0 var(--color-warning-fg); }
-/* Reversed/voided: muted neutral wins over debit/credit. */
-tr.row-reversed > td { background: color-mix(in srgb, var(--color-neutral-fg) 8%, var(--color-surface)); }
-tr.row-reversed:hover > td { background: color-mix(in srgb, var(--color-neutral-fg) 13%, var(--color-surface)); }
-tr.row-reversed > td:first-child { box-shadow: inset 3px 0 0 var(--color-neutral-solid); }
-/* Unsaved ledger rows keep their amber pending treatment over Dr/Cr. */
-tr[data-pending="true"] > td { background: color-mix(in srgb, var(--color-warning-fg) 14%, var(--color-surface)); }
-tr[data-pending="true"] > td:first-child { box-shadow: inset 3px 0 0 var(--color-warning-fg); }
+/* Debit/credit row tints removed 2026-12-18: index tables are one plain
+   design (see .index-table at end of file); badges still carry Dr/Cr. */
 @media print {
   tr.row-debit > td, tr.row-credit > td, tr.row-reversed > td { background: transparent; box-shadow: none; }
   .row-actions-menu { display: none; }
+}
+
+/* ==========================================================================
+   Unified index-table design (Malik, 2026-12-18): every index/list/report/
+   ledger table shares ONE plain design — plain white background in light
+   mode, one header/row/hover/border/spacing/action scheme, no per-page
+   colour scheme and no debit/credit row tints. Dark mode keeps the same
+   design on a dark surface so text stays readable (iron rule). Scoped to
+   .index-table (tagged on list-page tables only) so entry-form repeater
+   tables, print tables and modal tables keep their own layouts.
+   ========================================================================== */
+table.index-table {
+  --it-bg: #FFFFFF; --it-head-bg: #F8FAFC; --it-hover: #F1F5F9;
+  --it-ink: #111827; --it-muted: #475569; --it-border: #E2E8F0;
+  width: 100%; border-collapse: separate; border-spacing: 0;
+  background: var(--it-bg) !important; color: var(--it-ink);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.dark table.index-table {
+  --it-bg: #131B24; --it-head-bg: #1A2430; --it-hover: #1E2A36;
+  --it-ink: #F1F5F9; --it-muted: #CBD5E1; --it-border: #283543;
+}
+/* Scroll wrapper directly holding an index table: same plain background. */
+div:has(> table.index-table) { background: #FFFFFF; }
+.dark div:has(> table.index-table) { background: #131B24; }
+table.index-table thead th {
+  position: sticky; top: 0; z-index: 5;
+  padding: 10px 12px; white-space: nowrap;
+  font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--it-muted) !important; background: var(--it-head-bg) !important;
+  border: 0; border-bottom: 1px solid var(--it-border);
+}
+:where(table.index-table) thead th { text-align: left; }
+table.index-table tbody td, table.index-table tfoot td {
+  padding: 10px 12px; vertical-align: middle; height: auto;
+  background: var(--it-bg) !important;
+  border: 0; border-bottom: 1px solid var(--it-border); border-radius: 0;
+  box-shadow: none;
+}
+:where(table.index-table) tbody td { color: var(--it-ink); }
+table.index-table tbody tr:hover td { background: var(--it-hover) !important; }
+table.index-table tbody tr:is([aria-selected="true"], .is-selected) td { background: var(--it-hover) !important; }
+table.index-table tfoot td { background: var(--it-head-bg) !important; font-weight: 600; border-top: 1px solid var(--it-border); border-bottom: 0; }
+/* Debit/credit/reversed/pending rows: same plain row, no tint or left bar. */
+table.index-table tr:is(.row-debit, .row-credit, .row-reversed, [data-pending="true"]) > td {
+  background: var(--it-bg) !important; box-shadow: none;
+}
+table.index-table tr:is(.row-debit, .row-credit, .row-reversed, [data-pending="true"]):hover > td {
+  background: var(--it-hover) !important;
+}
+/* Same row actions everywhere: View/Edit/Share icons + More, one size. */
+table.index-table .products-row-action {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0; border-radius: 6px;
+  color: var(--it-muted); background: transparent; box-shadow: none;
+}
+table.index-table .products-row-action:hover:not(:disabled) { color: var(--it-ink); background: var(--it-hover); }
+table.index-table .products-row-action svg { width: 16px; height: 16px; margin: 0; }
+table.index-table .products-row-delete:hover:not(:disabled),
+table.index-table .products-row-action-danger:hover:not(:disabled) { color: var(--color-danger-fg); }
+@media print {
+  table.index-table, table.index-table thead th, table.index-table tbody td, table.index-table tfoot td {
+    background: #FFFFFF !important; color: #000000 !important;
+  }
+  table.index-table thead th { position: static; }
 }

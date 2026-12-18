@@ -258,7 +258,7 @@ export default function AdvanceTaxReport() {
               ))}
             </div>
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-xs">
+              <table className="index-table w-full text-xs">
                 <thead>
                   <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-800">
                     <th className="py-1.5 pr-3 font-semibold">Month</th>
@@ -285,7 +285,7 @@ export default function AdvanceTaxReport() {
               {[["By supplier (paid)", annual.by_supplier], ["By customer (collected)", annual.by_customer]].map(([title, rows]) => (
                 <div key={title} className="overflow-x-auto">
                   <h4 className="text-xs font-bold text-gray-900 dark:text-slate-100 mb-1">{title}</h4>
-                  <table className="w-full text-xs">
+                  <table className="index-table w-full text-xs">
                     <tbody>
                       {(rows || []).map((p) => (
                         <tr key={`${p.party_id}-${p.party_name}`} className="border-b border-gray-100 dark:border-slate-800 text-gray-700 dark:text-slate-300">
@@ -348,7 +348,7 @@ export default function AdvanceTaxReport() {
         </p>
         {deposits.length > 0 && (
           <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-xs">
+            <table className="index-table w-full text-xs">
               <thead>
                 <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-800">
                   <th className="py-1.5 pr-3 font-semibold">Date</th>
@@ -383,7 +383,7 @@ export default function AdvanceTaxReport() {
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table className="index-table w-full text-xs">
               <thead>
                 <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-800">
                   <th className="py-1.5 pr-3 font-semibold">Date</th>

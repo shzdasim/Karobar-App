@@ -712,7 +712,7 @@ useEffect(() => {
         </div>
 
         <div className="products-table-scroll" tabIndex={0} role="region" aria-label="Product inventory" aria-busy={loading}>
-          <table className="products-table">
+          <table className="index-table products-table">
             <thead>
               <tr className="text-left">
                 <th scope="col" className="w-12 pb-2 pl-3">

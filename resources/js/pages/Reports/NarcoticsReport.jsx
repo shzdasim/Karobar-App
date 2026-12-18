@@ -622,7 +622,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "chronological" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>#</th><th>Date</th><th>Drug / Product</th><th>Event / Voucher</th>
@@ -663,7 +663,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "ledger" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>Product</th><th>Batches</th><th>Opening</th><th>Purchased</th>
@@ -697,7 +697,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "dispensing" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>Date</th><th>Invoice</th><th>Product</th><th>Qty</th><th>Patient</th>
@@ -736,7 +736,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "procurement" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>Date</th><th>GRN</th><th>Supplier</th><th>Product</th><th>Batch / Expiry</th><th>Qty In</th><th>Bill No.</th>
@@ -764,7 +764,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "destruction" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>Date</th><th>Event</th><th>Document</th><th>Product</th><th>Batch</th>
@@ -795,7 +795,7 @@ export default function NarcoticsReport() {
 
       {!loading && activeTab === "batches" && (
         <div className="report-invoice-table-scroll">
-          <table className="report-table">
+          <table className="index-table report-table">
             <thead>
               <tr>
                 <th>Product</th><th>Batch</th><th>Expiry</th><th>Days Left</th>

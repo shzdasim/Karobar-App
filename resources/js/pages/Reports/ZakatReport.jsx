@@ -49,7 +49,7 @@ function LinesTable({ title, lines, countedLabel }) {
     <div>
       <h4 className="text-sm font-bold text-gray-900 dark:text-slate-100 mb-2">{title}</h4>
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+        <table className="index-table w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
               <th className="py-1.5 pr-2">Item</th>
@@ -462,7 +462,7 @@ export default function ZakatReport() {
               <h4 className="text-sm font-bold text-gray-900 dark:text-slate-100">Payments</h4>
               {s.payments.length > 0 && (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="index-table w-full text-sm">
                     <thead>
                       <tr className="text-left text-xs text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
                         <th className="py-1.5 pr-2">Date</th><th className="py-1.5 pr-2">Recipient</th>
@@ -562,7 +562,7 @@ export default function ZakatReport() {
             Year comparison (finalised)
           </h4>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="index-table w-full text-sm">
               <thead>
                 <tr className="text-left text-xs text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-700">
                   <th className="py-1.5 pr-2">Date</th>

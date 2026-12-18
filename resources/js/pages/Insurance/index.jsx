@@ -343,7 +343,7 @@ export default function InsurancePage() {
             ))}
           </div>
           {(report?.by_payer || []).length > 0 && (
-            <table className="mt-4 w-full text-xs">
+            <table className="index-table mt-4 w-full text-xs">
               <thead>
                 <tr className="text-left text-gray-500 dark:text-slate-400">
                   <th className="py-1 pr-2">Payer</th><th className="py-1 pr-2">Claims</th>
@@ -390,7 +390,7 @@ export default function InsurancePage() {
                   </button>
                 )}
               </p>
-              <table className="w-full text-xs min-w-[760px]">
+              <table className="index-table w-full text-xs min-w-[760px]">
                 <thead>
                   <tr className="text-left text-gray-500 dark:text-slate-400">
                     <th className="py-1 pr-2">Claim</th><th className="py-1 pr-2">Customer</th>
@@ -639,7 +639,7 @@ export default function InsurancePage() {
                   Balance {fmtRs(ledgerPayer.balance)}
                 </span>
               </div>
-              <table className="mt-2 w-full text-xs">
+              <table className="index-table mt-2 w-full text-xs">
                 <tbody>
                   {(ledgerPayer.entries || []).map((e) => (
                     <tr key={e.id} className="border-t border-gray-100 dark:border-slate-800 font-semibold text-gray-700 dark:text-slate-300">

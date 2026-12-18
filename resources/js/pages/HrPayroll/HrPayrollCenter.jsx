@@ -1014,7 +1014,7 @@ export default function HrPayrollCenter() {
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-            <table className="w-full text-xs text-left">
+            <table className="index-table w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Employee</th>
@@ -1343,7 +1343,7 @@ export default function HrPayrollCenter() {
           </div>
 
           <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-            <table className="w-full text-xs text-left">
+            <table className="index-table w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Employee & Shift</th>
@@ -1614,7 +1614,7 @@ export default function HrPayrollCenter() {
 
                 {/* Payslips Table */}
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-                  <table className="w-full text-xs text-left">
+                  <table className="index-table w-full text-xs text-left">
                     <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                       <tr>
                         <th className="py-2.5 px-3">Employee</th>
@@ -1790,7 +1790,7 @@ export default function HrPayrollCenter() {
             </div>
 
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-              <table className="w-full text-xs text-left">
+              <table className="index-table w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                   <tr>
                     <th className="py-2 px-3">Voucher #</th>
@@ -1942,7 +1942,7 @@ export default function HrPayrollCenter() {
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-            <table className="w-full text-xs text-left">
+            <table className="index-table w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Salesman / Cashier</th>

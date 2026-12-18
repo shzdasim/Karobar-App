@@ -583,7 +583,7 @@ export default function PaymentsPage() {
       {/* ── Payments Table ──────────────────────────────────────────────── */}
       <GlassCard className="overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] text-sm">
+          <table className="index-table w-full min-w-[880px] text-sm">
             <thead>
               <tr className={`border-b text-xs font-semibold uppercase tracking-wide ${isDark ? "border-slate-700 bg-slate-800/60 text-slate-400" : "border-slate-200 bg-slate-50 text-slate-500"}`}>
                 <th className="py-3 px-4 text-left">Payment #</th>
@@ -960,7 +960,7 @@ export default function PaymentsPage() {
                     isDark ? "border-slate-700" : "border-gray-200"
                   }`}
                 >
-                  <table className="w-full text-left text-xs min-w-[540px]">
+                  <table className="index-table w-full text-left text-xs min-w-[540px]">
                     <thead
                       className={`sticky top-0 border-b ${
                         isDark ? "bg-slate-800 text-slate-300 border-slate-700" : "bg-gray-50 text-gray-600 border-gray-200"

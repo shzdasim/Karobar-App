@@ -39,7 +39,7 @@ function CustomerTable({ title, rows, showExpiry }) {
         <p className="text-xs text-gray-500 dark:text-slate-400">Nothing to show yet.</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+          <table className="index-table w-full text-xs">
             <thead>
               <tr className="text-left text-gray-500 dark:text-slate-400 border-b border-gray-200 dark:border-slate-800">
                 <th className="py-1.5 pr-3 font-semibold">Customer</th>
