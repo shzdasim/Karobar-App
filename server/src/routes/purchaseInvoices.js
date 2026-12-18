@@ -744,13 +744,10 @@ router.post('/', requirePerm('purchase-invoice.create'), async (req, res, next) 
               ],
             });
           }
-          if (prevUsedBonus + reqBonus > line.remaining_bonus) {
-            vfail({
-              [`items.${idx}.unit_bonus`]: [
-                `Only ${line.remaining_bonus} bonus units remain to be received for ${line.product_name}.`
-              ],
-            });
-          }
+          // Malik (2026-12-18): bonus beyond the PO's ordered bonus is
+          // allowed (supplier bonus often isn't on the order) — no cap
+          // here; paid qty above keeps its remaining cap. Bonus stocks
+          // in free and avg_price spreads net cost over paid + bonus.
           usedQty.set(Number(line.id), prevUsed + reqQty);
           usedBonus.set(Number(line.id), prevUsedBonus + reqBonus);
         }

@@ -748,13 +748,15 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
         // Malik (2026-12-17): extra product not on the PO is receivable
         // on the same receipt (purchase_order_item_id NULL, entered
         // prices/batch, no remaining cap, PO completion unchanged).
-        // Ordered lines keep their remaining qty/bonus caps.
+        // Ordered lines keep their remaining paid-qty cap.
+        // Malik (2026-12-18): bonus is NOT capped by the PO — supplier
+        // may give bonus that was never ordered (ordered bonus 0), and
+        // the user must be able to add it on receive. Bonus stocks in
+        // free: sub_total charges paid units only and avg_price spreads
+        // the net cost over paid + bonus (invoiceCalc), so cost/stock
+        // stay correct. PO completion still only needs ordered bonus.
         if (line && qty > line.remaining_quantity) {
           errors[`items.${i}.unit_quantity`] = [`Only ${line.remaining_quantity} units remain to be received for ${line.product_name} (ordered ${line.ordered_quantity}, already received ${line.received_quantity}).`];
-          continue;
-        }
-        if (line && bonus > line.remaining_bonus) {
-          errors[`items.${i}.unit_bonus`] = [`Only ${line.remaining_bonus} bonus units remain to be received for ${line.product_name}.`];
           continue;
         }
         if (qty + bonus <= 0) continue;
@@ -1030,13 +1032,69 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       }
       where.push('purchase_orders.status = ?');
       params.push(statusParam);
-    } else {
-      where.push("purchase_orders.status NOT IN ('received', 'partially_received')");
     }
+    // No explicit status: the default list is decided below, once the
+    // still-to-receive expression exists. "All" must mean still to
+    // receive (matching the Active / All count), not every row that is
+    // not received — cancelled and fully invoiced orders made the list
+    // total disagree with its own tab count (Malik, 2026-12-18).
     const supplier = String(req.query.supplier ?? req.query.search ?? req.query.q ?? '').trim();
     if (supplier !== '') {
       where.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = purchase_orders.supplier_id AND s.name LIKE ?)`);
       params.push(`%${supplier}%`);
+    }
+    // Malik 2026-12-18: the summary cards/tabs are filters, not labels.
+    // Filtering must happen here, before pagination — filtering only the
+    // loaded page hid matching orders on other pages and made the list
+    // disagree with the card counts. A delivery bucket means exactly what
+    // the cards count: status 'ordered' with quantity still to receive.
+    const deliveryFilter = String(req.query.delivery_filter ?? 'all').trim() || 'all';
+    if (!['all', 'overdue', 'today', 'upcoming', 'history'].includes(deliveryFilter)) {
+      return validationError(res, { delivery_filter: ['The selected delivery filter is invalid.'] });
+    }
+    const deliveryDate = String(req.query.delivery_date ?? '').trim();
+    if (deliveryDate !== '' && !isCalendarDate(deliveryDate)) {
+      return validationError(res, { delivery_date: ['The delivery date is not a valid date.'] });
+    }
+    const receivedFor = (poAlias, poiAlias) => `(SELECT COALESCE(SUM(pii.unit_quantity), 0)
+       FROM purchase_invoice_items pii
+       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
+       WHERE pi.purchase_order_id = ${poAlias}.id AND (pi.status IS NULL OR pi.status != 'reversed')
+         AND (pii.purchase_order_item_id = ${poiAlias}.id
+              OR (pii.purchase_order_item_id IS NULL AND pii.product_id = ${poiAlias}.product_id)))`;
+    const remainingFor = (poAlias, poiAlias) =>
+      `(CASE WHEN ${poiAlias}.ordered_quantity > ${receivedFor(poAlias, poiAlias)} THEN ${poiAlias}.ordered_quantity - ${receivedFor(poAlias, poiAlias)} ELSE 0 END)`;
+    const stillToReceiveFor = (poAlias, poiAlias) => `EXISTS (SELECT 1 FROM purchase_order_items ${poiAlias}
+       WHERE ${poiAlias}.purchase_order_id = ${poAlias}.id
+         AND ${remainingFor(poAlias, poiAlias)} > 0)`;
+    const stillToReceive = stillToReceiveFor('purchase_orders', 'poi_filter');
+    const today = todayStr();
+    if (deliveryDate !== '') {
+      where.push("purchase_orders.status = 'ordered'", stillToReceive,
+        'purchase_orders.expected_received_date = ?');
+      params.push(deliveryDate);
+    } else if (deliveryFilter === 'history') {
+      // History is its own clear list: everything no longer still to
+      // receive — cancelled, received, partly received, and ordered
+      // orders already fully invoiced (remaining quantity zero).
+      where.push(`NOT (purchase_orders.status = 'ordered' AND ${stillToReceive})`);
+    } else if (deliveryFilter !== 'all') {
+      where.push("purchase_orders.status = 'ordered'", stillToReceive);
+      if (deliveryFilter === 'overdue') {
+        where.push('purchase_orders.expected_received_date IS NOT NULL AND purchase_orders.expected_received_date < ?');
+      } else if (deliveryFilter === 'today') {
+        where.push('purchase_orders.expected_received_date = ?');
+      } else {
+        // Upcoming means after today only. It previously included Due
+        // Today in the browser, so its rows never matched its count.
+        where.push('purchase_orders.expected_received_date > ?');
+      }
+      params.push(today);
+    } else if (statusParam === '') {
+      // All = still to receive, exactly what Active Orders counts:
+      // status 'ordered' with quantity remaining. Cancelled and fully
+      // invoiced orders live under History, so tab count = list total.
+      where.push("purchase_orders.status = 'ordered'", stillToReceive);
     }
     const totalAmountSub = `(SELECT COALESCE(SUM(ordered_quantity * unit_purchase_price * (1 - COALESCE(item_discount_percentage, 0) / 100.0)), 0)
        FROM purchase_order_items WHERE purchase_order_items.purchase_order_id = purchase_orders.id)`;
@@ -1056,6 +1114,10 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       case 'items_asc': orderBy = 'items_count ASC, purchase_orders.id DESC'; break;
       case 'status_asc': orderBy = 'purchase_orders.status ASC, purchase_orders.id DESC'; break;
       case 'status_desc': orderBy = 'purchase_orders.status DESC, purchase_orders.id DESC'; break;
+      case 'delivery_asc': orderBy = 'purchase_orders.expected_received_date ASC, purchase_orders.id DESC'; break;
+      case 'delivery_desc': orderBy = 'purchase_orders.expected_received_date DESC, purchase_orders.id DESC'; break;
+      case 'packs_desc': orderBy = 'total_packs DESC, purchase_orders.id DESC'; break;
+      case 'packs_asc': orderBy = 'total_packs ASC, purchase_orders.id DESC'; break;
       default: orderBy = 'purchase_orders.id DESC';
     }
     const [[countRow]] = await pool.query(
@@ -1102,33 +1164,54 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       summaryWhere.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)`);
       summaryParams.push(`%${supplier}%`);
     }
-    const receivedSub = `(SELECT COALESCE(SUM(pii.unit_quantity), 0)
-       FROM purchase_invoice_items pii
-       JOIN purchase_invoices pi ON pi.id = pii.purchase_invoice_id
-       WHERE pi.purchase_order_id = po.id AND (pi.status IS NULL OR pi.status != 'reversed')
-         AND (pii.purchase_order_item_id = poi.id
-              OR (pii.purchase_order_item_id IS NULL AND pii.product_id = poi.product_id)))`;
-    const remainingExpr = `(CASE WHEN poi.ordered_quantity > ${receivedSub} THEN poi.ordered_quantity - ${receivedSub} ELSE 0 END)`;
-    const today = todayStr();
+    const remainingExpr = remainingFor('po', 'poi');
+    const valueExpr = `${remainingExpr} * poi.unit_purchase_price * (1 - COALESCE(poi.item_discount_percentage, 0) / 100.0)`;
+    const packsExpr = `${remainingExpr} * 1.0 / CASE WHEN poi.pack_size > 0 THEN poi.pack_size ELSE 1 END`;
     const [[sumRow]] = await pool.query(
       `SELECT
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 THEN po.id END) AS active_orders,
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date IS NOT NULL AND po.expected_received_date < ? THEN po.id END) AS overdue_orders,
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date = ? THEN po.id END) AS due_today_orders,
          COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date > ? THEN po.id END) AS upcoming_orders,
-         COALESCE(SUM(${remainingExpr} * poi.unit_purchase_price * (1 - COALESCE(poi.item_discount_percentage, 0) / 100.0)), 0) AS committed_value,
-         COALESCE(SUM(${remainingExpr} * 1.0 / CASE WHEN poi.pack_size > 0 THEN poi.pack_size ELSE 1 END), 0) AS packs_in_pipeline
+         COALESCE(SUM(${valueExpr}), 0) AS committed_value,
+         COALESCE(SUM(${packsExpr}), 0) AS packs_in_pipeline,
+         COALESCE(SUM(CASE WHEN po.expected_received_date IS NOT NULL AND po.expected_received_date < ? THEN ${valueExpr} ELSE 0 END), 0) AS overdue_value,
+         COALESCE(SUM(CASE WHEN po.expected_received_date IS NOT NULL AND po.expected_received_date < ? THEN ${packsExpr} ELSE 0 END), 0) AS overdue_packs,
+         COALESCE(SUM(CASE WHEN po.expected_received_date = ? THEN ${valueExpr} ELSE 0 END), 0) AS due_today_value,
+         COALESCE(SUM(CASE WHEN po.expected_received_date = ? THEN ${packsExpr} ELSE 0 END), 0) AS due_today_packs,
+         COALESCE(SUM(CASE WHEN po.expected_received_date > ? THEN ${valueExpr} ELSE 0 END), 0) AS upcoming_value,
+         COALESCE(SUM(CASE WHEN po.expected_received_date > ? THEN ${packsExpr} ELSE 0 END), 0) AS upcoming_packs,
+         COUNT(DISTINCT CASE WHEN ${remainingExpr} > 0 AND po.expected_received_date = ? THEN po.id END) AS selected_date_orders,
+         COALESCE(SUM(CASE WHEN po.expected_received_date = ? THEN ${valueExpr} ELSE 0 END), 0) AS selected_date_value,
+         COALESCE(SUM(CASE WHEN po.expected_received_date = ? THEN ${packsExpr} ELSE 0 END), 0) AS selected_date_packs
        FROM purchase_orders po
        LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
        WHERE ${summaryWhere.join(' AND ')}`,
-      [today, today, today, ...summaryParams]);
+      [today, today, today, today, today, today, today, today, today, deliveryDate || today, deliveryDate || today, deliveryDate || today, ...summaryParams]);
+    const [[histRow]] = await pool.query(
+      `SELECT COUNT(*) AS n FROM purchase_orders po
+       WHERE NOT (po.status = 'ordered' AND ${stillToReceiveFor('po', 'poi_hist')})
+       ${supplier !== '' ? 'AND EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)' : ''}`,
+      supplier !== '' ? [`%${supplier}%`] : []);
     const summary = {
       active_orders: Number(sumRow?.active_orders || 0),
+      history_orders: Number(histRow?.n || 0),
       overdue_orders: Number(sumRow?.overdue_orders || 0),
       due_today_orders: Number(sumRow?.due_today_orders || 0),
       upcoming_orders: Number(sumRow?.upcoming_orders || 0),
       committed_value: Math.round(Number(sumRow?.committed_value || 0) * 100) / 100,
       packs_in_pipeline: Number(sumRow?.packs_in_pipeline || 0),
+      // Per-bucket totals so Still to Receive / Packs follow the clicked
+      // card/tab (Due Today shows today's money, not all open money).
+      overdue_value: Math.round(Number(sumRow?.overdue_value || 0) * 100) / 100,
+      overdue_packs: Number(sumRow?.overdue_packs || 0),
+      due_today_value: Math.round(Number(sumRow?.due_today_value || 0) * 100) / 100,
+      due_today_packs: Number(sumRow?.due_today_packs || 0),
+      upcoming_value: Math.round(Number(sumRow?.upcoming_value || 0) * 100) / 100,
+      upcoming_packs: Number(sumRow?.upcoming_packs || 0),
+      selected_date_orders: deliveryDate ? Number(sumRow?.selected_date_orders || 0) : 0,
+      selected_date_value: deliveryDate ? Math.round(Number(sumRow?.selected_date_value || 0) * 100) / 100 : 0,
+      selected_date_packs: deliveryDate ? Number(sumRow?.selected_date_packs || 0) : 0,
     };
     res.json({ ...paginate(req, Number(countRow.n), data, perPage, page), summary });
   } catch (e) { next(e); }

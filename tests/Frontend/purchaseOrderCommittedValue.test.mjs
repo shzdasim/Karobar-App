@@ -17,3 +17,31 @@ test('card uses server summary over awaiting-delivery orders, not the current pa
   assert.match(route, /committed_value/);
   assert.match(route, /packs_in_pipeline/);
 });
+
+test('cards and tabs are interactive server filters with bucket values', () => {
+  assert.match(page, /delivery_filter: !selectedDeliveryDate && urgencyFilter !== 'all' \? urgencyFilter : undefined/);
+  assert.match(page, /deliveryBucketButton\('overdue', 'Overdue'/);
+  assert.match(page, /deliveryBucketButton\('today', 'Due Today'/);
+  assert.match(page, /deliveryBucketButton\('upcoming', 'Upcoming'/);
+  assert.match(page, /title="Show all active purchase orders still to receive"/);
+  assert.match(page, /click to show all/);
+  assert.match(page, /sum\?\.due_today_value/);
+  assert.match(page, /sum\?\.upcoming_value/);
+  assert.match(page, /sum\?\.overdue_value/);
+  assert.doesNotMatch(page, /urgencyFilter === 'upcoming'\) return urg\.type === 'upcoming' \|\| urg\.type === 'today'/);
+  assert.match(route, /Upcoming means after today only/);
+  assert.match(route, /expected_received_date > \?/);
+  assert.match(route, /due_today_value/);
+  assert.match(route, /selected_date_value/);
+});
+
+test('All means still to receive, History is a separate clear tab', () => {
+  assert.match(page, /Still to Receive \(\{counts\.active\}\)/);
+  assert.match(page, /History \(\{counts\.history\}\)/);
+  assert.match(page, /sum\?\.history_orders/);
+  assert.doesNotMatch(page, /All Orders \(\{counts\.active\}\)/);
+  assert.doesNotMatch(page, /filter\(po => !\['received', 'partially_received'\]/);
+  assert.match(route, /'all', 'overdue', 'today', 'upcoming', 'history'/);
+  assert.match(route, /All = still to receive/);
+  assert.match(route, /history_orders/);
+});

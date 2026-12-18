@@ -180,6 +180,21 @@ export default function PurchaseOrders() {
   const [sort, setSort] = useState('newest');
   const [urgencyFilter, setUrgencyFilter] = useState('all');
   const [selectedDeliveryDate, setSelectedDeliveryDate] = useState('');
+  // Cards and tabs share one filter. The server applies it before
+  // pagination, so a click shows every matching order, not just the
+  // matching rows that happened to be on the loaded page.
+  const listingParams = (targetPage = page) => ({
+    page: targetPage,
+    supplier: supplierFilter || undefined,
+    sort,
+    delivery_filter: !selectedDeliveryDate && urgencyFilter !== 'all' ? urgencyFilter : undefined,
+    delivery_date: selectedDeliveryDate || undefined,
+  });
+  const chooseDeliveryFilter = (filter) => {
+    setUrgencyFilter(filter);
+    setSelectedDeliveryDate('');
+    setPage(1);
+  };
   const todayIso = useMemo(() => new Date().toLocaleDateString('en-CA'), []);
   const tomorrowIso = useMemo(() => {
     const d = new Date();
@@ -442,21 +457,14 @@ export default function PurchaseOrders() {
           setOrder(data); const loadedForm = { ...data, items: data.items.map(orderRow) }; setForm(loadedForm); setGuardBaseline(invoiceBaseline(loadedForm)); setSupplier(data.supplier);
           setProducts(data.items.map(i => i.product));
         } else {
-          const { data } = await axios.get('/api/purchase-orders', {
-            params: {
-              page,
-              supplier: supplierFilter || undefined,
-              sort,
-              delivery_date: selectedDeliveryDate || undefined,
-            }
-          });
+          const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
           if (alive) setListing(data);
         }
       } catch (e) { if (alive) setError(errorMessage(e)); }
       finally { if (alive) setLoading(false); }
     })();
     return () => { alive = false; };
-  }, [id, creating, editing, page, supplierFilter, sort, selectedDeliveryDate, permissionsLoading, has]);
+  }, [id, creating, editing, page, supplierFilter, sort, selectedDeliveryDate, urgencyFilter, permissionsLoading, has]);
 
   useEffect(() => {
     if (permissionsLoading || !has('purchase-order.generate')) return;
@@ -480,7 +488,7 @@ export default function PurchaseOrders() {
       const nextPage = listing.data.length === 1 && page > 1 ? page - 1 : page;
       if (nextPage !== page) setPage(nextPage);
       else {
-        const { data } = await axios.get('/api/purchase-orders', { params: { page, supplier: supplierFilter || undefined, sort } });
+        const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
         setListing(data);
       }
     } catch (e) { setError(errorMessage(e)); }
@@ -561,9 +569,7 @@ export default function PurchaseOrders() {
     setIsRefreshing(true);
     setError('');
     try {
-      const { data } = await axios.get('/api/purchase-orders', {
-        params: { page, supplier: supplierFilter || undefined, sort }
-      });
+      const { data } = await axios.get('/api/purchase-orders', { params: listingParams(page) });
       setListing(data);
       toast.success('Purchase orders refreshed');
     } catch (e) {
@@ -590,7 +596,10 @@ export default function PurchaseOrders() {
     catch (e) { setError(errorMessage(e)); }
     finally { inFlight.current = false; setBusy(false); }
   };
-  const visibleOrders = (listing?.data || []).filter(po => !['received', 'partially_received'].includes(po.status));
+  // The server decides the list: All = still to receive, History =
+    // cancelled / received / partly received / fully invoiced. Filtering
+    // rows out here hid History rows and broke the count match.
+    const visibleOrders = listing?.data || [];
 
   const counts = useMemo(() => {
     let overdue = 0;
@@ -612,53 +621,80 @@ export default function PurchaseOrders() {
     });
 
     // Server summary covers ALL open orders; the page-local sums above
-    // are only a fallback for an older server response.
+    // are only a fallback for an older server response. Still to Receive
+    // and Packs follow the clicked bucket: Due Today shows today's
+    // value/packs, Upcoming shows future value/packs, All shows all.
     const sum = listing?.summary;
+    const bucket = selectedDeliveryDate
+      ? { orders: Number(sum?.selected_date_orders || 0), value: Number(sum?.selected_date_value || 0), packs: Number(sum?.selected_date_packs || 0) }
+      : urgencyFilter === 'overdue'
+      ? { orders: Number(sum?.overdue_orders || 0), value: Number(sum?.overdue_value || 0), packs: Number(sum?.overdue_packs || 0) }
+      : urgencyFilter === 'today'
+      ? { orders: Number(sum?.due_today_orders || 0), value: Number(sum?.due_today_value || 0), packs: Number(sum?.due_today_packs || 0) }
+      : urgencyFilter === 'upcoming'
+      ? { orders: Number(sum?.upcoming_orders || 0), value: Number(sum?.upcoming_value || 0), packs: Number(sum?.upcoming_packs || 0) }
+      : urgencyFilter === 'history'
+      ? { orders: Number(sum?.history_orders || 0), value: 0, packs: 0 }
+      : null;
     return {
       total: listing?.total ?? visibleOrders.length,
-      active: sum ? Number(sum.active_orders || 0) : visibleOrders.filter(po => po.status !== 'cancelled').length,
+      active: sum ? Number(sum.active_orders || 0) : visibleOrders.filter(po => po.status === 'ordered').length,
+      history: sum ? Number(sum.history_orders || 0) : 0,
       overdue: sum ? Number(sum.overdue_orders || 0) : overdue,
       today: sum ? Number(sum.due_today_orders || 0) : today,
       upcoming: sum ? Number(sum.upcoming_orders || 0) : upcoming,
-      totalCommitted: sum ? Number(sum.committed_value || 0) : totalCommitted,
-      totalPacks: sum ? Number(sum.packs_in_pipeline || 0) : totalPacks,
+      totalCommitted: bucket ? bucket.value : sum ? Number(sum.committed_value || 0) : totalCommitted,
+      totalPacks: bucket ? bucket.packs : sum ? Number(sum.packs_in_pipeline || 0) : totalPacks,
+      selectedOrders: bucket ? bucket.orders : null,
       totalItems,
     };
-  }, [visibleOrders, listing]);
+  }, [visibleOrders, listing, urgencyFilter, selectedDeliveryDate]);
 
-  const displayedOrders = useMemo(() => {
-    let orders = visibleOrders;
-    if (selectedDeliveryDate) {
-      orders = orders.filter(po => String(po.expected_received_date || '').slice(0, 10) === selectedDeliveryDate);
-    }
-    if (urgencyFilter === 'all') return orders;
-    return orders.filter(po => {
-      const urg = getDeliveryUrgency(po.expected_received_date, po.status);
-      if (urgencyFilter === 'overdue') return urg.type === 'overdue';
-      if (urgencyFilter === 'today') return urg.type === 'today';
-      if (urgencyFilter === 'upcoming') return urg.type === 'upcoming' || urg.type === 'today';
-      return true;
-    });
-  }, [visibleOrders, urgencyFilter, selectedDeliveryDate]);
+  // The server already applied the card/tab/date filter before
+  // pagination. Do not filter again here: Upcoming is future-only and
+  // must not pull Due Today rows back in.
+  const displayedOrders = visibleOrders;
 
   const daySupplyStats = useMemo(() => {
     if (!selectedDeliveryDate) return null;
-    const orders = visibleOrders.filter(po => String(po.expected_received_date || '').slice(0, 10) === selectedDeliveryDate);
-    const totalPacks = orders.reduce((s, po) => s + Number(po.total_packs ?? po.items_sum_ordered_packs ?? 0), 0);
-    const totalAmount = orders.reduce((s, po) => s + Number(po.total_amount || 0), 0);
+    const sum = listing?.summary;
     return {
       date: selectedDeliveryDate,
-      count: orders.length,
-      totalPacks,
-      totalAmount,
+      count: Number(sum?.selected_date_orders ?? counts.total ?? 0),
+      totalPacks: Number(sum?.selected_date_packs ?? counts.totalPacks ?? 0),
+      totalAmount: Number(sum?.selected_date_value ?? counts.totalCommitted ?? 0),
     };
-  }, [visibleOrders, selectedDeliveryDate]);
+  }, [selectedDeliveryDate, listing, counts]);
 
   if (permissionsLoading) return <div className="p-6 text-sm text-[var(--workspace-muted)]">Loading permissions…</div>;
   if (!has('purchase-order.view') || (creating && !has('purchase-order.create')) || (editing && !has('purchase-order.update'))) return <div className="p-6 text-sm text-red-600">You don’t have permission to access this Purchase Order action.</div>;
 
   const rows = creating || editing ? form.items : order?.items || [];
   const total = rows.reduce((s, i) => s + (creating || editing ? Number(i.ordered_packs || 0) * Number(i.pack_purchase_price || 0) : Number(i.ordered_quantity || 0) * Number(i.unit_purchase_price || 0)) * (1 - Number(i.item_discount_percentage || 0) / 100), 0);
+
+  const deliveryFilterLabel = selectedDeliveryDate
+    ? formatDate(selectedDeliveryDate)
+    : urgencyFilter === 'overdue' ? 'Overdue'
+    : urgencyFilter === 'today' ? 'Due Today'
+    : urgencyFilter === 'upcoming' ? 'Upcoming'
+    : urgencyFilter === 'history' ? 'History'
+    : 'Still to Receive';
+  const deliveryBucketButton = (filter, label, count, activeBackground) => (
+    <button
+      type="button"
+      onClick={() => chooseDeliveryFilter(filter)}
+      aria-pressed={urgencyFilter === filter && !selectedDeliveryDate}
+      style={urgencyFilter === filter && !selectedDeliveryDate ? { '--po-filter-bg': activeBackground } : undefined}
+      title={`Show ${label.toLowerCase()} purchase orders still to receive`}
+      className={`karobar-tab flex-1 min-w-0 px-2 py-1.5 rounded-lg text-[11px] font-bold transition-all focus:outline-hidden focus:ring-2 focus:ring-[var(--workspace-accent)] ${
+        urgencyFilter === filter && !selectedDeliveryDate
+          ? 'is-active po-delivery-filter-active shadow-xs'
+          : 'bg-[var(--workspace-reading-fill)] text-[var(--workspace-ink)] border border-[var(--workspace-border)] hover:shadow-xs'
+      }`}
+    >
+      {label} ({count})
+    </button>
+  );
 
   // When on the index view (not creating, editing, or viewing a single order)
   if (!id && !creating && !editing) {
@@ -736,38 +772,47 @@ export default function PurchaseOrders() {
           </div>
         )}
 
-        {/* 4 Summary KPI Cards */}
+        {/* 4 Summary KPI Cards — every card is a filter, not a label.
+            Active / Still to Receive / Packs show all open orders;
+            Delivery Urgency has one button per bucket. Still/Packs
+            values follow the selected bucket. */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="g-card p-4 border-l-4 border-l-[var(--workspace-accent)] flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-1">
+          <button
+            type="button"
+            onClick={() => chooseDeliveryFilter('all')}
+            aria-pressed={urgencyFilter === 'all' && !selectedDeliveryDate}
+            title="Show all active purchase orders still to receive"
+            className={`g-card p-4 border-l-4 border-l-[var(--workspace-accent)] flex flex-col justify-between text-left cursor-pointer transition-all hover:shadow-md focus:outline-hidden focus:ring-2 focus:ring-[var(--workspace-accent)] ${
+              urgencyFilter === 'all' && !selectedDeliveryDate ? 'ring-2 ring-[var(--workspace-accent)]' : ''
+            }`}
+          >
+            <span className="flex items-center justify-between mb-1 w-full">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--workspace-accent)]">
                 Active Orders
               </span>
-              <div className="p-2 rounded-lg bg-[color-mix(in_srgb,var(--workspace-accent)_12%,transparent)] text-[var(--workspace-accent)]">
+              <span className="p-2 rounded-lg bg-[color-mix(in_srgb,var(--workspace-accent)_12%,transparent)] text-[var(--workspace-accent)]">
                 <ClipboardDocumentListIcon className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+              </span>
+            </span>
+            <span>
+              <span className="block text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
                 {counts.active}
-              </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Awaiting supplier delivery
-              </p>
-            </div>
-          </div>
+              </span>
+              <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
+                {counts.selectedOrders === null
+                  ? 'Awaiting supplier delivery • Click to show all'
+                  : `Showing ${counts.selectedOrders} ${deliveryFilterLabel} • Click to show all`}
+              </span>
+            </span>
+          </button>
 
-          <div
-            onClick={() => setUrgencyFilter(counts.overdue > 0 ? (urgencyFilter === 'overdue' ? 'all' : 'overdue') : (urgencyFilter === 'today' ? 'all' : 'today'))}
-            className={`g-card p-4 border-l-4 cursor-pointer transition-all hover:shadow-md ${
-              counts.overdue > 0
-                ? 'border-l-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
-                : counts.today > 0
-                ? 'border-l-amber-500 bg-amber-50/20 dark:bg-amber-950/10'
-                : 'border-l-emerald-500'
-            }`}
-            title="Click to filter by delivery deadline"
-          >
+          <div className={`g-card p-4 border-l-4 flex flex-col justify-between ${
+            counts.overdue > 0
+              ? 'border-l-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
+              : counts.today > 0
+              ? 'border-l-amber-500 bg-amber-50/20 dark:bg-amber-950/10'
+              : 'border-l-emerald-500'
+          }`}>
             <div className="flex items-center justify-between mb-1">
               <span className={`text-xs font-semibold uppercase tracking-wider ${
                 counts.overdue > 0
@@ -802,53 +847,71 @@ export default function PurchaseOrders() {
                   ? `${counts.today} Due Today`
                   : 'On Schedule'}
               </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                {counts.overdue > 0
-                  ? `${counts.today} due today • Click to filter`
-                  : counts.today > 0
-                  ? 'Arriving today • Click to filter'
-                  : 'All shipments on track'}
-              </p>
+              <div className="flex gap-1.5 mt-2" role="group" aria-label="Filter purchase orders by delivery urgency">
+                {deliveryBucketButton('overdue', 'Overdue', counts.overdue, '#BE123C')}
+                {deliveryBucketButton('today', 'Due Today', counts.today, '#B45309')}
+                {deliveryBucketButton('upcoming', 'Upcoming', counts.upcoming, '#2563EB')}
+              </div>
             </div>
           </div>
 
-          <div className="g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between" title="Value of orders still awaiting delivery. When these deliveries arrive, this is roughly the supplier bill to pay — use it to plan cash. Cancelled, received and partly received orders are not counted: a partly received delivery already arrived, and any short-supplied remainder is not coming.">
-            <div className="flex items-center justify-between mb-1">
+          <button
+            type="button"
+            onClick={() => chooseDeliveryFilter('all')}
+            aria-pressed={urgencyFilter === 'all' && !selectedDeliveryDate}
+            title="Value of orders still awaiting delivery. When these deliveries arrive, this is roughly the supplier bill to pay — use it to plan cash. Cancelled, received and partly received orders are not counted: a partly received delivery already arrived, and any short-supplied remainder is not coming. Click to show all."
+            className={`g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between text-left cursor-pointer transition-all hover:shadow-md focus:outline-hidden focus:ring-2 focus:ring-emerald-500 ${
+              urgencyFilter === 'all' && !selectedDeliveryDate ? 'ring-2 ring-emerald-500' : ''
+            }`}
+          >
+            <span className="flex items-center justify-between mb-1 w-full">
               <span className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                 Still to Receive (Value)
               </span>
-              <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
+              <span className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
                 <BanknotesIcon className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+              </span>
+            </span>
+            <span>
+              <span className="block text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
                 {formatCurrency(counts.totalCommitted)}
-              </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Ordered, not yet received — plan cash for these supplier bills
-              </p>
-            </div>
-          </div>
+              </span>
+              <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
+                {counts.selectedOrders === null
+                  ? 'Ordered, not yet received — plan cash for these supplier bills'
+                  : `${deliveryFilterLabel} only — click to show all`}
+              </span>
+            </span>
+          </button>
 
-          <div className="g-card p-4 border-l-4 border-l-[var(--workspace-accent)] flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-1">
+          <button
+            type="button"
+            onClick={() => chooseDeliveryFilter('all')}
+            aria-pressed={urgencyFilter === 'all' && !selectedDeliveryDate}
+            title="Show all packs still to arrive on open orders"
+            className={`g-card p-4 border-l-4 border-l-[var(--workspace-accent)] flex flex-col justify-between text-left cursor-pointer transition-all hover:shadow-md focus:outline-hidden focus:ring-2 focus:ring-[var(--workspace-accent)] ${
+              urgencyFilter === 'all' && !selectedDeliveryDate ? 'ring-2 ring-[var(--workspace-accent)]' : ''
+            }`}
+          >
+            <span className="flex items-center justify-between mb-1 w-full">
               <span className="text-xs font-semibold uppercase tracking-wider text-[var(--workspace-accent)]">
                 Packs in Pipeline
               </span>
-              <div className="p-2 rounded-lg bg-[color-mix(in_srgb,var(--workspace-accent)_12%,transparent)] text-[var(--workspace-accent)]">
+              <span className="p-2 rounded-lg bg-[color-mix(in_srgb,var(--workspace-accent)_12%,transparent)] text-[var(--workspace-accent)]">
                 <CubeIcon className="w-4 h-4" />
-              </div>
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
+              </span>
+            </span>
+            <span>
+              <span className="block text-2xl font-bold font-mono text-gray-900 dark:text-gray-100">
                 {Number(counts.totalPacks).toLocaleString(undefined, { maximumFractionDigits: 1 })}
-              </p>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Packs still to arrive on open orders
-              </p>
-            </div>
-          </div>
+              </span>
+              <span className="block text-xs text-gray-500 dark:text-gray-400 mt-1">
+                {counts.selectedOrders === null
+                  ? 'Packs still to arrive on open orders'
+                  : `${deliveryFilterLabel} packs only — click to show all`}
+              </span>
+            </span>
+          </button>
         </div>
 
         {/* Filter and Search Bar */}
@@ -858,30 +921,25 @@ export default function PurchaseOrders() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setUrgencyFilter('all');
-                  setSelectedDeliveryDate('');
-                  setPage(1);
-                }}
+                onClick={() => chooseDeliveryFilter('all')}
+                aria-pressed={urgencyFilter === 'all' && !selectedDeliveryDate}
                 className={`karobar-tab px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   urgencyFilter === 'all' && !selectedDeliveryDate
                     ? 'is-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]'
                 }`}
               >
-                All Orders ({counts.active})
+                Still to Receive ({counts.active})
               </button>
 
               <button
                 type="button"
-                onClick={() => {
-                  setUrgencyFilter(urgencyFilter === 'overdue' ? 'all' : 'overdue');
-                  setSelectedDeliveryDate('');
-                  setPage(1);
-                }}
+                onClick={() => chooseDeliveryFilter(urgencyFilter === 'overdue' && !selectedDeliveryDate ? 'all' : 'overdue')}
+                aria-pressed={urgencyFilter === 'overdue' && !selectedDeliveryDate}
+                style={urgencyFilter === 'overdue' && !selectedDeliveryDate ? { '--po-filter-bg': '#BE123C' } : undefined}
                 className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  urgencyFilter === 'overdue'
-                    ? 'bg-rose-600 text-white shadow-xs'
+                  urgencyFilter === 'overdue' && !selectedDeliveryDate
+                    ? 'is-active po-delivery-filter-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-[var(--workspace-border)]'
                 }`}
               >
@@ -898,14 +956,12 @@ export default function PurchaseOrders() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setUrgencyFilter(urgencyFilter === 'today' ? 'all' : 'today');
-                  setSelectedDeliveryDate('');
-                  setPage(1);
-                }}
+                onClick={() => chooseDeliveryFilter(urgencyFilter === 'today' && !selectedDeliveryDate ? 'all' : 'today')}
+                aria-pressed={urgencyFilter === 'today' && !selectedDeliveryDate}
+                style={urgencyFilter === 'today' && !selectedDeliveryDate ? { '--po-filter-bg': '#B45309' } : undefined}
                 className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  urgencyFilter === 'today'
-                    ? 'bg-amber-700 text-white shadow-xs'
+                  urgencyFilter === 'today' && !selectedDeliveryDate
+                    ? 'is-active po-delivery-filter-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-[var(--workspace-border)]'
                 }`}
               >
@@ -922,19 +978,32 @@ export default function PurchaseOrders() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setUrgencyFilter(urgencyFilter === 'upcoming' ? 'all' : 'upcoming');
-                  setSelectedDeliveryDate('');
-                  setPage(1);
-                }}
+                onClick={() => chooseDeliveryFilter(urgencyFilter === 'upcoming' && !selectedDeliveryDate ? 'all' : 'upcoming')}
+                aria-pressed={urgencyFilter === 'upcoming' && !selectedDeliveryDate}
+                style={urgencyFilter === 'upcoming' && !selectedDeliveryDate ? { '--po-filter-bg': '#2563EB' } : undefined}
                 className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  urgencyFilter === 'upcoming'
-                    ? 'is-active shadow-xs'
+                  urgencyFilter === 'upcoming' && !selectedDeliveryDate
+                    ? 'is-active po-delivery-filter-active shadow-xs'
                     : 'bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]'
                 }`}
               >
                 <TruckIcon className="w-3.5 h-3.5 text-[var(--workspace-accent)]" />
                 <span>Upcoming ({counts.upcoming})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => chooseDeliveryFilter(urgencyFilter === 'history' && !selectedDeliveryDate ? 'all' : 'history')}
+                aria-pressed={urgencyFilter === 'history' && !selectedDeliveryDate}
+                title="Cancelled, received, partly received and fully invoiced purchase orders"
+                className={`karobar-tab inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                  urgencyFilter === 'history' && !selectedDeliveryDate
+                    ? 'is-active shadow-xs'
+                    : 'bg-[var(--workspace-reading-fill)] hover:bg-[color-mix(in_srgb,var(--workspace-accent)_10%,transparent)] text-[var(--workspace-ink)] border border-[var(--workspace-border)]'
+                }`}
+              >
+                <HistoryIcon className="w-3.5 h-3.5" />
+                <span>History ({counts.history})</span>
               </button>
             </div>
 
@@ -1155,6 +1224,8 @@ export default function PurchaseOrders() {
                       <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto">
                         {selectedDeliveryDate
                           ? 'There are no purchase order deliveries arriving on this particular date.'
+                          : urgencyFilter === 'history'
+                          ? 'Cancelled, received, partly received and fully invoiced orders will appear here.'
                           : urgencyFilter !== 'all'
                           ? `There are no purchase orders matching the selected ${urgencyFilter} urgency criteria.`
                           : supplierFilter
@@ -1463,7 +1534,7 @@ export default function PurchaseOrders() {
           {has('purchase-order.generate') && <Link className="g-btn-secondary theme-btn-secondary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders/forecast" title="New Forecast (Ctrl+N)"><span>New Forecast</span> <kbd className="text-[10px] opacity-70">Ctrl+N</kbd></Link>}
           {order && !editing && order.status === 'ordered' && has('purchase-invoice.create') && <button className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" disabled={busy} onClick={receive}><ReceiveIcon className="w-4 h-4" /><span>{busy ? 'Preparing…' : 'Receive Delivery'}</span></button>}
           {entryMode && <button className="purchase-entry-add-product theme-btn-secondary inline-flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg" disabled={busy} onClick={addItem}><PlusIcon className="h-4 w-4" /><span>Add Product</span></button>}
-          {(id || creating) && <Link className="g-btn-ghost theme-btn-tertiary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders">All Orders</Link>}
+          {(id || creating) && <Link className="g-btn-ghost theme-btn-tertiary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders">Purchase Orders</Link>}
           {!id && !creating && has('purchase-order.create') && <Link className="g-btn-primary theme-btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50" to="/purchase-orders/create">New Purchase Order</Link>}
         </div>
       </div>
