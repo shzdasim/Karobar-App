@@ -1340,7 +1340,25 @@ function buildPartyAging(entries, partyKey, amountField, paidField, paymentField
       });
       applyCredit();
     } else if (e.entry_type === 'payment') {
-      availableCredit = r2(availableCredit + Math.max(n(e[paymentField]), 0));
+      const amt = n(e[paymentField]);
+      if (amt < 0) {
+        // Cash given TO the customer (paid direction): an amount owed
+        // back, aged like any other obligation.
+        const dueDate = e.due_date ? dateOnly(e.due_date) : dateOnly(e.entry_date);
+        obligations.push({
+          ledger_id: e.id,
+          reference: e.posted_number || e.invoice_number || `Ledger entry #${e.id}`,
+          entry_type: e.entry_type,
+          date: dateOnly(e.entry_date),
+          due_date: dueDate,
+          invoice_amount: r2(-amt),
+          paid_on_invoice: 0,
+          payments_applied: 0,
+          outstanding: r2(-amt),
+        });
+      } else {
+        availableCredit = r2(availableCredit + amt);
+      }
       applyCredit();
     }
   }
@@ -1406,6 +1424,8 @@ async function buildOutstandingAging({ asOf, agingBy }) {
                  ELSE l.total_received END AS effective_received,
             CASE WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL AND pay.status = 'reversed'
                  THEN 0
+                 WHEN l.entry_type = 'payment' AND l.money_direction = 'paid'
+                 THEN -l.credited_amount
                  WHEN l.entry_type = 'payment' AND pay.id IS NOT NULL
                  THEN GREATEST(0, l.credited_amount - COALESCE(pay.allocated_amount, 0))
                  ELSE l.credited_amount END AS effective_credited
@@ -1970,7 +1990,7 @@ async function totalReceivablesBalance() {
     walkInIds
   );
   const [payRows] = await pool.query(
-    `SELECT cl.customer_id, COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS total_credited
+    `SELECT cl.customer_id, COALESCE(SUM(CASE WHEN cl.money_direction = 'paid' THEN -GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) ELSE GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) END), 0) AS total_credited
      FROM customer_ledgers cl
      LEFT JOIN payments pay ON pay.id = cl.payment_id
      WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
@@ -1979,9 +1999,11 @@ async function totalReceivablesBalance() {
     walkInIds
   );
   const payMap = new Map(payRows.map((r) => [r.customer_id, n(r.total_credited)]));
+  const invByCustomer = new Map(invRows.map((inv) => [inv.customer_id, inv]));
   let total = 0;
-  for (const inv of invRows) {
-    const net = (n(inv.total_inv) - n(inv.received_on_inv)) - (payMap.get(inv.customer_id) || 0);
+  for (const customerId of new Set([...invByCustomer.keys(), ...payMap.keys()])) {
+    const inv = invByCustomer.get(customerId);
+    const net = ((inv ? n(inv.total_inv) - n(inv.received_on_inv) : 0)) - (payMap.get(customerId) || 0);
     if (net > 0) total = r2(total + net);
   }
   return r2(total);

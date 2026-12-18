@@ -609,7 +609,7 @@ async function totalReceivables(conn) {
     walkIds
   );
   const [payRows] = await conn.query(
-    `SELECT cl.customer_id, SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))) AS total_credited
+    `SELECT cl.customer_id, SUM(CASE WHEN cl.money_direction = 'paid' THEN -GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) ELSE GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) END) AS total_credited
      FROM customer_ledgers cl
      LEFT JOIN payments pay ON pay.id = cl.payment_id
      WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
@@ -619,9 +619,13 @@ async function totalReceivables(conn) {
   );
   const credited = {};
   for (const p of payRows) credited[p.customer_id] = num(p.total_credited);
+  const invByCustomer = new Map(invRows.map((inv) => [inv.customer_id, inv]));
   let total = 0;
-  for (const inv of invRows) {
-    const net = r2((num(inv.total_inv) - num(inv.received_on_inv)) - (credited[inv.customer_id] || 0));
+  // Union: a customer whose only row is cash GIVEN to them (paid
+  // direction, no invoice/manual row) still owes that amount.
+  for (const customerId of new Set([...invByCustomer.keys(), ...Object.keys(credited).map(Number)])) {
+    const inv = invByCustomer.get(customerId);
+    const net = r2(((inv ? num(inv.total_inv) - num(inv.received_on_inv) : 0)) - (credited[customerId] || 0));
     if (net > 0) total = r2(total + net);
   }
   return total;

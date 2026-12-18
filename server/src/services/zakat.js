@@ -416,20 +416,27 @@ async function captureReceivables(conn) {
      GROUP BY cl.customer_id, c.name`,
     walkInIds);
   const [payRows] = await conn.query(
-    `SELECT cl.customer_id, COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS total_credited
+    `SELECT cl.customer_id, c.name AS customer_name, COALESCE(SUM(CASE WHEN cl.money_direction = 'paid' THEN -GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) ELSE GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) END), 0) AS total_credited
      FROM customer_ledgers cl
      LEFT JOIN payments pay ON pay.id = cl.payment_id
+     LEFT JOIN customers c ON c.id = cl.customer_id
      WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
        AND (pay.status IS NULL OR pay.status != 'reversed')${walkInIds.length ? ` AND cl.customer_id NOT IN (${walkInIds.map(() => '?').join(',')})` : ''}
-     GROUP BY cl.customer_id`,
+     GROUP BY cl.customer_id, c.name`,
     walkInIds);
   const payMap = new Map(payRows.map((r) => [r.customer_id, Number(r.total_credited) || 0]));
+  const invByCustomer = new Map(invRows.map((inv) => [inv.customer_id, inv]));
+  const nameByCustomer = new Map([
+    ...invRows.map((inv) => [inv.customer_id, inv.customer_name]),
+    ...payRows.map((r) => [r.customer_id, r.customer_name]),
+  ]);
   const out = [];
-  for (const inv of invRows) {
-    const net = r2((Number(inv.total_inv) - Number(inv.received_on_inv))
-      - (payMap.get(inv.customer_id) || 0));
+  for (const customerId of new Set([...invByCustomer.keys(), ...payMap.keys()])) {
+    const inv = invByCustomer.get(customerId);
+    const net = r2(((inv ? Number(inv.total_inv) - Number(inv.received_on_inv) : 0))
+      - (payMap.get(customerId) || 0));
     if (net > 0) {
-      out.push({ party_id: Number(inv.customer_id), label: inv.customer_name || `Customer #${inv.customer_id}`, amount: net });
+      out.push({ party_id: Number(customerId), label: nameByCustomer.get(customerId) || `Customer #${customerId}`, amount: net });
     }
   }
   return out.sort((a, b) => b.amount - a.amount);

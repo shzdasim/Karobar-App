@@ -1123,6 +1123,7 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   account_id INTEGER NULL,
   treasury_posted_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   cash_effect INTEGER NOT NULL DEFAULT 0,
+  money_direction VARCHAR(16) NOT NULL DEFAULT 'received',
   CONSTRAINT customer_ledgers_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_ledgers_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL
 );

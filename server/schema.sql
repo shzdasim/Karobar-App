@@ -991,6 +991,7 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   account_id BIGINT UNSIGNED NULL,
   treasury_posted_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
   cash_effect TINYINT(1) NOT NULL DEFAULT 0,
+  money_direction VARCHAR(16) NOT NULL DEFAULT 'received',
   KEY customer_ledgers_entry_date_index (entry_date),
   KEY customer_ledgers_posted_number_index (posted_number),
   KEY customer_ledgers_invoice_number_index (invoice_number),

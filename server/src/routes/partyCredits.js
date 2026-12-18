@@ -191,7 +191,7 @@ router.get('/party-credits',
            GROUP BY cl.customer_id`,
           WALK_IN_NAMES);
         const [payRows] = await pool.query(
-          `SELECT cl.customer_id, COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS total_credited
+          `SELECT cl.customer_id, COALESCE(SUM(CASE WHEN cl.money_direction = 'paid' THEN -GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) ELSE GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) END), 0) AS total_credited
            FROM customer_ledgers cl
            LEFT JOIN payments pay ON pay.id = cl.payment_id
            WHERE cl.customer_id IS NOT NULL AND cl.entry_type = 'payment'
@@ -200,10 +200,11 @@ router.get('/party-credits',
            GROUP BY cl.customer_id`,
           WALK_IN_NAMES);
         const credited = new Map(payRows.map((r) => [Number(r.customer_id), Number(r.total_credited || 0)]));
+        const invByCust = new Map(invRows.map((r) => [Number(r.customer_id), r]));
         const netDueByCust = new Map();
-        for (const r of invRows) {
-          const cid = Number(r.customer_id);
-          const net = r2((Number(r.total_inv || 0) - Number(r.received_on_inv || 0))
+        for (const cid of new Set([...invByCust.keys(), ...credited.keys()])) {
+          const r = invByCust.get(cid);
+          const net = r2(((r ? Number(r.total_inv || 0) - Number(r.received_on_inv || 0) : 0))
             - (credited.get(cid) || 0));
           if (net > 0.01) netDueByCust.set(cid, net);
         }

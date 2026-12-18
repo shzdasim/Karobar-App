@@ -79,7 +79,12 @@ for (const page of PAGES) {
   test(`${page.name} ledger: posting state is visible on the row, not just a checkbox`, () => {
     assert.match(page.src, /Historical \(no cash effect\)/);
     assert.match(page.src, /Statement only — no money moves/);
-    assert.match(page.src, /Money posts to \$\{accountLabelOf\(r\)\}/);
+    if (page.name === 'customer') {
+      assert.match(page.src, /Received into \$\{accountLabelOf\(r\)\}/);
+      assert.match(page.src, /Paid out of \$\{accountLabelOf\(r\)\} — drawer falls/);
+    } else {
+      assert.match(page.src, /Money posts to \$\{accountLabelOf\(r\)\}/);
+    }
     assert.match(page.src, /"Cash in Hand"/);
   });
 }
@@ -87,4 +92,21 @@ for (const page of PAGES) {
 test('duplicate-cash merge repoints manual-ledger account references', () => {
   const accounts = readSrc('server/src/routes/accounts.js');
   assert.match(accounts, /'customer_ledgers', 'supplier_ledgers',/);
+});
+
+test('customer ledger: Received/Paid direction control, payload and balance sign', () => {
+  const src = PAGES[0].src;
+  // Direction select on every editable manual/payment row, default received.
+  assert.match(src, /<option value="received">Received from customer<\/option>/);
+  assert.match(src, /<option value="paid">Paid to customer<\/option>/);
+  assert.match(src, /onChange=\{\(e\) => handleDirectionChange\(r\.__i, e\.target\.value\)\}/);
+  assert.equal((src.match(/money_direction: "received",/g) || []).length, 2, 'new rows default received');
+  // Payload carries direction on create + bulk via moneyFieldsOf.
+  assert.match(src, /money_direction: r\.money_direction === "paid" \? "paid" : "received",/);
+  assert.match(src, /c\.money_direction = c\.money_direction === "paid" \? "paid" : "received";/);
+  // Paid payment raises the customer balance; received lowers it.
+  assert.equal((src.match(/r\.money_direction === "paid" \? 1 : -1/g) || []).length, 2, 'running + overall sign');
+  assert.match(src, /acc\.payment \+= \(r\.money_direction === "paid" \? -1 : 1\)/);
+  // Default description stays honest when direction flips.
+  assert.match(src, /r\.description = "Cash given to customer"/);
 });

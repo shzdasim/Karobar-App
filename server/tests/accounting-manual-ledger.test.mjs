@@ -102,7 +102,7 @@ before(async () => {
   // Simulate a pre-feature database: no treasury columns, and manual rows
   // whose money was never posted by the ledger.
   for (const table of ['customer_ledgers', 'supplier_ledgers']) {
-    for (const col of ['payment_method', 'account_id', 'treasury_posted_amount', 'cash_effect']) {
+    for (const col of ['payment_method', 'account_id', 'treasury_posted_amount', 'cash_effect', ...(table === 'customer_ledgers' ? ['money_direction'] : [])]) {
       dbq(`ALTER TABLE ${table} DROP COLUMN ${col};`);
     }
   }
@@ -537,4 +537,131 @@ test('exact UI payloads: Add manual row defaults post to Cash in Hand + open dra
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assertBalances(cash, 1000, 500, `exact-UI cleanup ${pathName}`);
   }
+});
+
+test('customer paid direction: money given to customer leaves Cash in Hand + drawer (10000 -> 6000), edit/flip/delete reverse exactly', async () => {
+  assertBalances(1000, 1000, 500, 'paid-direction start');
+  const sessionId = Number(dbq("SELECT id FROM cash_drawer_sessions WHERE status='open' ORDER BY id DESC LIMIT 1;"));
+  const drawerExpected = () => Number(dbq(`SELECT closing_balance_expected FROM cash_drawer_sessions WHERE id=${sessionId};`));
+  assert.equal(drawerExpected(), 1000, 'drawer expected at start');
+
+  // Seed the drawer to Malik's exact figure: Rs.10,000 in Cash in Hand.
+  const seed = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: { customer_id: customerId, entry_date: '2026-12-18', entry_type: 'manual', invoice_total: 9000, total_received: 9000, description: 'paid-direction seed' },
+  });
+  assert.equal(seed.status, 201, JSON.stringify(seed.json));
+  assertBalances(10000, 1000, 500, 'seeded to 10000');
+  assert.equal(drawerExpected(), 10000, 'drawer seeded to 10000');
+
+  // Malik's case: Rs.4,000 GIVEN to the customer. Drawer must fall to 6,000
+  // and the customer balance must rise by 4,000 (advance / amount owed).
+  const paid = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: customerId, entry_date: '2026-12-18', entry_type: 'payment',
+      credited_amount: 4000, money_direction: 'paid', payment_method: 'cash',
+      account_id: null, cash_effect: true, description: 'cash given to customer',
+    },
+  });
+  assert.equal(paid.status, 201, JSON.stringify(paid.json));
+  assertBalances(6000, 1000, 500, 'paid 4000 to customer: 10000 -> 6000');
+  assert.equal(drawerExpected(), 6000, 'drawer expected 6000 after payout');
+  assert.equal(
+    dbq(`SELECT type || '|' || printf('%.2f', amount) || '|' || reference_type FROM cash_drawer_transactions
+         WHERE session_id=${sessionId} AND reference_type='customer_ledger' AND reference_id=${paid.json.row.id}
+         ORDER BY id DESC LIMIT 1;`),
+    'cash_out|4000.00|customer_ledger');
+  assert.equal(
+    dbq(`SELECT money_direction || '|' || printf('%.2f', treasury_posted_amount) FROM customer_ledgers WHERE id=${paid.json.row.id};`),
+    'paid|4000.00');
+  const view1 = await api(`/api/customer-ledger?customer_id=${customerId}`);
+  const paidRow = view1.json.data.find((r) => Number(r.id) === Number(paid.json.row.id));
+  assert.equal(paidRow.money_direction, 'paid');
+  assert.equal(Number(view1.json.summary.net_balance), 4000, 'customer owes the 4000 given');
+  assert.equal(Number(view1.json.summary.payments_credited), -4000, 'paid payment is a negative credit');
+
+  // Paid manual row: Bill 2000 given, 500 already returned on the row,
+  // so Rs.1,500 more leaves the drawer and 1,500 stays owed.
+  const paidManual = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: customerId, entry_date: '2026-12-18', entry_type: 'manual',
+      invoice_total: 2000, total_received: 500, money_direction: 'paid',
+      payment_method: 'cash', account_id: null, cash_effect: true,
+      description: 'manual cash given',
+    },
+  });
+  assert.equal(paidManual.status, 201, JSON.stringify(paidManual.json));
+  assertBalances(4500, 1000, 500, 'paid manual net 1500 out');
+  assert.equal(drawerExpected(), 4500, 'drawer follows paid manual row');
+
+  // Edit the paid payment up: only the extra 500 leaves.
+  await bulkCustomer(custBulkRow(paid.json.row.id, {
+    credited_amount: 4500, money_direction: 'paid', payment_method: 'cash', account_id: null, cash_effect: true,
+  }));
+  assertBalances(4000, 1000, 500, 'paid edit 4000 -> 4500 delta out');
+  // Flip direction to received: reverse the payout, then deposit.
+  await bulkCustomer(custBulkRow(paid.json.row.id, {
+    credited_amount: 4500, money_direction: 'received', payment_method: 'cash', account_id: null, cash_effect: true,
+  }));
+  assertBalances(13000, 1000, 500, 'flip paid -> received reverses + deposits');
+  // Flip back to paid: reverse the deposit, then withdraw.
+  await bulkCustomer(custBulkRow(paid.json.row.id, {
+    credited_amount: 4500, money_direction: 'paid', payment_method: 'cash', account_id: null, cash_effect: true,
+  }));
+  assertBalances(4000, 1000, 500, 'flip received -> paid reverses + withdraws');
+  assert.equal(drawerExpected(), 4000, 'drawer follows direction flips');
+
+  // Historical paid row records the balance only; no money moves.
+  const histPaid = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: customerId, entry_date: '2026-12-18', entry_type: 'payment',
+      credited_amount: 1000, money_direction: 'paid', cash_effect: false,
+      description: 'historical cash given',
+    },
+  });
+  assert.equal(histPaid.status, 201, JSON.stringify(histPaid.json));
+  assertBalances(4000, 1000, 500, 'historical paid moves nothing');
+
+  // Non-cash payout withdraws from the named account only, with the guard.
+  const bankPaid = await api('/api/customer-ledger', {
+    method: 'POST',
+    body: {
+      customer_id: customerId, entry_date: '2026-12-18', entry_type: 'payment',
+      credited_amount: 700, money_direction: 'paid', payment_method: 'bank_transfer',
+      account_id: bankId, cash_effect: true, description: 'bank paid to customer',
+    },
+  });
+  assert.equal(bankPaid.status, 201, JSON.stringify(bankPaid.json));
+  assertBalances(4000, 300, 500, 'bank payout 700');
+  const rowsBefore = Number(dbq('SELECT COUNT(*) FROM customer_ledgers;'));
+  for (const extra of [
+    { entry_type: 'payment', credited_amount: 9999, money_direction: 'paid', payment_method: 'bank_transfer', account_id: bankId },
+    { entry_type: 'payment', credited_amount: 10, money_direction: 'sideways' },
+    { entry_type: 'manual', invoice_total: 100, total_received: 200, money_direction: 'paid' },
+  ]) {
+    const r = await api('/api/customer-ledger', {
+      method: 'POST',
+      body: { customer_id: customerId, entry_date: '2026-12-18', ...extra },
+    });
+    assert.equal(r.status, 422, `${JSON.stringify(extra)}: ${JSON.stringify(r.json)}`);
+  }
+  assert.equal(Number(dbq('SELECT COUNT(*) FROM customer_ledgers;')), rowsBefore, 'rejected payouts saved nothing');
+  assertBalances(4000, 300, 500, 'after rejected payouts');
+
+  // Deletes deposit payouts back exactly; historical delete is free.
+  for (const [id, cash, bank, label] of [
+    [histPaid.json.row.id, 4000, 300, 'delete historical paid'],
+    [bankPaid.json.row.id, 4000, 1000, 'delete bank payout returns 700'],
+    [paidManual.json.row.id, 5500, 1000, 'delete paid manual returns 1500'],
+    [paid.json.row.id, 10000, 1000, 'delete paid payment returns 4500'],
+    [seed.json.row.id, 1000, 1000, 'delete seed receipt'],
+  ]) {
+    const r = await api(`/api/customer-ledger/${id}`, { method: 'DELETE' });
+    assert.equal(r.status, 200, `${label}: ${JSON.stringify(r.json)}`);
+    assertBalances(cash, bank, 500, label);
+  }
+  assert.equal(drawerExpected(), 1000, 'drawer back to 1000 after cleanup');
 });
