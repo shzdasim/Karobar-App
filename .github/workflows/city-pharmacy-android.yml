@@ -237,10 +237,11 @@ jobs:
             adb shell wm size ${{ matrix.width }}x${{ matrix.height }}
             adb shell wm density ${{ matrix.density }}
             adb install -r apk/CityPharmacy-Android.apk
+            adb shell settings put global hide_error_dialogs 1
             adb shell am start -n com.citypharmacy.customer/.MainActivity
             sleep 8
             adb exec-out screencap -p > screenshots/01-onboarding.png
-            adb shell input tap $(( ${{ matrix.width }} * 92 / 100 )) $(( ${{ matrix.height }} * 6 / 100 ))
+            adb shell input tap $(( ${{ matrix.width }} * 87 / 100 )) $(( ${{ matrix.height }} * 10 / 100 ))
             sleep 5
             adb exec-out screencap -p > screenshots/02-home.png
             adb shell input tap $(( ${{ matrix.width }} * 30 / 100 )) $(( ${{ matrix.height }} * 93 / 100 ))
@@ -253,6 +254,7 @@ jobs:
             sleep 3
             adb exec-out screencap -p > screenshots/05-user-login.png
             ls -la screenshots
+            md5sum screenshots/*.png
 
       - name: Upload screenshots artifact
         if: always()
