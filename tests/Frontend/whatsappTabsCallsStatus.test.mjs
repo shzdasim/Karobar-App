@@ -54,3 +54,17 @@ test('settings: whole WhatsApp — profile, privacy, notifications, chats, stora
   assert.match(settings, /WhatsApp Business profile/);
   assert.match(settings, /Privacy/);
 });
+
+test('status audience: real remote_jid (LID kept), no local numbers, own JID added by sidecar', () => {
+  const lib = readSrc('scripts/whatsapp-agent-lib.mjs');
+  const inbox = readSrc('resources/js/components/WhatsAppInbox.jsx');
+  // UI sends each chat's real JID, never bare LID digits as a phone.
+  assert.match(tabs, /c\.remote_jid/);
+  assert.match(tabs, /s\\\.whatsapp\\\.net\|lid/);
+  assert.match(inbox, /statusEntry/);
+  // Sidecar puts the shop's own PN+LID in statusJidList (else My Status
+  // is invisible on the phone) and verifies bare phones via onWhatsApp.
+  assert.match(lib, /buildStatusJidList/);
+  assert.match(lib, /broadcast: true/);
+  assert.match(agent, /ownLid/);
+});

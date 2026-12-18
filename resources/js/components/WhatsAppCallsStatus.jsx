@@ -236,12 +236,25 @@ export function WhatsAppStatusTab() {
     });
   }, []);
 
-  // WhatsApp through Baileys needs an explicit recipient list for status.
+  // WhatsApp through Baileys needs an explicit recipient list for status:
+  // the sender key is distributed only to these JIDs. Send each chat's
+  // real remote_jid (LID-addressed contacts must stay @lid — their phone
+  // digits as @s.whatsapp.net reach nobody); fall back to the phone only
+  // when it carries a country code (never a local 03xx… number). The
+  // sidecar adds the shop's own JID so My Status shows on the phone.
   const recipients = async () => {
     const { data } = await axios.get("/api/whatsapp/conversations");
-    return (data?.data || [])
-      .filter((c) => !c.is_group && !c.is_status && /^\d{7,15}$/.test(String(c.phone || "")))
-      .map((c) => String(c.phone));
+    const out = [];
+    const seen = new Set();
+    for (const c of data?.data || []) {
+      if (c.is_group || c.is_status || c.blocked) continue;
+      const jid = String(c.remote_jid || "");
+      const phone = String(c.phone || "");
+      const entry = /^\d+@(s\.whatsapp\.net|lid)$/.test(jid) ? jid
+        : /^[1-9]\d{9,14}$/.test(phone) ? phone : null;
+      if (entry && !seen.has(entry)) { seen.add(entry); out.push(entry); }
+    }
+    return out;
   };
 
   const post = async () => {
@@ -249,16 +262,18 @@ export function WhatsAppStatusTab() {
     try {
       const to = await recipients();
       if (!to.length) throw new Error("No contacts to show status to yet — message a customer first.");
+      let result;
       if (compose === "text") {
-        await waAction("status-post", { text: text.trim(), recipients: to, background_color: bg });
+        result = await waAction("status-post", { text: text.trim(), recipients: to, background_color: bg });
       } else {
         const kind = file.type.startsWith("video/") ? "video" : "image";
-        await waAction("status-post", {
+        result = await waAction("status-post", {
           kind, media_base64: await fileToBase64(file), mime: file.type,
           caption: caption.trim() || undefined, recipients: to,
         });
       }
-      toast.success("Status posted — visible for 24 hours.");
+      if (result?.data?.warning) toast.error(result.data.warning);
+      else toast.success("Status posted — visible for 24 hours.");
       setCompose(null); setText(""); setCaption(""); setFile(null);
       load();
     } catch (err) {

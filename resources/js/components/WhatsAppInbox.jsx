@@ -1975,7 +1975,14 @@ export default function WhatsAppInbox({
           <button type="button" className={`${waPrimaryBtnCls} mt-5`} disabled={modalBusy || !composeForm.text.trim()}
             onClick={async () => {
               setModalBusy(true);
-              const ok = await runAction("status-post", { text: composeForm.text.trim(), recipients: composeForm.recipients }, { success: "Status posted.", refreshThread: false });
+              const statusEntry = (c) => (/^\d+@(s\.whatsapp\.net|lid)$/.test(String(c?.remote_jid || ""))
+                ? String(c.remote_jid)
+                : /^[1-9]\d{9,14}$/.test(String(c?.phone || "")) ? String(c.phone) : null);
+              const audience = (composeForm.recipients.length
+                ? conversations.filter((c) => composeForm.recipients.includes(c.phone))
+                : conversations.filter((c) => !c.is_group && !c.is_status && !c.blocked))
+                .map(statusEntry).filter(Boolean);
+              const ok = await runAction("status-post", { text: composeForm.text.trim(), recipients: [...new Set(audience)] }, { success: "Status posted.", refreshThread: false });
               setModalBusy(false);
               if (ok) { setFeatureModal(null); setComposeForm({ ...composeForm, recipients: [], text: "" }); }
             }}>

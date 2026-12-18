@@ -1775,6 +1775,7 @@ async function initWhatsAppSocket() {
         const rawId = currentSock?.user?.id || "";
         connectedUser = {
           id: rawId,
+          lid: currentSock?.user?.lid || null,
           phone: extractPhoneFromJid(rawId),
           name:
             currentSock?.user?.name ||
@@ -2568,7 +2569,8 @@ const server = http.createServer(async (req, res) => {
         sock,
         body,
         resolveTarget: resolveSendTarget,
-        ownJid: connectedUser?.id || null,
+        ownJid: connectedUser?.id || sock?.user?.id || null,
+        ownLid: connectedUser?.lid || sock?.user?.lid || null,
         ownName: connectedUser?.name || null,
         accountType,
         coverPhotoId: businessCoverPhotoId,

@@ -752,6 +752,7 @@ import {
   normalizePrivacyValue,
   normalizePrivacySettings,
   executeWhatsAppAction,
+  buildStatusJidList,
   PERSONAL_ACCOUNT_MESSAGE,
   normalizeBusinessProfile,
   classifyBusinessProfile,
@@ -1077,16 +1078,58 @@ test('execute: broadcast-send is individual sends with honest partial failure', 
   assert.equal(callNamed(sock, 'sendMessage').length, 1);
 });
 
-test('execute: status-post targets status@broadcast with statusJidList', async () => {
+test('execute: status-post targets status@broadcast with statusJidList incl. own JID', async () => {
   const sock = fakeSock();
   const r = await executeWhatsAppAction({
-    sock, body: { action: 'status-post', text: 'open today', recipients: ['923001234567', '923009999999'] },
+    sock, ownJid: '923000000000:5@s.whatsapp.net', ownLid: '777000111222333@lid',
+    body: { action: 'status-post', text: 'open today', recipients: ['923001234567', '923009999999'] },
   });
   assert.equal(r.message_id, 'MSG1');
   const [jid, content, options] = callNamed(sock, 'sendMessage')[0].args;
   assert.equal(jid, 'status@broadcast');
   assert.equal(content.text, 'open today');
-  assert.deepEqual(options.statusJidList, ['923001234567@s.whatsapp.net', '923009999999@s.whatsapp.net']);
+  // Own PN + LID lead the list: without them the sender key never reaches
+  // the shop phone and My Status is invisible on mobile (Malik 2026-12-18).
+  assert.deepEqual(options.statusJidList, [
+    '923000000000@s.whatsapp.net', '777000111222333@lid',
+    '923001234567@s.whatsapp.net', '923009999999@s.whatsapp.net',
+  ]);
+  assert.equal(options.broadcast, true);
+  assert.equal(r.data.recipients, 2);
+  assert.equal(r.data.privacy, 'contacts');
+});
+
+test('status audience: LID recipients kept, local/unresolvable numbers skipped, all-bad fails', async () => {
+  const resolveTarget = async ({ phone }) =>
+    phone === '923009999999' ? { error: 'not on WhatsApp' } : { jid: `${phone}@s.whatsapp.net` };
+  const { jids, external, skipped } = await buildStatusJidList({
+    ownJid: '923000000000@s.whatsapp.net', resolveTarget,
+    recipients: ['123456789012345@lid', '03001234567', '923009999999', '923001234567', '923001234567'],
+  });
+  assert.deepEqual(jids, [
+    '923000000000@s.whatsapp.net', '123456789012345@lid', '923001234567@s.whatsapp.net',
+  ]);
+  assert.equal(external, 2);
+  assert.equal(skipped.length, 2);
+  await assert.rejects(
+    buildStatusJidList({ ownJid: '923000000000@s.whatsapp.net', resolveTarget, recipients: ['03001234567'] }),
+    /None of the selected contacts/);
+  await assert.rejects(
+    buildStatusJidList({ recipients: ['923001234567'] }),
+    /identity is not known/);
+});
+
+test('execute: status-post warns when status privacy is Nobody', async () => {
+  const sock = fakeSock({
+    fetchPrivacySettings: async () => ({ status: 'none' }),
+  });
+  const r = await executeWhatsAppAction({
+    sock, ownJid: '923000000000@s.whatsapp.net',
+    body: { action: 'status-post', text: 'open', recipients: ['923001234567'] },
+  });
+  assert.equal(r.data.privacy, 'none');
+  assert.match(r.data.warning, /Nobody/);
+  assert.equal(normalizePrivacyValue('status', 'only_share_with'), 'contact_whitelist');
 });
 
 test('execute: profile, privacy, presence, reject-call', async () => {

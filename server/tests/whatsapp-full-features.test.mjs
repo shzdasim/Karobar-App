@@ -404,3 +404,73 @@ test('business actions forward to the agent; greeting/away are honest 422s; stat
   assert.equal(status.json.personal_blocked, false);
   assert.equal(status.json.agent.account_type, 'business');
 });
+
+// Malik 2026-12-18: image status posted from Karobar showed only
+// "Status update" — the UI sends kind+mime+media_base64, but the local
+// row stored type text and never saved the bytes. Real JPEG bytes must
+// round-trip: status-post -> feed (image + media_url) -> media route.
+test('status image: posted photo is stored, fed as image, and served', async () => {
+  // 1x1 red JPEG (real image bytes).
+  const jpeg = Buffer.from(
+    '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////2wBDAf//////////////////////////////////////////////////////////////////////////////////////wAARCAAQABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AvwEf/9k=',
+    'base64');
+  const r = await act({
+    action: 'status-post', kind: 'image', mime: 'image/jpeg',
+    media_base64: jpeg.toString('base64'), caption: 'Fresh stock',
+    recipients: [PHONE],
+  });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.ok, true);
+
+  const feed = await api('/api/whatsapp/status-feed', { token: bearer });
+  assert.equal(feed.status, 200, JSON.stringify(feed.json));
+  const mine = feed.json.data.find((g) => g.mine);
+  assert.ok(mine, 'My Status group present');
+  const upd = mine.updates.find((u) => u.body === 'Fresh stock');
+  assert.ok(upd, 'status update stored');
+  assert.equal(upd.message_type, 'image');
+  assert.ok(upd.media_url, 'media_url present (was null: text placeholder)');
+  assert.equal(upd.media_mime, 'image/jpeg');
+
+  const resp = await fetch(`http://127.0.0.1:${SERVER_PORT}${upd.media_url}`, {
+    headers: { Authorization: `Bearer ${bearer}` },
+  });
+  assert.equal(resp.status, 200);
+  assert.match(resp.headers.get('content-type') || '', /image\/jpeg/);
+  const served = Buffer.from(await resp.arrayBuffer());
+  assert.deepEqual(served, jpeg, 'served bytes are the posted image');
+});
+
+test('status image: duplicate echo backfills media onto a text row', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const day = new Date().toISOString().slice(0, 10);
+  const dir = path.join(process.env.KAROBAR_STORAGE_DIR, 'media', day);
+  fs.mkdirSync(dir, { recursive: true });
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+  fs.writeFileSync(path.join(dir, 'STATUS-DUP-1.jpg'), jpeg);
+  const evt = (extra) => event({
+    event_type: 'message', provider_message_id: 'STATUS-DUP-1',
+    remote_jid: 'status@broadcast', phone: '', account_phone: '923000000001',
+    direction: 'outbound', push_name: 'Test Shop',
+    participant_phone: '923000000001',
+    participant_jid: '923000000001@s.whatsapp.net',
+    message_timestamp: now, status: 'sent', ...extra,
+  });
+  // First delivery: text placeholder row (the bug shape).
+  assert.equal((await evt({ message_type: 'text', body: null })).status, 200);
+  // Echo redelivery carrying the downloaded image.
+  const dup = await evt({
+    message_type: 'image', body: 'Echo caption',
+    media_path: `media/${day}/STATUS-DUP-1.jpg`,
+    media_mime: 'image/jpeg', media_size: jpeg.length,
+  });
+  assert.equal(dup.status, 200);
+  assert.equal(dup.json.duplicate, true);
+
+  const feed = await api('/api/whatsapp/status-feed', { token: bearer });
+  const mine = feed.json.data.find((g) => g.mine);
+  const upd = mine.updates.find((u) => u.provider_message_id === 'STATUS-DUP-1');
+  assert.ok(upd, 'echo status in feed');
+  assert.equal(upd.message_type, 'image', 'type upgraded from text');
+  assert.ok(upd.media_url, 'media backfilled');
+});
