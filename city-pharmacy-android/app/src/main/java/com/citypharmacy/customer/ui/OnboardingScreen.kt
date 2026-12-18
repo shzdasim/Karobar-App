@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -110,29 +111,41 @@ fun OnboardingScreen(onDone: () -> Unit) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { index ->
             val slide = SLIDES[index]
-            Column(
-                Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                SlideIllustration(slide)
-                Spacer(Modifier.height(36.dp))
-                Text(
-                    slide.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = CityHeading,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    slide.subtitle,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = CityInactive,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 420.dp),
-                )
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val compact = maxHeight < 540.dp
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    SlideIllustration(slide, compact)
+                    Spacer(Modifier.height(if (compact) 14.dp else 36.dp))
+                    Text(
+                        slide.title,
+                        style = if (compact) {
+                            MaterialTheme.typography.titleLarge
+                        } else {
+                            MaterialTheme.typography.headlineSmall
+                        },
+                        color = CityHeading,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        slide.subtitle,
+                        style = if (compact) {
+                            MaterialTheme.typography.bodyMedium
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        color = CityInactive,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 420.dp),
+                    )
+                }
             }
         }
+        Spacer(Modifier.height(12.dp))
         PageDots(count = ShellLogic.ONBOARDING_SLIDES, current = page)
         Spacer(Modifier.height(24.dp))
         Row(
@@ -177,8 +190,14 @@ fun OnboardingScreen(onDone: () -> Unit) {
 
 /** Own illustration: phone card + big icon on a green/gold ellipse. */
 @Composable
-private fun SlideIllustration(slide: OnboardingSlide) {
-    Box(Modifier.size(width = 300.dp, height = 260.dp), contentAlignment = Alignment.Center) {
+private fun SlideIllustration(slide: OnboardingSlide, compact: Boolean = false) {
+    Box(
+        Modifier.size(
+            width = if (compact) 210.dp else 300.dp,
+            height = if (compact) 182.dp else 260.dp,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
         Canvas(Modifier.fillMaxSize()) {
             drawOval(
                 color = CityGreenSoft,
@@ -207,7 +226,10 @@ private fun SlideIllustration(slide: OnboardingSlide) {
             shape = RoundedCornerShape(28.dp),
             shadowElevation = 8.dp,
             border = androidx.compose.foundation.BorderStroke(2.dp, CityBorder),
-            modifier = Modifier.size(width = 150.dp, height = 220.dp),
+            modifier = Modifier.size(
+                        width = if (compact) 105.dp else 150.dp,
+                        height = if (compact) 154.dp else 220.dp,
+                    ),
         ) {
             Column(
                 Modifier.fillMaxSize().padding(16.dp),

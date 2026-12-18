@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -91,50 +92,100 @@ fun CityHeader(
     onFavourites: () -> Unit,
 ) {
     Surface(color = Color.White, shadowElevation = 2.dp) {
-        Row(
-            // Edge-to-edge: white surface extends under status bar,
-            // header content stays below it.
+        BoxWithConstraints(
             Modifier.fillMaxWidth().statusBarsPadding()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onMenu) {
-                Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = CityGreen)
-            }
-            CityPharmacyLogo(
-                Modifier.height(30.dp),
-                contentDescription = state.catalogue.profile.name,
-            )
-            Spacer(Modifier.weight(1f))
-            Column(
-                Modifier.clickable { onDeliverTo() }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                Text(
-                    "Deliver to",
-                    color = CityInactive,
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
-                    "Select Address",
-                    color = CityGreen,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 14.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            IconButton(onClick = onFavourites) {
-                Icon(
-                    Icons.Filled.Favorite,
-                    contentDescription = "Favourites",
-                    tint = CityHeart,
-                )
+            // Narrow phones: two rows so logo, address and heart all
+            // stay fully visible instead of clipping off the edge.
+            if (maxWidth < 320.dp) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onMenu, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = CityGreen)
+                        }
+                        CityPharmacyLogo(
+                            Modifier.weight(1f).height(24.dp),
+                            contentDescription = state.catalogue.profile.name,
+                        )
+                        IconButton(onClick = onFavourites, modifier = Modifier.size(40.dp)) {
+                            Icon(
+                                Icons.Filled.Favorite,
+                                contentDescription = "Favourites",
+                                tint = CityHeart,
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onDeliverTo() }
+                            .padding(end = 8.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Deliver to  ",
+                            color = CityInactive,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            "Select Address",
+                            color = CityGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onMenu) {
+                        Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = CityGreen)
+                    }
+                    CityPharmacyLogo(
+                        Modifier.weight(1f, fill = false).height(28.dp),
+                        contentDescription = state.catalogue.profile.name,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Column(
+                        Modifier.clickable { onDeliverTo() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.End,
+                    ) {
+                        Text(
+                            "Deliver to",
+                            color = CityInactive,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Text(
+                            "Select Address",
+                            color = CityGreen,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    IconButton(onClick = onFavourites) {
+                        Icon(
+                            Icons.Filled.Favorite,
+                            contentDescription = "Favourites",
+                            tint = CityHeart,
+                        )
+                    }
+                }
             }
         }
     }
@@ -173,7 +224,7 @@ fun CityBottomNav(state: UiState, viewModel: AppViewModel) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = CityBorder)
             Row(
-                Modifier.fillMaxWidth().height(68.dp)
+                Modifier.fillMaxWidth().height(78.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -199,8 +250,8 @@ fun CityBottomNav(state: UiState, viewModel: AppViewModel) {
                             color = if (active == BottomTab.CART) CityGold else CityGreen,
                             shape = RoundedCornerShape(16.dp),
                             shadowElevation = 6.dp,
-                            modifier = Modifier.offset(y = (-10).dp)
-                                .size(56.dp)
+                            modifier = Modifier.offset(y = (-12).dp)
+                                .size(52.dp)
                                 .clickable { viewModel.go(Screen.CART) },
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -221,6 +272,7 @@ fun CityBottomNav(state: UiState, viewModel: AppViewModel) {
                                 }
                             }
                         }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             "CART",
                             fontSize = 10.sp,
@@ -230,7 +282,8 @@ fun CityBottomNav(state: UiState, viewModel: AppViewModel) {
                             } else {
                                 CityInactive
                             },
-                            modifier = Modifier.offset(y = (-6).dp),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -276,7 +329,7 @@ private fun NavTab(
         Spacer(Modifier.height(5.dp))
         Icon(icon, contentDescription = label, tint = color, modifier = Modifier.size(24.dp))
         Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = color)
+        Text(label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1, softWrap = false)
     }
 }
 
