@@ -812,7 +812,7 @@ export default function PurchaseOrders() {
             </div>
           </div>
 
-          <div className="g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between" title="Value of goods ordered but not yet received on open purchase orders. When these deliveries arrive, this is roughly the supplier bill to pay — use it to plan cash. Cancelled and fully received orders are not counted; partly received orders count only what is still to come.">
+          <div className="g-card p-4 border-l-4 border-l-emerald-500 flex flex-col justify-between" title="Value of orders still awaiting delivery. When these deliveries arrive, this is roughly the supplier bill to pay — use it to plan cash. Cancelled, received and partly received orders are not counted: a partly received delivery already arrived, and any short-supplied remainder is not coming.">
             <div className="flex items-center justify-between mb-1">
               <span className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
                 Still to Receive (Value)
