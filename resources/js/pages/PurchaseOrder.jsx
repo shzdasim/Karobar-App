@@ -41,7 +41,6 @@ import {
   buildCreateOrderPayload,
   buildForecastQueryParams,
   calculateRowScrollOffset,
-  calculateViewportScrollOffset,
   finalizeForecastRowPacks,
   getForecastFilterSignature,
   updateForecastRowPacks,
@@ -329,6 +328,12 @@ export default function PurchaseOrder() {
 
   // === Forecast Results State ===
   const [rows, setRows] = useState([]);
+  // Bumped only when a genuinely new result set arrives (Generate /
+  // prune). Row edits (typing, blur-finalize, steppers) also replace
+  // `rows`, but must never reset the render window or scroll: doing so
+  // unmounted the focused row past the first window (row 61+) and
+  // dropped keyboard focus to <body>.
+  const [resultSetVersion, setResultSetVersion] = useState(0);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -536,11 +541,14 @@ export default function PurchaseOrder() {
   );
 
   // New result set / filters: back to first window, top of internal scroll.
+  // Deliberately NOT keyed on `rows`: editing Order Packs replaces `rows`
+  // on every keystroke/blur, and resetting here shrank the window to 60
+  // and unmounted the focused row 61+, losing keyboard focus entirely.
   useEffect(() => {
     setRenderedCount(RENDER_WINDOW);
     if (tableWrapRef.current) tableWrapRef.current.scrollTop = 0;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, searchQuery, resultSupplierKey, resultBrandKey, stockFilter, orderFilter, arrangement]);
+  }, [resultSetVersion, searchQuery, resultSupplierKey, resultBrandKey, stockFilter, orderFilter, arrangement]);
 
   const hasActiveResultFilters =
     searchQuery.trim() !== "" ||
@@ -633,33 +641,14 @@ export default function PurchaseOrder() {
       padding: 12,
     });
 
+    // Internal table scroll ONLY. Never scroll the page/ancestors here:
+    // keyboard row movement (Up/Down/Enter/PgUp/PgDn) must move exactly
+    // one row inside the box while the page stays perfectly still.
+    // Scrolling ancestors/window as well made the whole page creep up
+    // one step per ArrowUp at the top of the box, which is confusing.
     if (offset !== 0) {
       wrap.scrollTop += offset;
     }
-
-    // Internal box alone is not enough: table can extend past viewport and
-    // focus({preventScroll:true}) stops browser following cursor. Scroll
-    // every scrollable ancestor, then window, until row is on screen.
-    const scrollAncestors = [];
-    for (let el = wrap.parentElement; el; el = el.parentElement) {
-      const style = window.getComputedStyle(el);
-      if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight) {
-        scrollAncestors.push(el);
-      }
-    }
-    for (const el of scrollAncestors) {
-      const box = trEl.getBoundingClientRect();
-      const delta = calculateViewportScrollOffset({
-        trTop: box.top, trBottom: box.bottom, viewportHeight: window.innerHeight,
-      });
-      if (!delta) break;
-      el.scrollTop += delta;
-    }
-    const finalBox = trEl.getBoundingClientRect();
-    const windowDelta = calculateViewportScrollOffset({
-      trTop: finalBox.top, trBottom: finalBox.bottom, viewportHeight: window.innerHeight,
-    });
-    if (windowDelta) window.scrollBy({ top: windowDelta, behavior: "auto" });
   }, []);
 
   // === Explicit Row Focus Effect (ONLY when navigating rows via keyboard) ===
@@ -902,6 +891,7 @@ ${
         });
 
         setRows(mapped);
+        setResultSetVersion((v) => v + 1);
         setMeta(data.meta || null);
         setAppliedFilterSig(currentFilterSig);
         setAppliedSupplier(supplier);
@@ -981,6 +971,7 @@ ${
     const kept = rows.filter((r) => Number(r.pack_price || r.pack_purchase_price || 0) > 0);
     const removed = before - kept.length;
     setRows(kept);
+    if (removed > 0) setResultSetVersion((v) => v + 1);
     if (selectedRowId && !kept.some((r) => r._rowId === selectedRowId)) {
       setSelectedRowId(kept.length ? kept[0]._rowId : null);
     }
