@@ -255,44 +255,6 @@ export default function WhatsAppInbox({
     typeof window.MediaRecorder !== "undefined" &&
     Boolean(navigator?.mediaDevices?.getUserMedia);
 
-  // Every full-feature control goes through POST /api/whatsapp/action
-  // with the open chat's phone/jid unless the payload says otherwise.
-  const doAction = useCallback(async (action, payload = {}, { conv = null, success = "", refreshThread = true } = {}) => {
-    const target = conv || conversationsRef.current.find((c) => c.phone === selectedPhoneRef.current) || null;
-    const data = await waAction(action, {
-      ...(target ? { phone: target.phone, ...(target.remote_jid ? { jid: target.remote_jid } : {}) } : {}),
-      ...payload,
-    });
-    if (success) toast.success(success);
-    if (refreshThread && selectedPhoneRef.current) fetchThreadRef.current(selectedPhoneRef.current);
-    fetchConversations({ silent: true });
-    return data;
-  }, [fetchConversations]);
-
-  const runAction = useCallback(async (action, payload, opts = {}) => {
-    try {
-      return await doAction(action, payload, opts);
-    } catch (err) {
-      toast.error(waErrorMessage(err, opts.error || "WhatsApp action failed."));
-      return null;
-    }
-  }, [doAction]);
-
-  const lastMessagesPayload = useCallback((conv) => {
-    if (conv && conv.phone === selectedPhoneRef.current && thread.length) {
-      return thread.slice(-5).map((m) => ({
-        provider_id: providerIdOf(m), from_me: isFromMe(m),
-        timestamp: Number(m.message_timestamp || 0),
-      }));
-    }
-    return conv?.last_message_id
-      ? [{ provider_id: conv.last_message_id, from_me: conv.last_direction === "outbound", timestamp: Number(conv.last_message_timestamp || 0) }]
-      : [];
-  }, [thread]);
-
-  const chatActionFor = useCallback((conv, action, payload, success) =>
-    runAction(action, payload, { conv, success, refreshThread: false }), [runAction]);
-
   // Global message search (GET /api/whatsapp/search?q=), debounced.
   useEffect(() => {
     const q = chatSearch.trim();
@@ -560,6 +522,51 @@ export default function WhatsAppInbox({
   // load-older back to the bottom (Malik, 2026-12-11).
   const fetchThreadRef = useRef(fetchThread);
   fetchThreadRef.current = fetchThread;
+
+  // NOTE: doAction/runAction/chatActionFor live BELOW fetchConversations
+  // and fetchThreadRef on purpose. Their useCallback dependency arrays
+  // are evaluated during render, so referencing fetchConversations
+  // before its const declaration threw "Cannot access
+  // 'fetchConversations' before initialization" and blanked the whole
+  // WhatsApp page/popup (Malik, 2026-12-18). Keep them here.
+  // Every full-feature control goes through POST /api/whatsapp/action
+  // with the open chat's phone/jid unless the payload says otherwise.
+  const doAction = useCallback(async (action, payload = {}, { conv = null, success = "", refreshThread = true } = {}) => {
+    const target = conv || conversationsRef.current.find((c) => c.phone === selectedPhoneRef.current) || null;
+    const data = await waAction(action, {
+      ...(target ? { phone: target.phone, ...(target.remote_jid ? { jid: target.remote_jid } : {}) } : {}),
+      ...payload,
+    });
+    if (success) toast.success(success);
+    if (refreshThread && selectedPhoneRef.current) fetchThreadRef.current(selectedPhoneRef.current);
+    fetchConversations({ silent: true });
+    return data;
+  }, [fetchConversations]);
+
+  const runAction = useCallback(async (action, payload, opts = {}) => {
+    try {
+      return await doAction(action, payload, opts);
+    } catch (err) {
+      toast.error(waErrorMessage(err, opts.error || "WhatsApp action failed."));
+      return null;
+    }
+  }, [doAction]);
+
+  const lastMessagesPayload = useCallback((conv) => {
+    if (conv && conv.phone === selectedPhoneRef.current && thread.length) {
+      return thread.slice(-5).map((m) => ({
+        provider_id: providerIdOf(m), from_me: isFromMe(m),
+        timestamp: Number(m.message_timestamp || 0),
+      }));
+    }
+    return conv?.last_message_id
+      ? [{ provider_id: conv.last_message_id, from_me: conv.last_direction === "outbound", timestamp: Number(conv.last_message_timestamp || 0) }]
+      : [];
+  }, [thread]);
+
+  const chatActionFor = useCallback((conv, action, payload, success) =>
+    runAction(action, payload, { conv, success, refreshThread: false }), [runAction]);
+
 
   // Reset pagination when switching chats.
   useEffect(() => {
