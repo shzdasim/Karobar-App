@@ -5,9 +5,17 @@ name: City Pharmacy Android App
 # its own rolling prerelease (city-pharmacy-android-latest) and can never
 # touch electron-latest or any public nodejs desktop release.
 #
-# Signing: if the ANDROID_* secrets are configured, a signed release APK
-# (+ AAB for Play) is built. Without them, a debug-signed APK is built --
-# installable for Malik's phone testing, NOT a customer/Play release.
+# Signing (HARDENED 2026-12-18): the customer channel is release-signed
+# ONLY. If any of the four ANDROID_* signing secrets is missing the build
+# FAILS immediately -- there is no silent debug-signed fallback anymore.
+# Root cause of the old behaviour: ANDROID_KEYSTORE_BASE64 was unset, CI
+# fell back to assembleDebug, and each GitHub runner generated a fresh
+# debug keystore, so every published APK (up to 1.0.14, CN=Android Debug)
+# had a different signature and Android refused in-place updates
+# ("package conflicts with an existing package").
+# Required secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#   ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 # google-services.json: decoded from CITY_PHARMACY_GOOGLE_SERVICES_JSON_BASE64
 # when present; without it the APK builds and shows "Firebase not
 # configured" at runtime.
@@ -33,25 +41,33 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
-      signed: ${{ steps.meta.outputs.signed }}
     steps:
       - name: Checkout city-pharmacy
         uses: actions/checkout@v4
         with:
           ref: city-pharmacy
 
-      - name: Determine version and signing mode
+      - name: Determine version and require signing secrets
         id: meta
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           echo "version=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set - building debug-signed APK (testing only, not for Play/customers)."
+          missing=""
+          [ -n "$KEYSTORE_B64" ]      || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$KEYSTORE_PASSWORD" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ]         || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PASSWORD" ]      || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required signing secret(s):$missing"
+            echo "::error::The City Pharmacy customer channel never publishes debug-signed APKs."
+            echo "::error::Add the secret(s) under Settings -> Secrets and variables -> Actions, then re-run."
+            exit 1
           fi
+          echo "All four signing secrets present."
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -84,50 +100,53 @@ jobs:
             echo "::warning::CITY_PHARMACY_GOOGLE_SERVICES_JSON_BASE64 secret not set - APK will show Firebase-not-configured screen."
           fi
 
-      - name: Decode release keystore (if secret configured)
-        if: steps.meta.outputs.signed == 'true'
+      - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/city-pharmacy-release.keystore"
+          test -s "$RUNNER_TEMP/city-pharmacy-release.keystore"
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/city-pharmacy-release.keystore" >> "$GITHUB_ENV"
 
-      - name: Build APK
+      - name: Build signed release APK and AAB
         working-directory: city-pharmacy-android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "${{ steps.meta.outputs.signed }}" = "true" ]; then
-            gradle assembleRelease bundleRelease \
-              -PversionCode=${{ github.run_number }} \
-              -PversionName=${{ steps.meta.outputs.version }} \
-              --stacktrace
-          else
-            gradle assembleDebug \
-              -PversionCode=${{ github.run_number }} \
-              -PversionName=${{ steps.meta.outputs.version }} \
-              --stacktrace
+          gradle assembleRelease bundleRelease \
+            -PversionCode=${{ github.run_number }} \
+            -PversionName=${{ steps.meta.outputs.version }} \
+            --stacktrace
+
+      # Belt and braces: prove the APK that is about to be published is
+      # signed with the stable release certificate, never a debug key.
+      # The fingerprint printed here must stay identical on every run;
+      # if it ever changes, customers cannot update in place.
+      - name: Verify APK signature is the stable release certificate
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)"
+          echo "Using $APKSIGNER"
+          "$APKSIGNER" verify --print-certs \
+            city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
+            | tee /tmp/apksigner-certs.txt
+          if grep -qi "CN=Android Debug" /tmp/apksigner-certs.txt; then
+            echo "::error::APK is debug-signed. Refusing to publish to the customer channel."
+            exit 1
           fi
+          grep -i "SHA-256 digest" /tmp/apksigner-certs.txt
 
       - name: Stage APK with clear name
         run: |
           mkdir -p dist-android
           VER="${{ steps.meta.outputs.version }}"
-          if [ "${{ steps.meta.outputs.signed }}" = "true" ]; then
-            cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
-              "dist-android/CityPharmacy-Android-${VER}.apk"
-            cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
-              "dist-android/CityPharmacy-Android.apk"
-            cp city-pharmacy-android/app/build/outputs/bundle/release/app-release.aab \
-              "dist-android/CityPharmacy-Android-${VER}.aab"
-          else
-            cp city-pharmacy-android/app/build/outputs/apk/debug/app-debug.apk \
-              "dist-android/CityPharmacy-Android-${VER}-debug.apk"
-            cp city-pharmacy-android/app/build/outputs/apk/debug/app-debug.apk \
-              "dist-android/CityPharmacy-Android.apk"
-          fi
+          cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
+            "dist-android/CityPharmacy-Android-${VER}.apk"
+          cp city-pharmacy-android/app/build/outputs/apk/release/app-release.apk \
+            "dist-android/CityPharmacy-Android.apk"
+          cp city-pharmacy-android/app/build/outputs/bundle/release/app-release.aab \
+            "dist-android/CityPharmacy-Android-${VER}.aab"
           ls -la dist-android
 
       - name: Upload APK artifact
@@ -149,13 +168,14 @@ jobs:
           body: |
             City Pharmacy customer Android app ${{ steps.meta.outputs.version }}
             (city-pharmacy branch, run ${{ github.run_number }}).
-            Signed release: ${{ steps.meta.outputs.signed }}.
-            Debug-signed builds are for testing only.
+            Signed release: true (stable release certificate; updates in place).
+            Note: builds up to 1.0.14 were debug-signed, so anyone still on
+            1.0.14 or earlier must uninstall once before installing this build.
           files: dist-android/*
 
       - name: Remove stale APK assets from the rolling prerelease
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           gh api "repos/${{ github.repository }}/releases/tags/city-pharmacy-android-latest" \
