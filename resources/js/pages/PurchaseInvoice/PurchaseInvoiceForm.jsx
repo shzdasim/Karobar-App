@@ -416,6 +416,10 @@ export default function PurchaseInvoiceForm({ invoiceId, onSuccess, onSubmit, in
       setSelectedSupplier(initialData.supplier);
       upsertProducts((initialData.items || []).map(item => item.product).filter(Boolean));
       fetchProducts().catch(showAxiosError);
+      // PO-receive prefill: fetch full product rows (with brand) for the
+      // ordered items, else Arrange-by-Brand sees only brand_id and
+      // groups everything under "No Brand".
+      ensureProductsForItems(next.items).catch(() => {});
       ensureBatchesForItems(next.items);
     } else fetchProducts().catch(showAxiosError);
     if (invoiceId) {
@@ -890,8 +894,14 @@ const contRect = container.getBoundingClientRect();
     const ids = Array.from(new Set(items.map(it => it.product_id).filter(Boolean)));
     if (ids.length === 0) return;
 
-    const have = new Set((products || []).map(p => p.id));
-    const missing = ids.filter(id => !have.has(id));
+    const cachedById = new Map((products || []).map(p => [String(p.id), p]));
+    // A cached row with brand_id but no brand name (raw PO-receive
+    // product) still needs the full row, or brand grouping breaks.
+    const missing = ids.filter(id => {
+      const cached = cachedById.get(String(id));
+      if (!cached) return true;
+      return Boolean(cached.brand_id && !(cached.brand?.name || cached.brand_name));
+    });
     if (missing.length === 0) return;
 
     try {
