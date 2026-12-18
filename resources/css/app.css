@@ -6768,3 +6768,52 @@ html[data-theme] body .karobar-tab.po-delivery-filter-active {
 html[data-theme] body .karobar-tab.po-delivery-filter-active > span {
   color: inherit !important;
 }
+
+/* WhatsApp Business iPhone screenshots (Malik 2026-12-18): monochrome
+   grouped cards on #F2F2F7, floating pill tab bar, large black titles. */
+.wa-business-screen { background:#F2F2F7; color:#000; }
+.dark .wa-business-screen { background:#000; color:#fff; }
+.wa-business-card { background:#fff; border-radius:28px; overflow:hidden; }
+.dark .wa-business-card { background:#1C1C1E; }
+.wa-business-title { font-size:40px; line-height:44px; font-weight:800; letter-spacing:-1.2px; color:#000; }
+.dark .wa-business-title { color:#fff; }
+.wa-business-section { font-size:24px; line-height:30px; font-weight:800; letter-spacing:-.5px; color:#000; }
+.dark .wa-business-section { color:#fff; }
+.wa-search { border-radius:999px !important; background:rgba(120,120,128,.10) !important; }
+.wa-chip { background:#fff; color:#666; border:1px solid rgba(60,60,67,.18); }
+.wa-chip-active { background:#E5E5EA !important; color:#000 !important; border-color:transparent; }
+.dark .wa-chip { background:#1C1C1E; color:#AEAEB2; }
+.dark .wa-chip-active { background:#3A3A3C !important; color:#fff !important; }
+.wa-ios h2 { font-size:34px !important; line-height:40px !important; font-weight:800 !important; letter-spacing:-.8px !important; }
+.wa-ios h3 { letter-spacing:-.3px; }
+
+/* WhatsApp mobile working (Malik 2026-12-18): iOS push/pop/tab
+   transitions. Push slides in from the right over the previous
+   screen, pop slides back from the left, tab cross-fades with a
+   slight rise. Reduced-motion users get no slide. */
+@keyframes waNavPush { from { transform: translateX(56px); opacity: .35; } to { transform: translateX(0); opacity: 1; } }
+@keyframes waNavPop { from { transform: translateX(-42px); opacity: .45; } to { transform: translateX(0); opacity: 1; } }
+@keyframes waNavTab { from { transform: translateY(10px); opacity: .4; } to { transform: translateY(0); opacity: 1; } }
+.wa-nav-push { animation: waNavPush .3s cubic-bezier(.32,.72,.35,1); }
+.wa-nav-pop { animation: waNavPop .28s cubic-bezier(.32,.72,.35,1); }
+.wa-nav-tab { animation: waNavTab .22s ease-out; }
+/* No will-change/transform at rest: it would make the panel a containing block and trap fixed sheets/viewers inside it. */
+@media (prefers-reduced-motion: reduce) {
+  .wa-nav-push, .wa-nav-pop, .wa-nav-tab, .wa-sheet, .wa-menu { animation: none !important; }
+}
+@keyframes waStatusProgress { from { width: 0%; } to { width: 100%; } }
+.wa-status-progress { animation: waStatusProgress 5s linear forwards; }
+
+/* WhatsApp page shell (Malik 2026-12-18 "looking broken"): the full
+   page is one app-height column — status row, one scrolling panel,
+   tab bar pinned at the bottom by flex (never sticky after short
+   content, which left it floating mid-page over empty space).
+   Non-Chats content sits in a centred phone-width column instead of
+   stretching across the whole desktop width. */
+.wa-page-shell { display:flex; flex-direction:column; height:calc(100dvh - 118px); min-height:540px; overflow:hidden; border-radius:24px; border:1px solid rgba(60,60,67,.12); }
+.dark .wa-page-shell { border-color:rgba(84,84,88,.35); }
+.wa-page-panel { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+.wa-page-column { width:100%; max-width:780px; min-height:100%; margin-inline:auto; padding:6px 20px 28px; }
+@media (max-width:640px){ .wa-page-shell{ height:calc(100dvh - 104px); border-radius:18px; } .wa-page-column{ padding-inline:16px; } }
+
+.wa-no-scrollbar{scrollbar-width:none}.wa-no-scrollbar::-webkit-scrollbar{display:none}

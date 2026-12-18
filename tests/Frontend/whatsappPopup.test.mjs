@@ -198,7 +198,7 @@ test('popup renders the shared inbox in compact mode; page uses the same compone
 // --- (b) Sidebar entry returns, opening the full page -----------------------
 
 test('sidebar WhatsApp Inbox entry is back and opens the full page', () => {
-  const sidebar = readSrc('resources/js/utils/navigation.js');
+  const sidebar = readSrc('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
   assert.match(sidebar, /name:\s*"WhatsApp Inbox"/);
   assert.match(sidebar, /path:\s*"\/whatsapp"/);
   assert.match(sidebar, /perm:\s*"whatsapp\.view"/);
@@ -334,7 +334,7 @@ test('compact inbox stacks list/thread at all widths; page mode keeps two-pane',
   // No md: escape can ever show the hidden pane in compact mode.
   assert.doesNotMatch(inbox, /compact && mobileThread \? "hidden md:flex"/);
   assert.doesNotMatch(inbox, /compact && !mobileThread \? "hidden md:flex"/);
-  assert.match(inbox, /compact \? \(mobileThread \? "hidden" : "flex"\)/);
+  assert.match(inbox, /compact \? \(mobileThread \? "hidden" : `flex /);
   assert.match(inbox, /compact \? \(mobileThread \? "flex" : "hidden"\)/);
   // The list is full-width in compact mode (no md:w-76 squeeze). The
   // compact branch also carries flex-1 min-h-0 (popup scroll fix,

@@ -18,10 +18,12 @@
 // palette and container are Malik's current design, not that one.
 //
 // Inside, the panel keeps the single-column flow (list → tap → thread
-// with Back, composer pinned) and Malik's WhatsApp palette
-// (#EFEAE2 / #0B141A, header #008069 / dark #202C33, logo icon). Escape /
-// X / click-outside / toggle close it; focus returns to the icon. The
-// full /whatsapp page is untouched.
+// with Back, composer pinned) and Malik's WhatsApp Business iPhone
+// design (2026-12-18 screenshots): slim monochrome header, grouped
+// #F2F2F7 scrolling panels with large titles/rounded cards, and the
+// floating white-blur pill tab bar — Updates / Calls / Tools / Chats /
+// Settings, Chats by default, same tabs as the full page. Escape /
+// X / click-outside / toggle close it; focus returns to the icon.
 //
 // The header pill is LIVE state, not a label: "Live" only when the agent
 // is running AND a session is connected (GET /api/whatsapp/status —
@@ -40,16 +42,16 @@ import {
 } from "@heroicons/react/24/outline";
 import WhatsAppInbox from "./WhatsAppInbox.jsx";
 import WhatsAppSettingsTab from "./WhatsAppSettingsTab.jsx";
+import WhatsAppToolsTab from "./WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "./WhatsAppCallsStatus.jsx";
-import { WaTabBar } from "./WhatsAppIos.jsx";
-import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
+import { WA_TABS, WaLargeTitle, WaTabBar, WaTabPanel } from "./WhatsAppIos.jsx";
 import { resolveWhatsAppLivePill } from "@/utils/whatsappLive.js";
 
 // Malik asked for 360–400px; 380px is the centre of that range and of the
 // 320–420px consensus in the research (NOTES.md §0).
 const PANEL_WIDTH = 380;
 const PANEL_GAP = 8;
-const PANEL_MAX_HEIGHT = 600;
+const PANEL_MAX_HEIGHT = 640;
 const NARROW_BREAKPOINT = 600;
 
 export default function WhatsAppPopup({
@@ -72,22 +74,39 @@ export default function WhatsAppPopup({
     height: PANEL_MAX_HEIGHT,
   });
 
-  // Same iPhone sections as the full page (2026-12-18, Malik: top-bar
-  // popup same design + same options): Chats / Calls / Status /
-  // Settings (WhatsApp Business settings live in Settings). A phone
-  // deep-link or a pending document always means Chats. Visited panels
-  // stay mounted (hidden) so scroll/thread state survives tab switches,
-  // like iPhone; the inbox stays mounted for its poll/toasts/badge.
-  const [activeTab, setActiveTab] = useState("inbox");
-  const [visitedTabs, setVisitedTabs] = useState(() => new Set(["inbox"]));
+  // Same WhatsApp Business iPhone sections as the full page
+  // (2026-12-18, Malik's screenshots): Updates / Calls / Tools /
+  // Chats / Settings, Chats by default (Updates hosts the existing
+  // Status component). A phone deep-link or a pending document always
+  // means Chats. Visited panels stay mounted (hidden) so scroll/thread
+  // state survives tab switches, like iPhone; the inbox stays mounted
+  // for its poll/toasts/badge.
+  const [activeTab, setActiveTab] = useState("chats");
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set(["chats"]));
+  const [tabDirection, setTabDirection] = useState("tab");
   const selectTab = (tab) => {
-    setActiveTab(tab);
+    setActiveTab((prev) => {
+      const from = WA_TABS.findIndex((t) => t.id === prev);
+      const to = WA_TABS.findIndex((t) => t.id === tab);
+      if (prev !== tab) setTabDirection(to > from ? "push" : "pop");
+      return tab;
+    });
     setVisitedTabs((prev) => (prev.has(tab) ? prev : new Set(prev).add(tab)));
   };
   useEffect(() => {
-    if (open && (initialPhone || pendingDocument)) selectTab("inbox");
+    if (open && (initialPhone || pendingDocument)) selectTab("chats");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPhone, pendingDocument]);
+
+  useEffect(() => {
+    if (!open) return;
+    const openChats = () => selectTab("chats");
+    const openTools = () => selectTab("tools");
+    window.addEventListener("whatsapp-open-chats", openChats);
+    window.addEventListener("whatsapp-open-chats-compose", openChats);
+    window.addEventListener("whatsapp-open-tools", openTools);
+    return () => { window.removeEventListener("whatsapp-open-chats", openChats); window.removeEventListener("whatsapp-open-chats-compose", openChats); window.removeEventListener("whatsapp-open-tools", openTools); };
+  }, [open]);
 
   // Measure the anchor button and place the dropdown under it,
   // right-aligned. Re-measure on open, on resize, and on scroll (the
@@ -263,17 +282,14 @@ export default function WhatsAppPopup({
   // The header pill: "Live" ONLY when linked + agent running (the helper
   // maps the fetched agent state). Before the first status fetch lands
   // the pill honestly says "Checking…" instead of flashing a state we
-  // have not confirmed yet. Tones stay in Malik's palette: green pulse
-  // for Live, amber for Not linked, muted white for stopped/offline.
+  // have not confirmed yet. The pill itself is monochrome (grey fill,
+  // black/white label); only the dot carries the semantic tone: green
+  // pulse for Live, amber for Not linked, grey for stopped/offline.
   const livePill = agentStatusLoaded
     ? resolveWhatsAppLivePill(agentStatus)
     : { label: "Checking…", tone: "muted", live: false };
   const livePillClasses =
-    livePill.tone === "live"
-      ? "bg-[#25D366]/20 text-[#008069] dark:text-[#25D366]"
-      : livePill.tone === "warn"
-        ? "bg-amber-400/25 text-amber-100"
-        : "bg-[rgba(120,120,128,.14)] text-[#667781] dark:text-[#AEBAC1]";
+    "bg-[rgba(120,120,128,.14)] dark:bg-[rgba(120,120,128,.28)] text-black dark:text-white";
   const liveDotClasses =
     livePill.tone === "live"
       ? "bg-[#25D366] animate-pulse"
@@ -282,11 +298,12 @@ export default function WhatsAppPopup({
         : "bg-[#8E8E93]";
 
   const openFullPage = () => {
-    // Land on the same section the popup is showing.
+    // Land on the same section the popup is showing (Chats is the
+    // page default, so it needs no ?tab=).
     if (onOpenFullPage) onOpenFullPage(activeTab);
     else {
       onClose();
-      navigate(activeTab === "inbox" ? "/whatsapp" : `/whatsapp?tab=${activeTab}`);
+      navigate(activeTab === "chats" ? "/whatsapp" : `/whatsapp?tab=${activeTab}`);
     }
   };
 
@@ -295,7 +312,7 @@ export default function WhatsAppPopup({
       ref={panelRef}
       role="dialog"
       aria-label="WhatsApp"
-      className="wa-ios fixed z-[100] flex flex-col overflow-hidden rounded-2xl border border-[#D1D7DB] dark:border-[#222E35] bg-[#EFEAE2] dark:bg-[#0B141A] shadow-2xl"
+      className="wa-ios fixed z-[100] flex flex-col overflow-hidden rounded-[24px] border border-black/10 dark:border-white/10 bg-[#F2F2F7] dark:bg-black shadow-2xl"
       style={{
         top: pos.top,
         right: pos.right ?? undefined,
@@ -314,36 +331,31 @@ export default function WhatsAppPopup({
         }
       `}</style>
 
-      {/* Official WhatsApp Header Bar */}
-      <div className="whatsapp-popup-header flex items-center gap-2 px-3 py-2 shrink-0 shadow-xs">
-        <div className="w-9 h-9 rounded-full bg-[#25D366]/15 flex items-center justify-center shrink-0">
-          <WhatsAppLogoIcon className="w-6 h-6" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-[15px] font-bold tracking-tight leading-tight flex items-center gap-2">
-            <span>WhatsApp</span>
-            <span
-              data-testid="whatsapp-live-pill"
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${livePillClasses}`}
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${liveDotClasses}`} />
-              {livePill.label}
-            </span>
-          </div>
-          <div className="text-[11px] text-[#667781] dark:text-[#8696A0] leading-tight mt-0.5">
-            {agentStatus?.account_type === "business"
-              ? "WhatsApp Business"
-              : "Chats, calls, status & settings"}
-          </div>
+      {/* Slim monochrome header: title + Live pill, open-full-page and
+          close as black outline glyphs on grey circles. */}
+      <div className="whatsapp-popup-header flex h-11 items-center gap-2 px-3 shrink-0">
+        <div className="min-w-0 flex-1 flex items-center gap-2">
+          <span className="truncate text-[15px] font-semibold tracking-tight text-black dark:text-white">
+            {agentStatus?.account_type === "business" ? "WhatsApp Business" : "WhatsApp"}
+          </span>
+          <span
+            data-testid="whatsapp-live-pill"
+            className={`inline-flex shrink-0 items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${livePillClasses}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${liveDotClasses}`} />
+            {livePill.label}
+          </span>
         </div>
 
         <button
           type="button"
           onClick={openFullPage}
-          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[rgba(120,120,128,.12)] hover:bg-[rgba(120,120,128,.2)] text-[#008069] dark:text-[#25D366] transition-colors cursor-pointer"
+          aria-label="Open full page"
+          title="Open full page"
+          className="shrink-0 inline-flex items-center justify-center h-[30px] w-[30px] rounded-full text-xs font-semibold bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] hover:bg-[rgba(120,120,128,.2)] text-black dark:text-white transition-colors cursor-pointer"
         >
           <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Open full page</span>
+          
         </button>
 
         <button
@@ -351,17 +363,34 @@ export default function WhatsAppPopup({
           onClick={onClose}
           aria-label="Close WhatsApp notifications"
           title="Close (Esc)"
-          className="shrink-0 p-1.5 rounded-full text-[#667781] dark:text-[#AEBAC1] hover:bg-[rgba(120,120,128,.12)] transition-colors cursor-pointer"
+          className="shrink-0 h-[30px] w-[30px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-black dark:text-white inline-flex items-center justify-center transition-colors cursor-pointer"
         >
-          <XMarkIcon className="w-5 h-5" />
+          <XMarkIcon className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Same iPhone sections as the full /whatsapp page, compact:
-          Chats (shared inbox, list → thread + Back), Calls, Status,
-          Settings (WhatsApp Business settings at its top). */}
+      {/* Same WhatsApp Business iPhone sections as the full page, in
+          tab order. Non-Chats panels scroll on the grouped #F2F2F7
+          background; Chats is the shared inbox (list → thread + Back,
+          composer pinned) on its own white surface. Updates hosts the
+          existing Status component. */}
       <div className="flex-1 min-h-0 overflow-hidden">
-        <div className={activeTab === "inbox" ? "h-full" : "hidden"}>
+        {visitedTabs.has("updates") && (
+          <WaTabPanel active={activeTab === "updates"} direction={tabDirection} testId="whatsapp-popup-updates" className="h-full overflow-y-auto overscroll-contain bg-[#F2F2F7] dark:bg-black px-4 pt-2 pb-5">
+            <WhatsAppStatusTab />
+          </WaTabPanel>
+        )}
+        {visitedTabs.has("calls") && (
+          <WaTabPanel active={activeTab === "calls"} direction={tabDirection} testId="whatsapp-popup-calls" className="h-full overflow-y-auto overscroll-contain bg-[#F2F2F7] dark:bg-black px-4 pt-2 pb-5">
+            <WhatsAppCallsTab />
+          </WaTabPanel>
+        )}
+        {visitedTabs.has("tools") && (
+          <WaTabPanel active={activeTab === "tools"} direction={tabDirection} testId="whatsapp-popup-tools" className="h-full overflow-y-auto overscroll-contain bg-[#F2F2F7] dark:bg-black px-4 pt-2 pb-5">
+            <WhatsAppToolsTab onNavigateTab={selectTab} />
+          </WaTabPanel>
+        )}
+        <WaTabPanel active={activeTab === "chats"} direction={tabDirection} testId="whatsapp-popup-chats" className="h-full">
           <WhatsAppInbox
             compact
             initialPhone={initialPhone}
@@ -370,32 +399,22 @@ export default function WhatsAppPopup({
             onPendingDocumentConsumed={onPendingDocumentConsumed}
             className="h-full min-h-0 rounded-none border-0"
           />
-        </div>
-        {visitedTabs.has("calls") && (
-          <div data-testid="whatsapp-popup-calls" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "calls" ? "" : "hidden"}`}>
-            <WhatsAppCallsTab />
-          </div>
-        )}
-        {visitedTabs.has("status") && (
-          <div data-testid="whatsapp-popup-status" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "status" ? "" : "hidden"}`}>
-            <WhatsAppStatusTab />
-          </div>
-        )}
+        </WaTabPanel>
         {visitedTabs.has("settings") && (
-          <div data-testid="whatsapp-popup-settings" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "settings" ? "" : "hidden"}`}>
-            <h2 className="px-1 pb-2 text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Settings</h2>
-            <WhatsAppSettingsTab />
-          </div>
+          <WaTabPanel active={activeTab === "settings"} direction={tabDirection} testId="whatsapp-popup-settings" className="h-full overflow-y-auto overscroll-contain bg-[#F2F2F7] dark:bg-black px-4 pt-2 pb-5">
+            <WaLargeTitle title="Settings" />
+            <WhatsAppSettingsTab onNavigateTab={selectTab} />
+          </WaTabPanel>
         )}
       </div>
 
-      {/* iPhone tab bar — same options as the full page. */}
-      <WaTabBar compact active={activeTab} onSelect={selectTab} tabs={[
-        { id: "inbox", label: "Chats", icon: "chats" },
-        { id: "calls", label: "Calls", icon: "calls" },
-        { id: "status", label: "Status", icon: "status" },
-        { id: "settings", label: "Settings", icon: "settings" },
-      ]} />
+      {/* Floating pill tab bar — same tabs/order as the full page. The
+          strip behind the pill matches the panel above it (white for
+          Chats, grouped grey for the rest) so the pill reads as
+          floating over the surface, and it stays in flow so it never
+          covers the Chats composer. */}
+      <WaTabBar compact active={activeTab} onSelect={selectTab} tabs={WA_TABS}
+        className={activeTab === "chats" ? "bg-white dark:bg-black" : "bg-[#F2F2F7] dark:bg-black"} />
     </div>,
     document.body
   );

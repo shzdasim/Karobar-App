@@ -76,7 +76,7 @@ import {
   waLabelCls, waPrimaryBtnCls,
 } from "./WhatsAppActionMenus.jsx";
 import WhatsAppContactPicker from "./WhatsAppContactPicker.jsx";
-import { WaGroupedRow, WaIcon, WaSwitch } from "./WhatsAppIos.jsx";
+import { WaGroupedRow, WaIcon, WaMenuDivider, WaMenuItem, WaNavScreen, WaPullIndicator, WaSwitch, useWaPullRefresh, waMenuCls } from "./WhatsAppIos.jsx";
 
 // RETIRED for the badge (2026-12-12): the Topbar badge is server truth
 // (GET /api/whatsapp/unread). markSeen still writes this key — harmless,
@@ -207,6 +207,19 @@ export default function WhatsAppInbox({
   // the list until a conversation is picked, then the thread with a Back
   // button. Desktop widths always show both side by side.
   const [mobileThread, setMobileThread] = useState(false);
+  // Mobile navigation stack feel: list -> thread pushes in, Back /
+  // edge swipe pops; contact info pushes over the thread.
+  const [navDirection, setNavDirection] = useState("push");
+  const composerRef = useRef(null);
+  const fetchConversationsRef = useRef(null);
+  const pullRefresh = useWaPullRefresh(async () => {
+    await fetchConversationsRef.current?.({ silent: true });
+  });
+  const popToList = () => {
+    setNavDirection("pop");
+    setMobileThread(false);
+    setExplicitPhone(null);
+  };
   // Contact details (Malik 2026-12-18, WhatsApp-mobile style): tapping a
   // user in the top strip, or the avatar/name in the chat header, opens
   // that contact's details panel over the inbox.
@@ -228,6 +241,14 @@ export default function WhatsAppInbox({
   const [modalBusy, setModalBusy] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
+  // iPhone Chats header: "…" menu (archived/starred/refresh), filter-row
+  // "+" compose menu, and the camera = photo/video status upload.
+  const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
+  const [filterComposeOpen, setFilterComposeOpen] = useState(false);
+  const [filterComposePos, setFilterComposePos] = useState(null); // fixed anchor (chip row scrolls/clips)
+  const [statusMediaFile, setStatusMediaFile] = useState(null);
+  const [statusMediaCaption, setStatusMediaCaption] = useState("");
+  const statusCameraRef = useRef(null);
   const [rowMenuPhone, setRowMenuPhone] = useState(null);
   const [confirmAction, setConfirmAction] = useState(null); // {title,body,label,run}
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -245,6 +266,7 @@ export default function WhatsAppInbox({
   const fileKindRef = useRef("document");
   const presenceAtRef = useRef(0);
   const longPressRef = useRef(null);
+  const rowLongPressRef = useRef(null);
   // iOS swipe actions: chat row swipes left (Archive/Mute/Pin), bubble
   // swipes right to reply. Pointer events cover touch + mouse drag.
   const [swipeRow, setSwipeRow] = useState(null); // {phone, dx}
@@ -267,6 +289,29 @@ export default function WhatsAppInbox({
     }, 350);
     return () => clearTimeout(t);
   }, [chatSearch]);
+
+  // Calls tab's black + / Call circle: "whatsapp-open-chats-compose"
+  // opens this compose menu, "whatsapp-open-chats" just shows the list.
+  // On the full page the inbox is unmounted while Calls shows, so the
+  // Calls tab also leaves a pending timestamp we honour on mount (the
+  // parent page/popup switches to the Chats tab on the same event).
+  useEffect(() => {
+    const showList = () => { setMobileThread(false); setChatFilter("all"); };
+    const openCompose = () => { showList(); if (canReply) setComposeOpen(true); };
+    try {
+      const pendingAt = Number(window.__karobarWhatsAppComposeAt || 0);
+      if (pendingAt && Date.now() - pendingAt < 10000 && (canReply || !permsLoading)) {
+        window.__karobarWhatsAppComposeAt = 0;
+        openCompose();
+      }
+    } catch { /* no window flag */ }
+    window.addEventListener("whatsapp-open-chats-compose", openCompose);
+    window.addEventListener("whatsapp-open-chats", showList);
+    return () => {
+      window.removeEventListener("whatsapp-open-chats-compose", openCompose);
+      window.removeEventListener("whatsapp-open-chats", showList);
+    };
+  }, [canReply, permsLoading]);
 
   // Group participants/metadata for the info sheet.
   useEffect(() => {
@@ -653,6 +698,8 @@ export default function WhatsAppInbox({
       el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   }, [thread, selectedPhone]);
 
+  fetchConversationsRef.current = fetchConversations;
+
   const selectConversation = useCallback(
     (phone, { openThread = true, explicit = true } = {}) => {
       // Re-tap of the ALREADY-selected chat (2026-12-12, Malik still-New
@@ -692,6 +739,7 @@ export default function WhatsAppInbox({
       // the dropdown opens on the LIST (all conversations + photos), and
       // only a tap (or a notification click, which passes a phone)
       // flips to the thread.
+      if (openThread) setNavDirection("push");
       if (compact && openThread) setMobileThread(true);
       // Opening a chat ALWAYS lands on the last message — arm the jump
       // here, on the tap itself. Arming only on selectedPhone change
@@ -1046,6 +1094,10 @@ export default function WhatsAppInbox({
       setReply("");
       setReplyTo(null);
       setEmojiOpen(false);
+      if (composerRef.current) {
+        composerRef.current.style.height = "auto";
+        composerRef.current.focus();
+      }
     } catch (err) {
       toast.error(waErrorMessage(err, "Reply could not be sent."));
     } finally {
@@ -1160,6 +1212,18 @@ export default function WhatsAppInbox({
     }
   };
 
+  // iPhone filter row: All / Unread / Favorites (pinned chats — the
+  // real favorite source) / Groups (is_group); Archived lives in the
+  // "…" menu. Search text applies on top of every filter.
+  const visibleConversations = conversations.filter((c) => {
+    if (chatFilter === "archived" ? Number(c.archived) !== 1 : Number(c.archived) === 1) return false;
+    if (chatFilter === "unread" && !isConversationNew(c)) return false;
+    if (chatFilter === "favorites" && !c.pinned_at) return false;
+    if (chatFilter === "groups" && !(Number(c.is_group) === 1 || c.is_group === true)) return false;
+    const q = chatSearch.trim().toLowerCase(); if (!q) return true;
+    return displayName(c).toLowerCase().includes(q) || c.phone.includes(q) || snippetFor(c).toLowerCase().includes(q);
+  });
+
   if (!permsLoading && !canView) {
     return (
       <div className="p-6 text-center">
@@ -1191,7 +1255,7 @@ export default function WhatsAppInbox({
       onDragOver={handleInboxDragOver}
       onDrop={handleInboxDrop}
       className={`wa-ios relative bg-white dark:bg-black overflow-hidden flex flex-col ${
-        compact ? "min-h-0" : "min-h-[480px]"
+        "min-h-0 h-full"
       } ${className}`}
     >
       {/* Drop overlay covers the whole visible inbox, including the
@@ -1265,39 +1329,88 @@ export default function WhatsAppInbox({
           (~2,300px for 30 chats), never overflowed, and the mouse wheel
           scrolled the page behind the popup instead. */}
       <div
+        data-testid="whatsapp-chat-list-pane"
         className={`${compact ? "w-full flex-1 min-h-0" : "w-full md:w-[340px] shrink-0"} ${compact ? "" : "border-b md:border-b-0 md:border-r"} border-[rgba(60,60,67,.12)] dark:border-[rgba(84,84,88,.35)] flex flex-col bg-white dark:bg-black ${
-          compact ? (mobileThread ? "hidden" : "flex") : "flex"
+          compact ? (mobileThread ? "hidden" : `flex ${navDirection === "pop" ? "wa-nav-pop" : ""}`) : "flex"
         }`}
       >
-        <div className="px-4 pt-3 pb-2 shrink-0 bg-white dark:bg-black">
-          <div className="flex items-center justify-between">
-            <h2 className="text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Chats</h2>
-            <span className="flex items-center gap-2">
-              {canReply && (
-                <span className="relative">
-                  <button type="button" aria-label="New chat, group, broadcast or status" title="New"
-                    onClick={() => setComposeOpen((v) => !v)}
-                    className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-[#008069] dark:text-[#25D366] inline-flex items-center justify-center cursor-pointer"><WaIcon name="edit" className="w-[19px] h-[19px]" /></button>
-                  {composeOpen && (
-                    <ComposeMenu onClose={() => setComposeOpen(false)}
-                      onPick={(kind) => { setComposeOpen(false); setFeatureModal(kind); if (kind === "starred") loadStarred(); }} />
-                  )}
-                </span>
+        <div className="px-4 pt-2 pb-2 shrink-0 bg-white dark:bg-black">
+          {/* iPhone nav row above the large title: grey "…" and camera
+              circles, black "+" compose circle. All real: "…" =
+              archived/starred/refresh, camera = photo/video status,
+              "+" = new chat/group/broadcast/status menu. */}
+          <div className="relative flex items-center justify-end gap-2">
+            <span className="relative">
+              <button type="button" aria-label="Chats options" title="Chats options" aria-haspopup="menu" aria-expanded={chatsMenuOpen}
+                onClick={() => { setChatsMenuOpen((v) => !v); setComposeOpen(false); setFilterComposeOpen(false); }}
+                className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-[#111B21] dark:text-white inline-flex items-center justify-center cursor-pointer"><WaIcon name="more" className="w-[20px] h-[20px]" /></button>
+              {chatsMenuOpen && (
+                <>
+                  <button type="button" aria-label="Close Chats options" onClick={() => setChatsMenuOpen(false)}
+                    className="fixed inset-0 z-40 cursor-default" />
+                  <div role="menu" aria-label="Chats options" className={`${waMenuCls} right-0 top-full z-50 mt-1`}>
+                    <WaMenuItem label="Archived chats" icon="archive" hint={chatFilter === "archived" ? "✓" : undefined}
+                      onClick={() => { setChatsMenuOpen(false); setChatFilter("archived"); }} />
+                    <WaMenuItem label="Starred messages" icon="star"
+                      onClick={() => { setChatsMenuOpen(false); setFeatureModal("starred"); loadStarred(); }} />
+                    <WaMenuDivider />
+                    <WaMenuItem label="Refresh chats" icon="disappearing"
+                      onClick={() => { setChatsMenuOpen(false); fetchConversations({ silent: true }); }} />
+                  </div>
+                </>
               )}
             </span>
+            {canReply && (
+              <button type="button" aria-label="Post photo or video status" title="Photo or video status"
+                onClick={() => statusCameraRef.current?.click()}
+                className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-[#111B21] dark:text-white inline-flex items-center justify-center cursor-pointer"><WaIcon name="camera" className="w-[20px] h-[20px]" /></button>
+            )}
+            {canReply && (
+              <span className="relative">
+                <button type="button" aria-label="New chat, group, broadcast or status" title="New" aria-haspopup="menu" aria-expanded={composeOpen}
+                  onClick={() => { setComposeOpen((v) => !v); setChatsMenuOpen(false); setFilterComposeOpen(false); }}
+                  className="h-[34px] w-[34px] rounded-full bg-black dark:bg-white text-white dark:text-black inline-flex items-center justify-center cursor-pointer"><WaIcon name="plus" className="w-[20px] h-[20px]" /></button>
+                {composeOpen && (
+                  <ComposeMenu onClose={() => setComposeOpen(false)}
+                    onPick={(kind) => { setComposeOpen(false); setFeatureModal(kind); if (kind === "starred") loadStarred(); }} />
+                )}
+              </span>
+            )}
+            <input ref={statusCameraRef} type="file" accept="image/*,video/*" className="hidden" aria-hidden="true" tabIndex={-1}
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) { setStatusMediaFile(f); setStatusMediaCaption(""); setFeatureModal("status-media"); } e.target.value = ""; }} />
           </div>
-          <div className="relative mt-1">
-            <WaIcon name="search" className="absolute left-2.5 top-1/2 -translate-y-1/2 w-[17px] h-[17px] text-[#8E8E93] pointer-events-none" />
+          <h2 className="mt-1 text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Chats</h2>
+          <div className="relative mt-1.5">
+            <WaIcon name="search" className="absolute left-3.5 top-1/2 -translate-y-1/2 w-[17px] h-[17px] text-[#8E8E93] pointer-events-none" />
             <input value={chatSearch} onChange={(e)=>setChatSearch(e.target.value)} placeholder="Search" aria-label="Search chats"
-              className="wa-search w-full h-9 rounded-[10px] pl-8 pr-3 text-[16px] outline-none" />
+              className="wa-search w-full h-[38px] rounded-full pl-10 pr-4 text-[16px] outline-none" />
           </div>
-          <div className="mt-2.5 flex gap-2">
-            {[["all","All"],["unread","Unread"]].map(([id,label])=>(
+          <div className="mt-2.5 flex items-center gap-2 wa-no-scrollbar overflow-x-auto pb-0.5">
+            {[["all","All"],["unread","Unread"],["favorites","Favorites"],["groups","Groups"]].map(([id,label])=>(
               <button key={id} type="button" onClick={()=>setChatFilter(id)} aria-pressed={chatFilter===id}
-                className={`wa-chip h-7 px-3 rounded-full text-[13px] font-medium cursor-pointer ${chatFilter===id?"wa-chip-active":""}`}>{label}</button>
+                className={`wa-chip h-8 shrink-0 px-3.5 rounded-full text-[15px] font-medium cursor-pointer ${chatFilter===id?"wa-chip-active":""}`}>{label}</button>
             ))}
-            <button type="button" onClick={()=>setChatFilter("archived")} aria-pressed={chatFilter==="archived"}
-              className={`wa-chip h-7 px-3 rounded-full text-[13px] font-medium cursor-pointer ${chatFilter==="archived"?"wa-chip-active":""}`}>Archived</button>
+            {canReply && (
+              <span className="shrink-0">
+                <button type="button" aria-label="Create new chat, group, broadcast or status" title="Create" aria-haspopup="menu" aria-expanded={filterComposeOpen}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setFilterComposePos({ left: r.right, top: r.bottom });
+                    setFilterComposeOpen((v) => !v); setComposeOpen(false); setChatsMenuOpen(false);
+                  }}
+                  className="wa-chip h-8 w-8 rounded-full inline-flex items-center justify-center cursor-pointer"><WaIcon name="plus" className="w-[17px] h-[17px]" /></button>
+                {filterComposeOpen && filterComposePos && (
+                  <span className="fixed z-50" style={{ left: filterComposePos.left, top: filterComposePos.top }}>
+                    <ComposeMenu onClose={() => setFilterComposeOpen(false)}
+                      onPick={(kind) => { setFilterComposeOpen(false); setFeatureModal(kind); if (kind === "starred") loadStarred(); }} />
+                  </span>
+                )}
+              </span>
+            )}
+            {chatFilter === "archived" && (
+              <button type="button" onClick={()=>setChatFilter("all")} aria-pressed="true" title="Back to all chats"
+                className="wa-chip wa-chip-active h-8 shrink-0 px-3.5 rounded-full text-[15px] font-medium cursor-pointer">Archived ×</button>
+            )}
           </div>
           {globalResults && (
             <div data-testid="whatsapp-global-search" className="mt-2 max-h-56 overflow-y-auto rounded-[10px] bg-[#F2F2F7] dark:bg-[#1C1C1E]">
@@ -1316,10 +1429,13 @@ export default function WhatsAppInbox({
           )}
         </div>
         <div
+          data-testid="whatsapp-chat-list-scroll"
+          {...pullRefresh.handlers}
           className={`overflow-y-auto flex-1 min-h-0 overscroll-contain ${
             compact ? "max-h-none" : "max-h-72 md:max-h-[560px]"
           }`}
         >
+          <WaPullIndicator pull={pullRefresh.pull} refreshing={pullRefresh.refreshing} />
           {loading ? (
             <div className="p-4 text-sm text-[#667781] dark:text-[#8696A0]">
               Loading conversations…
@@ -1336,13 +1452,22 @@ export default function WhatsAppInbox({
                 another message now that the agent is connected.
               </p>
             </div>
+          ) : visibleConversations.length === 0 ? (
+            <div className="p-4 text-sm text-[#54656F] dark:text-[#AEBAC1]">
+              <p className="font-semibold text-[#111B21] dark:text-[#E9EDEF]">
+                {chatSearch.trim() ? "No chats match your search."
+                  : chatFilter === "unread" ? "No unread chats."
+                  : chatFilter === "favorites" ? "No favorite chats yet."
+                  : chatFilter === "groups" ? "No group chats yet."
+                  : chatFilter === "archived" ? "No archived chats."
+                  : "No chats here."}
+              </p>
+              {chatFilter === "favorites" && !chatSearch.trim() ? (
+                <p className="mt-1">Pin a chat (swipe it left, or right-click it) and it will show under Favorites.</p>
+              ) : null}
+            </div>
           ) : (
-            conversations.filter((c)=>{
-              if (chatFilter==="archived" ? Number(c.archived) !== 1 : Number(c.archived) === 1) return false;
-              if (chatFilter==="unread" && !isConversationNew(c)) return false;
-              const q=chatSearch.trim().toLowerCase(); if(!q) return true;
-              return displayName(c).toLowerCase().includes(q) || c.phone.includes(q) || snippetFor(c).toLowerCase().includes(q);
-            }).map((c) => {
+            visibleConversations.map((c) => {
               const active = c.phone === selectedPhone;
               const isNew = isConversationNew(c);
               return (
@@ -1363,10 +1488,10 @@ export default function WhatsAppInbox({
                   )}
                 <div className={`group/row relative flex items-center gap-3 pl-4 pr-3 bg-white dark:bg-black hover:bg-[#F2F2F7] dark:hover:bg-[#1C1C1E] ${active ? "bg-[#F2F2F7] dark:bg-[#1C1C1E]" : ""}`}
                   style={{ transform: swipeRow?.phone === c.phone ? `translateX(${swipeRow.dx}px)` : undefined, transition: swipeStartRef.current ? "none" : "transform .22s ease", touchAction: "pan-y" }}
-                  onPointerDown={(e) => { if (canReply) swipeStartRef.current = { kind: "row", phone: c.phone, x: e.clientX, dx: swipeRow?.phone === c.phone ? swipeRow.dx : 0 }; }}
-                  onPointerMove={(e) => { const st = swipeStartRef.current; if (st?.kind === "row" && st.phone === c.phone) setSwipeRow({ phone: c.phone, dx: Math.max(-222, Math.min(0, st.dx + e.clientX - st.x)) }); }}
-                  onPointerUp={() => { const st = swipeStartRef.current; swipeStartRef.current = null; if (st?.kind === "row") setSwipeRow((v) => (v && v.dx < -60 ? { phone: c.phone, dx: -222 } : null)); }}
-                  onPointerCancel={() => { swipeStartRef.current = null; setSwipeRow(null); }}
+                  onPointerDown={(e) => { if (canReply) { swipeStartRef.current = { kind: "row", phone: c.phone, x: e.clientX, dx: swipeRow?.phone === c.phone ? swipeRow.dx : 0 }; clearTimeout(rowLongPressRef.current); rowLongPressRef.current = setTimeout(() => setRowMenuPhone(c.phone), 500); } }}
+                  onPointerMove={(e) => { const st = swipeStartRef.current; if (st?.kind === "row" && st.phone === c.phone) { if (Math.abs(e.clientX - st.x) > 10) clearTimeout(rowLongPressRef.current); setSwipeRow({ phone: c.phone, dx: Math.max(-222, Math.min(0, st.dx + e.clientX - st.x)) }); } }}
+                  onPointerUp={() => { clearTimeout(rowLongPressRef.current); const st = swipeStartRef.current; swipeStartRef.current = null; if (st?.kind === "row") setSwipeRow((v) => (v && v.dx < -60 ? { phone: c.phone, dx: -222 } : null)); }}
+                  onPointerCancel={() => { clearTimeout(rowLongPressRef.current); swipeStartRef.current = null; setSwipeRow(null); }}
                   onContextMenu={(e) => { if (canReply) { e.preventDefault(); setRowMenuPhone(c.phone); } }}>
                   <button type="button" onClick={()=>setContactDetailPhone(c.phone)} title={`View contact details for ${displayName(c)}`} aria-label={`View contact details for ${displayName(c)}`} className="shrink-0 cursor-pointer rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#25D366]">
                     <WhatsAppAvatar photoUrl={c.photo_url || null} name={c.display_name || ""} phone={c.phone} className="h-[49px] w-[49px] text-[17px]" fallbackClassName="bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB]" />
@@ -1415,7 +1540,10 @@ export default function WhatsAppInbox({
           pane to ~2,000px (measured live) and the message list never
           scrolled; the wheel scrolled the page behind the popup instead —
           the same bug the chat list had. */}
-      <div
+      <WaNavScreen
+        testId="whatsapp-thread-pane"
+        direction={navDirection}
+        onSwipeBack={compact && mobileThread ? popToList : undefined}
         className={`relative flex-1 min-h-0 flex flex-col min-w-0 bg-[#EFEAE2] dark:bg-[#0B141A] ${
           compact ? (mobileThread ? "flex" : "hidden") : "flex"
         }`}
@@ -1433,10 +1561,7 @@ export default function WhatsAppInbox({
               {compact && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setMobileThread(false);
-                    setExplicitPhone(null);
-                  }}
+                  onClick={popToList}
                   aria-label="Back to conversations"
                   className="shrink-0 p-1.5 rounded-full text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
@@ -1514,7 +1639,7 @@ export default function WhatsAppInbox({
               data-testid="whatsapp-thread-scroll"
               onScroll={handleThreadScroll}
               className={`wa-wallpaper flex-1 overflow-y-auto min-h-0 overscroll-contain px-4 md:px-[7%] py-3 ${
-                compact ? "max-h-none" : "max-h-[420px] md:max-h-[460px]"
+                "max-h-none"
               }`}
               style={{ overflowAnchor: "none" }}
             >
@@ -1560,7 +1685,7 @@ export default function WhatsAppInbox({
                         onContextMenu={(e) => { e.preventDefault(); setMsgMenuId(m.id); }}
                         onPointerDown={(e) => { swipeStartRef.current = { kind: "msg", id: m.id, x: e.clientX }; longPressRef.current = setTimeout(() => setMsgMenuId(m.id), 550); }}
                         onPointerMove={(e) => { const st = swipeStartRef.current; if (st?.kind === "msg" && st.id === m.id) { const dx = Math.max(0, Math.min(64, e.clientX - st.x)); if (dx > 8) clearTimeout(longPressRef.current); setSwipeMsg(dx ? { id: m.id, dx } : null); } }}
-                        onPointerUp={() => { clearTimeout(longPressRef.current); const st = swipeStartRef.current; swipeStartRef.current = null; if (st?.kind === "msg" && swipeMsg?.id === m.id && swipeMsg.dx > 44 && canReply) setReplyTo(m); setSwipeMsg(null); }}
+                        onPointerUp={() => { clearTimeout(longPressRef.current); const st = swipeStartRef.current; swipeStartRef.current = null; if (st?.kind === "msg" && swipeMsg?.id === m.id && swipeMsg.dx > 44 && canReply) { setReplyTo(m); setTimeout(() => composerRef.current?.focus(), 50); } setSwipeMsg(null); }}
                         onPointerCancel={() => { clearTimeout(longPressRef.current); swipeStartRef.current = null; setSwipeMsg(null); }}
                         style={{ transform: swipeMsg?.id === m.id ? `translateX(${swipeMsg.dx}px)` : undefined, transition: swipeMsg?.id === m.id ? "none" : "transform .2s ease", touchAction: "pan-y" }}
                         className={`wa-bubble group/bubble ${inbound ? "" : "wa-bubble-out"} ${firstInRun ? (inbound ? "wa-bubble-tail-in" : "wa-bubble-tail-out") : ""} relative max-w-[75%] md:max-w-[560px] px-[9px] pt-[6px] pb-[7px] text-[15px] leading-5 text-[#111B21] dark:text-[#E9EDEF] ${m.reaction ? "mb-3" : ""} ${searchHit ? "wa-search-hit" : ""} ${searchDim ? "opacity-45" : ""}`}
@@ -1693,12 +1818,32 @@ export default function WhatsAppInbox({
                     <input ref={fileInputRef} type="file" className="hidden" aria-hidden="true" tabIndex={-1} onChange={handleFilePicked} />
                     <div className="relative flex-1 min-w-0">
                     <textarea
+                      ref={composerRef}
+                      data-testid="whatsapp-composer"
                       value={reply}
-                      onChange={(e) => handleReplyChange(e.target.value)}
+                      onChange={(e) => {
+                        handleReplyChange(e.target.value);
+                        const el = e.target;
+                        el.style.height = "auto";
+                        el.style.height = `${Math.min(120, el.scrollHeight)}px`;
+                      }}
+                      onFocus={(e) => {
+                        // Keep the composer visible above the keyboard.
+                        setTimeout(() => e.target.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
+                      }}
                       onKeyDown={(e) => {
-                        // Settings > Chats > Enter to send (device pref).
+                        if (e.key === "Escape") {
+                          if (replyTo) setReplyTo(null);
+                          else if (emojiOpen) setEmojiOpen(false);
+                          else if (attachOpen) setAttachOpen(false);
+                          else e.target.blur();
+                          return;
+                        }
+                        // Settings > Chats > Enter to send (device pref);
+                        // Cmd/Ctrl+Enter always sends.
                         if (e.key === "Enter" && !e.shiftKey &&
-                            localStorage.getItem("karobar_whatsapp_enter_send") !== "off") {
+                            (e.metaKey || e.ctrlKey ||
+                             localStorage.getItem("karobar_whatsapp_enter_send") !== "off")) {
                           e.preventDefault();
                           handleSend();
                         }
@@ -1746,16 +1891,20 @@ export default function WhatsAppInbox({
             </div>
           </>
         )}
-      </div>
+      </WaNavScreen>
       </div>
 
       {/* Contact details — WhatsApp-mobile style profile panel. */}
       {contactDetail && (
+        <WaNavScreen
+          testId="whatsapp-contact-details"
+          direction="push"
+          onSwipeBack={() => setContactDetailPhone(null)}
+          className="whatsapp-contact-details absolute inset-y-0 right-0 z-40 w-full sm:w-[340px] overflow-y-auto shadow-2xl border-l"
+        >
         <div
-          data-testid="whatsapp-contact-details"
           role="dialog"
           aria-label={`Contact details for ${displayName(contactDetail)}`}
-          className="whatsapp-contact-details absolute inset-y-0 right-0 z-40 w-full sm:w-[340px] overflow-y-auto shadow-2xl border-l"
           onKeyDown={(e) => { if (e.key === "Escape") setContactDetailPhone(null); }}
         >
           <div className="flex items-center gap-2 px-3 py-2">
@@ -1869,6 +2018,7 @@ export default function WhatsAppInbox({
             </div>
           )}
         </div>
+        </WaNavScreen>
       )}
       {/* Drag-and-drop document sharing modals — portalled to
           document.body at z-[120] by the components themselves, so they
@@ -1988,6 +2138,41 @@ export default function WhatsAppInbox({
             }}>
             {modalBusy ? "Posting…" : "Post status"}
           </button>
+        </WaModal>
+      )}
+      {featureModal === "status-media" && (
+        <WaModal title="Photo / video status" onClose={() => { if (!modalBusy) { setFeatureModal(null); setStatusMediaFile(null); } }}>
+          <p className="flex items-center gap-2 text-[15px] text-[#111B21] dark:text-[#E9EDEF]">
+            <WaIcon name={statusMediaFile?.type.startsWith("video/") ? "video" : "photo"} className="h-5 w-5 shrink-0 text-[#008069] dark:text-[#25D366]" />
+            <span className="truncate">{statusMediaFile?.name || "Choose a photo or video"}</span>
+          </p>
+          <label className={waLabelCls} htmlFor="wa-status-media-caption">Caption (optional)</label>
+          <input id="wa-status-media-caption" className={waInputCls} placeholder="Add a caption…"
+            value={statusMediaCaption} onChange={(e) => setStatusMediaCaption(e.target.value)} />
+          <button type="button" className={`${waPrimaryBtnCls} mt-5`} disabled={modalBusy || !statusMediaFile}
+            onClick={async () => {
+              setModalBusy(true);
+              const statusEntry = (c) => (/^\d+@(s\.whatsapp\.net|lid)$/.test(String(c?.remote_jid || ""))
+                ? String(c.remote_jid)
+                : /^[1-9]\d{9,14}$/.test(String(c?.phone || "")) ? String(c.phone) : null);
+              const audience = conversations
+                .filter((c) => !c.is_group && !c.is_status && !c.blocked)
+                .map(statusEntry).filter(Boolean);
+              const ok = audience.length
+                ? await runAction("status-post", {
+                    kind: statusMediaFile.type.startsWith("video/") ? "video" : "image",
+                    media_base64: await fileToBase64(statusMediaFile),
+                    mime: statusMediaFile.type,
+                    caption: statusMediaCaption.trim() || undefined,
+                    recipients: [...new Set(audience)],
+                  }, { success: "Status posted.", refreshThread: false })
+                : (toast.error("No contacts to show status to yet — message a customer first."), false);
+              setModalBusy(false);
+              if (ok) { setFeatureModal(null); setStatusMediaFile(null); setStatusMediaCaption(""); }
+            }}>
+            {modalBusy ? "Posting…" : "Post status"}
+          </button>
+          <p className="mt-2.5 text-center text-[13px] text-[#8E8E93]">Visible to your WhatsApp contacts for 24 hours.</p>
         </WaModal>
       )}
       {featureModal === "starred" && (

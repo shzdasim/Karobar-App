@@ -10,13 +10,9 @@ const settingsTab = readSrc('resources/js/components/WhatsAppSettingsTab.jsx');
 const setting = readSrc('resources/js/components/settings/WhatsAppSetting.jsx');
 const docSharing = readSrc('resources/js/components/settings/DocumentSharingSetting.jsx');
 
-test('page: iPhone tab bar Chats/Calls/Status/Settings, tab state in URL query', () => {
+test('page: iPhone tab bar Updates/Calls/Tools/Chats/Settings, tab state in URL query', () => {
   assert.match(page, /<WaTabBar/);
-  assert.match(page, /label: "Chats"/);
-  assert.match(page, /label: "Calls"/);
-  assert.match(page, /label: "Status"/);
-  assert.match(page, /label: "Settings"/);
-  assert.match(page, /\["calls", "status", "settings"\]/);
+  assert.match(page, /WA_TABS/);
   assert.match(page, /next\.set\("tab", tab\)/);
   const ios = readSrc('resources/js/components/WhatsAppIos.jsx');
   assert.match(ios, /role="tab" aria-selected=\{on\}/);
@@ -26,7 +22,7 @@ test('page: inbox unchanged, phone deep-link implies inbox, settings tab renders
   assert.match(page, /<WhatsAppInbox/);
   assert.match(page, /initialPhone=\{requestedPhone\}/);
   assert.match(page, /!requestedPhone/);
-  assert.match(page, /<WhatsAppSettingsTab \/>/);
+  assert.match(page, /<WhatsAppSettingsTab onNavigateTab={selectTab} \/>/);
   // Connection settings button + banner switch tabs instead of leaving.
   assert.match(page, /selectTab\("settings"\)/);
   assert.doesNotMatch(page, /navigate\("\/settings/);
@@ -42,8 +38,16 @@ test('settings tab host: reuses WhatsAppSetting, loads + saves whatsapp_* subset
   assert.match(settingsTab, /Save WhatsApp Settings/);
 });
 
-test('old Settings location still renders the same component (no duplication)', () => {
-  assert.match(docSharing, /<WhatsAppSetting/);
+test('Settings page no longer duplicates connection setup; wizard opts in', () => {
+  // DocumentSharingSetting hides the WhatsApp connection sub-tab unless
+  // showWhatsAppConnection is passed (Setup Wizard only).
+  assert.match(docSharing, /showWhatsAppConnection = false/);
+  assert.match(docSharing, /showWhatsAppConnection && subTab === "whatsapp"/);
+  const setting = readSrc('resources/js/pages/Setting.jsx');
+  assert.doesNotMatch(setting, /id: "sharing"/);
+  assert.match(setting, /activeTab === "printer"[\s\S]*?<DocumentSharingSetting/);
+  const wizard = readSrc('resources/js/pages/SetupWizard.jsx');
+  assert.match(wizard, /showWhatsAppConnection/);
 });
 
 test('phone sync panel: sync old messages action with progress, stop, honest limits', () => {

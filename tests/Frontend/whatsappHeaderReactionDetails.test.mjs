@@ -30,6 +30,6 @@ test('reaction frames become emoji on target, never a [reaction] row', () => {
 test('contact details open from list avatar and chat header identity', () => {
   assert.match(inbox, /setContactDetailPhone\(c\.phone\)/);
   assert.match(inbox, /onClick=\{\(\) => setContactDetailPhone\(selectedConv\.phone\)\}/);
-  assert.match(inbox, /data-testid="whatsapp-contact-details"/);
+  assert.match(inbox, /(data-testid|testId)="whatsapp-contact-details"/);
   assert.match(inbox, /Contact info/);
 });

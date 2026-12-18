@@ -57,7 +57,7 @@ test('whatsapp page: inbox tab unchanged, settings tab hosts the panel', () => {
   // imports or renders WhatsAppSetting directly (no second copy).
   assert.doesNotMatch(page, /import WhatsAppSetting from/, 'panel must come via the tab host');
   assert.doesNotMatch(page, /<WhatsAppSetting[\s/>]/, 'panel must not render directly here');
-  assert.match(page, /<WhatsAppSettingsTab \/>/);
+  assert.match(page, /<WhatsAppSettingsTab onNavigateTab={selectTab} \/>/);
   assert.match(page, /<WaTabBar/);
   assert.doesNotMatch(page, /waForm|WHATSAPP_FORM_FIELDS/, 'no connection settings form state in the page');
   // The inbox itself is unchanged: shared component, ?phone= deep-link.
