@@ -148,12 +148,14 @@ test('summary: still-to-receive over awaiting-delivery orders only, cancelled/re
     dbq(`INSERT INTO purchase_order_items (purchase_order_id, product_id, ordered_quantity, pack_size, unit_purchase_price, item_discount_percentage) VALUES (${id}, ${prodA}, ${qty}, 10, ${price}, ${disc});`);
     return id;
   };
-  mkPo('ordered', 20, 50);            // 1000, 2 packs, due today
-  mkPo('cancelled', 100, 50);         // excluded
-  mkPo('received', 100, 50);          // excluded
+  const dueToday = mkPo('ordered', 20, 50); // 1000, 2 packs, due today
+  const cancelled = mkPo('cancelled', 100, 50); // History only
+  const received = mkPo('received', 100, 50);   // History only
   const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA');
   const partial = mkPo('partially_received', 30, 50, 10, yesterday); // delivery arrived, short-supplied: NOT overdue, NOT still to receive
-  mkPo('ordered', 10, 100, 0, yesterday); // genuinely overdue awaiting delivery: +1000, +1 pack
+  const overdue = mkPo('ordered', 10, 100, 0, yesterday); // genuinely overdue awaiting delivery: +1000, +1 pack
+  const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA');
+  const upcoming = mkPo('ordered', 30, 10, 0, tomorrow); // upcoming only: +300, +3 packs
   const itemId = Number(dbq(`SELECT id FROM purchase_order_items WHERE purchase_order_id=${partial};`));
   dbq(`INSERT INTO purchase_invoices (supplier_id, posted_number, posted_date, invoice_number, invoice_amount, total_amount, purchase_order_id, status)
        VALUES (${sup}, 'CV-1', '${DATE}', 'CV-1', 450, 450, ${partial}, 'posted');`);
@@ -162,19 +164,64 @@ test('summary: still-to-receive over awaiting-delivery orders only, cancelled/re
        VALUES (${piId}, ${prodA}, ${itemId}, 10, 1, 10, 500, 50, 1000, 100, 0, 500, 50, 10);`);
   // Malik 2026-12-18: partly received orders must not inflate the
   // cards (110 phantom overdue). Only 'ordered' counts: 1000 due
-  // today + 1000 overdue = 2000, 3 packs, 2 active, 1 overdue.
+  // today + 1000 overdue + 300 upcoming = 2300, 6 packs, 3 active.
   const r = await api('/api/purchase-orders?per_page=1');
   assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 300));
   assert.equal(r.json.data.length, 1, 'page size 1 proves summary is not page-local');
   const s = r.json.summary;
   assert.ok(s, 'summary present');
-  assert.equal(s.committed_value, 2000);
-  assert.equal(s.packs_in_pipeline, 3);
-  assert.equal(s.active_orders, 2);
+  assert.equal(s.committed_value, 2300);
+  assert.equal(s.packs_in_pipeline, 6);
+  assert.equal(s.active_orders, 3);
   assert.equal(s.due_today_orders, 1);
   assert.equal(s.overdue_orders, 1);
+  assert.equal(s.upcoming_orders, 1);
+  // Per-bucket money/packs follow the clicked card/tab.
+  assert.equal(s.overdue_value, 1000); assert.equal(s.overdue_packs, 1);
+  assert.equal(s.due_today_value, 1000); assert.equal(s.due_today_packs, 2);
+  assert.equal(s.upcoming_value, 300); assert.equal(s.upcoming_packs, 3);
+  // Card/tab filters are server-side before pagination. Upcoming is
+  // future-only and must not include Due Today.
+  for (const [filter, id] of [['overdue', overdue], ['today', dueToday], ['upcoming', upcoming]]) {
+    const f = await api(`/api/purchase-orders?delivery_filter=${filter}&per_page=1`);
+    assert.equal(f.status, 200, JSON.stringify(f.json).slice(0, 300));
+    assert.equal(f.json.total, 1, filter);
+    assert.deepEqual(f.json.data.map((po) => po.id), [id], filter);
+    assert.equal(f.json.summary.active_orders, 3, 'summary stays global for the other cards');
+  }
+  const byDate = await api(`/api/purchase-orders?delivery_date=${tomorrow}`);
+  assert.deepEqual(byDate.json.data.map((po) => po.id), [upcoming]);
+  assert.equal(byDate.json.summary.selected_date_orders, 1);
+  assert.equal(byDate.json.summary.selected_date_value, 300);
+  assert.equal(byDate.json.summary.selected_date_packs, 3);
+  assert.equal((await api('/api/purchase-orders?delivery_filter=soon')).status, 422);
+  assert.equal((await api('/api/purchase-orders?delivery_date=18-12-2026')).status, 422);
   // supplier search narrows summary too
   const none = await api('/api/purchase-orders?supplier=NO-SUCH-SUPPLIER-XYZ');
   assert.equal(none.json.summary.committed_value, 0);
   assert.equal(none.json.summary.active_orders, 0);
+  assert.equal(none.json.summary.history_orders, 0);
+  // All = still to receive: list total must equal the tab/Active count.
+  // Cancelled must not pad the All list (the count mismatch Malik saw).
+  const all = await api('/api/purchase-orders?per_page=100');
+  assert.equal(all.json.total, all.json.summary.active_orders, 'All total equals Still to Receive count');
+  assert.deepEqual(new Set(all.json.data.map((po) => po.id)), new Set([dueToday, overdue, upcoming]));
+  // A fully invoiced 'ordered' PO (remaining zero) is History, not All.
+  const fullyInvoiced = mkPo('ordered', 10, 50);
+  const fiItem = Number(dbq(`SELECT id FROM purchase_order_items WHERE purchase_order_id=${fullyInvoiced};`));
+  dbq(`INSERT INTO purchase_invoices (supplier_id, posted_number, posted_date, invoice_number, invoice_amount, total_amount, purchase_order_id, status)
+       VALUES (${sup}, 'CV-2', '${DATE}', 'CV-2', 500, 500, ${fullyInvoiced}, 'posted');`);
+  const fiPi = Number(dbq(`SELECT MAX(id) FROM purchase_invoices;`));
+  dbq(`INSERT INTO purchase_invoice_items (purchase_invoice_id, product_id, purchase_order_item_id, pack_size, pack_quantity, unit_quantity, pack_purchase_price, unit_purchase_price, pack_sale_price, unit_sale_price, margin, sub_total, avg_price, quantity)
+       VALUES (${fiPi}, ${prodA}, ${fiItem}, 10, 1, 10, 500, 50, 1000, 100, 0, 500, 50, 10);`);
+  const all2 = await api('/api/purchase-orders?per_page=100');
+  assert.equal(all2.json.total, 3, 'fully invoiced ordered PO leaves All');
+  assert.equal(all2.json.summary.active_orders, 3);
+  assert.ok(!all2.json.data.some((po) => po.id === fullyInvoiced));
+  // History is separate and clear, and its count matches its list.
+  const hist = await api('/api/purchase-orders?delivery_filter=history&per_page=100');
+  assert.equal(hist.status, 200, JSON.stringify(hist.json).slice(0, 300));
+  assert.equal(hist.json.total, hist.json.summary.history_orders, 'History total equals History count');
+  assert.deepEqual(new Set(hist.json.data.map((po) => po.id)),
+    new Set([cancelled, received, partial, fullyInvoiced]));
 });
