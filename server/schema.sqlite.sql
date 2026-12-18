@@ -1120,6 +1120,7 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   payment_id INTEGER NULL,
   due_date TEXT NULL,
+  money_direction VARCHAR(16) NOT NULL DEFAULT 'received',
   CONSTRAINT customer_ledgers_customer_id_fk FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE,
   CONSTRAINT customer_ledgers_sale_invoice_id_fk FOREIGN KEY (sale_invoice_id) REFERENCES sale_invoices (id) ON DELETE SET NULL
 );

@@ -43,6 +43,7 @@ const EXCLUDED = [
   // is covered and identity-gated with the forwarded desk credential.
   [null, rx('^/api/booker(/.*)?$'), 'own-mechanism', 'Booker order UUID idempotency; convert inner sale covered+gated'],
   [null, rx('^/api/field-force(/.*)?$'), 'master-data', 'territories/assignments/shop locations'],
+  [null, rx(`^/api/customer-app/(settings|publish|blocklist(/${ID})?|orders/import|orders/${ID}/(prescription-(view|accept|reject|refs)|lines/${ID}|confirm-call|refuse-cod|stage|under-review|accept|reject|packing|dispatched|delivered|cancel|convert-to-invoice))$`), 'own-mechanism', 'Customer-app order UUID idempotency; convert inner sale covered+gated; desk workflow/settings move no money'],
   // Back-office master data — absolute-value writes, replay-safe,
   // browser back-office must keep working in server mode.
   [null, rx('^/api/(brands|categories|doctors)(/.*)?$'), 'master-data', 'reference data CRUD'],

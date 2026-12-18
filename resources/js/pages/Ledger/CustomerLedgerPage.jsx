@@ -69,9 +69,12 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 // A row that has not been persisted to the backend yet (no id)
 const isPendingRow = (r) => r.id === undefined || r.id === null;
 
-// Manual-row treasury controls (2026-12-17): a new manual/payment row
-// moves real money by default — cash into/out of Cash in Hand, a settled
-// non-cash method only on the explicitly selected matching account.
+// Manual-row treasury controls (2026-12-17; direction 2026-12-18): a new
+// manual/payment row moves real money by default — cash into/out of Cash
+// in Hand, a settled non-cash method only on the explicitly selected
+// matching account. Direction "Received from customer" deposits;
+// "Paid to customer" withdraws (drawer falls by the amount given) and
+// the customer balance rises by that amount.
 // "Historical" (cash_effect=false) records the row without moving money;
 // existing rows load with cash_effect as stored (pre-existing rows are
 // historical until explicitly switched on), so a plain save never posts
@@ -95,6 +98,7 @@ const moneyFieldsOf = (r) =>
         payment_method: r.payment_method || "cash",
         account_id: r.account_id || null,
         cash_effect: r.cash_effect !== false && r.cash_effect !== 0 && r.cash_effect !== "0",
+        money_direction: r.money_direction === "paid" ? "paid" : "received",
       }
     : {};
 
@@ -324,6 +328,7 @@ const [customers, setCustomers] = useState([]);
         c.payment_method = c.payment_method || "cash";
         c.account_id = c.account_id || null;
         c.cash_effect = c.cash_effect === true || c.cash_effect === 1 || c.cash_effect === "1";
+        c.money_direction = c.money_direction === "paid" ? "paid" : "received";
         c.treasury_posted_amount = Number(c.treasury_posted_amount || 0);
         return c;
       });
@@ -444,6 +449,7 @@ const [customers, setCustomers] = useState([]);
         payment_method: "cash",
         account_id: null,
         cash_effect: true,
+        money_direction: "received",
         treasury_posted_amount: 0,
       },
       ...prev,
@@ -469,6 +475,7 @@ const [customers, setCustomers] = useState([]);
         payment_method: "cash",
         account_id: null,
         cash_effect: true,
+        money_direction: "received",
         treasury_posted_amount: 0,
       },
       ...prev,
@@ -550,6 +557,21 @@ const [customers, setCustomers] = useState([]);
 
   // Changing the method clears the account: cash falls back to Cash in
   // Hand on the server, a non-cash method must name its matching account.
+  // Flipping direction flips the treasury movement on save (server
+  // reverses the old posting and posts the new one). Keep the default
+  // payment description honest when the operator has not edited it.
+  const handleDirectionChange = (idx, direction) => {
+    setRows((prev) => {
+      const next = [...prev];
+      const r = { ...next[idx], money_direction: direction };
+      if (r.entry_type === "payment") {
+        if (direction === "paid" && r.description === "Cash payment received") r.description = "Cash given to customer";
+        if (direction === "received" && r.description === "Cash given to customer") r.description = "Cash payment received";
+      }
+      next[idx] = r;
+      return next;
+    });
+  };
   const handleMethodChange = (idx, method) => {
     setRows((prev) => {
       const next = [...prev];
@@ -661,7 +683,7 @@ const [customers, setCustomers] = useState([]);
       if (r.entry_type === "invoice" || r.entry_type === "manual") {
         runningBalance += Number(r.balance_remaining || 0);
       } else if (r.entry_type === "payment") {
-        runningBalance -= Number(r.credited_amount || 0);
+        runningBalance += (r.money_direction === "paid" ? 1 : -1) * Number(r.credited_amount || 0);
       }
       return { ...r, running_balance: Number(runningBalance.toFixed(2)) };
     });
@@ -685,7 +707,7 @@ const [customers, setCustomers] = useState([]);
             acc.received += Number(r.total_received || 0);
             acc.balance += Number(r.balance_remaining || 0);
           } else {
-            acc.payment += Number(r.credited_amount || 0);
+            acc.payment += (r.money_direction === "paid" ? -1 : 1) * Number(r.credited_amount || 0);
           }
           return acc;
         },
@@ -699,7 +721,7 @@ const [customers, setCustomers] = useState([]);
     let last = Number(summary?.opening_balance || 0);
     for (const r of derivedRows) {
       if (r.entry_type === "invoice" || r.entry_type === "manual") last += Number(r.balance_remaining || 0);
-      else if (r.entry_type === "payment") last -= Number(r.credited_amount || 0);
+      else if (r.entry_type === "payment") last += (r.money_direction === "paid" ? 1 : -1) * Number(r.credited_amount || 0);
     }
     return Number(last.toFixed(2));
   }, [derivedRows, summary?.opening_balance]);
@@ -1177,7 +1199,7 @@ return (
                       <tr
                         key={r.id ?? `new-${r.__i}`}
                         data-pending={pending}
-                        className={`border-b transition-colors ${isDark ? "border-slate-700/50" : "border-gray-100"} ${!isPayment ? "row-debit" : "row-credit"}`}
+                        className={`border-b transition-colors ${isDark ? "border-slate-700/50" : "border-gray-100"} ${!isPayment || r.money_direction === "paid" ? "row-debit" : "row-credit"}`}
                       >
                         {/* Mark as paid (invoice-backed rows only) */}
                         <td className="px-2 py-1.5 text-center">
@@ -1348,12 +1370,22 @@ return (
                         <td className="px-2 py-1.5">
                           {editable ? (
                             <div className="flex flex-col gap-1">
+                              <select
+                                value={r.money_direction === "paid" ? "paid" : "received"}
+                                onChange={(e) => handleDirectionChange(r.__i, e.target.value)}
+                                aria-label="Money direction"
+                                title="Received from customer deposits into the account; Paid to customer withdraws from it and the drawer falls by the amount given"
+                                className={`w-full text-[11px] font-semibold rounded-md border px-1 py-1 focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-100 focus:ring-slate-500" : "border-gray-200 bg-white text-gray-800 focus:ring-gray-300"}`}
+                              >
+                                <option value="received">Received from customer</option>
+                                <option value="paid">Paid to customer</option>
+                              </select>
                               <div className="flex gap-1">
                                 <select
                                   value={r.payment_method || "cash"}
                                   onChange={(e) => handleMethodChange(r.__i, e.target.value)}
                                   aria-label="Payment method"
-                                  title="How this money was received"
+                                  title={r.money_direction === "paid" ? "How this money was paid to the customer" : "How this money was received"}
                                   className={`w-[86px] text-[11px] rounded-md border px-1 py-1 focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-100 focus:ring-slate-500" : "border-gray-200 bg-white text-gray-800 focus:ring-gray-300"}`}
                                 >
                                   {MANUAL_METHODS.map((m) => (
@@ -1364,7 +1396,7 @@ return (
                                   value={ledgerAccountSelectValue(accounts, r.payment_method || "cash", r.account_id)}
                                   onChange={(e) => handleField(r.__i, "account_id", e.target.value ? Number(e.target.value) : null)}
                                   aria-label="Account"
-                                  title={(r.payment_method || "cash") === "cash" ? "Cash in Hand unless another cash account is chosen" : "The account this money is received into — required for non-cash"}
+                                  title={(r.payment_method || "cash") === "cash" ? "Cash in Hand unless another cash account is chosen" : r.money_direction === "paid" ? "The account this money is paid out of — required for non-cash" : "The account this money is received into — required for non-cash"}
                                   className={`flex-1 min-w-0 text-[11px] rounded-md border px-1 py-1 focus:outline-hidden focus:ring-1 ${isDark ? "border-slate-600 bg-slate-700 text-slate-100 focus:ring-slate-500" : "border-gray-200 bg-white text-gray-800 focus:ring-gray-300"}`}
                                 >
                                   {(r.payment_method || "cash") === "cash" ? (
@@ -1393,7 +1425,9 @@ return (
                               <span className={`text-[10px] font-medium ${r.cash_effect === false ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
                                 {r.cash_effect === false
                                   ? "Statement only — no money moves"
-                                  : `Money posts to ${accountLabelOf(r)}`}
+                                  : r.money_direction === "paid"
+                                    ? `Paid out of ${accountLabelOf(r)} — drawer falls`
+                                    : `Received into ${accountLabelOf(r)}`}
                               </span>
                             </div>
                           ) : (

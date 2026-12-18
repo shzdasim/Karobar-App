@@ -84,8 +84,9 @@ async function accountLedgerSum(conn, accountId) {
          WHEN type IN ('deposit', 'transfer_in', 'opening_balance') THEN amount
          WHEN type IN ('withdrawal', 'transfer_out') THEN -amount
          WHEN type = 'adjustment'
-           THEN COALESCE(balance_after - LAG(balance_after) OVER (ORDER BY id), 0)
-         ELSE -amount
+           THEN COALESCE(balance_after - LAG(balance_after) OVER (ORDER BY id), balance_after)
+         WHEN type = 'drawer_skip' THEN 0
+         ELSE 0
        END AS signed
        FROM account_transactions WHERE account_id = ?
      ) t`,

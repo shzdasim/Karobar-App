@@ -33,12 +33,19 @@ async function allocatedByInvoice(conn, invoiceType, ids) {
   return map;
 }
 
-// ---- Manual-ledger treasury effect (2026-12-17) ----
-// A NEW manual/payment row moves real money by default: the money amount
+// ---- Manual-ledger treasury effect (2026-12-17; direction 2026-12-18) ----
+// A NEW manual/payment row moves real money by default. Direction
+// 'received' (the default, and every pre-existing row): the money amount
 // (total_received + credited_amount) is deposited into Cash in Hand for
 // cash, or into the explicitly named account for a settled non-cash method
 // (the account type must match the method — no default-bank guessing, same
-// contract as payments). cash_effect=false marks a HISTORICAL row: it is
+// contract as payments). Direction 'paid' is money GIVEN to the customer
+// (Malik 2026-12-18: drawer 10,000, give 4,000, drawer must show 6,000):
+// a payment row withdraws credited_amount, a manual row withdraws the
+// net given (invoice_total - total_received + credited_amount), and the
+// customer balance rises by what was given. Cash payouts mirror into the
+// open drawer as cash_out through withdraw(); non-cash payouts keep the
+// overdraw guard. cash_effect=false marks a HISTORICAL row: it is
 // recorded on the statement but moves nothing. treasury_posted_amount is
 // the amount that has actually been posted to the account; it is the
 // single source of truth for edit/delete reversals, so pre-existing rows
@@ -49,6 +56,14 @@ async function allocatedByInvoice(conn, invoiceType, ids) {
 // cheque has a clearance lifecycle a manual row cannot represent, so
 // cheques go through Record Payment / settle-invoice instead.
 const MANUAL_METHODS = ['cash', 'bank_transfer', 'card', 'mobile_wallet', 'other'];
+const MONEY_DIRECTIONS = ['received', 'paid'];
+const directionOf = (row) => (row && row.money_direction === 'paid' ? 'paid' : 'received');
+// Signed treasury amount for a row: + deposits (received), - withdraws (paid).
+function signedMoneyAmount(entryType, direction, { invoiceTotal = 0, totalReceived = 0, credited = 0 } = {}) {
+  if (direction !== 'paid') return r2(totalReceived + credited);
+  if (entryType === 'manual') return -r2((invoiceTotal - totalReceived) + credited);
+  return -r2(credited);
+}
 const METHOD_ACCOUNT_TYPE = {
   cash: 'cash', bank_transfer: 'bank', card: 'card',
   mobile_wallet: 'mobile_wallet', other: 'other',
@@ -63,6 +78,7 @@ function ensureLedgerColumns() {
         account_id: 'BIGINT UNSIGNED NULL',
         treasury_posted_amount: 'DECIMAL(15,2) NOT NULL DEFAULT 0',
         cash_effect: 'TINYINT(1) NOT NULL DEFAULT 0',
+        money_direction: "VARCHAR(16) NOT NULL DEFAULT 'received'",
       };
       for (const [col, def] of Object.entries(defs)) {
         try {
@@ -96,6 +112,10 @@ function validateManualMoney(data, errors, prefix = '') {
   if (data.payment_method !== undefined && data.payment_method !== null && data.payment_method !== ''
       && !MANUAL_METHODS.includes(data.payment_method)) {
     errors[prefix + 'payment_method'] = ['The selected payment method is invalid.'];
+  }
+  if (data.money_direction !== undefined && data.money_direction !== null && data.money_direction !== ''
+      && !MONEY_DIRECTIONS.includes(data.money_direction)) {
+    errors[prefix + 'money_direction'] = ['The selected money direction is invalid.'];
   }
   if (parseCashEffect(data.cash_effect, true) === null) {
     errors[prefix + 'cash_effect'] = ['The cash effect field must be true or false.'];
@@ -131,7 +151,7 @@ async function resolveManualAccount(conn, method, accountId, required, allowInac
   if (method === 'cash') return syncCashDrawer(conn);
   if (required) {
     throw manualMoneyError('account_id',
-      `A ${method.replace(/_/g, ' ')} ledger entry must name the account it is received into. Please select the account.`);
+      `A ${method.replace(/_/g, ' ')} ledger entry must name the account the money moves through. Please select the account.`);
   }
   return null;
 }
@@ -142,7 +162,8 @@ function isManualMoneyRow(row) {
 }
 
 // Post one signed treasury delta for a customer ledger row: positive
-// deposits (money received), negative withdraws (edit-down / reversal).
+// deposits (money received / payout reversal), negative withdraws
+// (money paid to the customer / edit-down / receipt reversal).
 // Cash reversals may take Cash in Hand negative (no snag at the counter —
 // the row being corrected is the proof the money was counted); non-cash
 // accounts keep the overdraw guard.
@@ -167,12 +188,15 @@ async function postTreasuryDelta(conn, account, delta, rowId, userId, what) {
 async function reversePostedTreasury(conn, row, userId) {
   const posted = r2(Number(row.treasury_posted_amount || 0));
   if (!(posted > 0)) return;
+  // treasury_posted_amount is unsigned; direction carries the sign, so
+  // reversing a payout deposits the money back.
+  const signedPosted = directionOf(row) === 'paid' ? -posted : posted;
   const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [row.account_id]);
   if (!rows.length) {
     throw manualMoneyError('account_id',
       `Ledger row #${row.id} posted ${posted.toFixed(2)} to a missing account and cannot be reversed automatically.`);
   }
-  await postTreasuryDelta(conn, rows[0], -posted, row.id, userId, 'treasury reversal');
+  await postTreasuryDelta(conn, rows[0], -signedPosted, row.id, userId, 'treasury reversal');
 }
 
 // Reconcile a manual row's treasury posting to its new state. Same
@@ -180,7 +204,7 @@ async function reversePostedTreasury(conn, row, userId) {
 // cash_effect turned off: the old posting is reversed in full and the new
 // amount reposted. Absent input fields preserve the stored state, so an
 // old client (or a plain amount edit of a historical row) never posts.
-async function reconcileManualTreasury(conn, row, input, moneyAmount, userId) {
+async function reconcileManualTreasury(conn, row, input, signedAmount, userId) {
   const has = (k) => Object.prototype.hasOwnProperty.call(input, k)
     && input[k] !== undefined && input[k] !== '';
   const method = has('payment_method') ? input.payment_method : (row.payment_method || 'cash');
@@ -191,32 +215,37 @@ async function reconcileManualTreasury(conn, row, input, moneyAmount, userId) {
   if (has('payment_method') && method !== (row.payment_method || 'cash') && !has('account_id')) {
     accountIdInput = null;
   }
-  const desired = cashEffect ? r2(moneyAmount) : 0;
-  const required = cashEffect && desired > 0 && method !== 'cash';
+  const direction = has('money_direction') ? input.money_direction : directionOf(row);
+  const desired = cashEffect ? r2(signedAmount) : 0;
+  const required = cashEffect && desired !== 0 && method !== 'cash';
   let account = null;
   if (accountIdInput || method === 'cash' || required) {
     account = await resolveManualAccount(conn, method, accountIdInput || null, required, row.account_id);
   }
   const oldPosted = r2(Number(row.treasury_posted_amount || 0));
+  const oldSigned = directionOf(row) === 'paid' ? -oldPosted : oldPosted;
   const accountChanged = cashEffect && Number(account?.id || 0) !== Number(row.account_id || 0);
   const methodChanged = method !== (row.payment_method || 'cash');
-  if (oldPosted > 0 && (!cashEffect || accountChanged || methodChanged)) {
+  const directionChanged = direction !== directionOf(row);
+  const what = direction === 'paid' ? 'manual payment to customer' : 'manual receipt';
+  if (oldPosted > 0 && (!cashEffect || accountChanged || methodChanged || directionChanged)) {
     await reversePostedTreasury(conn, row, userId);
-    if (cashEffect && desired > 0) {
-      await postTreasuryDelta(conn, account, desired, row.id, userId, 'manual receipt');
+    if (cashEffect && desired !== 0) {
+      await postTreasuryDelta(conn, account, desired, row.id, userId, what);
     }
   } else {
-    const delta = r2(desired - oldPosted);
+    const delta = r2(desired - oldSigned);
     if (delta !== 0) {
       await postTreasuryDelta(conn, account, delta, row.id, userId,
-        delta > 0 ? 'manual receipt' : 'treasury reversal');
+        (delta > 0) === (direction !== 'paid') ? what : 'treasury reversal');
     }
   }
   return {
     payment_method: method,
     account_id: account ? account.id : (accountIdInput || null),
-    treasury_posted_amount: desired,
+    treasury_posted_amount: Math.abs(desired),
     cash_effect: cashEffect ? 1 : 0,
+    money_direction: direction,
   };
 }
 
@@ -243,7 +272,7 @@ async function calculateOpeningBalance(conn, customerId, from) {
     if (String(row.entry_type).toLowerCase() === 'manual') {
       opening += Number(row.invoice_total || 0) - Number(row.total_received || 0);
     } else if (String(row.entry_type).toLowerCase() === 'payment') {
-      opening -= Number(row.credited_amount || 0);
+      opening += (directionOf(row) === 'paid' ? 1 : -1) * Number(row.credited_amount || 0);
     }
   }
   return r2(opening);
@@ -280,7 +309,7 @@ async function buildLedgerView(conn, customerId, from, to) {
       invoice_settled: r2(invoiceSettled), invoice_due: r2(invoiceDue),
       _cash_balance_remaining: r2(Math.max(total - cashReceivedOnInv, 0)),
       _cash_received: r2(cashReceivedOnInv),
-      payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: false,
+      payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: false, money_direction: 'received',
       description: 'Sale Invoice ' + (inv.posted_number ?? ''),
     };
   });
@@ -301,6 +330,7 @@ async function buildLedgerView(conn, customerId, from, to) {
       payment_method: r.payment_method ?? null, account_id: r.account_id ?? null,
       treasury_posted_amount: r2(Number(r.treasury_posted_amount || 0)),
       cash_effect: Boolean(Number(r.cash_effect || 0)),
+      money_direction: directionOf(r),
     };
   });
   const all = [...invoiceRows, ...mp].sort((a, b) => {
@@ -312,7 +342,7 @@ async function buildLedgerView(conn, customerId, from, to) {
   for (const row of all) {
     if (row.entry_type === 'invoice') running += Number(row._cash_balance_remaining ?? row.balance_remaining ?? 0);
     else if (row.entry_type === 'manual') running += Number(row.balance_remaining || 0);
-    else if (row.entry_type === 'payment') running -= Number(row.credited_amount || 0);
+    else if (row.entry_type === 'payment') running += (directionOf(row) === 'paid' ? 1 : -1) * Number(row.credited_amount || 0);
     row.running_balance = r2(running);
   }
   let totalInvoiced = 0;
@@ -325,7 +355,7 @@ async function buildLedgerView(conn, customerId, from, to) {
       receivedOnInv += Number(row.total_received || 0);
       cashReceivedOnInv += Number(row._cash_received ?? row.total_received ?? 0);
     }
-    if (row.entry_type === 'payment') paymentsCred += Number(row.credited_amount || 0);
+    if (row.entry_type === 'payment') paymentsCred += (directionOf(row) === 'paid' ? -1 : 1) * Number(row.credited_amount || 0);
     delete row._cash_balance_remaining;
     delete row._cash_received;
   }
@@ -372,7 +402,7 @@ router.get('/print', requireSignedOrBearer((req) => custLedgerScope(req.query)),
     const { data, summary } = await buildLedgerView(pool, customerId, from, to);
     const rowsHtml = data.map((r) => `<tr>
       <td>${esc(r.entry_date)}</td><td>${esc(r.posted_number || '')}</td>
-      <td>${esc(r.entry_type)}</td><td>${esc(r.description || '')}</td>
+      <td>${esc(r.entry_type)}${directionOf(r) === 'paid' ? ' (paid to customer)' : ''}</td><td>${esc(r.description || '')}</td>
       <td style="text-align:right">${Number(r.invoice_total || 0).toFixed(2)}</td>
       <td style="text-align:right">${Number(r.total_received || 0).toFixed(2)}</td>
       <td style="text-align:right">${Number(r.credited_amount || 0).toFixed(2)}</td>
@@ -450,9 +480,13 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
     const invoiceTotal = r2(Number(data.invoice_total ?? 0));
     const totalReceived = r2(Number(data.total_received ?? 0));
     const credited = r2(Number(data.credited_amount ?? 0));
+    const direction = data.money_direction === 'paid' ? 'paid' : 'received';
+    if (direction === 'paid' && type === 'manual' && totalReceived > invoiceTotal + credited) {
+      return validationError(res, { total_received: ['On a paid-to-customer manual row, the amount received back cannot exceed the amount given.'] });
+    }
     // New rows move money by default (cash_effect defaults ON); an
     // explicit cash_effect=false is a historical row and moves nothing.
-    const moneyAmount = r2(totalReceived + credited);
+    const moneyAmount = signedMoneyAmount(type, direction, { invoiceTotal, totalReceived, credited });
     const conn = await pool.getConnection();
     let rowId;
     try {
@@ -466,14 +500,14 @@ router.post('/', requirePerm('customer-ledger.create'), async (req, res, next) =
          credited, data.payment_ref ?? null, data.description ?? null, req.user.id]);
       rowId = ins.insertId;
       const treasury = await reconcileManualTreasury(conn,
-        { id: rowId, payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: 0 },
-        { ...data, cash_effect: parseCashEffect(data.cash_effect, true) },
+        { id: rowId, payment_method: null, account_id: null, treasury_posted_amount: 0, cash_effect: 0, money_direction: 'received' },
+        { ...data, money_direction: direction, cash_effect: parseCashEffect(data.cash_effect, true) },
         moneyAmount, req.user.id);
       await conn.query(
         `UPDATE customer_ledgers SET payment_method = ?, account_id = ?,
-           treasury_posted_amount = ?, cash_effect = ? WHERE id = ?`,
+           treasury_posted_amount = ?, cash_effect = ?, money_direction = ? WHERE id = ?`,
         [treasury.payment_method, treasury.account_id, treasury.treasury_posted_amount,
-         treasury.cash_effect, rowId]);
+         treasury.cash_effect, treasury.money_direction, rowId]);
       await conn.commit();
     } catch (e) {
       await conn.rollback().catch(() => {});
@@ -543,9 +577,18 @@ router.put('/bulk', requirePerm('customer-ledger.update'), async (req, res, next
             e.status = 422; e.body = { message: e.message, errors: rowErrors };
             throw e;
           }
-          const moneyAmount = r2(
-            Number(updates.total_received ?? row.total_received ?? 0)
-            + Number(updates.credited_amount ?? row.credited_amount ?? 0));
+          const direction = r.money_direction !== undefined && r.money_direction !== null && r.money_direction !== ''
+            ? r.money_direction : directionOf(row);
+          const invTotal = Number(updates.invoice_total ?? row.invoice_total ?? 0);
+          const totReceived = Number(updates.total_received ?? row.total_received ?? 0);
+          const creditedAmt = Number(updates.credited_amount ?? row.credited_amount ?? 0);
+          if (direction === 'paid' && row.entry_type === 'manual' && totReceived > invTotal + creditedAmt) {
+            throw manualMoneyError(`rows.${i}.total_received`,
+              'On a paid-to-customer manual row, the amount received back cannot exceed the amount given.');
+          }
+          const moneyAmount = signedMoneyAmount(row.entry_type, direction, {
+            invoiceTotal: invTotal, totalReceived: totReceived, credited: creditedAmt,
+          });
           Object.assign(updates, await reconcileManualTreasury(conn, row, r, moneyAmount, req.user.id));
         } else if (parseCashEffect(r.cash_effect, false) === true) {
           throw manualMoneyError(`rows.${i}.cash_effect`,

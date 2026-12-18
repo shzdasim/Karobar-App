@@ -587,7 +587,7 @@ async function customerNetBalance(conn, customerId) {
        AND (cl.sale_invoice_id IS NULL OR si.status IS NULL OR si.status != 'reversed')`,
     [customerId]),
     conn.query(
-    `SELECT COALESCE(SUM(GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0))), 0) AS s
+    `SELECT COALESCE(SUM(CASE WHEN cl.money_direction = 'paid' THEN -GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) ELSE GREATEST(0, COALESCE(cl.credited_amount, 0) - COALESCE(pay.allocated_amount, 0)) END), 0) AS s
      FROM customer_ledgers cl LEFT JOIN payments pay ON pay.id = cl.payment_id
      WHERE cl.customer_id = ? AND cl.entry_type = 'payment'
        AND (pay.status IS NULL OR pay.status != 'reversed')`,

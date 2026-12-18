@@ -737,8 +737,13 @@ async function resolveShareContext(type, params) {
     if (partyId && !ctx.party) ctx.exists = false;
     let running = 0;
     const tableRows = entries.map((e) => {
-      const debit = isCustomer ? num(e.invoice_total) : num(e.debited_amount) + (e.entry_type === 'invoice' ? num(e.invoice_total) : 0);
-      const credit = isCustomer ? num(e.total_received) + num(e.credited_amount) : num(e.total_paid);
+      const paidToCustomer = isCustomer && e.money_direction === 'paid';
+      const debit = isCustomer
+        ? num(e.invoice_total) + (paidToCustomer && e.entry_type === 'payment' ? num(e.credited_amount) : 0)
+        : num(e.debited_amount) + (e.entry_type === 'invoice' ? num(e.invoice_total) : 0);
+      const credit = isCustomer
+        ? num(e.total_received) + (paidToCustomer ? 0 : num(e.credited_amount))
+        : num(e.total_paid);
       running += debit - credit;
       return [
         dateOnly(e.entry_date),

@@ -41,6 +41,15 @@ test('1D gap writers are covered', () => {
     ['POST', '/api/fbr/sale-invoices/123/sync'],
     ['POST', '/api/fbr/sale-returns/123/sync'],
     ['POST', '/api/fbr/retry-queue'],
+    // Integration: money-moving writers that were unclassified /
+    // admin-excluded are now covered (loyalty mutex-only, own ledger
+    // key records; insurance payments keep their own key column).
+    ['POST', '/api/hr/advances/123/reverse'],
+    ['POST', '/api/hr/advances/123/cheque-status'],
+    ['POST', '/api/expenses/123/cheque-status'],
+    ['POST', '/api/insurance/claims/123/transition'],
+    ['POST', '/api/insurance/claims/123/payments/456/cheque-status'],
+    ['POST', '/api/loyalty/customers/123/adjust'],
   ]) {
     assert.equal(w.classifyRoute(method, path).kind, 'covered', `${method} ${path}`);
   }
@@ -52,10 +61,8 @@ test('post-1D feature writers are classified with their own guards', () => {
   for (const [method, path, category] of [
     ['PUT', '/api/customers/123/channel-prices', 'master-data'],
     ['PUT', '/api/customers/123/allergies', 'metadata'],
-    ['POST', '/api/loyalty/customers/123/adjust', 'own-mechanism'],
     ['POST', '/api/insurance/payers', 'master-data'],
     ['POST', '/api/insurance/preview', 'admin'],
-    ['POST', '/api/insurance/claims/123/transition', 'admin'],
     ['POST', '/api/insurance/claims/123/payments', 'own-mechanism'],
     ['POST', '/api/refills/sync', 'derived'],
     ['POST', '/api/refills/plans/123/action', 'metadata'],

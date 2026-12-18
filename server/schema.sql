@@ -988,6 +988,7 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   payment_id BIGINT UNSIGNED NULL,
   due_date DATE NULL,
+  money_direction VARCHAR(16) NOT NULL DEFAULT 'received',
   KEY customer_ledgers_entry_date_index (entry_date),
   KEY customer_ledgers_posted_number_index (posted_number),
   KEY customer_ledgers_invoice_number_index (invoice_number),

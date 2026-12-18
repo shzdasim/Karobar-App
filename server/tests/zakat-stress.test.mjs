@@ -283,14 +283,29 @@ test('payments: concurrent partials, overpay, delete correction, invalid', async
   let snap = (await api(`/api/zakat/snapshots/${mainId}`)).json.data;
   assert.equal(snap.paid_total, 1000);
   assert.equal(snap.remaining, 7582.53);
+  const bankId = Number(dbq("SELECT id FROM accounts WHERE name='TEST ZAKS BANK';"));
+  // Cap: paying more than the remaining due 422s (named bank or not).
   const over = await api(`/api/zakat/snapshots/${mainId}/payments`, {
     method: 'POST',
-    body: { amount: 9000, payment_date: '2026-12-21', recipient: '<b>Recipient</b>', method: 'bank' },
+    body: {
+      amount: 9000, payment_date: '2026-12-21', recipient: '<b>Recipient</b>',
+      method: 'bank', account_id: bankId,
+    },
   });
-  assert.equal(over.status, 201);
-  assert.equal(over.json.data.paid_total, 10000);
-  assert.equal(over.json.data.remaining, 0);
-  assert.equal(over.json.data.overpaid, 1417.47);
+  assert.equal(over.status, 422, JSON.stringify(over.json).slice(0, 300));
+  assert.match(over.json.message, /exceeds the zakat remaining/);
+  // Exact remaining due via the named bank settles it, no overpaid.
+  const exact = await api(`/api/zakat/snapshots/${mainId}/payments`, {
+    method: 'POST',
+    body: {
+      amount: 7582.53, payment_date: '2026-12-21',
+      recipient: '<b>Recipient</b>', method: 'bank', account_id: bankId,
+    },
+  });
+  assert.equal(exact.status, 201, JSON.stringify(exact.json).slice(0, 300));
+  assert.equal(exact.json.data.paid_total, 8582.53);
+  assert.equal(exact.json.data.remaining, 0);
+  assert.equal(exact.json.data.overpaid, 0);
   for (const body of [
     { amount: 0 }, { amount: -5 }, { amount: 0.001 },
     { amount: 1, payment_date: '2026-02-30' }, { amount: 1, method: 'cheque' },
@@ -299,10 +314,10 @@ test('payments: concurrent partials, overpay, delete correction, invalid', async
       { method: 'POST', body });
     assert.equal(bad.status, 422, JSON.stringify(body));
   }
-  const wrongSnap = await api(`/api/zakat/snapshots/${mainId + 999}/payments/${over.json.data.payment_id}`,
+  const wrongSnap = await api(`/api/zakat/snapshots/${mainId + 999}/payments/${exact.json.data.payment_id}`,
     { method: 'DELETE' });
   assert.equal(wrongSnap.status, 404);
-  const del = await api(`/api/zakat/snapshots/${mainId}/payments/${over.json.data.payment_id}`,
+  const del = await api(`/api/zakat/snapshots/${mainId}/payments/${exact.json.data.payment_id}`,
     { method: 'DELETE' });
   assert.equal(del.status, 200);
   assert.equal(del.json.data.paid_total, 1000);
