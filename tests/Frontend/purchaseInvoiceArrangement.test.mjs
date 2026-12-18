@@ -23,6 +23,26 @@ test('natural codes, missing brands and row-level product fallback work', () => 
  assert.deepEqual(arrangePurchaseInvoiceRows(items, [], 'brand_asc').map(row=>row.index),[1,0]);
 });
 
+test('PO-receive prefilled rows group by their real brand, not No Brand', () => {
+ // Shape returned by POST /purchase-orders/:id/receive (draft): brand
+ // name on the line and nested on product. Before the fix the draft
+ // embedded the raw product row (brand_id only) and every line grouped
+ // under "No Brand".
+ const items = [
+  {product_id: 1, brand_id: 10, brand_name: 'Zeta', product: {id: 1, name: 'One', brand_id: 10, brand_name: 'Zeta', brand: {id: 10, name: 'Zeta'}}},
+  {product_id: 2, brand_id: 20, brand_name: 'Alpha', product: {id: 2, name: 'Two', brand_id: 20, brand_name: 'Alpha', brand: {id: 20, name: 'Alpha'}}},
+  {product_id: 3, brand_id: 10, brand_name: 'Zeta', product: {id: 3, name: 'Three', brand_id: 10, brand_name: 'Zeta', brand: {id: 10, name: 'Zeta'}}},
+  {product_id: 4, brand_id: null, brand_name: null, product: {id: 4, name: 'Four', brand_id: null, brand: null}},
+ ];
+ const rows = arrangePurchaseInvoiceRows(items, [], 'brand_asc');
+ assert.deepEqual(rows.map(r => r.brand_name), ['Alpha', 'Zeta', 'Zeta', '']);
+ assert.deepEqual(rows.map(r => r.index), [1, 0, 2, 3]);
+ // Even if a partial cached catalog row (brand_id, no name) shadows the
+ // embedded product, the line-level brand_name still wins.
+ const partialCache = items.map(i => ({id: i.product_id, name: i.product.name, brand_id: i.brand_id}));
+ assert.deepEqual(arrangePurchaseInvoiceRows(items, partialCache, 'brand_asc').map(r => r.brand_name), ['Alpha', 'Zeta', 'Zeta', '']);
+});
+
 test('popup-selected products remain sortable outside the current search results', () => {
  const items = [
   {product_id: 9, product: {id:9,name:'Zinc',brand:{id:3,name:'Zeta'},product_code:'P10'}},

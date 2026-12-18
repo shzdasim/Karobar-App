@@ -128,8 +128,10 @@ async function loadOrderWithItems(conn, id) {
   order.supplier = sup[0] || null;
   const [items] = await conn.query(
     `SELECT poi.*, p.id AS product_id, p.name AS product_name, p.product_code, p.brand_id,
+            br.name AS brand_name,
             p.unit_sale_price, p.whole_sale_unit_price, p.pack_size AS product_pack_size
      FROM purchase_order_items poi JOIN products p ON p.id = poi.product_id
+     LEFT JOIN brands br ON br.id = p.brand_id
      WHERE poi.purchase_order_id = ? ORDER BY poi.id`, [id]);
   // Received quantities come from purchase invoice items linked by
   // purchase_order_item_id, counting only non-reversed invoices
@@ -189,7 +191,9 @@ async function loadOrderWithItems(conn, id) {
       ...it,
       product: it.product_id ? {
         id: it.product_id, name: it.product_name, product_code: it.product_code,
-        brand_id: it.brand_id, unit_sale_price: it.unit_sale_price,
+        brand_id: it.brand_id, brand_name: it.brand_name || null,
+        brand: it.brand_id ? { id: it.brand_id, name: it.brand_name || null } : null,
+        unit_sale_price: it.unit_sale_price,
         whole_sale_unit_price: it.whole_sale_unit_price, pack_size: it.product_pack_size,
       } : null,
       received_quantity: received,
@@ -609,7 +613,9 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           // so the preview returned zero items for a partially_received PO
           // and the bonus remainder was stranded on the receive screen.
           if (line.remaining_quantity <= 0 && line.remaining_bonus <= 0) continue;
-          const prodRows = await conn.query('SELECT * FROM products WHERE id = ? LIMIT 1', [line.product_id]);
+          const prodRows = await conn.query(
+            `SELECT p.*, br.name AS brand_name FROM products p
+             LEFT JOIN brands br ON br.id = p.brand_id WHERE p.id = ? LIMIT 1`, [line.product_id]);
           const p = prodRows[0][0];
           const recent = await recentBatchForProduct(conn, line.product_id);
           const hasBatch = recent.batch_number !== '';
@@ -617,6 +623,11 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
           items.push({
             purchase_order_item_id: line.id,
             product_id: p.id,
+            // Brand name must ride the prefilled invoice: the raw product
+            // row only has brand_id, so Arrange-by-Brand grouped every
+            // received line under "No Brand" (Malik 2026-12-18).
+            brand_id: p.brand_id || null,
+            brand_name: p.brand_name || null,
             pack_size: line.pack_size,
             unit_quantity: line.remaining_quantity,
             pack_quantity: line.remaining_quantity / line.pack_size,
@@ -632,7 +643,10 @@ router.post('/:id/receive', requirePerm('purchase-order.view'), async (req, res,
             batch: hasBatch ? recent.batch_number : '',
             expiry: hasBatch ? recent.expiry : '',
             is_unbatched: !hasBatch,
-            product: p,
+            product: {
+              ...p,
+              brand: p.brand_id ? { id: p.brand_id, name: p.brand_name || null } : null,
+            },
           });
         }
         const sorted = sortLinesByProductIds(items, await supplierSortProductIds(conn, order.supplier_id));
