@@ -227,6 +227,11 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          # NOTE: android-emulator-runner executes each script line as a
+          # separate shell invocation -- no heredocs, no variables carried
+          # across lines. Every line below is fully standalone; tap
+          # coordinates are inline percent arithmetic per matrix size
+          # (SKIP top-right ~92%x6%, bottom nav tabs y~93%).
           script: |
             mkdir -p screenshots
             adb shell wm size ${{ matrix.width }}x${{ matrix.height }}
@@ -235,31 +240,17 @@ jobs:
             adb shell am start -n com.citypharmacy.customer/.MainActivity
             sleep 8
             adb exec-out screencap -p > screenshots/01-onboarding.png
-            adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-            adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1 || true
-            python3 - <<'PY'
-            import re, subprocess, sys
-            try:
-                xml = open('/tmp/ui.xml', encoding='utf-8', errors='ignore').read()
-            except Exception:
-                xml = ''
-            for label in ('Skip', 'SKIP', 'Browse as guest', 'Get Started', 'GET STARTED'):
-                m = re.search(r'text="' + re.escape(label) + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
-                if m:
-                    x = (int(m.group(1)) + int(m.group(3))) // 2
-                    y = (int(m.group(2)) + int(m.group(4))) // 2
-                    subprocess.run(['adb', 'shell', 'input', 'tap', str(x), str(y)])
-                    print('tapped', label, x, y)
-                    break
-            PY
+            adb shell input tap $(( ${{ matrix.width }} * 92 / 100 )) $(( ${{ matrix.height }} * 6 / 100 ))
             sleep 5
             adb exec-out screencap -p > screenshots/02-home.png
-            W=${{ matrix.width }}; H=${{ matrix.height }}; Y=$((H * 96 / 100))
-            adb shell input tap $((W * 30 / 100)) $Y; sleep 3
+            adb shell input tap $(( ${{ matrix.width }} * 30 / 100 )) $(( ${{ matrix.height }} * 93 / 100 ))
+            sleep 3
             adb exec-out screencap -p > screenshots/03-deals.png
-            adb shell input tap $((W * 70 / 100)) $Y; sleep 3
+            adb shell input tap $(( ${{ matrix.width }} * 70 / 100 )) $(( ${{ matrix.height }} * 93 / 100 ))
+            sleep 3
             adb exec-out screencap -p > screenshots/04-prescription.png
-            adb shell input tap $((W * 90 / 100)) $Y; sleep 3
+            adb shell input tap $(( ${{ matrix.width }} * 90 / 100 )) $(( ${{ matrix.height }} * 93 / 100 ))
+            sleep 3
             adb exec-out screencap -p > screenshots/05-user-login.png
             ls -la screenshots
 
