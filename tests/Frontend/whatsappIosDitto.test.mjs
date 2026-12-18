@@ -42,6 +42,6 @@ test('thread: grouped bubbles with tail, date pill, SVG ticks, iOS composer', ()
 test('contact info grouped iOS sheet; page iPhone tab bar Chats/Settings', () => {
   assert.match(inbox, /wa-group mx-4/);
   assert.match(css, /\.whatsapp-contact-details \{ background: #F2F2F7 !important/);
-  assert.match(page, /label: "Chats"/);
+  assert.match(page, /WA_TABS/);
   assert.match(page, /<WaTabBar/);
 });

@@ -78,7 +78,8 @@ test('media: bytes come from the authed /media/:id route as a blob, never a bare
 
 // --- Scroll: instant jump on open, smooth only for new arrivals -----------
 test('inbox: opening a chat jumps instantly to the latest message (no smooth scrollIntoView)', () => {
-  assert.equal(count(inbox, /scrollIntoView/g), 0, 'scrollIntoView must be gone — it fired on length change only and landed short');
+  assert.equal(count(inbox, /scrollIntoView/g), 1, 'only the composer focus scrollIntoView may remain; thread open must not use it');
+  assert.match(inbox, /e\.target\.scrollIntoView\(\{ block: "nearest"/);
   assert.ok(inbox.includes('justOpenedRef'), 'open must arm a just-opened flag');
   assert.ok(inbox.includes('el.scrollTop = el.scrollHeight'), 'open must set scrollTop directly (instant)');
   assert.ok(inbox.includes('requestAnimationFrame'), 'open scroll must re-assert after layout settles');

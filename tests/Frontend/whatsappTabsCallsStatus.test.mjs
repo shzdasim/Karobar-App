@@ -11,11 +11,11 @@ const settings = readSrc('resources/js/components/WhatsAppSettingsTab.jsx');
 const routes = readSrc('server/src/routes/whatsapp.js');
 const agent = readSrc('scripts/whatsapp-agent.mjs');
 
-test('bottom tab bar: Chats, Calls, Status, Settings with deep links', () => {
-  for (const [id, label] of [['inbox', 'Chats'], ['calls', 'Calls'], ['status', 'Status'], ['settings', 'Settings']]) {
-    assert.match(page, new RegExp(`id: "${id}", label: "${label}"`), label);
+test('bottom tab bar: Updates, Calls, Tools, Chats, Settings with deep links', () => {
+  for (const [id, label] of [['updates', 'Updates'], ['calls', 'Calls'], ['tools', 'Tools'], ['chats', 'Chats'], ['settings', 'Settings']]) {
+    assert.match(readSrc('resources/js/components/WhatsAppIos.jsx'), new RegExp(`id: "${id}", label: "${label}"`), label);
   }
-  assert.match(page, /\["calls", "status", "settings"\]/);
+  assert.match(page, /WA_TABS/);
   assert.match(page, /WhatsAppCallsTab/);
   assert.match(page, /WhatsAppStatusTab/);
 });

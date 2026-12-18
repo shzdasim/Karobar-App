@@ -334,7 +334,7 @@ test('compact inbox stacks list/thread at all widths; page mode keeps two-pane',
   // No md: escape can ever show the hidden pane in compact mode.
   assert.doesNotMatch(inbox, /compact && mobileThread \? "hidden md:flex"/);
   assert.doesNotMatch(inbox, /compact && !mobileThread \? "hidden md:flex"/);
-  assert.match(inbox, /compact \? \(mobileThread \? "hidden" : "flex"\)/);
+  assert.match(inbox, /compact \? \(mobileThread \? "hidden" : `flex /);
   assert.match(inbox, /compact \? \(mobileThread \? "flex" : "hidden"\)/);
   // The list is full-width in compact mode (no md:w-76 squeeze). The
   // compact branch also carries flex-1 min-h-0 (popup scroll fix,

@@ -29,7 +29,12 @@ import { usePermissions } from "@/api/usePermissions";
 import WhatsAppSetting from "@/components/settings/WhatsAppSetting.jsx";
 import WhatsAppBusinessSettings from "./WhatsAppBusinessSettings.jsx";
 import { fileToBase64, waAction, waErrorMessage, waInputCls, waLabelCls } from "./WhatsAppActionMenus.jsx";
-import { WaGroupedRow, WaIcon, WaSwitch } from "./WhatsAppIos.jsx";
+import { WaGroupedRow, WaIcon, WaNavScreen, WaSheet, WaSwitch } from "./WhatsAppIos.jsx";
+import WhatsAppAvatar from "./WhatsAppAvatar.jsx";
+import {
+  WA_ADS_INFO, WA_FACEBOOK_INFO, WaInfoSheetBody, WaToolGroup, WaToolRow,
+  copyText, linkedPhoneOf,
+} from "./WhatsAppToolsTab.jsx";
 import {
   currentWhatsAppSoundEnabled, playWhatsAppNotificationSound,
   writeStoredWhatsAppSoundToggle,
@@ -49,7 +54,8 @@ const PRIVACY_FIELDS = [
   { key: "groups_add", label: "Groups (who can add me)", options: [["all", "Everyone"], ["contacts", "My contacts"], ["contact_blacklist", "My contacts except…"]] },
 ];
 
-function WhatsAppAccountSection({ canUpdate }) {
+function WhatsAppAccountSection({ canUpdate, only = "all" }) {
+  const show = (k) => only === "all" || only === k;
   const [profileStatus, setProfileStatus] = useState("");
   const [privacy, setPrivacy] = useState(null);
   const [privacyError, setPrivacyError] = useState("");
@@ -83,8 +89,8 @@ function WhatsAppAccountSection({ canUpdate }) {
   const cardCls = "bg-white dark:bg-[#1C1C1E] rounded-[12px] p-4";
   const btnCls = "px-3 h-10 rounded-[10px] bg-[#25D366] text-white text-sm font-semibold disabled:opacity-50 cursor-pointer shrink-0";
   return (
-    <div data-testid="whatsapp-account-section" className="space-y-6 rounded-[12px] bg-[#F2F2F7] dark:bg-black p-3">
-      <section className={cardCls} aria-label="WhatsApp Business profile">
+    <div id="wa-settings-account" data-testid="whatsapp-account-section" className="space-y-6 rounded-[12px] bg-[#F2F2F7] dark:bg-black p-3">
+      {show("account") && (<section className={cardCls} aria-label="WhatsApp Business profile">
         <h3 className="text-[13px] font-normal uppercase tracking-wide text-[#8E8E93]">WhatsApp Business profile</h3>
         <p className="mt-1 text-xs text-gray-500 dark:text-slate-400">Business name, description, hours and catalog are in Business profile at the top of this tab.</p>
         <label className={waLabelCls} htmlFor="wa-profile-status">About</label>
@@ -96,9 +102,9 @@ function WhatsAppAccountSection({ canUpdate }) {
             {busy === "status" ? "Saving…" : "Save about"}
           </button>
         </div>
-      </section>
+      </section>)}
 
-      <section className={cardCls} aria-label="WhatsApp privacy">
+      {show("privacy") && (<section id="wa-settings-privacy" className={cardCls} aria-label="WhatsApp privacy">
         <h3 className="text-[13px] font-normal uppercase tracking-wide text-[#8E8E93]">Privacy</h3>
         {privacyError ? (
           <p className="mt-2 text-sm text-rose-600 dark:text-rose-400">
@@ -123,9 +129,9 @@ function WhatsAppAccountSection({ canUpdate }) {
             </select>
           </div>
         ))}
-      </section>
+      </section>)}
 
-      <section className={cardCls} aria-label="WhatsApp channels and communities">
+      {show("communities") && (<section id="wa-settings-communities" className={cardCls} aria-label="WhatsApp channels and communities">
         <h3 className="text-[13px] font-normal uppercase tracking-wide text-[#8E8E93]">Channels &amp; communities</h3>
         <label className={waLabelCls} htmlFor="wa-newsletter-name">New channel (newsletter) name</label>
         <input id="wa-newsletter-name" className={waInputCls} value={newsletter.name} disabled={!canUpdate}
@@ -165,7 +171,7 @@ function WhatsAppAccountSection({ canUpdate }) {
           the linked-device connection Karobar uses — use the WhatsApp app on
           the shop phone for those.
         </p>
-      </section>
+      </section>)}
     </div>
   );
 }
@@ -175,7 +181,7 @@ function WhatsAppAccountSection({ canUpdate }) {
 // profile photo, notifications, chats, storage and data, help. Device
 // prefs (sound, Enter-to-send) persist on this device and are consumed
 // by the Topbar chime / composer; profile photo talks to WhatsApp.
-function WhatsAppWholeSettings({ canUpdate }) {
+function WhatsAppWholeSettings({ canUpdate, only = "all" }) {
   const [sound, setSound] = useState(() => currentWhatsAppSoundEnabled());
   const [enterSend, setEnterSend] = useState(
     () => { try { return localStorage.getItem("karobar_whatsapp_enter_send") !== "off"; } catch { return true; } });
@@ -186,13 +192,15 @@ function WhatsAppWholeSettings({ canUpdate }) {
       .then(({ data }) => setCounts(data?.counts || null))
       .catch(() => setCounts(null));
   }, []);
-  const section = (label, children) => (
-    <section aria-label={label}>
+  const section = (label, children, id) => (
+    only !== "all" && id !== `wa-settings-${only}` ? null : (
+    <section aria-label={label} id={id}>
       <h3 className="px-1 pb-1.5 text-[13px] font-normal uppercase tracking-wide text-[#8E8E93]">{label}</h3>
       <div className="overflow-hidden rounded-[12px] bg-white dark:bg-[#1C1C1E] divide-y divide-[rgba(60,60,67,.12)] dark:divide-[rgba(84,84,88,.35)] text-[#111B21] dark:text-[#E9EDEF]">
         {children}
       </div>
     </section>
+    )
   );
   const switchRow = (icon, tile, label, checked, onChange, testId) => (
     <div className="flex min-h-[48px] items-center gap-3 px-3 py-2">
@@ -223,7 +231,7 @@ function WhatsAppWholeSettings({ canUpdate }) {
           onClick={canUpdate && busy !== "photo-remove"
             ? () => photoAction("photo-remove", () => waAction("profile-photo-remove", {}), "Profile photo removed.")
             : undefined} />
-      </>)}
+      </>, "wa-settings-profile-photo")}
       {section("Notifications", <>
         {switchRow("bell", "#FF3B30", "Message sound on this device", sound, (v) => {
           setSound(v); writeStoredWhatsAppSoundToggle(v);
@@ -231,7 +239,7 @@ function WhatsAppWholeSettings({ canUpdate }) {
         }, "whatsapp-setting-sound")}
         <WaGroupedRow icon="info" tile="#8E8E93" label="Toast + desktop alerts"
           value="Top bar bell menu" />
-      </>)}
+      </>, "wa-settings-notifications")}
       {section("Chats", <>
         {switchRow("send", "#25D366", "Enter to send", enterSend, (v) => {
           setEnterSend(v);
@@ -239,7 +247,7 @@ function WhatsAppWholeSettings({ canUpdate }) {
         }, "whatsapp-setting-enter-send")}
         <WaGroupedRow icon="star" tile="#FFCC00" label="Starred messages" value="Chats › compose menu" />
         <WaGroupedRow icon="archive" tile="#8E8E93" label="Archived chats" value="Chats › Archived filter" />
-      </>)}
+      </>, "wa-settings-chats")}
       {section("Storage and data", <>
         <WaGroupedRow icon="chat" tile="#34C759" label="Stored messages"
           value={counts ? String(counts.messages ?? 0) : "—"} />
@@ -247,7 +255,7 @@ function WhatsAppWholeSettings({ canUpdate }) {
           value={counts ? String(counts.contacts ?? 0) : "—"} />
         <WaGroupedRow icon="storage" tile="#FF9500" label="Media retention"
           value="Linked device section below" />
-      </>)}
+      </>, "wa-settings-storage")}
       {section("Help", <>
         <WaGroupedRow icon="calls" tile="#25D366" label="Calls"
           value="History + reject only" />
@@ -257,7 +265,7 @@ function WhatsAppWholeSettings({ canUpdate }) {
           calls and reporting spam need the WhatsApp Business app on the shop phone.
           Keep the shop phone online so messages keep syncing.
         </div>
-      </>)}
+      </>, "wa-settings-help")}
     </div>
   );
 }
@@ -278,12 +286,31 @@ const WHATSAPP_FIELDS = [
   "whatsapp_media_retention_days",
 ];
 
-export default function WhatsAppSettingsTab() {
+// Host navigation: onOpenTools() or onNavigateTab("tools") switches to
+// the Tools tab; without either, a "whatsapp-open-tools" window event
+// is dispatched for the host to listen to.
+export default function WhatsAppSettingsTab({ onNavigateTab, onOpenTools } = {}) {
   const { loading: permsLoading, has } = usePermissions();
   const canViewSettings = has("setting.view");
   const canUpdateSettings = has("setting.update");
 
   const [form, setForm] = useState(null);
+  const [waStatus, setWaStatus] = useState(null);
+  const [sheet, setSheet] = useState(null);
+  // Mobile navigation stack: Settings root -> subpage (push), Back /
+  // edge swipe pops. Visited subpages stay mounted so form state and
+  // scroll survive, like iPhone.
+  const [subpage, setSubpage] = useState(null);
+  const [visitedSubpages, setVisitedSubpages] = useState(() => new Set());
+  const [subDirection, setSubDirection] = useState("push");
+  const openSubpage = (id) => {
+    setSubDirection("push");
+    setVisitedSubpages((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+    setSubpage(id);
+  };
+  const popSubpage = () => { setSubDirection("pop"); setSubpage(null); };
+  const [starred, setStarred] = useState(null);
+  const [starredError, setStarredError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -308,6 +335,14 @@ export default function WhatsAppSettingsTab() {
     if (permsLoading || !canViewSettings) return;
     loadSettings();
   }, [permsLoading, canViewSettings, loadSettings]);
+
+  // Profile card (screenshot): business name/photo/handle from the
+  // linked account status — never invented when not linked.
+  useEffect(() => {
+    axios.get("/api/whatsapp/status")
+      .then(({ data }) => setWaStatus(data || {}))
+      .catch(() => setWaStatus(null));
+  }, []);
 
   const handleSave = async () => {
     if (!form || saving) return;
@@ -381,35 +416,256 @@ export default function WhatsAppSettingsTab() {
     );
   }
 
-  return (
-    <div className="space-y-4">
+  const scrollToSection = (id) => {
+    const map = {
+      "wa-settings-business": "business",
+      "wa-settings-communities": "communities",
+      "wa-settings-linked-device": "linked",
+      "wa-settings-account": "account",
+      "wa-settings-privacy": "privacy",
+      "wa-settings-chats": "chats",
+      "wa-settings-notifications": "notifications",
+      "wa-settings-storage": "storage",
+      "wa-settings-help": "help",
+    };
+    if (map[id]) openSubpage(map[id]);
+  };
+  const openTools = () => {
+    if (onOpenTools) onOpenTools();
+    else if (onNavigateTab) onNavigateTab("tools");
+    else window.dispatchEvent(new CustomEvent("whatsapp-open-tools"));
+  };
+  const loadStarred = async () => {
+    setStarred(null); setStarredError("");
+    try {
+      const { data } = await axios.get("/api/whatsapp/messages",
+        { params: { starred: 1, per_page: 100 } });
+      setStarred((data?.data || []).filter((m) => m.starred));
+    } catch (err) {
+      setStarred([]);
+      setStarredError(waErrorMessage(err, "Could not load starred messages."));
+    }
+  };
+
+  const agent = waStatus?.agent || {};
+  const bizProfile = waStatus?.business_profile || agent.business_profile || {};
+  const linkedPhone = linkedPhoneOf(waStatus);
+  const profileName = bizProfile.name || agent.user?.name || "WhatsApp Business";
+  const profileHandle = bizProfile.username
+    ? `@${String(bizProfile.username).replace(/^@/, "")}`
+    : linkedPhone ? `+${linkedPhone}` : "Not linked yet";
+  const profilePhoto = bizProfile.photo_url || bizProfile.profile_photo_url
+    || bizProfile.picture || null;
+  const inviteText = linkedPhone
+    ? `Chat with ${profileName} on WhatsApp: https://wa.me/${linkedPhone}`
+    : `Chat with ${profileName} on WhatsApp Business.`;
+
+  const infoSheets = {
+    advertise: { title: "Advertise", paragraphs: WA_ADS_INFO,
+      link: { href: "https://business.facebook.com/", label: "Open Meta Business Suite" } },
+    "manage-ads": { title: "Manage ads", paragraphs: WA_ADS_INFO,
+      link: { href: "https://business.facebook.com/", label: "Open Meta Business Suite" } },
+    facebook: { title: "Facebook", paragraphs: WA_FACEBOOK_INFO,
+      link: { href: "https://business.facebook.com/", label: "Open Meta Business Suite" } },
+    events: { title: "Events", paragraphs: [
+      "Events are not available inside Karobar. WhatsApp events live inside group chats, and the linked-device connection Karobar uses cannot create or list them.",
+      "Create and manage events in the WhatsApp Business app on the shop phone — the group chat itself still shows here in Chats.",
+    ] },
+    "live-location": { title: "Live location", paragraphs: [
+      "No live location is being shared from Karobar — that is why this shows None.",
+      "Live location sharing runs from the phone: start or stop it in the WhatsApp Business app. To send the shop's fixed location in a chat here, use the attach (+) menu in that chat.",
+    ] },
+    appearance: { title: "Appearance", paragraphs: [
+      "WhatsApp in Karobar follows Karobar's own light/dark appearance, so it always matches the rest of the app — there is no separate WhatsApp theme to set here.",
+      "Change the appearance in Karobar Settings and this tab, Chats and Tools will follow it.",
+    ] },
+  };
+
+  const SUBPAGES = {
+    business: { title: "Business profile", body: (<>
       <WhatsAppBusinessSettings canUpdate={canUpdateSettings} />
-      <WhatsAppWholeSettings canUpdate={canUpdateSettings} />
-      <WhatsAppAccountSection canUpdate={canUpdateSettings} />
-      <h3 className="px-1 pt-2 text-[13px] font-normal uppercase tracking-wide text-[#8E8E93]">Linked device</h3>
-      <WhatsAppSetting
-        form={form}
-        setForm={setForm}
-        canUpdate={canUpdateSettings}
-        disableInputs={!canUpdateSettings}
-      />
+      <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="profile-photo" />
+    </>) },
+    communities: { title: "Communities", body: <WhatsAppAccountSection canUpdate={canUpdateSettings} only="communities" /> },
+    account: { title: "Account", body: <WhatsAppAccountSection canUpdate={canUpdateSettings} only="account" /> },
+    privacy: { title: "Privacy", body: <WhatsAppAccountSection canUpdate={canUpdateSettings} only="privacy" /> },
+    chats: { title: "Chats", body: <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="chats" /> },
+    notifications: { title: "Notifications", body: <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="notifications" /> },
+    storage: { title: "Storage and data", body: <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="storage" /> },
+    help: { title: "Help", body: <WhatsAppWholeSettings canUpdate={canUpdateSettings} only="help" /> },
+    linked: { title: "Linked devices", body: (<>
+      <WhatsAppSetting form={form} setForm={setForm} canUpdate={canUpdateSettings}
+        disableInputs={!canUpdateSettings} />
       {canUpdateSettings && (
         <div className="flex items-center justify-end gap-3">
           <span className="text-xs text-gray-500 dark:text-slate-400">
-            Saves the WhatsApp provider, country code, retention and
-            fallback settings above.
+            Saves the WhatsApp provider, country code, retention and fallback settings above.
           </span>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#008069] text-white hover:bg-[#006e5c] disabled:opacity-60 flex items-center gap-1.5 shadow-sm"
-          >
+          <button type="button" onClick={handleSave} disabled={saving}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#008069] text-white hover:bg-[#006e5c] disabled:opacity-60 flex items-center gap-1.5 shadow-sm">
             <ArrowDownOnSquareIcon className="w-4 h-4" />
             <span>{saving ? "Saving…" : "Save WhatsApp Settings"}</span>
           </button>
         </div>
       )}
+    </>) },
+  };
+
+  return (
+    <div className="space-y-6">
+    <div data-testid="whatsapp-settings-root" className={subpage ? "hidden" : `space-y-6 ${subDirection === "pop" ? "wa-nav-pop" : ""}`}>
+      {/* Profile card (screenshot) — taps through to the real
+          business-profile section below. */}
+      <button type="button" data-testid="whatsapp-settings-profile-card"
+        onClick={() => scrollToSection("wa-settings-business")}
+        className="flex w-full items-center gap-3.5 rounded-[16px] bg-white dark:bg-[#1C1C1E] p-4 text-left cursor-pointer hover:bg-[rgba(120,120,128,.08)]">
+        <WhatsAppAvatar photoUrl={profilePhoto} name={profileName} phone={linkedPhone}
+          className="h-[60px] w-[60px] text-[22px]"
+          fallbackClassName="bg-[#DFE5E7] dark:bg-[#2A3942] text-[#54656F] dark:text-[#D1D7DB]" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[20px] font-semibold leading-6 text-[#111B21] dark:text-white">
+            {profileName}
+          </span>
+          <span className="block truncate text-[14px] leading-5 text-[#8E8E93]">
+            {[bizProfile.category, profileHandle].filter(Boolean).join(" · ")}
+          </span>
+        </span>
+        <WaIcon name="chevron" className="h-4 w-4 shrink-0 text-[#C7C7CC]" />
+      </button>
+
+      <WaToolGroup heading="Business">
+        <WaToolRow icon="poll" label="Advertise" subtitle="Reach new customers with ads"
+          testId="whatsapp-settings-advertise" onClick={() => setSheet("advertise")} />
+        <WaToolRow icon="document" label="Manage ads" subtitle="Ads run in Meta Ads Manager"
+          testId="whatsapp-settings-manage-ads" onClick={() => setSheet("manage-ads")} />
+        <WaToolRow icon="settings" label="Business tools" subtitle="Catalog, broadcasts, lists and more"
+          testId="whatsapp-settings-business-tools" onClick={openTools} />
+        <WaToolRow icon="broadcast" label="Business broadcasts" subtitle="Send a message to many customers"
+          testId="whatsapp-settings-broadcasts" onClick={openTools} />
+        <WaToolRow icon="disappearing" label="Events" subtitle="Group events live on the phone"
+          testId="whatsapp-settings-events" onClick={() => setSheet("events")} />
+        <WaToolRow icon="star" label="Starred messages" subtitle="Messages you starred in chats"
+          testId="whatsapp-settings-starred"
+          onClick={() => { setSheet("starred"); loadStarred(); }} />
+        <WaToolRow icon="group" label="Communities" subtitle="Channels and communities"
+          testId="whatsapp-settings-communities"
+          onClick={() => scrollToSection("wa-settings-communities")} />
+        <WaToolRow icon="location" label="Live location" value="None"
+          subtitle="Location sharing from the phone"
+          testId="whatsapp-settings-live-location" onClick={() => setSheet("live-location")} />
+      </WaToolGroup>
+
+      <WaToolGroup heading="Settings">
+        <WaToolRow icon="device" label="Linked devices" subtitle="QR link, agent and phone sync"
+          testId="whatsapp-settings-linked-devices"
+          onClick={() => scrollToSection("wa-settings-linked-device")} />
+        <WaToolRow icon="contact" label="Account" subtitle="About, channels and communities"
+          testId="whatsapp-settings-account-row"
+          onClick={() => scrollToSection("wa-settings-account")} />
+        <WaToolRow icon="shield" label="Privacy" subtitle="Last seen, photo, read receipts"
+          testId="whatsapp-settings-privacy-row"
+          onClick={() => scrollToSection("wa-settings-privacy")} />
+        <WaToolRow icon="chats" label="Chats" subtitle="Enter to send, starred, archived"
+          testId="whatsapp-settings-chats-row"
+          onClick={() => scrollToSection("wa-settings-chats")} />
+        <WaToolRow icon="viewOnce" label="Appearance" subtitle="Follows Karobar light/dark"
+          testId="whatsapp-settings-appearance" onClick={() => setSheet("appearance")} />
+        <WaToolRow icon="bell" label="Notifications" subtitle="Message sound on this device"
+          testId="whatsapp-settings-notifications-row"
+          onClick={() => scrollToSection("wa-settings-notifications")} />
+        <WaToolRow icon="storage" label="Storage and data" subtitle="Stored messages and contacts"
+          testId="whatsapp-settings-storage-row"
+          onClick={() => scrollToSection("wa-settings-storage")} />
+      </WaToolGroup>
+
+      <WaToolGroup heading="More">
+        <WaToolRow icon="users" label="Facebook" subtitle="Link your Facebook Page"
+          testId="whatsapp-settings-facebook" onClick={() => setSheet("facebook")} />
+        <WaToolRow icon="addUser" label="Invite a friend" subtitle="Share the shop's WhatsApp link"
+          testId="whatsapp-settings-invite" onClick={() => setSheet("invite")} />
+        <WaToolRow icon="help" label="Help" subtitle="What works here, what needs the phone"
+          testId="whatsapp-settings-help-row"
+          onClick={() => scrollToSection("wa-settings-help")} />
+      </WaToolGroup>
+
+    </div>
+    {[...visitedSubpages].map((id) => (
+      <WaNavScreen key={id} testId={`whatsapp-settings-subpage-${id}`}
+        direction="push" onSwipeBack={subpage === id ? popSubpage : undefined}
+        className={subpage === id ? "space-y-6" : "hidden"}>
+        <div className="flex items-center gap-1">
+          <button type="button" data-testid="whatsapp-settings-back" onClick={popSubpage}
+            aria-label="Back to Settings"
+            className="inline-flex items-center gap-0.5 text-[17px] font-medium text-[#008069] dark:text-[#25D366] cursor-pointer">
+            <WaIcon name="back" className="h-[24px] w-[24px]" />Settings
+          </button>
+        </div>
+        <h2 className="px-1 text-[34px] font-bold leading-10 tracking-tight text-[#111B21] dark:text-white">
+          {SUBPAGES[id].title}
+        </h2>
+        {SUBPAGES[id].body}
+      </WaNavScreen>
+    ))}
+
+      {sheet && infoSheets[sheet] ? (
+        <WaSheet title={infoSheets[sheet].title} onClose={() => setSheet(null)}
+          testId={`whatsapp-settings-sheet-${sheet}`}>
+          <WaInfoSheetBody paragraphs={infoSheets[sheet].paragraphs}
+            link={infoSheets[sheet].link} />
+        </WaSheet>
+      ) : null}
+
+      {sheet === "starred" ? (
+        <WaSheet title="Starred messages" onClose={() => setSheet(null)}
+          testId="whatsapp-settings-sheet-starred">
+          {starred === null ? (
+            <p className="text-[15px] text-[#8E8E93]">Loading starred messages…</p>
+          ) : starredError ? (
+            <p className="text-[15px] text-rose-600 dark:text-rose-400">
+              {starredError}{" "}
+              <button type="button" onClick={loadStarred}
+                className="font-semibold underline cursor-pointer">Try again</button>
+            </p>
+          ) : starred.length === 0 ? (
+            <p className="text-[15px] text-[#8E8E93]">
+              No starred messages yet. Star a message from its menu in a
+              chat and it will show here.
+            </p>
+          ) : starred.map((m) => (
+            <div key={m.id}
+              className="mb-2 rounded-[10px] bg-white dark:bg-[#2C2C2E] px-3 py-2.5">
+              <span className="flex items-center gap-1 text-[13px] font-semibold text-[#008069] dark:text-[#25D366]">
+                <WaIcon name="star" className="h-3.5 w-3.5" />
+                {m.display_name || (m.phone ? `+${m.phone}` : "Chat")}
+              </span>
+              <span className="block truncate text-[15px] text-[#111B21] dark:text-[#E9EDEF]">
+                {m.body || m.message_type || "Message"}
+              </span>
+            </div>
+          ))}
+        </WaSheet>
+      ) : null}
+
+      {sheet === "invite" ? (
+        <WaSheet title="Invite a friend" onClose={() => setSheet(null)}
+          testId="whatsapp-settings-sheet-invite">
+          <div className="rounded-[16px] bg-white dark:bg-[#2C2C2E] p-4">
+            <p className="text-[15px] leading-6 text-[#3A3A3C] dark:text-[#D1D1D6]">
+              {linkedPhone
+                ? "Share this invite — anyone who opens the link starts a WhatsApp chat with the shop."
+                : "No WhatsApp Business number is linked yet, so the invite has no chat link. Link the shop number in Linked devices below and the real wa.me link will be included."}
+            </p>
+            <p className="mt-3 break-all rounded-[10px] bg-[#F2F2F7] dark:bg-black px-3 py-2.5 text-[15px] text-[#111B21] dark:text-[#E9EDEF] select-all">
+              {inviteText}
+            </p>
+            <button type="button"
+              className="mt-4 h-11 w-full rounded-[12px] bg-[#25D366] text-[16px] font-semibold text-white cursor-pointer"
+              onClick={() => copyText(inviteText, "Invite copied.")}>
+              Copy invite
+            </button>
+          </div>
+        </WaSheet>
+      ) : null}
     </div>
   );
 }

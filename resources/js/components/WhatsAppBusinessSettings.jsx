@@ -105,7 +105,12 @@ function normaliseProduct(raw) {
   };
 }
 
-export default function WhatsAppBusinessSettings({ canUpdate }) {
+// `section` lets the Tools tab embed one real section at a time
+// ("catalog" | "profile" | "quick-replies" | "labels" | "greeting")
+// in a sheet; the default "all" is the full Settings-tab rendering,
+// unchanged.
+export default function WhatsAppBusinessSettings({ canUpdate, section: onlySection = "all" }) {
+  const show = (key) => onlySection === "all" || onlySection === key;
   const [status, setStatus] = useState(null); // GET /api/whatsapp/status
   const [profile, setProfile] = useState(null);
   const [profileError, setProfileError] = useState("");
@@ -214,9 +219,12 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
   }, productForm.id ? "Product updated." : "Product added to catalog.");
 
   return (
-    <div data-testid="whatsapp-business-settings" className="space-y-6 rounded-[12px] bg-[#F2F2F7] dark:bg-black p-3">
+    <div data-testid="whatsapp-business-settings" data-section={onlySection}
+      className={onlySection === "all"
+        ? "space-y-6 rounded-[12px] bg-[#F2F2F7] dark:bg-black p-3"
+        : "space-y-6"}>
       {/* ---- Account banner ---- */}
-      {accountType === "business" ? (
+      {onlySection !== "all" ? null : accountType === "business" ? (
         <div data-testid="whatsapp-business-banner" className="flex items-start gap-3 rounded-[12px] bg-[#E7F8EE] dark:bg-[#123524] p-3.5">
           <span className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] bg-[#25D366] text-white">
             <WaIcon name="check" className="h-[18px] w-[18px]" />
@@ -262,7 +270,7 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
       )}
 
       {/* ---- Business profile ---- */}
-      {section("Business profile", "contact", "#25D366", profileError ? errorRow(profileError) : !profile ? (
+      {show("profile") && section("Business profile", "contact", "#25D366", profileError ? errorRow(profileError) : !profile ? (
         <p className="text-sm text-gray-500 dark:text-slate-400">Loading business profile…</p>
       ) : (
         <>
@@ -350,12 +358,12 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
           <button type="button" className={`${btnCls} mt-4 w-full`} disabled={!canUpdate || busy === "profile-save"} onClick={saveProfile}>
             {busy === "profile-save" ? "Saving…" : "Save business profile"}
           </button>
-          <p className="mt-2 text-xs text-gray-500 dark:text-slate-400">Profile photo is changed in the Profile photo section below.</p>
+          <p className="mt-2 text-xs text-gray-500 dark:text-slate-400">Profile photo is changed in Settings › Profile photo.</p>
         </>
       ))}
 
       {/* ---- Catalog ---- */}
-      {section("Catalog", "photo", "#FF9500", catalogError ? errorRow(catalogError) : !catalog ? (
+      {show("catalog") && section("Catalog", "photo", "#FF9500", catalogError ? errorRow(catalogError) : !catalog ? (
         <p className="text-sm text-gray-500 dark:text-slate-400">Loading catalog…</p>
       ) : (
         <>
@@ -443,7 +451,7 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
       ))}
 
       {/* ---- Business tools: quick replies ---- */}
-      {section("Quick replies", "chat", "#007AFF", (
+      {show("quick-replies") && section("Quick replies", "chat", "#007AFF", (
         <>
           {quickReplies.length === 0 ? (
             <p className="text-sm text-gray-500 dark:text-slate-400">
@@ -500,7 +508,7 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
       ))}
 
       {/* ---- Business tools: labels ---- */}
-      {section("Labels", "saved", "#AF52DE", (
+      {show("labels") && section("Labels", "saved", "#AF52DE", (
         <>
           {labels.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5" aria-label="Labels saved from Karobar">
@@ -573,7 +581,7 @@ export default function WhatsAppBusinessSettings({ canUpdate }) {
       ))}
 
       {/* ---- Greeting / away: honest note, no fake toggles ---- */}
-      {section("Greeting & away messages", "bell", "#FF3B30", (
+      {show("greeting") && section("Greeting & away messages", "bell", "#FF3B30", (
         <div className="space-y-1">
           <WaGroupedRow icon="info" tile="#8E8E93" label="Auto-replies are off in Karobar" value="By design" />
           <p className="px-1 pt-1 text-[14px] leading-5 text-[#3A3A3C] dark:text-[#D1D1D6]">

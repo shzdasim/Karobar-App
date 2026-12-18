@@ -1,23 +1,23 @@
-// WhatsApp page — two tabs (2026-12-12, Malik: "bring whatsapp
-// connection setting to our sidebar whatsapp with two tabs one inbox
-// other settings").
+// WhatsApp page — WhatsApp Business iPhone tabs (2026-12-18, Malik's
+// screenshots): Updates / Calls / Tools / Chats / Settings in the
+// floating pill tab bar, Chats by default, on the grouped #F2F2F7
+// background with large titles and rounded cards.
 //
-// Inbox tab: the full WhatsApp inbox, full-screen — the shared
-// WhatsAppInbox component (conversations list, thread, reply box), the
-// same component the Topbar popup card renders. Behaviour unchanged.
-//
-// Settings tab (?tab=settings): the existing connection settings
-// component (link/QR/pair code, agent start/stop/restart, Phone sync
-// + old-messages sync), hosted standalone by WhatsAppSettingsTab. The
-// same component still renders in Settings → Document Sharing →
-// WhatsApp Integration — both places edit the same settings, neither
+// Chats: the full WhatsApp inbox — the shared WhatsAppInbox component
+// (conversations list, thread, reply box), the same component the
+// Topbar popup card renders. Behaviour unchanged. Updates hosts the
+// existing Status component; Tools hosts WhatsAppToolsTab; Settings
+// (?tab=settings) hosts the connection settings component (link/QR/
+// pair code, agent start/stop/restart, Phone sync + old-messages
+// sync) via WhatsAppSettingsTab — the same component still renders in
+// Settings → Document Sharing → WhatsApp Integration, neither place
 // duplicates the other's logic.
 //
-// The ?phone= deep-link still works: a notification click used to land
-// on /whatsapp?phone=<digits> and must open that conversation (digits
-// only; anything else is ignored) — it implies the Inbox tab. Direct
-// navigation and bookmarks keep working — the popup is the quick path,
-// this page is the full one.
+// Legacy deep-links keep working: ?tab=status lands on Updates and
+// ?tab=inbox on Chats. The ?phone= deep-link still works too: a
+// notification click used to land on /whatsapp?phone=<digits> and must
+// open that conversation (digits only; anything else is ignored) — it
+// implies Chats. The popup is the quick path, this page is the full one.
 //
 // The inbox owns the 10s poll, the per-message arrival toasts and marking
 // everything seen (see WhatsAppInbox.jsx). The Topbar badge counts inbound
@@ -30,20 +30,19 @@
 // GET /api/whatsapp/status) — a read-only pill, not a connection panel:
 // when it is not connected, the banner points at the Settings tab,
 // where the linking UI lives.
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import axios from "axios";
 import {
   ChatBubbleLeftRightIcon,
   ArrowPathIcon,
-  Cog6ToothIcon,
-  InboxIcon,
 } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
+import WhatsAppToolsTab from "@/components/WhatsAppToolsTab.jsx";
 import { WhatsAppCallsTab, WhatsAppStatusTab } from "@/components/WhatsAppCallsStatus.jsx";
-import { WaNavButton, WaTabBar } from "@/components/WhatsAppIos.jsx";
+import { WA_TABS, WaLargeTitle, WaNavButton, WaTabBar, WaTabPanel } from "@/components/WhatsAppIos.jsx";
 
 export default function WhatsApp() {
   const { loading: permsLoading, has } = usePermissions();
@@ -55,21 +54,44 @@ export default function WhatsApp() {
   // is ignored). Notification clicks now open the Topbar popup instead,
   // but direct navigation / bookmarks keep this working.
   const requestedPhone = (searchParams.get("phone") || "").replace(/\D/g, "");
-  // Tab state lives in the URL (?tab=settings) so deep links and the
-  // browser back button work. A ?phone= deep-link always means Inbox.
-  // iPhone tab bar (2026-12-18, Malik): Chats / Calls / Status /
-  // Settings. ?tab=calls|status|settings deep-links; ?phone= = Chats.
+  // Tab state lives in the URL (?tab=tools) so deep links and the
+  // browser back button work. WhatsApp Business iPhone order:
+  // Updates / Calls / Tools / Chats / Settings, Chats by default.
+  // Legacy links map across: ?tab=status -> Updates, ?tab=inbox ->
+  // Chats. A ?phone= deep-link always means Chats.
   const requestedTab = searchParams.get("tab");
-  const activeTab = !requestedPhone && ["calls", "status", "settings"].includes(requestedTab)
-    ? requestedTab
-    : "inbox";
+  const legacyTab = { status: "updates", inbox: "chats" }[requestedTab] || requestedTab;
+  const activeTab = !requestedPhone && WA_TABS.some((t) => t.id === legacyTab)
+    ? legacyTab
+    : "chats";
+  // Mobile tab behaviour: visited tabs stay mounted (scroll + state
+  // survive switching, like iPhone), and the enter direction follows
+  // tab order (forward = push, backward = pop).
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set([activeTab]));
+  const [tabDirection, setTabDirection] = useState("tab");
+  const prevTabRef = useRef(activeTab);
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev.has(activeTab) ? prev : new Set(prev).add(activeTab)));
+    const from = WA_TABS.findIndex((t) => t.id === prevTabRef.current);
+    const to = WA_TABS.findIndex((t) => t.id === activeTab);
+    if (prevTabRef.current !== activeTab) setTabDirection(to > from ? "push" : "pop");
+    prevTabRef.current = activeTab;
+  }, [activeTab]);
   const selectTab = (tab) => {
     const next = new URLSearchParams(searchParams);
-    if (tab === "inbox") next.delete("tab");
+    if (tab === "chats") next.delete("tab");
     else { next.set("tab", tab); next.delete("phone"); }
     setSearchParams(next);
   };
 
+  useEffect(() => {
+    const openChats = () => selectTab("chats");
+    const openTools = () => selectTab("tools");
+    window.addEventListener("whatsapp-open-chats", openChats);
+    window.addEventListener("whatsapp-open-chats-compose", openChats);
+    window.addEventListener("whatsapp-open-tools", openTools);
+    return () => { window.removeEventListener("whatsapp-open-chats", openChats); window.removeEventListener("whatsapp-open-chats-compose", openChats); window.removeEventListener("whatsapp-open-tools", openTools); };
+  }, [searchParams]);
   const [agentStatus, setAgentStatus] = useState(null);
   const [forbidden, setForbidden] = useState(false);
 
@@ -133,39 +155,35 @@ export default function WhatsApp() {
   const agentConnected = agentStatus?.status === "connected";
 
   return (
-    <div className="wa-ios p-3 md:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+    <div className="wa-ios wa-page-shell bg-[#F2F2F7] dark:bg-black">
+      {/* Slim monochrome status row: honest connection pill (semantic
+          dot only), refresh, and the Settings shortcut. */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-2">
         <div className="flex items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
-              agentConnected
-                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300"
-                : "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
-            }`}
-          >
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-white/85 dark:bg-[#1C1C1E]/85 text-black dark:text-white shadow-sm backdrop-blur-xl">
             <span
               className={`w-2 h-2 rounded-full ${
-                agentConnected ? "bg-emerald-500" : "bg-amber-500"
+                agentConnected ? "bg-[#25D366]" : "bg-amber-500"
               }`}
             />
             {agentConnected
               ? `Connected${agentStatus?.user?.phone ? ` (+${agentStatus.user.phone})` : ""}`
               : "Agent not connected"}
           </span>
-          <button type="button" aria-label="Refresh chats" title="Refresh chats" onClick={() => { fetchAgentStatus(); window.dispatchEvent(new CustomEvent("whatsapp-inbox-refresh")); }} className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-[#008069] dark:text-[#25D366] inline-flex items-center justify-center cursor-pointer"><ArrowPathIcon className="w-[19px] h-[19px]" /></button>
+          <button type="button" aria-label="Refresh chats" title="Refresh chats" onClick={() => { fetchAgentStatus(); window.dispatchEvent(new CustomEvent("whatsapp-inbox-refresh")); }} className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-black dark:text-white inline-flex items-center justify-center cursor-pointer"><ArrowPathIcon className="w-[19px] h-[19px]" /></button>
           <WaNavButton icon="settings" label="Connection settings" onClick={() => selectTab("settings")} />
         </div>
       </div>
 
-      {agentStatus !== null && !agentConnected && activeTab === "inbox" && (
-        <div className="mb-4 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-300">
+      {agentStatus !== null && !agentConnected && activeTab === "chats" && (
+        <div className="mx-4 mb-3 shrink-0 p-4 rounded-[20px] bg-white dark:bg-[#1C1C1E] text-[14px] leading-5 text-black dark:text-white">
           The WhatsApp agent is not connected right now — new customer
           messages will only arrive once it reconnects. Messages already
           received are still shown below. To link the shop number, open the{" "}
           <button
             type="button"
             onClick={() => selectTab("settings")}
-            className="font-semibold underline underline-offset-2 hover:text-amber-900 dark:hover:text-amber-200"
+            className="font-semibold underline underline-offset-2 cursor-pointer"
           >
             Settings tab
           </button>{" "}
@@ -173,32 +191,38 @@ export default function WhatsApp() {
         </div>
       )}
 
-      {activeTab === "settings" ? (
-        <>
-          <h2 className="px-1 pb-2 text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Settings</h2>
-          <WhatsAppSettingsTab />
-        </>
-      ) : activeTab === "calls" ? (
-        <WhatsAppCallsTab />
-      ) : activeTab === "status" ? (
-        <WhatsAppStatusTab />
-      ) : (
-        /* Inbox — the shared component (also rendered by the Topbar popup
-           card). The ?phone= deep-link above selects the conversation.
-           historySync comes from this page's own /status poll (above) so
-           the inbox can show the link-time sync banner without adding a
-           polling loop of its own. */
-        <WhatsAppInbox
+      {visitedTabs.has("updates") && (
+        <WaTabPanel active={activeTab === "updates"} direction={tabDirection}
+          testId="whatsapp-page-updates" className="wa-page-panel bg-white dark:bg-black">
+          <div className="wa-page-column"><WhatsAppStatusTab /></div>
+        </WaTabPanel>
+      )}
+      {visitedTabs.has("calls") && (
+        <WaTabPanel active={activeTab === "calls"} direction={tabDirection}
+          testId="whatsapp-page-calls" className="wa-page-panel bg-white dark:bg-black">
+          <div className="wa-page-column"><WhatsAppCallsTab /></div>
+        </WaTabPanel>
+      )}
+      {visitedTabs.has("tools") && (
+        <WaTabPanel active={activeTab === "tools"} direction={tabDirection}
+          testId="whatsapp-page-tools" className="wa-page-panel bg-[#F2F2F7] dark:bg-black">
+          <div className="wa-page-column"><WhatsAppToolsTab onNavigateTab={selectTab} /></div>
+        </WaTabPanel>
+      )}
+      <WaTabPanel active={activeTab === "chats"} direction={tabDirection} testId="whatsapp-page-chats" className="wa-page-panel overflow-hidden bg-white dark:bg-black">
+        <WhatsAppInbox className="h-full min-h-0"
           initialPhone={requestedPhone}
           historySync={agentStatus?.history_sync ?? null}
         />
+      </WaTabPanel>
+      {visitedTabs.has("settings") && (
+        <WaTabPanel active={activeTab === "settings"} direction={tabDirection}
+          testId="whatsapp-page-settings" className="wa-page-panel bg-[#F2F2F7] dark:bg-black">
+          <div className="wa-page-column"><WaLargeTitle title="Settings" />
+          <WhatsAppSettingsTab onNavigateTab={selectTab} /></div>
+        </WaTabPanel>
       )}
-      <WaTabBar active={activeTab} onSelect={selectTab} tabs={[
-        { id: "inbox", label: "Chats", icon: "chats" },
-        { id: "calls", label: "Calls", icon: "calls" },
-        { id: "status", label: "Status", icon: "status" },
-        { id: "settings", label: "Settings", icon: "settings" },
-      ]} />
+      <WaTabBar active={activeTab} onSelect={selectTab} tabs={WA_TABS} className={activeTab === "chats" || activeTab === "calls" || activeTab === "updates" ? "bg-white dark:bg-black" : "bg-[#F2F2F7] dark:bg-black"} />
     </div>
   );
 }
