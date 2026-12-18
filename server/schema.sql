@@ -988,10 +988,6 @@ CREATE TABLE IF NOT EXISTS customer_ledgers (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   payment_id BIGINT UNSIGNED NULL,
   due_date DATE NULL,
-  payment_method VARCHAR(32) NULL,
-  account_id BIGINT UNSIGNED NULL,
-  treasury_posted_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  cash_effect TINYINT(1) NOT NULL DEFAULT 0,
   KEY customer_ledgers_entry_date_index (entry_date),
   KEY customer_ledgers_posted_number_index (posted_number),
   KEY customer_ledgers_invoice_number_index (invoice_number),
@@ -1023,10 +1019,6 @@ CREATE TABLE IF NOT EXISTS supplier_ledgers (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   payment_id BIGINT UNSIGNED NULL,
   due_date DATE NULL,
-  payment_method VARCHAR(32) NULL,
-  account_id BIGINT UNSIGNED NULL,
-  treasury_posted_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
-  cash_effect TINYINT(1) NOT NULL DEFAULT 0,
   KEY supplier_ledgers_entry_date_index (entry_date),
   KEY supplier_ledgers_posted_number_index (posted_number),
   KEY supplier_ledgers_invoice_number_index (invoice_number),
@@ -2015,12 +2007,30 @@ CREATE TABLE IF NOT EXISTS whatsapp_messages (
   reaction VARCHAR(64) NULL,
   edited_at BIGINT NULL,
   deleted_at BIGINT NULL,
+  participant_phone VARCHAR(32) NULL,
+  participant_jid VARCHAR(128) NULL,
+  sender_name VARCHAR(255) NULL,
   created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY whatsapp_messages_provider_id_unique (provider_message_id),
   KEY whatsapp_messages_shop_idx (shop_id),
   KEY whatsapp_messages_phone_ts_idx (phone, message_timestamp),
   KEY whatsapp_messages_remote_jid_idx (remote_jid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS whatsapp_calls (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  shop_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  call_id VARCHAR(128) NOT NULL,
+  from_jid VARCHAR(128) NULL, phone VARCHAR(32) NULL,
+  direction VARCHAR(16) NOT NULL DEFAULT 'incoming',
+  is_video TINYINT(1) NOT NULL DEFAULT 0, is_group TINYINT(1) NOT NULL DEFAULT 0,
+  status VARCHAR(32) NOT NULL DEFAULT 'offer',
+  started_at BIGINT NOT NULL DEFAULT 0, ended_at BIGINT NULL,
+  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY whatsapp_calls_call_id_unique (call_id),
+  KEY whatsapp_calls_started_idx (started_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- WhatsApp product-inquiry automation, Phase A (2026-12-09):

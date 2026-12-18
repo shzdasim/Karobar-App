@@ -6699,3 +6699,60 @@ table.index-table .products-row-action-danger:hover:not(:disabled) { color: var(
   }
   table.index-table thead th { position: static; }
 }
+
+/* WhatsApp iPhone ditto (Malik 2026-12-18): iOS WhatsApp tokens —
+   beige thread header/wallpaper #EFEAE2 (not Android teal), outgoing
+   #D9FDD3, incoming white, SF typography, 8px bubbles with tail on the
+   first bubble of a run, blue read ticks #53BDEB. Dark mirrors iOS
+   dark (#0B141A wallpaper, #202C33 incoming/header, #005C4B outgoing).
+   Fill/ink pairs explicit so no theme override leaves white-on-white. */
+.wa-ios { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color: #111B21; }
+.dark .wa-ios { color: #E9EDEF; }
+.whatsapp-chat-header { background: #EFEAE2 !important; color: #111B21 !important; border-color: rgba(0,0,0,.08) !important; }
+.dark .whatsapp-chat-header { background: #202C33 !important; color: #E9EDEF !important; border-color: rgba(255,255,255,.08) !important; }
+.whatsapp-header-name { color: #111B21 !important; }
+.whatsapp-header-sub { color: #667781 !important; }
+.dark .whatsapp-header-name { color: #E9EDEF !important; }
+.dark .whatsapp-header-sub { color: #8696A0 !important; }
+.whatsapp-popup-header { background: #F6F6F6 !important; color: #111B21 !important; border-bottom: 1px solid rgba(0,0,0,.08); }
+.dark .whatsapp-popup-header { background: #202C33 !important; color: #E9EDEF !important; border-bottom-color: rgba(255,255,255,.08); }
+.wa-wallpaper { background-color: #EFEAE2; background-image: radial-gradient(rgba(17,27,33,.055) 1px, transparent 1.4px), radial-gradient(rgba(17,27,33,.04) 1px, transparent 1.4px); background-size: 26px 26px, 42px 42px; background-position: 0 0, 13px 21px; }
+.dark .wa-wallpaper { background-color: #0B141A; background-image: radial-gradient(rgba(233,237,239,.05) 1px, transparent 1.4px), radial-gradient(rgba(233,237,239,.035) 1px, transparent 1.4px); }
+.wa-bubble { --wa-bubble-bg: #FFFFFF; background: var(--wa-bubble-bg); border-radius: 8px; box-shadow: 0 1px .5px rgba(11,20,26,.13); }
+.wa-bubble-out { --wa-bubble-bg: #D9FDD3; }
+.dark .wa-bubble { --wa-bubble-bg: #202C33; box-shadow: 0 1px .5px rgba(0,0,0,.35); }
+.dark .wa-bubble-out { --wa-bubble-bg: #005C4B; }
+.wa-bubble-tail-in { border-top-left-radius: 0; }
+.wa-bubble-tail-out { border-top-right-radius: 0; }
+.wa-bubble-tail-in::before, .wa-bubble-tail-out::before { content: ""; position: absolute; top: 0; width: 8px; height: 13px; background: var(--wa-bubble-bg); }
+.wa-bubble-tail-in::before { left: -8px; clip-path: polygon(100% 0, 0 0, 100% 100%); }
+.wa-bubble-tail-out::before { right: -8px; clip-path: polygon(0 0, 100% 0, 0 100%); }
+.wa-search { background: rgba(120,120,128,.12) !important; color: #111B21 !important; }
+.wa-search::placeholder { color: #8E8E93; }
+.dark .wa-search { background: rgba(120,120,128,.24) !important; color: #E9EDEF !important; }
+.wa-chip { background: rgba(120,120,128,.12); color: #111B21; }
+.dark .wa-chip { background: rgba(120,120,128,.24); color: #E9EDEF; }
+.wa-chip-active { background: #D9FDD3 !important; color: #008069 !important; }
+.dark .wa-chip-active { background: #005C4B !important; color: #D9FDD3 !important; }
+.whatsapp-contact-details { background: #F2F2F7 !important; color: #111B21 !important; border-color: rgba(0,0,0,.08) !important; }
+.dark .whatsapp-contact-details { background: #000000 !important; color: #E9EDEF !important; border-color: rgba(255,255,255,.12) !important; }
+.wa-group { background: #FFFFFF; }
+.dark .wa-group { background: #1C1C1E; }
+.whatsapp-details-border { border-color: rgba(60,60,67,.12) !important; }
+.dark .whatsapp-details-border { border-color: rgba(84,84,88,.4) !important; }
+
+/* WhatsApp full-features (2026-12-18): iOS action menus/modals, quoted
+   block, in-chat search highlight. Same tokens as the ditto section. */
+.wa-menu { animation: waMenuIn .16s ease-out; transform-origin: bottom center; }
+@keyframes waMenuIn { from { opacity: 0; transform: scale(.96) translateY(4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+.wa-modal { animation: waMenuIn .18s ease-out; }
+.wa-quoted { background: rgba(0,0,0,.06); color: #54656F; border-left: 4px solid #25D366; }
+.dark .wa-quoted { background: rgba(255,255,255,.08); color: #AEBAC1; }
+.wa-bubble-out .wa-quoted { background: rgba(0,0,0,.05); }
+.wa-search-hit { outline: 2px solid #25D366; outline-offset: 1px; }
+
+/* WhatsApp iPhone UX (2026-12-18): sheets, tab bar, context menus. */
+@keyframes waSheetIn { from { transform: translateY(48px); opacity: .4; } to { transform: translateY(0); opacity: 1; } }
+.wa-sheet { animation: waSheetIn .28s cubic-bezier(.32,.72,.35,1); }
+.wa-tabbar { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
+.wa-menu { backdrop-filter: blur(20px) saturate(1.6); -webkit-backdrop-filter: blur(20px) saturate(1.6); }

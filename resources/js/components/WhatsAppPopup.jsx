@@ -39,6 +39,9 @@ import {
   ArrowTopRightOnSquareIcon,
 } from "@heroicons/react/24/outline";
 import WhatsAppInbox from "./WhatsAppInbox.jsx";
+import WhatsAppSettingsTab from "./WhatsAppSettingsTab.jsx";
+import { WhatsAppCallsTab, WhatsAppStatusTab } from "./WhatsAppCallsStatus.jsx";
+import { WaTabBar } from "./WhatsAppIos.jsx";
 import WhatsAppLogoIcon from "./WhatsAppLogoIcon.jsx";
 import { resolveWhatsAppLivePill } from "@/utils/whatsappLive.js";
 
@@ -68,6 +71,23 @@ export default function WhatsAppPopup({
     width: PANEL_WIDTH,
     height: PANEL_MAX_HEIGHT,
   });
+
+  // Same iPhone sections as the full page (2026-12-18, Malik: top-bar
+  // popup same design + same options): Chats / Calls / Status /
+  // Settings (WhatsApp Business settings live in Settings). A phone
+  // deep-link or a pending document always means Chats. Visited panels
+  // stay mounted (hidden) so scroll/thread state survives tab switches,
+  // like iPhone; the inbox stays mounted for its poll/toasts/badge.
+  const [activeTab, setActiveTab] = useState("inbox");
+  const [visitedTabs, setVisitedTabs] = useState(() => new Set(["inbox"]));
+  const selectTab = (tab) => {
+    setActiveTab(tab);
+    setVisitedTabs((prev) => (prev.has(tab) ? prev : new Set(prev).add(tab)));
+  };
+  useEffect(() => {
+    if (open && (initialPhone || pendingDocument)) selectTab("inbox");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialPhone, pendingDocument]);
 
   // Measure the anchor button and place the dropdown under it,
   // right-aligned. Re-measure on open, on resize, and on scroll (the
@@ -148,7 +168,7 @@ export default function WhatsAppPopup({
     const onEsc = (e) => {
       if (e.key === "Escape") {
         if (document.querySelector(
-          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"]'
+          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"], [data-testid="whatsapp-action-modal"], [data-testid="whatsapp-status-viewer"], [data-testid="whatsapp-status-compose"], [data-testid="whatsapp-sheet"], [data-testid="whatsapp-action-sheet"]'
         )) {
           return;
         }
@@ -176,7 +196,7 @@ export default function WhatsAppPopup({
       if (anchorRef?.current?.contains(target)) return;
       if (
         target?.closest?.(
-          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"]'
+          '[data-testid="document-send-confirm"], [data-testid="document-contact-picker"], [data-testid="whatsapp-action-modal"], [data-testid="whatsapp-status-viewer"], [data-testid="whatsapp-status-compose"], [data-testid="whatsapp-sheet"], [data-testid="whatsapp-action-sheet"]'
         )
       ) {
         return;
@@ -250,22 +270,23 @@ export default function WhatsAppPopup({
     : { label: "Checking…", tone: "muted", live: false };
   const livePillClasses =
     livePill.tone === "live"
-      ? "bg-[#25D366]/25 text-[#D9FDD3]"
+      ? "bg-[#25D366]/20 text-[#008069] dark:text-[#25D366]"
       : livePill.tone === "warn"
         ? "bg-amber-400/25 text-amber-100"
-        : "bg-white/15 text-white/85";
+        : "bg-[rgba(120,120,128,.14)] text-[#667781] dark:text-[#AEBAC1]";
   const liveDotClasses =
     livePill.tone === "live"
       ? "bg-[#25D366] animate-pulse"
       : livePill.tone === "warn"
         ? "bg-amber-400"
-        : "bg-white/60";
+        : "bg-[#8E8E93]";
 
   const openFullPage = () => {
-    if (onOpenFullPage) onOpenFullPage();
+    // Land on the same section the popup is showing.
+    if (onOpenFullPage) onOpenFullPage(activeTab);
     else {
       onClose();
-      navigate("/whatsapp");
+      navigate(activeTab === "inbox" ? "/whatsapp" : `/whatsapp?tab=${activeTab}`);
     }
   };
 
@@ -273,8 +294,8 @@ export default function WhatsAppPopup({
     <div
       ref={panelRef}
       role="dialog"
-      aria-label="WhatsApp notifications"
-      className="fixed z-[100] flex flex-col overflow-hidden rounded-2xl border border-[#D1D7DB] dark:border-[#222E35] bg-[#EFEAE2] dark:bg-[#0B141A] shadow-2xl"
+      aria-label="WhatsApp"
+      className="wa-ios fixed z-[100] flex flex-col overflow-hidden rounded-2xl border border-[#D1D7DB] dark:border-[#222E35] bg-[#EFEAE2] dark:bg-[#0B141A] shadow-2xl"
       style={{
         top: pos.top,
         right: pos.right ?? undefined,
@@ -294,8 +315,8 @@ export default function WhatsAppPopup({
       `}</style>
 
       {/* Official WhatsApp Header Bar */}
-      <div className="flex items-center gap-3 px-4 py-3 bg-[#008069] dark:bg-[#202C33] text-white shrink-0 shadow-xs">
-        <div className="w-9 h-9 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+      <div className="whatsapp-popup-header flex items-center gap-2 px-3 py-2 shrink-0 shadow-xs">
+        <div className="w-9 h-9 rounded-full bg-[#25D366]/15 flex items-center justify-center shrink-0">
           <WhatsAppLogoIcon className="w-6 h-6" />
         </div>
         <div className="min-w-0 flex-1">
@@ -309,15 +330,17 @@ export default function WhatsAppPopup({
               {livePill.label}
             </span>
           </div>
-          <div className="text-[11px] text-white/80 dark:text-[#8696A0] leading-tight mt-0.5">
-            Messages &amp; notifications
+          <div className="text-[11px] text-[#667781] dark:text-[#8696A0] leading-tight mt-0.5">
+            {agentStatus?.account_type === "business"
+              ? "WhatsApp Business"
+              : "Chats, calls, status & settings"}
           </div>
         </div>
 
         <button
           type="button"
           onClick={openFullPage}
-          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
+          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[rgba(120,120,128,.12)] hover:bg-[rgba(120,120,128,.2)] text-[#008069] dark:text-[#25D366] transition-colors cursor-pointer"
         >
           <ArrowTopRightOnSquareIcon className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">Open full page</span>
@@ -328,23 +351,51 @@ export default function WhatsAppPopup({
           onClick={onClose}
           aria-label="Close WhatsApp notifications"
           title="Close (Esc)"
-          className="shrink-0 p-1.5 rounded-full text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+          className="shrink-0 p-1.5 rounded-full text-[#667781] dark:text-[#AEBAC1] hover:bg-[rgba(120,120,128,.12)] transition-colors cursor-pointer"
         >
           <XMarkIcon className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Shared WhatsApp Inbox (single-column flow: list → thread + Back) */}
+      {/* Same iPhone sections as the full /whatsapp page, compact:
+          Chats (shared inbox, list → thread + Back), Calls, Status,
+          Settings (WhatsApp Business settings at its top). */}
       <div className="flex-1 min-h-0 overflow-hidden">
-        <WhatsAppInbox
-          compact
-          initialPhone={initialPhone}
-          historySync={agentStatus?.history_sync ?? null}
-          pendingDocument={pendingDocument}
-          onPendingDocumentConsumed={onPendingDocumentConsumed}
-          className="h-full min-h-0 rounded-none border-0"
-        />
+        <div className={activeTab === "inbox" ? "h-full" : "hidden"}>
+          <WhatsAppInbox
+            compact
+            initialPhone={initialPhone}
+            historySync={agentStatus?.history_sync ?? null}
+            pendingDocument={pendingDocument}
+            onPendingDocumentConsumed={onPendingDocumentConsumed}
+            className="h-full min-h-0 rounded-none border-0"
+          />
+        </div>
+        {visitedTabs.has("calls") && (
+          <div data-testid="whatsapp-popup-calls" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "calls" ? "" : "hidden"}`}>
+            <WhatsAppCallsTab />
+          </div>
+        )}
+        {visitedTabs.has("status") && (
+          <div data-testid="whatsapp-popup-status" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "status" ? "" : "hidden"}`}>
+            <WhatsAppStatusTab />
+          </div>
+        )}
+        {visitedTabs.has("settings") && (
+          <div data-testid="whatsapp-popup-settings" className={`h-full overflow-y-auto bg-[#F2F2F7] dark:bg-black px-3 pt-3 pb-4 ${activeTab === "settings" ? "" : "hidden"}`}>
+            <h2 className="px-1 pb-2 text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Settings</h2>
+            <WhatsAppSettingsTab />
+          </div>
+        )}
       </div>
+
+      {/* iPhone tab bar — same options as the full page. */}
+      <WaTabBar compact active={activeTab} onSelect={selectTab} tabs={[
+        { id: "inbox", label: "Chats", icon: "chats" },
+        { id: "calls", label: "Calls", icon: "calls" },
+        { id: "status", label: "Status", icon: "status" },
+        { id: "settings", label: "Settings", icon: "settings" },
+      ]} />
     </div>,
     document.body
   );

@@ -168,6 +168,123 @@ function ensureReadWatermarkColumns() {
   return readWatermarkColsReady;
 }
 
+// Full-features columns (2026-12-18): starred/quoted/forwarded/view_once
+// on messages; blocked/disappearing/remote_jid/is_group/is_status on
+// contacts. Primary path is the migration
+// (2026-12-18-whatsapp-full-features.sql, both dialects, + both schemas);
+// this runtime ensure is the same belt-and-braces as the read-watermark
+// one above for a DB restored from an older backup — without it the
+// conversations/messages SELECTs below would 500 on the missing columns.
+// Cached promise, only success is cached, never throws. INTEGER /
+// VARCHAR / TEXT spellings are accepted by both MySQL and SQLite.
+const FULL_FEATURE_COLUMNS = [
+  ['whatsapp_messages', 'starred', 'INTEGER NOT NULL DEFAULT 0'],
+  ['whatsapp_messages', 'quoted_provider_id', 'VARCHAR(128) NULL'],
+  ['whatsapp_messages', 'quoted_body', 'TEXT NULL'],
+  ['whatsapp_messages', 'forwarded', 'INTEGER NOT NULL DEFAULT 0'],
+  ['whatsapp_messages', 'view_once', 'INTEGER NOT NULL DEFAULT 0'],
+  // Status/group author (2026-12-18 tabs): status rows all share
+  // phone='status', so the author must ride on the row itself or the
+  // Status tab cannot group updates by person.
+  ['whatsapp_messages', 'participant_phone', 'VARCHAR(32) NULL'],
+  ['whatsapp_messages', 'participant_jid', 'VARCHAR(128) NULL'],
+  ['whatsapp_messages', 'sender_name', 'VARCHAR(255) NULL'],
+  ['whatsapp_contacts', 'blocked', 'INTEGER NOT NULL DEFAULT 0'],
+  ['whatsapp_contacts', 'disappearing_seconds', 'INTEGER NULL'],
+  ['whatsapp_contacts', 'remote_jid', 'VARCHAR(128) NULL'],
+  ['whatsapp_contacts', 'is_group', 'INTEGER NOT NULL DEFAULT 0'],
+  ['whatsapp_contacts', 'is_status', 'INTEGER NOT NULL DEFAULT 0'],
+];
+let fullFeatureColsReady = null;
+function ensureFullFeatureColumns() {
+  if (!fullFeatureColsReady) {
+    fullFeatureColsReady = (async () => {
+      const probe = async () => {
+        await pool.query('SELECT starred, quoted_provider_id, quoted_body, forwarded, view_once, participant_phone, participant_jid, sender_name FROM whatsapp_messages LIMIT 1');
+        await pool.query('SELECT blocked, disappearing_seconds, remote_jid, is_group, is_status FROM whatsapp_contacts LIMIT 1');
+      };
+      try { await probe(); return true; } catch { /* missing column(s) or table — try to add them */ }
+      for (const [table, col, type] of FULL_FEATURE_COLUMNS) {
+        try { await pool.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`); } catch { /* already exists / no table */ }
+      }
+      try {
+        await probe();
+        return true;
+      } catch {
+        fullFeatureColsReady = null;
+        return false;
+      }
+    })().catch(() => { fullFeatureColsReady = null; return false; });
+  }
+  return fullFeatureColsReady;
+}
+
+// Call history (2026-12-18, Calls tab): Baileys emits `call` events
+// (offer/ringing/accept/reject/timeout/terminate) but has NO call-media
+// API, so Karobar can record history and reject a ringing call — never
+// answer or place one. One row per call id, status updated in place.
+let callsTableReady = null;
+function ensureCallsTable() {
+  if (!callsTableReady) {
+    const sqlite = (process.env.DB_DRIVER || 'sqlite').toLowerCase() !== 'mysql';
+    const ddl = sqlite
+      ? `CREATE TABLE IF NOT EXISTS whatsapp_calls (
+           id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+           shop_id INTEGER NOT NULL DEFAULT 1,
+           call_id VARCHAR(128) NOT NULL,
+           from_jid VARCHAR(128) NULL, phone VARCHAR(32) NULL,
+           direction VARCHAR(16) NOT NULL DEFAULT 'incoming',
+           is_video INTEGER NOT NULL DEFAULT 0, is_group INTEGER NOT NULL DEFAULT 0,
+           status VARCHAR(32) NOT NULL DEFAULT 'offer',
+           started_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NULL,
+           created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
+           updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP)`
+      : `CREATE TABLE IF NOT EXISTS whatsapp_calls (
+           id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+           shop_id BIGINT UNSIGNED NOT NULL DEFAULT 1,
+           call_id VARCHAR(128) NOT NULL,
+           from_jid VARCHAR(128) NULL, phone VARCHAR(32) NULL,
+           direction VARCHAR(16) NOT NULL DEFAULT 'incoming',
+           is_video TINYINT(1) NOT NULL DEFAULT 0, is_group TINYINT(1) NOT NULL DEFAULT 0,
+           status VARCHAR(32) NOT NULL DEFAULT 'offer',
+           started_at BIGINT NOT NULL DEFAULT 0, ended_at BIGINT NULL,
+           created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+           updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+           UNIQUE KEY whatsapp_calls_call_id_unique (call_id),
+           KEY whatsapp_calls_started_idx (started_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`;
+    callsTableReady = (async () => {
+      await pool.query(ddl);
+      if (sqlite) await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS whatsapp_calls_call_id_unique ON whatsapp_calls (call_id)');
+      return true;
+    })().catch(() => { callsTableReady = null; return false; });
+  }
+  return callsTableReady;
+}
+const CALL_STATUSES = new Set(['offer', 'ringing', 'preaccept', 'accept', 'reject', 'timeout', 'terminate']);
+
+// JID helpers (2026-12-18, groups/status): a group chat is stored under
+// phone = the group JID's user-part digits, the status feed under
+// phone = 'status' (status@broadcast has no digits), both with the full
+// remote_jid + is_group/is_status on the contact row — so the existing
+// phone-keyed conversations/messages machinery carries them unchanged.
+function jidKind(jid) {
+  const j = String(jid || '');
+  if (j.endsWith('@g.us')) return 'group';
+  if (j === 'status@broadcast') return 'status';
+  if (j.endsWith('@broadcast')) return 'broadcast';
+  if (j.endsWith('@newsletter')) return 'newsletter';
+  return 'chat';
+}
+function phoneFromJid(jid) {
+  const user = String(jid || '').split('@')[0].split(':')[0];
+  if (user === 'status') return 'status';
+  return user.replace(/\D/g, '').slice(0, 32);
+}
+// Escape a user search term for LIKE ... ESCAPE '!' (both dialects).
+function likePattern(q) {
+  return `%${String(q).replace(/!/g, '!!').replace(/%/g, '!%').replace(/_/g, '!_')}%`;
+}
+
 // Newest inbound timestamp, ms-normalized (2026-12-12, resurrects-again
 // audit): rows stored BEFORE ingestion normalization can carry
 // millisecond message_timestamp values; a raw MAX() of those is ~1000x
@@ -224,7 +341,7 @@ function validateEvent(body) {
   if (!body || typeof body !== 'object') return { errors: { body: ['Event payload must be a JSON object.'] } };
   const str = (v) => (typeof v === 'string' ? v : '');
   const eventType = str(body.event_type);
-  if (!['message', 'receipt', 'edit', 'revoke', 'reaction'].includes(eventType)) errors.event_type = ['event_type must be "message", "receipt", "edit", "revoke" or "reaction".'];
+  if (!['message', 'receipt', 'edit', 'revoke', 'reaction', 'call'].includes(eventType)) errors.event_type = ['event_type must be "message", "receipt", "edit", "revoke", "reaction" or "call".'];
   const providerMessageId = str(body.provider_message_id);
   if (!providerMessageId || providerMessageId.length > 128) errors.provider_message_id = ['provider_message_id is required (max 128 chars).'];
   const remoteJid = str(body.remote_jid);
@@ -328,6 +445,25 @@ function validateEvent(body) {
       profilePhotoPath: typeof body.profile_photo_path === 'string' ? body.profile_photo_path : null,
       status: str(body.status) || 'received',
       error: typeof body.error === 'string' ? body.error.slice(0, 500) : null,
+      // Full-features inbound extras (2026-12-18): quoted reply context,
+      // forwarded / view-once flags, star state, and the group/status
+      // chat name (push_name in a group is the SENDER, not the chat).
+      quotedProviderId: typeof body.quoted_provider_id === 'string' ? body.quoted_provider_id.slice(0, 128) : null,
+      quotedBody: typeof body.quoted_body === 'string' ? body.quoted_body.slice(0, 65535) : null,
+      forwarded: body.forwarded === true || body.forwarded === 1 ? 1 : 0,
+      viewOnce: body.view_once === true || body.view_once === 1 ? 1 : 0,
+      starred: body.starred === true || body.starred === 1 ? 1 : 0,
+      chatName: typeof (body.chat_name || body.group_name) === 'string'
+        ? String(body.chat_name || body.group_name).slice(0, 255) : null,
+      participantPhone: str(body.participant_phone).replace(/\D+/g, '').slice(0, 32) || null,
+      participantJid: typeof body.participant_jid === 'string' && body.participant_jid.length <= 128 ? body.participant_jid : null,
+      // Call event extras (Calls tab).
+      callId: typeof body.call_id === 'string' ? body.call_id.slice(0, 128) : null,
+      callFromJid: typeof body.from_jid === 'string' && body.from_jid.length <= 128 ? body.from_jid : null,
+      callStatus: CALL_STATUSES.has(str(body.call_status)) ? str(body.call_status) : 'offer',
+      callIsVideo: body.is_video === true || body.is_video === 1 ? 1 : 0,
+      callIsGroup: body.is_group === true || body.is_group === 1 ? 1 : 0,
+      callDirection: str(body.direction) === 'outgoing' ? 'outgoing' : 'incoming',
     },
   };
 }
@@ -380,6 +516,28 @@ router.post('/agent/events', async (req, res, next) => {
       return res.json({ ok: true, stored: true, updated: upd?.affectedRows || 0 });
     }
 
+    if (data.eventType === 'call') {
+      // Call signalling only — no media exists to answer with. Upsert by
+      // call id; terminal states stamp ended_at. A missed call is an
+      // incoming offer/ringing that ends in timeout/terminate unaccepted.
+      if (!data.callId) return validationError(res, { call_id: ['call_id is required.'] });
+      await ensureCallsTable();
+      const phone = data.callFromJid ? phoneFromJid(data.callFromJid) : (data.phone || null);
+      const terminal = ['reject', 'timeout', 'terminate'].includes(data.callStatus);
+      const [existing] = await pool.query('SELECT id, status FROM whatsapp_calls WHERE call_id = ? LIMIT 1', [data.callId]).catch(() => [[]]);
+      if (existing?.[0]) {
+        await pool.query(
+          'UPDATE whatsapp_calls SET status = ?, ended_at = CASE WHEN ? = 1 AND ended_at IS NULL THEN ? ELSE ended_at END, updated_at = CURRENT_TIMESTAMP WHERE call_id = ?',
+          [data.callStatus, terminal ? 1 : 0, data.messageTimestamp, data.callId]);
+      } else {
+        await pool.query(
+          'INSERT IGNORE INTO whatsapp_calls (shop_id, call_id, from_jid, phone, direction, is_video, is_group, status, started_at, ended_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [data.callId, data.callFromJid, phone || null, data.callDirection, data.callIsVideo, data.callIsGroup,
+           data.callStatus, data.messageTimestamp, terminal ? data.messageTimestamp : null]);
+      }
+      return res.json({ ok: true, stored: true });
+    }
+
     // Message event: record the account + contact (idempotent), then the
     // message itself. A duplicate provider_message_id (at-least-once
     // redelivery, history sync) returns 200 with duplicate:true — exactly
@@ -397,11 +555,35 @@ router.post('/agent/events', async (req, res, next) => {
     // contact — so the thread unifies under the real number instead of
     // living as a phantom "+28..." conversation. Nothing to merge when the
     // phone IS the LID digits (no alt was available) or the phone is empty.
-    if (data.phone) await mergeLidContact(pool, data.phone, data.remoteJid);
+    await ensureFullFeatureColumns();
+    // Groups / status / newsletters (2026-12-18): stored like any chat,
+    // keyed by phone = the JID user part (group digits, or 'status'),
+    // with remote_jid + is_group/is_status on the contact. push_name in
+    // a group is the sender's name, never the group's — the chat name
+    // comes from chat_name/group_name when the sidecar sends it.
+    const kind = jidKind(data.remoteJid);
+    const isGroupChat = kind === 'group';
+    const isStatusChat = kind === 'status' || kind === 'broadcast' || kind === 'newsletter';
+    if (isGroupChat || isStatusChat) {
+      data.phone = phoneFromJid(data.remoteJid) || data.phone;
+    } else if (!data.phone && data.remoteJid.endsWith('@s.whatsapp.net')) {
+      data.phone = phoneFromJid(data.remoteJid);
+    }
+    const contactName = (isGroupChat || isStatusChat)
+      ? (data.chatName || (kind === 'status' ? 'Status' : null))
+      : data.pushName;
+    if (data.phone && !isGroupChat && !isStatusChat) await mergeLidContact(pool, data.phone, data.remoteJid);
     if (data.phone) {
       // Contacts merge rule (2026-12-09): fill display_name only when the
       // stored name is empty — never overwrite a stored name.
-      await pool.query(CONTACT_UPSERT_SQL, [data.phone, data.pushName]).catch(() => {});
+      await pool.query(CONTACT_UPSERT_SQL, [data.phone, contactName]).catch(() => {});
+      // Remember the authoritative remote_jid (+ group/status flags) so
+      // POST /action can resolve a phone back to its JID — this is what
+      // keeps LID chats and groups addressable.
+      await pool.query(
+        'UPDATE whatsapp_contacts SET remote_jid = ?, is_group = ?, is_status = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+        [data.remoteJid || null, isGroupChat ? 1 : 0, isStatusChat ? 1 : 0, data.phone],
+      ).catch(() => {});
       // Profile photo: stored on the contact row whenever the sidecar
       // attached one. This runs BEFORE the message insert, so even a
       // duplicate delivery (which returns early below) still refreshes
@@ -415,12 +597,15 @@ router.post('/agent/events', async (req, res, next) => {
     }
     try {
       const [result] = await pool.query(
-        'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source, starred, quoted_provider_id, quoted_body, forwarded, view_once, participant_phone, participant_jid, sender_name) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           data.providerMessageId, data.remoteJid, data.phone, data.direction,
           data.messageType, data.body, data.mediaPath, data.mediaMime,
           data.mediaSize, data.mediaName, data.messageTimestamp,
           data.direction === 'outbound' ? 'sent' : 'received', data.source,
+          data.starred, data.quotedProviderId, data.quotedBody,
+          data.forwarded, data.viewOnce,
+          data.participantPhone, data.participantJid, data.pushName,
         ],
       );
       // Per-chat unread (2026-12-09; watermark guard 2026-12-12): an
@@ -434,7 +619,8 @@ router.post('/agent/events', async (req, res, next) => {
       // cleared badge. Only on a real insert — a duplicate delivery
       // (1062 below) must not double-count. Outbound rows never raise
       // unread; opening the thread zeroes it (see /read below).
-      if (data.direction === 'inbound' && data.phone && data.source !== 'history') {
+      // Status/newsletter rows never badge; group rows do, like 1:1.
+      if (data.direction === 'inbound' && data.phone && data.source !== 'history' && !isStatusChat) {
         await logUnreadRaise(pool, data.phone, `event-${data.source}`,
           `message_timestamp=${data.messageTimestamp}`, () => pool.query(
           'UPDATE whatsapp_contacts SET unread_count = unread_count + 1, updated_at = CURRENT_TIMESTAMP WHERE phone = ? AND (last_read_at IS NULL OR ? > last_read_at)',
@@ -852,7 +1038,18 @@ router.get('/status', requirePerm('whatsapp.view'), async (req, res, next) => {
     } catch {
       // Unmigrated DB: counts stay zero, agent status still answers.
     }
-    res.json({ ok: true, agent, counts });
+    // Business-only state, surfaced top-level as well as inside `agent`
+    // (the sidecar status payload carries account_type/business_profile;
+    // getStatus spreads it through). 'personal_blocked' is the agent
+    // status when a personal account was unlinked.
+    res.json({
+      ok: true,
+      agent,
+      counts,
+      account_type: agent?.account_type || 'unknown',
+      business_profile: agent?.business_profile || null,
+      personal_blocked: Boolean(agent?.personal_blocked) || agent?.status === 'personal_blocked',
+    });
   } catch (e) {
     next(e);
   }
@@ -892,18 +1089,22 @@ router.get('/unread', requirePerm('whatsapp.view'), async (req, res, next) => {
 // each thread via GET /messages?phone=... — no AI, no assignment, no labels.
 router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
+    await ensureFullFeatureColumns();
     const [rows] = await pool.query(
-      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, ' +
-      '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
-      '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
-      '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
-      '(SELECT m.status FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_status, ' +
-      '(SELECT m.message_timestamp FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_timestamp, ' +
-      '(SELECT m.id FROM whatsapp_messages m WHERE m.phone = c.phone ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_id, ' +
-      '(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone) AS message_count, ' +
+      'SELECT c.phone, c.display_name, c.profile_photo_path, c.unread_count, c.archived, c.pinned_at, c.mute_end_time, c.blocked, c.is_group, c.is_status, c.remote_jid, c.disappearing_seconds, ' +
+      '(SELECT m.body FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_body, ' +
+      '(SELECT m.message_type FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_type, ' +
+      '(SELECT m.direction FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_direction, ' +
+      '(SELECT m.status FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_status, ' +
+      '(SELECT m.message_timestamp FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_timestamp, ' +
+      '(SELECT m.id FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\' ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS last_message_id, ' +
+      '(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.message_type <> \'reaction\') AS message_count, ' +
       "(SELECT COUNT(*) FROM whatsapp_messages m WHERE m.phone = c.phone AND m.direction = 'inbound') AS inbound_count " +
       'FROM whatsapp_contacts c ' +
-      'WHERE EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) ' +
+      // Group/status contacts are listed even before their first stored
+      // message (e.g. a just-created group); 1:1 contacts still need a
+      // message, as before.
+      'WHERE (EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.phone = c.phone) OR c.is_group = 1 OR c.is_status = 1) ' +
       // WhatsApp Web order: pinned first, archived last, then recency.
       'ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC, c.archived ASC, last_message_timestamp DESC, c.phone ASC LIMIT 500');
     // photo_url is the app's OWN authenticated route — never a WhatsApp
@@ -918,6 +1119,77 @@ router.get('/conversations', requirePerm('whatsapp.view'), async (req, res, next
   } catch (e) {
     next(e);
   }
+});
+
+// Calls tab history (2026-12-18). Honest scope: signalling history +
+// reject only; `can_call:false` tells the UI never to draw call buttons
+// that cannot work through the linked-device protocol.
+router.get('/calls', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    await ensureCallsTable();
+    let rows = [];
+    try {
+      [rows] = await pool.query(
+        'SELECT c.id, c.call_id, c.from_jid, c.phone, c.direction, c.is_video, c.is_group, c.status, c.started_at, c.ended_at, ' +
+        'ct.display_name, ct.profile_photo_path FROM whatsapp_calls c ' +
+        'LEFT JOIN whatsapp_contacts ct ON ct.phone = c.phone ' +
+        'ORDER BY c.started_at DESC, c.id DESC LIMIT 200');
+    } catch { rows = []; }
+    const data = serialize(rows).map((c) => ({
+      ...c,
+      missed: c.direction === 'incoming' && ['timeout', 'terminate'].includes(c.status),
+      ringing: ['offer', 'ringing', 'preaccept'].includes(c.status),
+      photo_url: c.profile_photo_path && c.phone
+        ? `/api/whatsapp/contacts/${encodeURIComponent(String(c.phone))}/photo` : null,
+    }));
+    res.json({ ok: true, can_call: false, data });
+  } catch (e) { next(e); }
+});
+
+// Status tab feed (2026-12-18): last-24h status@broadcast rows grouped
+// by author. Own posts (direction outbound) are "My Status". Older rows
+// are expired on WhatsApp and never shown.
+router.get('/status-feed', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    await ensureFullFeatureColumns();
+    const since = Math.floor(Date.now() / 1000) - 24 * 3600;
+    let rows = [];
+    try {
+      [rows] = await pool.query(
+        'SELECT m.id, m.provider_message_id, m.direction, m.message_type, m.body, m.media_path, m.media_mime, ' +
+        'm.message_timestamp, m.participant_phone, m.participant_jid, m.sender_name, m.reaction, ' +
+        'ct.display_name, ct.profile_photo_path FROM whatsapp_messages m ' +
+        'LEFT JOIN whatsapp_contacts ct ON ct.phone = m.participant_phone ' +
+        "WHERE m.remote_jid = 'status@broadcast' AND m.message_timestamp >= ? AND m.deleted_at IS NULL " +
+        'ORDER BY m.message_timestamp ASC, m.id ASC LIMIT 500', [since]);
+    } catch { rows = []; }
+    const groups = new Map();
+    for (const r of serialize(rows)) {
+      const mine = r.direction === 'outbound';
+      const key = mine ? 'me' : (r.participant_phone || r.participant_jid || 'unknown');
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key, mine,
+          phone: mine ? null : (r.participant_phone || null),
+          name: mine ? 'My Status' : (r.display_name || r.sender_name || (r.participant_phone ? `+${r.participant_phone}` : 'Status')),
+          photo_url: !mine && r.profile_photo_path && r.participant_phone
+            ? `/api/whatsapp/contacts/${encodeURIComponent(String(r.participant_phone))}/photo` : null,
+          updates: [],
+        });
+      }
+      groups.get(key).updates.push({
+        id: r.id, provider_message_id: r.provider_message_id, message_type: r.message_type,
+        body: r.body, media_mime: r.media_mime, message_timestamp: r.message_timestamp,
+        reaction: r.reaction || null,
+        media_url: r.media_path ? `/api/whatsapp/media/${r.id}` : null,
+      });
+    }
+    const data = [...groups.values()].sort((a, b) =>
+      (b.mine - a.mine) ||
+      ((b.updates[b.updates.length - 1]?.message_timestamp || 0) -
+       (a.updates[a.updates.length - 1]?.message_timestamp || 0)));
+    res.json({ ok: true, data });
+  } catch (e) { next(e); }
 });
 
 router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
@@ -940,16 +1212,555 @@ router.post('/send', requirePerm('whatsapp.manage'), async (req, res, next) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Full-features actions (2026-12-18): ONE endpoint for everything the
+// sidecar's POST /action can do — react/edit/star/forward, chat state
+// (archive/mute/pin/clear/delete), block, disappearing, media/poll/
+// location/contact sends, groups, broadcast, status, profile, privacy,
+// presence, call reject, newsletters, communities. The server owns the
+// allowlist, phone->JID resolution and the local DB effects; the agent
+// owns the WhatsApp socket. whatsapp.manage: every action here talks to
+// WhatsApp as the shop.
+// ---------------------------------------------------------------------------
+const WHATSAPP_ACTION_ALLOWLIST = [
+  'send-text', 'react', 'edit', 'delete-everyone', 'delete-for-me',
+  'forward', 'star', 'pin-message', 'chat-archive', 'chat-mute', 'chat-pin',
+  'chat-clear', 'chat-delete', 'block', 'unblock', 'blocklist',
+  'disappearing', 'send-media', 'send-poll', 'send-location',
+  'send-contact', 'group-create', 'group-participants', 'group-subject',
+  'group-description', 'group-leave', 'group-invite-code', 'group-join',
+  'group-setting', 'group-metadata', 'broadcast-send', 'status-post',
+  'profile-name', 'profile-status', 'profile-photo',
+  'profile-photo-remove', 'privacy-get', 'privacy-set', 'presence',
+  'reject-call', 'newsletter-create', 'newsletter-follow',
+  'newsletter-unfollow', 'newsletter-mute', 'newsletter-unmute',
+  'newsletter-react', 'community-create', 'community-leave',
+  // WhatsApp Business (2026-12-18): profile/catalog/quick-replies/labels.
+  // Karobar connects Business accounts only (sidecar enforces on link).
+  'business-profile-get', 'business-profile-update',
+  'business-cover-photo', 'business-cover-remove',
+  'catalog-get', 'product-create', 'product-update', 'product-delete',
+  'quick-reply-save', 'quick-reply-remove',
+  'label-save', 'label-chat-add', 'label-chat-remove',
+  'label-message-add', 'label-message-remove',
+];
+const WHATSAPP_ACTIONS = new Set(WHATSAPP_ACTION_ALLOWLIST);
+// Greeting/away auto-replies are deliberately NOT implemented (standing
+// no-auto-reply rule — Karobar never messages a customer on its own).
+// Answered with an honest 422 here, never forwarded as a fake success.
+const WHATSAPP_UNSUPPORTED_ACTIONS = {
+  'greeting-message': 'Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+  'greeting-auto-reply': 'Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+  'business-greeting': 'Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+  'away-message': 'Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+  'away-auto-reply': 'Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+  'business-away': 'Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.',
+};
+// Actions that act on one stored message (need a message reference).
+const MESSAGE_TARGET_ACTIONS = new Set([
+  'react', 'edit', 'delete-everyone', 'delete-for-me', 'star', 'forward', 'pin-message',
+  'label-message-add', 'label-message-remove',
+]);
+
+function actionBool(v, fallback) {
+  if (v === undefined || v === null) return fallback;
+  if (typeof v === 'string') return !['0', 'false', 'no', ''].includes(v.toLowerCase());
+  return Boolean(v);
+}
+function firstString(...vals) {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim()) return v;
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  }
+  return null;
+}
+// A message reference may arrive as provider_message_id / message_key /
+// key.id (Baileys shape), a non-numeric message_id (provider id), or a
+// numeric message_id / local_message_id (our row id).
+function messageRefOf(b, { allowBareId = false } = {}) {
+  const provider = firstString(
+    b.provider_message_id, b.target_message_id, b.target_id, b.message_key?.id, b.key?.id,
+    typeof b.message_id === 'string' && !/^\d+$/.test(b.message_id) ? b.message_id : null,
+  );
+  let localId = null;
+  for (const v of [b.local_message_id, b.message_local_id, b.message_id, allowBareId ? b.id : null]) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n > 0 && String(v).trim() !== '') { localId = n; break; }
+  }
+  return { provider: provider ? provider.slice(0, 128) : null, localId };
+}
+async function lookupMessageRow(ref) {
+  if (!ref || (!ref.provider && !ref.localId)) return null;
+  try {
+    const [rows] = ref.provider
+      ? await pool.query(
+        'SELECT id, provider_message_id, remote_jid, phone, body, message_type FROM whatsapp_messages WHERE provider_message_id = ? LIMIT 1',
+        [ref.provider])
+      : await pool.query(
+        'SELECT id, provider_message_id, remote_jid, phone, body, message_type FROM whatsapp_messages WHERE id = ? LIMIT 1',
+        [ref.localId]);
+    return rows?.[0] || null;
+  } catch { return null; }
+}
+
+// Resolve { jid, phone } for an action: explicit jid wins; a phone is
+// resolved from the stored contact's remote_jid, else the latest
+// message's remote_jid (the LID/group truth), else the plain PN JID.
+// A target/quoted message row also supplies phone+jid when neither was
+// given (react/edit/star from a thread row).
+async function resolveActionTarget(b, targetMessage) {
+  let jid = firstString(b.jid, b.remote_jid, b.chat_jid, b.group_jid, b.newsletter_jid, b.community_jid);
+  if (jid && !jid.includes('@')) jid = null;
+  if (jid) jid = jid.slice(0, 128);
+  let phone = null;
+  const rawPhone = firstString(b.phone, b.to, b.recipient);
+  if (rawPhone && rawPhone.includes('@')) {
+    if (!jid) jid = rawPhone.slice(0, 128);
+  } else if (rawPhone) {
+    phone = rawPhone === 'status' ? 'status' : rawPhone.replace(/\D/g, '').slice(0, 32) || null;
+  }
+  if (!phone && targetMessage?.phone) phone = String(targetMessage.phone);
+  if (!jid && targetMessage?.remote_jid) jid = String(targetMessage.remote_jid);
+  if (phone && !jid) {
+    try {
+      const [cRows] = await pool.query(
+        'SELECT remote_jid FROM whatsapp_contacts WHERE phone = ? LIMIT 1', [phone]);
+      if (cRows?.[0]?.remote_jid) jid = String(cRows[0].remote_jid);
+    } catch { /* unmigrated — fall through to messages */ }
+  }
+  if (phone && !jid) {
+    try {
+      const [mRows] = await pool.query(
+        'SELECT remote_jid FROM whatsapp_messages WHERE phone = ? ORDER BY message_timestamp DESC, id DESC LIMIT 1',
+        [phone]);
+      if (mRows?.[0]?.remote_jid) jid = String(mRows[0].remote_jid);
+    } catch { /* no messages table yet */ }
+  }
+  if (phone && !jid) jid = phone === 'status' ? 'status@broadcast' : `${phone}@s.whatsapp.net`;
+  if (jid && !phone) phone = phoneFromJid(jid) || null;
+  return { jid, phone };
+}
+
+async function upsertActionContact(phone, { displayName = null, jid = null } = {}) {
+  if (!phone) return null;
+  await pool.query(CONTACT_UPSERT_SQL, [phone, displayName]).catch(() => {});
+  if (jid) {
+    const kind = jidKind(jid);
+    await pool.query(
+      'UPDATE whatsapp_contacts SET remote_jid = ?, is_group = CASE WHEN ? = 1 THEN 1 ELSE is_group END, is_status = CASE WHEN ? = 1 THEN 1 ELSE is_status END, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+      [jid, kind === 'group' ? 1 : 0,
+       ['status', 'broadcast', 'newsletter'].includes(kind) ? 1 : 0, phone],
+    ).catch(() => {});
+  }
+  try {
+    const [rows] = await pool.query('SELECT id FROM whatsapp_contacts WHERE phone = ? LIMIT 1', [phone]);
+    return rows?.[0]?.id ? Number(rows[0].id) : null;
+  } catch { return null; }
+}
+
+// Insert the outbound row for a successful send-* action. INSERT IGNORE
+// on the UNIQUE provider id: if the sidecar's own outbound echo event
+// already stored the row, we return that row's id instead of doubling.
+async function insertOutboundActionRow({ phone, jid, body, messageType, providerMessageId, quoted, forwarded = 0, viewOnce = 0, media = {} }) {
+  if (!phone || !jid) return null;
+  await upsertActionContact(phone, { jid });
+  const mediaPath = media.media_path && isAllowedMediaPath(media.media_path) ? media.media_path : null;
+  const mediaMime = media.media_mime && ALLOWED_MEDIA_MIME.has(String(media.media_mime)) ? String(media.media_mime) : null;
+  const [result] = await pool.query(
+    'INSERT IGNORE INTO whatsapp_messages (shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, source, quoted_provider_id, quoted_body, forwarded, view_once) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [
+      providerMessageId || null, jid, phone, 'outbound', messageType,
+      body ? String(body).slice(0, 65535) : null,
+      mediaPath, mediaMime,
+      Number.isInteger(Number(media.media_size)) && Number(media.media_size) >= 0 ? Number(media.media_size) : null,
+      typeof media.media_name === 'string' ? media.media_name.slice(0, 255) : null,
+      Math.floor(Date.now() / 1000), 'sent', 'live',
+      quoted?.provider || null,
+      quoted?.body ? String(quoted.body).slice(0, 65535) : null,
+      forwarded ? 1 : 0, viewOnce ? 1 : 0,
+    ],
+  );
+  if (providerMessageId) {
+    const row = await lookupMessageRow({ provider: providerMessageId });
+    if (row) return Number(row.id);
+  }
+  return result?.insertId ? Number(result.insertId) : null;
+}
+
+function createdJidOf(agentResult) {
+  const bags = [agentResult?.data, agentResult?.raw, agentResult?.raw?.data];
+  for (const bag of bags) {
+    if (!bag || typeof bag !== 'object') continue;
+    const jid = firstString(bag.jid, bag.group_jid, bag.newsletter_jid, bag.community_jid, bag.chat_jid,
+      typeof bag.id === 'string' && bag.id.includes('@') ? bag.id : null);
+    if (jid) return jid.slice(0, 128);
+  }
+  return null;
+}
+
+// Local DB effects of a successful action. Best-effort by design: the
+// WhatsApp-side action already happened, so a local failure is reported
+// (local_error) but never turns the response into a failure. Returns
+// the local row id (message or contact) when one was created/updated.
+async function applyActionLocalEffects({ action, b, jid, phone, providerMessageId, targetMessage, quoted, agentResult }) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const targetWhere = providerMessageId
+    ? ['provider_message_id = ?', [providerMessageId]]
+    : targetMessage?.id ? ['id = ?', [targetMessage.id]] : null;
+  const updateTarget = async (setSql, vals) => {
+    if (!targetWhere) return null;
+    await pool.query(
+      `UPDATE whatsapp_messages SET ${setSql}, updated_at = CURRENT_TIMESTAMP WHERE ${targetWhere[0]}`,
+      [...vals, ...targetWhere[1]]);
+    return targetMessage?.id ? Number(targetMessage.id) : null;
+  };
+  const updateContact = async (setSql, vals, { upsert = true } = {}) => {
+    if (!phone) return null;
+    const contactId = upsert ? await upsertActionContact(phone, { jid }) : null;
+    await pool.query(
+      `UPDATE whatsapp_contacts SET ${setSql}, updated_at = CURRENT_TIMESTAMP WHERE phone = ?`,
+      [...vals, phone]);
+    return contactId;
+  };
+
+  switch (action) {
+    case 'react': {
+      const emoji = firstString(b.reaction, b.emoji, b.text);
+      return updateTarget('reaction = ?', [emoji ? emoji.slice(0, 64) : null]);
+    }
+    case 'edit': {
+      const text = firstString(b.text, b.body, b.message, b.caption);
+      return updateTarget('body = ?, edited_at = ?', [text ? text.slice(0, 65535) : null, nowSec]);
+    }
+    case 'delete-everyone':
+    case 'delete-for-me':
+      return updateTarget('deleted_at = ?', [nowSec]);
+    case 'star':
+      return updateTarget('starred = ?', [actionBool(b.starred ?? b.star, true) ? 1 : 0]);
+    case 'chat-archive':
+      return updateContact('archived = ?', [actionBool(b.archived ?? b.archive, true) ? 1 : 0]);
+    case 'chat-pin':
+      return updateContact('pinned_at = ?', [
+        actionBool(b.pinned ?? b.pin, true)
+          ? (Number(b.pinned_at) > 0 ? Math.floor(Number(b.pinned_at)) : nowSec)
+          : null,
+      ]);
+    case 'chat-mute': {
+      let muteEnd = null;
+      if (actionBool(b.muted ?? b.mute, true)) {
+        const explicit = Number(b.mute_end_time ?? b.mute_until);
+        const durationSec = Number(b.duration_seconds ?? b.mute_seconds);
+        const durationMs = Number(b.duration_ms);
+        const duration = Number(b.duration);
+        if (Number.isFinite(explicit) && explicit > 0) {
+          muteEnd = Math.floor(explicit > 1e12 ? explicit / 1000 : explicit);
+        } else if (Number.isFinite(durationSec) && durationSec > 0) {
+          muteEnd = nowSec + Math.floor(durationSec);
+        } else if (Number.isFinite(durationMs) && durationMs > 0) {
+          muteEnd = nowSec + Math.floor(durationMs / 1000);
+        } else if (Number.isFinite(duration) && duration !== 0) {
+          // Baileys mute duration is ms; -1 means "always". A small
+          // positive value is read as seconds (frontend convenience).
+          muteEnd = duration < 0 ? 4102444800
+            : nowSec + Math.floor(duration > 31536000 ? duration / 1000 : duration);
+        } else {
+          muteEnd = nowSec + 8 * 3600; // WhatsApp's shortest mute option
+        }
+      }
+      return updateContact('mute_end_time = ?', [muteEnd]);
+    }
+    case 'chat-clear': {
+      if (phone) await pool.query('DELETE FROM whatsapp_messages WHERE phone = ?', [phone]);
+      else if (jid) await pool.query('DELETE FROM whatsapp_messages WHERE remote_jid = ?', [jid]);
+      return updateContact('unread_count = 0', []);
+    }
+    case 'chat-delete': {
+      if (phone) {
+        await pool.query('DELETE FROM whatsapp_messages WHERE phone = ?', [phone]);
+        await pool.query('DELETE FROM whatsapp_contacts WHERE phone = ?', [phone]);
+      } else if (jid) {
+        await pool.query('DELETE FROM whatsapp_messages WHERE remote_jid = ?', [jid]);
+      }
+      return null;
+    }
+    case 'block':
+      return updateContact('blocked = 1', []);
+    case 'unblock':
+      return updateContact('blocked = 0', []);
+    case 'disappearing': {
+      const secs = Number(b.seconds ?? b.disappearing_seconds ?? b.duration_seconds ?? b.timer);
+      return updateContact('disappearing_seconds = ?', [
+        Number.isFinite(secs) && secs >= 0 ? Math.floor(secs) : null,
+      ]);
+    }
+    case 'group-subject': {
+      const subject = firstString(b.subject, b.name, b.text);
+      if (!phone || !subject) return null;
+      const contactId = await upsertActionContact(phone, { jid });
+      await pool.query(
+        'UPDATE whatsapp_contacts SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+        [subject.slice(0, 255), phone]);
+      return contactId;
+    }
+    case 'group-leave':
+    case 'community-leave':
+    case 'newsletter-unfollow':
+      // Keep the local history; the chat leaves the active list.
+      return updateContact('archived = 1', []);
+    case 'group-create':
+    case 'community-create':
+    case 'newsletter-create':
+    case 'group-join': {
+      const createdJid = createdJidOf(agentResult) || jid;
+      if (!createdJid) return null;
+      const createdPhone = phoneFromJid(createdJid);
+      if (!createdPhone) return null;
+      const subject = firstString(b.subject, b.name, agentResult?.data?.subject, agentResult?.raw?.subject);
+      const contactId = await upsertActionContact(createdPhone, { displayName: subject, jid: createdJid });
+      if (subject) {
+        await pool.query(
+          'UPDATE whatsapp_contacts SET display_name = ?, updated_at = CURRENT_TIMESTAMP WHERE phone = ?',
+          [subject.slice(0, 255), createdPhone]).catch(() => {});
+      }
+      return contactId;
+    }
+    case 'send-text':
+    case 'send-media':
+    case 'send-poll':
+    case 'send-location':
+    case 'send-contact':
+    case 'forward':
+    case 'broadcast-send':
+    case 'status-post': {
+      const viewOnce = actionBool(b.view_once ?? b.viewOnce, false) ? 1 : 0;
+      let messageType = 'text';
+      let body = firstString(b.text, b.message, b.body, b.caption);
+      if (action === 'send-media' || (action === 'status-post' && (b.media_type || b.media_mime || b.mime_type))) {
+        const mime = firstString(b.media_mime, b.mime_type, b.mimetype) || '';
+        const kind = firstString(b.media_type, b.kind, b.type);
+        messageType = MESSAGE_TYPES.has(kind) && kind !== 'text' ? kind
+          : mime.startsWith('image/') ? (mime === 'image/gif' ? 'gif' : 'image')
+          : mime.startsWith('video/') ? 'video'
+          : mime.startsWith('audio/') ? 'audio'
+          : 'document';
+      } else if (action === 'send-poll') {
+        messageType = 'pollCreation';
+        body = firstString(b.name, b.question, b.poll?.name, b.poll?.question, body);
+      } else if (action === 'send-location') {
+        messageType = 'location';
+        const lat = b.latitude ?? b.lat ?? b.location?.latitude;
+        const lng = b.longitude ?? b.lng ?? b.location?.longitude;
+        body = firstString(b.label, b.name, b.address, b.location?.name, b.location?.address, body)
+          || (lat !== undefined && lng !== undefined ? `${lat}, ${lng}` : null);
+      } else if (action === 'send-contact') {
+        messageType = 'contact';
+        body = firstString(b.display_name, b.name, b.contact?.display_name, b.contact?.name, body);
+      } else if (action === 'forward') {
+        messageType = targetMessage?.message_type || 'text';
+        body = body || targetMessage?.body || null;
+      }
+      const media = {
+        media_path: b.media_path || null,
+        media_mime: firstString(b.media_mime, b.mime_type, b.mimetype),
+        media_size: b.media_size,
+        media_name: firstString(b.media_name, b.filename, b.file_name),
+      };
+      const insertOne = (toPhone, toJid) => insertOutboundActionRow({
+        phone: toPhone, jid: toJid, body, messageType,
+        providerMessageId: agentResult?.message_id || null,
+        quoted, forwarded: action === 'forward' ? 1 : 0, viewOnce, media,
+      });
+      if (action === 'status-post') {
+        await upsertActionContact('status', { displayName: 'Status', jid: 'status@broadcast' });
+        return insertOne('status', 'status@broadcast');
+      }
+      if (action === 'broadcast-send') {
+        const recipients = Array.isArray(b.recipients) ? b.recipients
+          : Array.isArray(b.phones) ? b.phones
+          : Array.isArray(b.jids) ? b.jids : null;
+        if (recipients && recipients.length) {
+          let firstId = null;
+          for (const r of recipients.slice(0, 500)) {
+            const rJid = typeof r === 'string' && r.includes('@') ? r
+              : firstString(r?.jid, r?.remote_jid);
+            const rPhone = rJid ? phoneFromJid(rJid)
+              : String(typeof r === 'object' ? (r?.phone || '') : r).replace(/\D/g, '').slice(0, 32);
+            if (!rPhone) continue;
+            const id = await insertOne(rPhone, rJid || `${rPhone}@s.whatsapp.net`);
+            if (firstId === null) firstId = id;
+          }
+          return firstId;
+        }
+      }
+      return insertOne(phone, jid);
+    }
+    default:
+      // blocklist, group-participants/description/invite-code/setting/
+      // metadata, profile-*, privacy-*, presence, reject-call,
+      // newsletter-follow/mute/unmute/react: no local row to update —
+      // the agent result is the answer.
+      return null;
+  }
+}
+
+router.post('/action', requirePerm('whatsapp.manage'), async (req, res, next) => {
+  try {
+    const b = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : null;
+    if (!b) return validationError(res, { body: ['Action payload must be a JSON object.'] });
+    const action = typeof b.action === 'string' ? b.action.trim() : '';
+    if (WHATSAPP_UNSUPPORTED_ACTIONS[action]) {
+      return res.status(422).json({ ok: false, action, message: WHATSAPP_UNSUPPORTED_ACTIONS[action] });
+    }
+    if (!WHATSAPP_ACTIONS.has(action)) {
+      return validationError(res, { action: [`action must be one of: ${WHATSAPP_ACTION_ALLOWLIST.join(', ')}.`] });
+    }
+    const targetRef = messageRefOf(b, { allowBareId: MESSAGE_TARGET_ACTIONS.has(action) });
+    if (MESSAGE_TARGET_ACTIONS.has(action) && !targetRef.provider && !targetRef.localId) {
+      return validationError(res, { message_id: [`message_id (or provider_message_id) is required for ${action}.`] });
+    }
+    if (action === 'send-text' && !firstString(b.text, b.message, b.body, b.caption)) {
+      return validationError(res, { text: ['text is required for send-text.'] });
+    }
+    if (action === 'group-create' && !firstString(b.subject, b.name)) {
+      return validationError(res, { subject: ['subject is required for group-create.'] });
+    }
+    await ensureFullFeatureColumns();
+    const targetMessage = await lookupMessageRow(targetRef);
+    const providerMessageId = targetRef.provider || targetMessage?.provider_message_id || null;
+    // Quoted reply context (reply_to may be a local id, a provider id,
+    // or an object carrying either).
+    let quoted = null;
+    const replyRaw = b.reply_to ?? b.reply_to_id ?? b.quoted_id ?? null;
+    if (replyRaw !== null && replyRaw !== undefined && replyRaw !== '') {
+      const replyRef = typeof replyRaw === 'object'
+        ? messageRefOf({ ...replyRaw, message_id: replyRaw.message_id ?? replyRaw.id })
+        : messageRefOf({ message_id: replyRaw });
+      const quotedRow = await lookupMessageRow(replyRef);
+      quoted = {
+        provider: replyRef.provider || quotedRow?.provider_message_id || null,
+        body: firstString(b.quoted_body, quotedRow?.body),
+      };
+    } else if (b.quoted_provider_id || b.quoted_body) {
+      quoted = {
+        provider: firstString(b.quoted_provider_id),
+        body: firstString(b.quoted_body),
+      };
+    }
+    const { jid, phone } = await resolveActionTarget(b, targetMessage);
+    // Forward the caller's payload untouched apart from the resolved
+    // addressing fields — the agent contract owns the rest.
+    const payload = { ...b, action };
+    if (jid) { payload.jid = jid; payload.remote_jid = jid; }
+    if (phone) payload.phone = phone;
+    if (providerMessageId) payload.provider_message_id = providerMessageId;
+    if (quoted?.provider) payload.quoted_provider_id = quoted.provider;
+    if (quoted?.body) payload.quoted_body = quoted.body;
+
+    // Forward of stored media: UI sends media_id (our row id); resolve to
+    // base64 from the agent storage dir so the sidecar can re-send it.
+    if (action === 'forward' && b.media_id && !payload.media_base64) {
+      try {
+        const [mRows] = await pool.query('SELECT media_path, media_mime, media_name, message_type, body FROM whatsapp_messages WHERE id = ? LIMIT 1', [Number(b.media_id)]);
+        const m = mRows?.[0];
+        if (m?.media_path && isAllowedMediaPath(m.media_path)) {
+          const storageDir = whatsappAgent.getAgentStorageDir();
+          const resolved = path.resolve(storageDir, m.media_path);
+          if (resolved.startsWith(path.resolve(storageDir, 'media') + path.sep) && fs.existsSync(resolved)) {
+            payload.media_base64 = fs.readFileSync(resolved).toString('base64');
+            payload.media_kind = ['image','video','audio','document','sticker','gif'].includes(m.message_type) ? m.message_type : 'document';
+            payload.mime = m.media_mime || payload.mime;
+            payload.filename = m.media_name || payload.filename;
+            if (!payload.caption && m.body) payload.caption = m.body;
+          }
+        }
+      } catch { /* fall through: agent 422s honestly if nothing to forward */ }
+    }
+    const result = await whatsappAgent.agentAction(payload);
+    if (!result.ok) {
+      const status = Number(result.status) >= 400 && Number(result.status) <= 599
+        ? Number(result.status) : 422;
+      return res.status(status).json({
+        ok: false, action, message: result.message || 'WhatsApp action failed.',
+        data: result.data ?? null,
+      });
+    }
+    let localId = null;
+    let localError = null;
+    try {
+      localId = await applyActionLocalEffects({
+        action, b, jid, phone, providerMessageId, targetMessage, quoted,
+        agentResult: result,
+      });
+    } catch (e) {
+      localError = String(e?.message || e);
+      console.error(`[whatsapp] action ${action} succeeded on WhatsApp but local effect failed: ${localError}`);
+    }
+    return res.json({
+      ...(result.raw && typeof result.raw === 'object' ? result.raw : {}),
+      ok: true,
+      action,
+      message_id: result.message_id || null,
+      data: result.data ?? null,
+      local_id: localId,
+      local: localId ? { id: localId } : null,
+      ...(localError ? { local_error: localError } : {}),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Cross-chat search (2026-12-18): messages whose body matches, or whose
+// contact's name matches, newest first, with the contact name attached.
+router.get('/search', requirePerm('whatsapp.view'), async (req, res, next) => {
+  try {
+    await ensureFullFeatureColumns();
+    const { perPage, page, offset } = pageParams(req, 25, 500);
+    const q = String(req.query.q || '').trim().slice(0, 200);
+    if (!q) {
+      return res.json({ ok: true, ...paginate(req, 0, [], perPage, page) });
+    }
+    const pattern = likePattern(q);
+    const whereSql = "WHERE m.message_type <> \'reaction\' AND (m.body LIKE ? ESCAPE '!' OR c.display_name LIKE ? ESCAPE '!')";
+    const [countRows] = await pool.query(
+      `SELECT COUNT(*) AS n FROM whatsapp_messages m LEFT JOIN whatsapp_contacts c ON c.phone = m.phone ${whereSql}`,
+      [pattern, pattern]);
+    const total = Number(countRows?.[0]?.n || 0);
+    const [rows] = await pool.query(
+      'SELECT m.id, m.shop_id, m.provider_message_id, m.remote_jid, m.phone, m.direction, m.message_type, m.body, m.media_path, m.media_mime, m.media_size, m.media_name, m.message_timestamp, m.status, m.error, m.source, m.reaction, m.edited_at, m.deleted_at, m.starred, m.quoted_provider_id, m.quoted_body, m.forwarded, m.view_once, m.created_at, m.updated_at, c.display_name AS contact_name, c.display_name, c.is_group, c.is_status, c.blocked ' +
+      `FROM whatsapp_messages m LEFT JOIN whatsapp_contacts c ON c.phone = m.phone ${whereSql} ` +
+      'ORDER BY m.message_timestamp DESC, m.id DESC LIMIT ? OFFSET ?',
+      [pattern, pattern, perPage, offset]);
+    return res.json({ ok: true, ...paginate(req, total, serialize(rows), perPage, page) });
+  } catch (e) {
+    next(e);
+  }
+});
+
 // Paginated read path — the inbox thread view reads through here
 // (GET /messages?phone=<digits>), newest first.
 router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => {
   try {
+    await ensureFullFeatureColumns();
     const { perPage, page, offset } = pageParams(req, 25, 500) // thread pagination up to 500;
-    const where = [];
+    const where = ["m.message_type <> \'reaction\'"];
     const params = [];
     if (req.query.phone) {
+      // phone may be digits (1:1/group), 'status', or a full JID.
+      const rawPhone = String(req.query.phone).trim();
       where.push('m.phone = ?');
-      params.push(String(req.query.phone).replace(/\D/g, '').slice(0, 32));
+      params.push(rawPhone.includes('@')
+        ? phoneFromJid(rawPhone)
+        : rawPhone.replace(/[^A-Za-z0-9]/g, '').slice(0, 32));
+    }
+    // Full-text-ish thread search (2026-12-18): q matches the body.
+    if (req.query.q) {
+      where.push("m.body LIKE ? ESCAPE '!'");
+      params.push(likePattern(String(req.query.q).slice(0, 200)));
+    }
+    if (req.query.starred !== undefined && req.query.starred !== '') {
+      where.push('m.starred = ?');
+      params.push(['1', 'true', 'yes'].includes(String(req.query.starred).toLowerCase()) ? 1 : 0);
     }
     if (req.query.direction && ['inbound', 'outbound'].includes(req.query.direction)) {
       where.push('m.direction = ?');
@@ -984,7 +1795,7 @@ router.get('/messages', requirePerm('whatsapp.view'), async (req, res, next) => 
     const [countRows] = await pool.query(`SELECT COUNT(*) AS n FROM whatsapp_messages ${whereSql.replace(/m\./g, '')}`, params);
     const total = Number(countRows?.[0]?.n || 0);
     const [rows] = await pool.query(
-      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, reaction, edited_at, deleted_at, created_at, updated_at FROM whatsapp_messages ' +
+      'SELECT id, shop_id, provider_message_id, remote_jid, phone, direction, message_type, body, media_path, media_mime, media_size, media_name, message_timestamp, status, error, source, reaction, edited_at, deleted_at, starred, quoted_provider_id, quoted_body, forwarded, view_once, participant_phone, participant_jid, sender_name, created_at, updated_at FROM whatsapp_messages ' +
       `${whereSql.replace(/m\./g, '')} ORDER BY message_timestamp DESC, id DESC LIMIT ? OFFSET ?`,
       [...params, perPage, offset],
     );
@@ -1289,4 +2100,6 @@ router.post('/contacts/:phone/refresh-photo', requirePerm('whatsapp.view'), asyn
   }
 });
 
+router.WHATSAPP_ACTION_ALLOWLIST = WHATSAPP_ACTION_ALLOWLIST;
+router.WHATSAPP_UNSUPPORTED_ACTIONS = WHATSAPP_UNSUPPORTED_ACTIONS;
 module.exports = router;

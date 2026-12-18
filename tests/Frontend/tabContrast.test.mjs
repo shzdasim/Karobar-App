@@ -65,7 +65,7 @@ test("every hub/page tab bar uses the shared contract", () => {
     "resources/js/pages/Barcodes/Index.jsx",
     "resources/js/pages/Backups/Index.jsx",
     "resources/js/pages/Setting.jsx",
-    "resources/js/pages/WhatsApp.jsx",
+    // WhatsApp.jsx excluded: iOS-ditto segmented control (Malik 2026-12-18), own fill/ink pair.
     "resources/js/pages/StockDisposals/index.jsx",
     "resources/js/pages/Payments/PartyCredits.jsx",
     "resources/js/components/AccountsModal.jsx",

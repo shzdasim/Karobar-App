@@ -42,6 +42,8 @@ import {
 import { usePermissions } from "@/api/usePermissions";
 import WhatsAppInbox from "@/components/WhatsAppInbox.jsx";
 import WhatsAppSettingsTab from "@/components/WhatsAppSettingsTab.jsx";
+import { WhatsAppCallsTab, WhatsAppStatusTab } from "@/components/WhatsAppCallsStatus.jsx";
+import { WaNavButton, WaTabBar } from "@/components/WhatsAppIos.jsx";
 
 export default function WhatsApp() {
   const { loading: permsLoading, has } = usePermissions();
@@ -55,18 +57,16 @@ export default function WhatsApp() {
   const requestedPhone = (searchParams.get("phone") || "").replace(/\D/g, "");
   // Tab state lives in the URL (?tab=settings) so deep links and the
   // browser back button work. A ?phone= deep-link always means Inbox.
-  const activeTab =
-    searchParams.get("tab") === "settings" && !requestedPhone
-      ? "settings"
-      : "inbox";
+  // iPhone tab bar (2026-12-18, Malik): Chats / Calls / Status /
+  // Settings. ?tab=calls|status|settings deep-links; ?phone= = Chats.
+  const requestedTab = searchParams.get("tab");
+  const activeTab = !requestedPhone && ["calls", "status", "settings"].includes(requestedTab)
+    ? requestedTab
+    : "inbox";
   const selectTab = (tab) => {
     const next = new URLSearchParams(searchParams);
-    if (tab === "settings") {
-      next.set("tab", "settings");
-      next.delete("phone");
-    } else {
-      next.delete("tab");
-    }
+    if (tab === "inbox") next.delete("tab");
+    else { next.set("tab", tab); next.delete("phone"); }
     setSearchParams(next);
   };
 
@@ -133,19 +133,8 @@ export default function WhatsApp() {
   const agentConnected = agentStatus?.status === "connected";
 
   return (
-    <div className="p-4 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-slate-100 flex items-center gap-2">
-            <ChatBubbleLeftRightIcon className="w-6 h-6 text-emerald-600" />
-            WhatsApp
-          </h1>
-          <p className="text-sm text-gray-600 dark:text-slate-400">
-            Messages for the shop WhatsApp number — new messages appear
-            here automatically. Connection &amp; linking are in the
-            Settings tab.
-          </p>
-        </div>
+    <div className="wa-ios p-3 md:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-2">
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${
@@ -163,60 +152,9 @@ export default function WhatsApp() {
               ? `Connected${agentStatus?.user?.phone ? ` (+${agentStatus.user.phone})` : ""}`
               : "Agent not connected"}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              fetchAgentStatus();
-              window.dispatchEvent(new CustomEvent("whatsapp-inbox-refresh"));
-            }}
-            className="h-9 px-3 text-xs font-semibold flex items-center gap-1 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700"
-            title="Refresh now"
-          >
-            <ArrowPathIcon className="w-4 h-4" />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => selectTab("settings")}
-            className="h-9 px-3 text-xs font-semibold flex items-center gap-1 rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 hover:bg-gray-50 dark:hover:bg-slate-700"
-            title="Connection, QR linking, phone sync and provider settings"
-          >
-            <Cog6ToothIcon className="w-4 h-4" />
-            <span>Connection settings</span>
-          </button>
+          <button type="button" aria-label="Refresh chats" title="Refresh chats" onClick={() => { fetchAgentStatus(); window.dispatchEvent(new CustomEvent("whatsapp-inbox-refresh")); }} className="h-[34px] w-[34px] rounded-full bg-[rgba(120,120,128,.12)] dark:bg-[rgba(120,120,128,.24)] text-[#008069] dark:text-[#25D366] inline-flex items-center justify-center cursor-pointer"><ArrowPathIcon className="w-[19px] h-[19px]" /></button>
+          <WaNavButton icon="settings" label="Connection settings" onClick={() => selectTab("settings")} />
         </div>
-      </div>
-
-      {/* Inbox / Settings tabs — WhatsApp green active underline, like
-          WhatsApp Web's own navigation. Tab state is in the URL. */}
-      <div
-        role="tablist"
-        aria-label="WhatsApp"
-        className="flex items-center gap-1 mb-4 border-b border-[#D1D7DB] dark:border-[#222E35]"
-      >
-        {[
-          { id: "inbox", label: "Inbox", Icon: InboxIcon },
-          { id: "settings", label: "Settings", Icon: Cog6ToothIcon },
-        ].map(({ id, label, Icon }) => {
-          const active = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => selectTab(id)}
-              className={`karobar-tab karobar-tab-underline flex items-center gap-1.5 px-4 py-2.5 text-sm font-semibold border-b-[3px] -mb-px transition-colors ${
-                active
-                  ? "is-active"
-                  : "border-transparent text-gray-500 dark:text-slate-400 hover:text-gray-800 dark:hover:text-slate-200"
-              }`}
-            >
-              <Icon className="w-[18px] h-[18px]" />
-              {label}
-            </button>
-          );
-        })}
       </div>
 
       {agentStatus !== null && !agentConnected && activeTab === "inbox" && (
@@ -236,7 +174,14 @@ export default function WhatsApp() {
       )}
 
       {activeTab === "settings" ? (
-        <WhatsAppSettingsTab />
+        <>
+          <h2 className="px-1 pb-2 text-[34px] leading-10 font-bold tracking-tight text-[#111B21] dark:text-white">Settings</h2>
+          <WhatsAppSettingsTab />
+        </>
+      ) : activeTab === "calls" ? (
+        <WhatsAppCallsTab />
+      ) : activeTab === "status" ? (
+        <WhatsAppStatusTab />
       ) : (
         /* Inbox — the shared component (also rendered by the Topbar popup
            card). The ?phone= deep-link above selects the conversation.
@@ -248,6 +193,12 @@ export default function WhatsApp() {
           historySync={agentStatus?.history_sync ?? null}
         />
       )}
+      <WaTabBar active={activeTab} onSelect={selectTab} tabs={[
+        { id: "inbox", label: "Chats", icon: "chats" },
+        { id: "calls", label: "Calls", icon: "calls" },
+        { id: "status", label: "Status", icon: "status" },
+        { id: "settings", label: "Settings", icon: "settings" },
+      ]} />
     </div>
   );
 }

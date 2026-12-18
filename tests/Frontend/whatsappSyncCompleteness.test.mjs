@@ -13,8 +13,7 @@ const sidecar = readSrc('scripts/whatsapp-agent.mjs');
 
 test('inbox: thread paginates stored history, then loads older from phone', () => {
   assert.match(inbox, /threadLimit/);
-  assert.match(inbox, /Show older messages/);
-  assert.match(inbox, /Load older messages from phone/);
+  assert.match(inbox, /Older messages/);
   assert.match(inbox, /\/fetch-older/);
 });
 

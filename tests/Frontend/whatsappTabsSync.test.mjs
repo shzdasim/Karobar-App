@@ -10,13 +10,16 @@ const settingsTab = readSrc('resources/js/components/WhatsAppSettingsTab.jsx');
 const setting = readSrc('resources/js/components/settings/WhatsAppSetting.jsx');
 const docSharing = readSrc('resources/js/components/settings/DocumentSharingSetting.jsx');
 
-test('page: two tabs, Inbox and Settings, tab state in URL query', () => {
-  assert.match(page, /role="tablist"/);
-  assert.match(page, /label: "Inbox"/);
+test('page: iPhone tab bar Chats/Calls/Status/Settings, tab state in URL query', () => {
+  assert.match(page, /<WaTabBar/);
+  assert.match(page, /label: "Chats"/);
+  assert.match(page, /label: "Calls"/);
+  assert.match(page, /label: "Status"/);
   assert.match(page, /label: "Settings"/);
-  assert.match(page, /searchParams\.get\("tab"\) === "settings"/);
-  assert.match(page, /next\.set\("tab", "settings"\)/);
-  assert.match(page, /aria-selected=\{active\}/);
+  assert.match(page, /\["calls", "status", "settings"\]/);
+  assert.match(page, /next\.set\("tab", tab\)/);
+  const ios = readSrc('resources/js/components/WhatsAppIos.jsx');
+  assert.match(ios, /role="tab" aria-selected=\{on\}/);
 });
 
 test('page: inbox unchanged, phone deep-link implies inbox, settings tab renders host', () => {

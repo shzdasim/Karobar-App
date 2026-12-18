@@ -60,18 +60,18 @@ test('Topbar hook: baseline seed + growth fetches pass source=live; badge is ser
 });
 
 // --- Per-chat unread: pill + read on open -----------------------------------
-test('inbox: row "New" comes from unread_count OR the session rule (one pill, never two)', () => {
+test('inbox: iOS unread badge comes from unread_count (one badge, never two)', () => {
   assert.ok(
     /Number\(c\.unread_count \|\| 0\) > 0/.test(inbox),
     'isConversationNew must treat unread_count > 0 as new',
   );
   assert.ok(
     /const isConversationNew = useCallback/.test(inbox),
-    'a single isConversationNew helper must drive both the strip and the list',
+    'a single isConversationNew helper drives filter + row',
   );
   // Both render sites use the helper — no second inline "New" rule.
-  assert.equal(count(inbox, /isConversationNew\(c\)/g), 2, 'strip + list both use isConversationNew');
-  assert.equal(count(inbox, /New\s*<\/span>/g), 1, 'exactly one "New" pill in the list row');
+  assert.equal(count(inbox, /isConversationNew\(c\)/g), 2, 'unread filter + list row use isConversationNew');
+  assert.equal(count(inbox, /whatsapp-unread-badge/g), 1, 'exactly one iOS unread count badge in the list row');
 });
 
 test('inbox: opening a thread POSTs /conversations/:phone/read and clears unread locally', () => {

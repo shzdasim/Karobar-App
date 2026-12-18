@@ -549,7 +549,7 @@ export function extractMessageText(wamessage) {
     "interactiveMessage", "orderMessage", "productMessage",
     "paymentInviteMessage", "requestPaymentMessage", "sendPaymentMessage",
     "invoiceMessage", "groupInviteMessage", "stickerMessage",
-    "audioMessage", "reactionMessage"]) {
+    "audioMessage"]) {
     if (content[key]) return `[${key.replace(/Message$/, "")}]`;
   }
   return "";
@@ -602,6 +602,21 @@ export function extractMessageType(wamessage) {
     }
   }
   return "other";
+}
+
+// A reaction arriving as a regular messages.upsert/history frame
+// (reactionMessage) is NOT a chat message: it is an emoji put on an
+// earlier message (reactionMessage.key = target, .text = emoji, empty =
+// removed). Malik 2026-12-18: these stored as "[reaction]" text rows, so
+// the thread showed a message instead of the emoji on the target.
+// Callers convert this to a reaction event and never store a row.
+export function extractReaction(wamessage) {
+  const content = unwrapMessageContent(wamessage);
+  const r = content.reactionMessage;
+  if (!r) return null;
+  const targetId = typeof r.key?.id === "string" ? r.key.id : "";
+  if (!targetId) return null;
+  return { targetId, text: typeof r.text === "string" ? r.text.slice(0, 64) : "" };
 }
 
 export function hasMedia(wamessage) {
@@ -1249,5 +1264,1480 @@ export class Outbox {
       this.flushing = false;
     }
     return result;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Full-features action layer (2026-12-18): POST /action on the agent.
+//
+// One dispatch table over the Baileys 7.1.1 socket. Everything pure lives
+// here (validators + content/modification builders) and the executor takes
+// an injected `sock` + `resolveTarget`, so the whole surface is unit-tested
+// with a fake socket — no network, no real account. The agent file only
+// guards "connected", parses JSON and maps errors to HTTP.
+//
+// Contract: { action, jid?, phone?, ...payload }
+//        -> { ok:true, message_id?, data? } | 422 { ok:false, message }
+// Every validation failure is an ActionError with status 422 and a plain,
+// user-facing message. Logging rule unchanged: no bodies in logs (the
+// agent logs action name + hashed JID + provider id only).
+//
+// Verified against node_modules/@whiskeysockets/baileys 7.1.1 .d.ts + JS:
+// - chatModify supports archive/pin/mute/clear/delete/deleteForMe/star and
+//   markRead true AND false (mark-unread) — Utils/chat-utils.js.
+// - sendMessage content supports react/edit/delete/pin (PinInChat.Type
+//   PIN_FOR_ALL=1, UNPIN_FOR_ALL=2)/disappearingMessagesInChat/poll/
+//   location/contacts/viewOnce/gifPlayback — Types/Message.d.ts.
+// - No report-spam API and no call-media API exist in 7.1.1 (only
+//   rejectCall + createCallLink); those actions 422 as unsupported.
+// ---------------------------------------------------------------------------
+
+export class ActionError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ActionError";
+    this.status = 422;
+  }
+}
+
+function actionFail(message) {
+  throw new ActionError(message);
+}
+
+export const WHATSAPP_ACTIONS = Object.freeze([
+  "send-text", "react", "edit", "delete-everyone", "delete-for-me",
+  "forward", "star", "pin-message",
+  "chat-archive", "chat-mute", "chat-pin", "chat-clear", "chat-delete",
+  "mark-unread", "mark-read",
+  "block", "unblock", "blocklist",
+  "disappearing",
+  "send-media", "send-poll", "send-location", "send-contact",
+  "group-create", "group-participants", "group-subject", "group-description",
+  "group-leave", "group-invite-code", "group-join", "group-setting",
+  "group-metadata",
+  "broadcast-send", "status-post",
+  "profile-name", "profile-status", "profile-photo", "profile-photo-remove",
+  "privacy-get", "privacy-set",
+  "presence", "reject-call",
+  "newsletter-create", "newsletter-follow", "newsletter-unfollow",
+  "newsletter-mute", "newsletter-unmute", "newsletter-react",
+  "community-create", "community-leave",
+  // WhatsApp Business (2026-12-18): profile/catalog/quick-replies/labels.
+  // Karobar connects Business accounts only — see detectAccountType.
+  "business-profile-get", "business-profile-update",
+  "business-cover-photo", "business-cover-remove",
+  "catalog-get", "product-create", "product-update", "product-delete",
+  "quick-reply-save", "quick-reply-remove",
+  "label-save", "label-chat-add", "label-chat-remove",
+  "label-message-add", "label-message-remove",
+]);
+
+// Known WhatsApp features with NO Baileys 7.1.1 API — answered honestly
+// instead of faking success.
+export const UNSUPPORTED_WHATSAPP_ACTIONS = Object.freeze({
+  "report-spam": "Reporting spam is not supported by the WhatsApp library (Baileys 7.1.1 has no report API). Block the contact instead, or report from the phone.",
+  "start-call": "Voice/video calls are not supported by the WhatsApp library (Baileys 7.1.1 has no call-media API). Only rejecting an incoming call is possible.",
+  "call": "Voice/video calls are not supported by the WhatsApp library (Baileys 7.1.1 has no call-media API). Only rejecting an incoming call is possible.",
+  "create-broadcast-list": "Creating a broadcast list is not supported by the WhatsApp library (Baileys 7.1.1 has no broadcast-list API). Use broadcast-send, which messages each recipient individually.",
+  // Greeting/away auto-replies are deliberately NOT implemented (standing
+  // no-auto-reply rule): Karobar never messages a customer on its own.
+  // Answered honestly instead of faking a saved setting.
+  "greeting-message": "Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+  "greeting-auto-reply": "Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+  "business-greeting": "Greeting auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+  "away-message": "Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+  "away-auto-reply": "Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+  "business-away": "Away auto-replies are not supported in Karobar: messages are only ever sent by a person, never automatically. Use quick-reply-save for a saved reply you send yourself.",
+});
+
+// Outbound media cap. The agent's JSON body limit is 35 MB, so base64 of
+// ~24 MB binary is the practical ceiling; WhatsApp itself allows more for
+// documents, but a bigger file cannot reach the agent in one request.
+export const MAX_ACTION_MEDIA_BYTES = 24 * 1024 * 1024;
+export const MAX_BROADCAST_RECIPIENTS = 256;
+export const MAX_STATUS_RECIPIENTS = 1024;
+export const MAX_GROUP_PARTICIPANTS = 1024;
+
+// A JID the action layer accepts as an explicit target. Device suffixes
+// (`92300...:12@s.whatsapp.net`) are normalised away by normalizeActionJid.
+const ACTION_JID_RE = /^(\d+)(?::\d+)?@(s\.whatsapp\.net|lid|g\.us|newsletter|broadcast)$/;
+
+export function isValidActionJid(jid) {
+  const s = String(jid || "").trim();
+  return s === "status@broadcast" || ACTION_JID_RE.test(s);
+}
+
+export function normalizeActionJid(jid) {
+  const s = String(jid || "").trim();
+  if (s === "status@broadcast") return s;
+  const m = s.match(ACTION_JID_RE);
+  return m ? `${m[1]}@${m[2]}` : null;
+}
+
+export function isNewsletterJid(jid) {
+  return String(jid || "").endsWith("@newsletter");
+}
+
+// Chat kind for an inbound remoteJid — the server keys group/status/
+// newsletter storage off this + remote_jid, never off a phone number.
+export function chatKindForJid(jid) {
+  const s = String(jid || "");
+  if (s === "status@broadcast") return "status";
+  if (isGroupJid(s)) return "group";
+  if (isNewsletterJid(s)) return "newsletter";
+  if (isBroadcastJid(s)) return "broadcast";
+  return "dm";
+}
+
+// Phone digits -> user JID, or null when it cannot be a phone number.
+// Accepts an already-formed user/LID JID and passes it through normalised
+// (participant lists may carry either form).
+export function phoneToJid(phone) {
+  const raw = String(phone || "").trim();
+  const asJid = normalizeActionJid(raw);
+  if (asJid && (asJid.endsWith("@s.whatsapp.net") || asJid.endsWith("@lid"))) return asJid;
+  const digits = raw.replace(/\D+/g, "");
+  if (!/^[1-9]\d{6,14}$/.test(digits)) return null;
+  return `${digits}@s.whatsapp.net`;
+}
+
+// Validate a phone/JID list (participants, recipients, mentions).
+// Returns { jids, phones, invalid } — invalid entries are reported, never
+// silently dropped, so callers can fail honestly.
+export function normalizePhoneList(list, { max = MAX_GROUP_PARTICIPANTS, field = "participants" } = {}) {
+  if (!Array.isArray(list)) actionFail(`${field} must be a list of phone numbers.`);
+  if (list.length > max) actionFail(`${field} has too many entries (max ${max}).`);
+  const jids = [];
+  const phones = [];
+  const invalid = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const jid = phoneToJid(entry);
+    if (!jid) {
+      invalid.push(String(entry ?? "").slice(0, 32));
+      continue;
+    }
+    if (seen.has(jid)) continue;
+    seen.add(jid);
+    jids.push(jid);
+    phones.push(extractPhoneFromJid(jid));
+  }
+  return { jids, phones, invalid };
+}
+
+function requirePhoneList(list, opts) {
+  const { jids, phones, invalid } = normalizePhoneList(list, opts);
+  if (invalid.length) {
+    actionFail(`Invalid phone number(s) in ${opts?.field || "participants"}: ${invalid.join(", ")}`);
+  }
+  if (!jids.length) actionFail(`${opts?.field || "participants"} must contain at least one phone number.`);
+  return { jids, phones };
+}
+
+// Decode a base64 payload (data: prefix tolerated) with a hard size cap.
+// Buffer.from(..., 'base64') silently ignores junk, so the alphabet is
+// validated first — a corrupt upload must 422, not send a truncated file.
+export function decodeBase64Payload(value, { field = "base64", maxBytes = MAX_ACTION_MEDIA_BYTES } = {}) {
+  let s = String(value || "").trim();
+  if (!s) actionFail(`${field} is required.`);
+  const comma = s.indexOf(",");
+  if (s.startsWith("data:") && comma > 0) s = s.slice(comma + 1);
+  s = s.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(s) || s.length % 4 === 1) {
+    actionFail(`${field} is not valid base64.`);
+  }
+  const approxBytes = Math.floor((s.length * 3) / 4);
+  if (approxBytes > maxBytes) {
+    actionFail(`File is too large (max ${Math.floor(maxBytes / (1024 * 1024))} MB).`);
+  }
+  const buffer = Buffer.from(s, "base64");
+  if (!buffer.length) actionFail(`${field} decoded to an empty file.`);
+  if (buffer.length > maxBytes) {
+    actionFail(`File is too large (max ${Math.floor(maxBytes / (1024 * 1024))} MB).`);
+  }
+  return buffer;
+}
+
+function reqString(value, field, max = 4096) {
+  const s = typeof value === "string" ? value : value == null ? "" : String(value);
+  if (!s.trim()) actionFail(`${field} is required.`);
+  if (s.length > max) actionFail(`${field} is too long (max ${max} characters).`);
+  return s;
+}
+
+function optString(value, field, max = 4096) {
+  if (value == null || value === "") return "";
+  const s = String(value);
+  if (s.length > max) actionFail(`${field} is too long (max ${max} characters).`);
+  return s;
+}
+
+function reqBool(value, field) {
+  if (typeof value !== "boolean") actionFail(`${field} must be true or false.`);
+  return value;
+}
+
+// Unix seconds from a seconds-or-ms timestamp; 0 when unusable.
+export function toUnixSeconds(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.floor(n > 1e12 ? n / 1000 : n);
+}
+
+// WAMessageKey for a target message in a chat. `participant` matters in
+// groups (the author JID); callers may pass participant/from_jid through.
+export function buildMessageKey(jid, { targetId, fromMe = false, participant = null } = {}) {
+  const id = reqString(targetId, "target_id", 128).trim();
+  const key = { remoteJid: jid, id, fromMe: Boolean(fromMe) };
+  const p = participant ? normalizeActionJid(participant) : null;
+  if (p) key.participant = p;
+  return key;
+}
+
+// Quoted (reply-to) WAMessage constructed from the contract's reply_to
+// { provider_id, body, from_me } — the server stores no raw Baileys
+// message, so the quote is rebuilt from id + body. Baileys derives the
+// quote participant from key.participant/remoteJid (or our own JID when
+// from_me), so a group reply should also pass participant/from_jid when
+// known; without it the quote still links by stanza id.
+export function buildQuotedMessage(jid, replyTo) {
+  if (!replyTo || typeof replyTo !== "object") return null;
+  const id = String(replyTo.provider_id ?? replyTo.id ?? "").trim();
+  if (!id) actionFail("reply_to.provider_id is required to reply to a message.");
+  const body = typeof replyTo.body === "string" ? replyTo.body.slice(0, 4096) : "";
+  const key = {
+    remoteJid: normalizeActionJid(replyTo.remote_jid) || jid,
+    id,
+    fromMe: Boolean(replyTo.from_me),
+  };
+  const participant = normalizeActionJid(replyTo.participant ?? replyTo.participant_jid ?? replyTo.from_jid);
+  if (participant) key.participant = participant;
+  return { key, message: { conversation: body } };
+}
+
+const MEDIA_KIND_DEFAULT_MIME = Object.freeze({
+  image: "image/jpeg",
+  video: "video/mp4",
+  gif: "video/mp4",
+  audio: "audio/mpeg",
+  ptt: "audio/ogg; codecs=opus",
+  document: "application/octet-stream",
+  sticker: "image/webp",
+});
+
+// AnyMessageContent for one media payload. Shared by send-media, forward
+// and status-post so the three can never disagree on shape.
+// kind: image|video|audio|ptt|document|sticker|gif (gif = video with
+// gifPlayback). view_once wraps image/video/audio/ptt only — WhatsApp has
+// no view-once document/sticker, so asking for one is a 422, not a lie.
+export function buildMediaContent({ kind, base64, mime, filename, caption, viewOnce = false, contextInfo = null } = {}) {
+  const k = String(kind || "").trim().toLowerCase();
+  if (!MEDIA_KIND_DEFAULT_MIME[k]) {
+    actionFail("kind must be one of: image, video, audio, ptt, document, sticker, gif.");
+  }
+  if (viewOnce && !["image", "video", "audio", "ptt"].includes(k)) {
+    actionFail(`View-once is not available for ${k} messages.`);
+  }
+  const buffer = decodeBase64Payload(base64, { field: "base64" });
+  const mimetype = optString(mime, "mime", 128).trim() || MEDIA_KIND_DEFAULT_MIME[k];
+  const cap = optString(caption, "caption", 1024);
+  let content;
+  if (k === "image") content = { image: buffer, mimetype, ...(cap ? { caption: cap } : {}) };
+  else if (k === "video" || k === "gif") {
+    content = { video: buffer, mimetype, ...(k === "gif" ? { gifPlayback: true } : {}), ...(cap ? { caption: cap } : {}) };
+  } else if (k === "audio" || k === "ptt") {
+    content = { audio: buffer, mimetype, ...(k === "ptt" ? { ptt: true } : {}) };
+  } else if (k === "sticker") content = { sticker: buffer, mimetype };
+  else {
+    content = {
+      document: buffer,
+      mimetype,
+      fileName: optString(filename, "filename", 255).trim() || "document",
+      ...(cap ? { caption: cap } : {}),
+    };
+  }
+  if (contextInfo) content.contextInfo = contextInfo;
+  if (viewOnce) content.viewOnce = true;
+  return content;
+}
+
+export function buildVCard(name, phone) {
+  const displayName = reqString(name, "name", 255).trim();
+  const digits = String(phone || "").replace(/\D+/g, "");
+  if (!/^[1-9]\d{6,14}$/.test(digits)) actionFail("phone must be a valid phone number with country code.");
+  // Escape vCard structural chars in the display name.
+  const safeName = displayName.replace(/([\\;,])/g, "\\$1").replace(/\r?\n/g, " ");
+  return [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    `FN:${safeName}`,
+    `TEL;type=CELL;type=VOICE;waid=${digits}:+${digits}`,
+    "END:VCARD",
+  ].join("\n");
+}
+
+// sendMessage content (+ options) for every message-shaped action.
+// Returns { content, options }. Chat-shaped actions go through
+// buildChatModification; socket-method actions are dispatched directly in
+// executeWhatsAppAction.
+export function buildActionContent(action, body = {}, { jid = null } = {}) {
+  switch (action) {
+    case "send-text": {
+      const text = reqString(body.text, "text", 65536);
+      const content = { text };
+      if (body.mentions != null) {
+        const { jids } = requirePhoneList(body.mentions, { field: "mentions", max: 1024 });
+        content.mentions = jids;
+      }
+      const quoted = body.reply_to ? buildQuotedMessage(jid, body.reply_to) : null;
+      return { content, options: quoted ? { quoted } : {} };
+    }
+    case "react": {
+      if (typeof body.emoji !== "string") actionFail("emoji is required (use an empty string to remove a reaction).");
+      if (body.emoji.length > 64) actionFail("emoji is too long.");
+      const key = buildMessageKey(jid, {
+        targetId: body.target_id, fromMe: body.from_me,
+        participant: body.participant ?? body.from_jid,
+      });
+      return { content: { react: { text: body.emoji, key } }, options: {} };
+    }
+    case "edit": {
+      const text = reqString(body.text, "text", 65536);
+      const key = buildMessageKey(jid, {
+        targetId: body.target_id, fromMe: body.from_me ?? true,
+        participant: body.participant ?? body.from_jid,
+      });
+      return { content: { text, edit: key }, options: {} };
+    }
+    case "delete-everyone": {
+      const key = buildMessageKey(jid, {
+        targetId: body.target_id, fromMe: body.from_me,
+        participant: body.participant ?? body.from_jid,
+      });
+      return { content: { delete: key }, options: {} };
+    }
+    case "pin-message": {
+      const pin = body.pin == null ? true : reqBool(body.pin, "pin");
+      const duration = body.duration_seconds == null ? 604800 : Number(body.duration_seconds);
+      if (pin && ![86400, 604800, 2592000].includes(duration)) {
+        actionFail("duration_seconds for a pinned message must be 86400 (24h), 604800 (7d) or 2592000 (30d).");
+      }
+      const key = buildMessageKey(jid, {
+        targetId: body.target_id, fromMe: body.from_me,
+        participant: body.participant ?? body.from_jid,
+      });
+      // proto.PinInChat.Type: PIN_FOR_ALL=1, UNPIN_FOR_ALL=2 (verified 7.1.1).
+      return { content: { pin: key, type: pin ? 1 : 2, ...(pin ? { time: duration } : {}) }, options: {} };
+    }
+    case "forward": {
+      // Forwarded marker: contextInfo isForwarded + forwardingScore, the
+      // same shape Baileys' generateForwardMessageContent produces. The
+      // original raw message is not stored server-side, so the content is
+      // re-sent from text/media the caller supplies.
+      const contextInfo = { isForwarded: true, forwardingScore: 1 };
+      if (body.media_base64) {
+        const content = buildMediaContent({
+          kind: body.media_kind || "document",
+          base64: body.media_base64,
+          mime: body.mime,
+          filename: body.filename,
+          caption: body.caption,
+          contextInfo,
+        });
+        return { content, options: {} };
+      }
+      const text = reqString(body.text, "text (or media_base64)", 65536);
+      return { content: { text, contextInfo }, options: {} };
+    }
+    case "disappearing": {
+      const seconds = Number(body.duration_seconds);
+      if (!Number.isInteger(seconds) || seconds < 0 || seconds > 365 * 86400) {
+        actionFail("duration_seconds must be a whole number of seconds (0 turns disappearing messages off).");
+      }
+      return { content: { disappearingMessagesInChat: seconds }, options: {} };
+    }
+    case "send-media": {
+      const content = buildMediaContent({
+        kind: body.kind,
+        base64: body.base64,
+        mime: body.mime,
+        filename: body.filename,
+        caption: body.caption,
+        viewOnce: Boolean(body.view_once),
+      });
+      const quoted = body.reply_to ? buildQuotedMessage(jid, body.reply_to) : null;
+      return { content, options: quoted ? { quoted } : {} };
+    }
+    case "send-poll": {
+      const name = reqString(body.name, "name", 255).trim();
+      if (!Array.isArray(body.options)) actionFail("options must be a list of 2 to 12 choices.");
+      const values = body.options.map((o) => String(o ?? "").trim());
+      if (values.length < 2 || values.length > 12) actionFail("A poll needs 2 to 12 options.");
+      if (values.some((v) => !v)) actionFail("Poll options cannot be empty.");
+      if (values.some((v) => v.length > 100)) actionFail("Poll options are too long (max 100 characters each).");
+      if (new Set(values).size !== values.length) actionFail("Poll options must be different from each other.");
+      const selectable = body.selectable_count == null ? 1 : Number(body.selectable_count);
+      if (!Number.isInteger(selectable) || selectable < 0 || selectable > values.length) {
+        actionFail(`selectable_count must be between 0 (any number) and ${values.length}.`);
+      }
+      return { content: { poll: { name, values, selectableCount: selectable } }, options: {} };
+    }
+    case "send-location": {
+      const latitude = Number(body.latitude);
+      const longitude = Number(body.longitude);
+      if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) actionFail("latitude must be between -90 and 90.");
+      if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) actionFail("longitude must be between -180 and 180.");
+      const location = { degreesLatitude: latitude, degreesLongitude: longitude };
+      const name = optString(body.name, "name", 255).trim();
+      const address = optString(body.address, "address", 512).trim();
+      if (name) location.name = name;
+      if (address) location.address = address;
+      return { content: { location }, options: {} };
+    }
+    case "send-contact": {
+      const name = reqString(body.name, "name", 255).trim();
+      const vcard = buildVCard(name, body.phone);
+      return {
+        content: { contacts: { displayName: name, contacts: [{ displayName: name, vcard }] } },
+        options: {},
+      };
+    }
+    case "status-post": {
+      // Content only; executeWhatsAppAction adds statusJidList options.
+      if (body.media_base64) {
+        const kind = String(body.kind || "image").toLowerCase();
+        if (!["image", "video", "audio", "ptt", "gif"].includes(kind)) {
+          actionFail("Status kind must be one of: image, video, audio, gif.");
+        }
+        return {
+          content: buildMediaContent({
+            kind, base64: body.media_base64, mime: body.mime, caption: body.caption,
+          }),
+          options: {},
+        };
+      }
+      const text = reqString(body.text, "text (or media_base64)", 700);
+      return { content: { text }, options: {} };
+    }
+    default:
+      actionFail(`Action "${action}" does not build message content.`);
+  }
+}
+
+// last_messages [{id, from_me, timestamp}] -> Baileys LastMessageList
+// (MinimalMessage[]). Malformed entries are dropped; an empty list is
+// passed through as [] (Baileys builds an empty message range — the
+// action still applies, WhatsApp just has no anchor message).
+export function normalizeLastMessages(list, jid) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) actionFail("last_messages must be a list.");
+  const out = [];
+  for (const raw of list.slice(0, 50)) {
+    const id = String(raw?.id ?? raw?.provider_message_id ?? "").trim();
+    if (!id) continue;
+    const key = { remoteJid: jid, id, fromMe: Boolean(raw?.from_me ?? raw?.fromMe) };
+    const participant = normalizeActionJid(raw?.participant ?? raw?.from_jid);
+    if (participant) key.participant = participant;
+    out.push({ key, messageTimestamp: toUnixSeconds(raw?.timestamp ?? raw?.message_timestamp) });
+  }
+  return out;
+}
+
+// chatModify modification for every chat-shaped action.
+export function buildChatModification(action, body = {}, jid) {
+  switch (action) {
+    case "star": {
+      const star = reqBool(body.star, "star");
+      const id = reqString(body.target_id, "target_id", 128).trim();
+      return { star: { messages: [{ id, fromMe: Boolean(body.from_me) }], star } };
+    }
+    case "delete-for-me": {
+      const key = buildMessageKey(jid, {
+        targetId: body.target_id, fromMe: body.from_me,
+        participant: body.participant ?? body.from_jid,
+      });
+      const timestamp = toUnixSeconds(body.timestamp) || Math.floor(Date.now() / 1000);
+      return {
+        deleteForMe: {
+          deleteMedia: body.delete_media == null ? true : Boolean(body.delete_media),
+          key,
+          timestamp,
+        },
+      };
+    }
+    case "chat-archive":
+      return { archive: reqBool(body.archive, "archive"), lastMessages: normalizeLastMessages(body.last_messages, jid) };
+    case "chat-mute": {
+      // mute_until_ms: epoch ms to mute until, or null to unmute. Baileys
+      // passes it straight into the syncd muteEndTimestamp (ms epoch).
+      if (body.mute_until_ms === null) return { mute: null };
+      const until = Number(body.mute_until_ms);
+      if (!Number.isFinite(until) || until <= 0) {
+        actionFail("mute_until_ms must be an epoch-millisecond timestamp, or null to unmute.");
+      }
+      return { mute: Math.floor(until) };
+    }
+    case "chat-pin":
+      return { pin: reqBool(body.pin, "pin") };
+    case "chat-clear":
+      return { clear: true, lastMessages: normalizeLastMessages(body.last_messages, jid) };
+    case "chat-delete":
+      // Supported in 7.1.1: chatModify { delete:true, lastMessages }
+      // (deleteChatAction syncd patch, Utils/chat-utils.js) — a real
+      // delete-chat, not a clear+archive substitute.
+      return { delete: true, lastMessages: normalizeLastMessages(body.last_messages, jid) };
+    case "mark-unread":
+      // Supported: markRead:false is the markChatAsReadAction with
+      // read=false (same patch WhatsApp Web sends for "mark as unread").
+      return { markRead: false, lastMessages: normalizeLastMessages(body.last_messages, jid) };
+    case "mark-read":
+      return { markRead: true, lastMessages: normalizeLastMessages(body.last_messages, jid) };
+    default:
+      actionFail(`Action "${action}" does not build a chat modification.`);
+  }
+}
+
+// Privacy keys (contract) -> Baileys updater + allowed values (verified
+// against Types/Chat.d.ts WAPrivacy* types). Friendly synonyms accepted
+// so the frontend can use WhatsApp's own wording.
+export const PRIVACY_ACTIONS = Object.freeze({
+  last_seen: { fn: "updateLastSeenPrivacy", category: "last", values: ["all", "contacts", "contact_blacklist", "none"] },
+  online: { fn: "updateOnlinePrivacy", category: "online", values: ["all", "match_last_seen"] },
+  profile_photo: { fn: "updateProfilePicturePrivacy", category: "profile", values: ["all", "contacts", "contact_blacklist", "none"] },
+  status: { fn: "updateStatusPrivacy", category: "status", values: ["all", "contacts", "contact_blacklist", "none"] },
+  read_receipts: { fn: "updateReadReceiptsPrivacy", category: "readreceipts", values: ["all", "none"] },
+  groups_add: { fn: "updateGroupsAddPrivacy", category: "groupadd", values: ["all", "contacts", "contact_blacklist"] },
+  // Beyond the contract list but present in 7.1.1 — same shape, free to use.
+  calls: { fn: "updateCallPrivacy", category: "calladd", values: ["all", "known"] },
+  messages: { fn: "updateMessagesPrivacy", category: "messages", values: ["all", "contacts"] },
+});
+
+const PRIVACY_VALUE_SYNONYMS = Object.freeze({
+  everyone: "all",
+  nobody: "none",
+  my_contacts: "contacts",
+  contacts_except: "contact_blacklist",
+  except: "contact_blacklist",
+  same_as_last_seen: "match_last_seen",
+});
+
+export function normalizePrivacyValue(key, value) {
+  const spec = PRIVACY_ACTIONS[key];
+  if (!spec) {
+    actionFail(`privacy key must be one of: ${Object.keys(PRIVACY_ACTIONS).join(", ")}.`);
+  }
+  const raw = String(value || "").trim().toLowerCase();
+  const normalized = PRIVACY_VALUE_SYNONYMS[raw] || raw;
+  if (!spec.values.includes(normalized)) {
+    actionFail(`privacy value for ${key} must be one of: ${spec.values.join(", ")}.`);
+  }
+  return normalized;
+}
+
+// fetchPrivacySettings() returns WhatsApp's category dictionary
+// ({ last, online, profile, status, readreceipts, groupadd, ... }).
+// Map it onto the contract keys; unknown categories pass through so a
+// new WhatsApp category is visible instead of silently dropped.
+export function normalizePrivacySettings(raw) {
+  const out = {};
+  const byCategory = new Map(
+    Object.entries(PRIVACY_ACTIONS).map(([key, spec]) => [spec.category, key]),
+  );
+  for (const [category, value] of Object.entries(raw || {})) {
+    if (typeof value !== "string") continue;
+    out[byCategory.get(category) || category] = value;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// WhatsApp Business layer (2026-12-18). Karobar connects WhatsApp
+// Business accounts ONLY: on connection open the agent asks Baileys for
+// the account's own business profile (sock.getBusinessProfile(ownJid)).
+// Baileys 7.1.1 (Socket/chats.js) returns the profile object when a
+// <profile> node comes back and `undefined` when it does not — that
+// void/empty answer is the definitive "personal account" signal. A
+// thrown error (network/timeout) is INCONCLUSIVE: the account may well
+// be Business, so it is allowed as 'unknown' and detection retries on
+// the next connection open. Never block on a network error.
+// ---------------------------------------------------------------------------
+
+export const PERSONAL_ACCOUNT_MESSAGE =
+  "This is a personal WhatsApp account. Karobar only connects WhatsApp Business — unlink and scan with the WhatsApp Business app.";
+
+// WABusinessProfile (Types/index.d.ts) -> the contract shape. `name` is
+// not part of the profile payload (it is the account/push name), so the
+// caller passes the linked account's name through. Hours config entries
+// arrive as raw binary-node attrs ({ day_of_week, mode, open_time,
+// close_time } — strings) and are normalised to numbers-or-null.
+export function normalizeBusinessProfile(raw, { name = null } = {}) {
+  const empty = {
+    is_business: false,
+    name: name || null,
+    category: null,
+    description: null,
+    address: null,
+    email: null,
+    websites: [],
+    hours: { timezone: null, config: [] },
+    cover_photo_id: null,
+  };
+  if (!raw || typeof raw !== "object" || !Object.keys(raw).length) return empty;
+  const hoursRaw = raw.business_hours && typeof raw.business_hours === "object"
+    ? raw.business_hours : {};
+  const configRaw = Array.isArray(hoursRaw.config) ? hoursRaw.config
+    : Array.isArray(hoursRaw.business_config) ? hoursRaw.business_config : [];
+  const config = configRaw
+    .filter((c) => c && typeof c === "object")
+    .map((c) => {
+      const open = Number(c.open_time ?? c.openTimeInMinutes ?? c.open);
+      const close = Number(c.close_time ?? c.closeTimeInMinutes ?? c.close);
+      return {
+        day: String(c.day_of_week ?? c.day ?? "").trim() || null,
+        mode: String(c.mode ?? "").trim() || null,
+        open_time: Number.isFinite(open) ? open : null,
+        close_time: Number.isFinite(close) ? close : null,
+      };
+    });
+  const websitesRaw = Array.isArray(raw.website) ? raw.website
+    : Array.isArray(raw.websites) ? raw.websites : [];
+  const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  return {
+    is_business: true,
+    name: str(raw.name) || name || null,
+    category: str(raw.category),
+    description: str(raw.description),
+    address: str(raw.address),
+    email: str(raw.email),
+    websites: websitesRaw.map((w) => String(w || "").trim()).filter(Boolean),
+    hours: { timezone: str(hoursRaw.timezone), config },
+    // Not exposed by Baileys 7.1.1's parser today; surfaced if a future
+    // build (or a cover-photo upload) provides it — removeCoverPhoto
+    // needs this id.
+    cover_photo_id: raw.cover_photo_id ?? raw.coverPhotoId ?? null,
+  };
+}
+
+// Classify one getBusinessProfile answer. Only a settled void/empty
+// answer is 'personal'; anything thrown is handled by the caller as
+// 'unknown' (see detectAccountType).
+export function classifyBusinessProfile(raw) {
+  return raw && typeof raw === "object" && Object.keys(raw).length > 0
+    ? "business"
+    : "personal";
+}
+
+// Detect the linked account type. Returns
+// { account_type: 'business'|'personal'|'unknown', profile, error }.
+// 'unknown' (missing method/JID, timeout, network error) must be
+// ALLOWED by the caller and retried on the next open — blocking a
+// possibly-Business shop on a network blip would be worse than the
+// brief window this leaves.
+export async function detectAccountType({ sock, ownJid, ownName = null, timeoutMs = 10000 } = {}) {
+  const me = normalizeActionJid(ownJid);
+  if (!sock || typeof sock.getBusinessProfile !== "function" || !me) {
+    return {
+      account_type: "unknown",
+      profile: null,
+      error: !me ? "own_jid_missing" : "getBusinessProfile_missing",
+    };
+  }
+  try {
+    const raw = await withTimeout(sock.getBusinessProfile(me), timeoutMs, "business_profile");
+    const accountType = classifyBusinessProfile(raw);
+    return {
+      account_type: accountType,
+      profile: accountType === "business"
+        ? normalizeBusinessProfile(raw, { name: ownName })
+        : null,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      account_type: "unknown",
+      profile: null,
+      error: String(err?.message || err || "business_profile_failed").slice(0, 200),
+    };
+  }
+}
+
+const BUSINESS_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const BUSINESS_HOUR_MODES = Object.freeze({
+  specific_hours: "specific_hours",
+  specific: "specific_hours",
+  open_24h: "open_24h",
+  "24h": "open_24h",
+  open24h: "open_24h",
+  appointment_only: "appointment_only",
+  appointment: "appointment_only",
+});
+
+// Minutes-from-midnight from an int or an "HH:MM" string; null if bad.
+function businessMinutes(value) {
+  if (typeof value === "string" && /^\d{1,2}:\d{2}$/.test(value.trim())) {
+    const [h, m] = value.trim().split(":").map(Number);
+    if (h > 24 || m > 59 || (h === 24 && m !== 0)) return null;
+    return h * 60 + m;
+  }
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 0 && n <= 1440 ? n : null;
+}
+
+// Validate + build UpdateBussinesProfileProps (Baileys' spelling) from
+// the action body. Only fields actually present are sent (an empty
+// string clears address/description/email; websites: [] clears them).
+// Name/category are NOT update props in Baileys: name goes through the
+// existing profile-name action and category is read-only — asking for
+// either is reported in `ignored`, and asking for ONLY those is a 422
+// instead of a fake success.
+export function buildBusinessProfileUpdate(body = {}) {
+  const props = {};
+  const ignored = [];
+  if (body.name !== undefined) ignored.push("name");
+  if (body.category !== undefined) ignored.push("category");
+  for (const [field, max] of [["address", 512], ["description", 512], ["email", 255]]) {
+    if (body[field] === undefined) continue;
+    const value = optString(body[field], field, max).trim();
+    if (field === "email" && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      actionFail("email must be a valid email address (or empty to clear it).");
+    }
+    props[field] = value;
+  }
+  if (body.websites !== undefined) {
+    if (!Array.isArray(body.websites)) actionFail("websites must be a list of website addresses.");
+    if (body.websites.length > 5) actionFail("websites has too many entries (max 5).");
+    props.websites = body.websites.map((w) => {
+      const raw = String(w || "").trim();
+      if (!raw) actionFail("websites cannot contain empty entries.");
+      if (raw.length > 512) actionFail("A website address is too long (max 512 characters).");
+      const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      let url;
+      try { url = new URL(withScheme); } catch { actionFail(`"${raw.slice(0, 64)}" is not a valid website address.`); }
+      if (!url.hostname.includes(".")) actionFail(`"${raw.slice(0, 64)}" is not a valid website address.`);
+      return withScheme;
+    });
+  }
+  const hoursIn = body.hours ?? body.business_hours;
+  if (hoursIn !== undefined) {
+    if (!hoursIn || typeof hoursIn !== "object" || Array.isArray(hoursIn)) {
+      actionFail("hours must be an object with timezone and days.");
+    }
+    const timezone = optString(hoursIn.timezone, "hours.timezone", 64).trim();
+    if (!timezone) actionFail("hours.timezone is required (for example Asia/Karachi).");
+    const daysIn = hoursIn.days ?? hoursIn.config;
+    if (!Array.isArray(daysIn) || !daysIn.length) {
+      actionFail("hours.days must list at least one day.");
+    }
+    if (daysIn.length > 7) actionFail("hours.days has too many entries (max 7).");
+    const seen = new Set();
+    const days = [];
+    for (const entry of daysIn) {
+      const day = String(entry?.day ?? entry?.day_of_week ?? "").trim().toLowerCase().slice(0, 3);
+      if (!BUSINESS_DAYS.includes(day)) {
+        actionFail(`hours day must be one of: ${BUSINESS_DAYS.join(", ")}.`);
+      }
+      if (seen.has(day)) actionFail(`hours.days lists ${day} twice.`);
+      seen.add(day);
+      const modeRaw = String(entry?.mode ?? "specific_hours").trim().toLowerCase();
+      if (modeRaw === "closed") continue; // a closed day is simply omitted
+      const mode = BUSINESS_HOUR_MODES[modeRaw];
+      if (!mode) {
+        actionFail("hours mode must be one of: specific_hours, open_24h, appointment_only, closed.");
+      }
+      if (mode === "specific_hours") {
+        const open = businessMinutes(entry.open_time ?? entry.openTimeInMinutes ?? entry.open);
+        const close = businessMinutes(entry.close_time ?? entry.closeTimeInMinutes ?? entry.close);
+        if (open === null || close === null) {
+          actionFail(`hours for ${day} need open_time and close_time (minutes from midnight or "HH:MM").`);
+        }
+        if (close <= open) actionFail(`hours for ${day}: close_time must be after open_time.`);
+        days.push({ day, mode, openTimeInMinutes: String(open), closeTimeInMinutes: String(close) });
+      } else {
+        days.push({ day, mode });
+      }
+    }
+    props.hours = { timezone, days };
+  }
+  if (!Object.keys(props).length) {
+    if (ignored.includes("category") && ignored.length === 1) {
+      actionFail("Business category cannot be changed from Karobar (WhatsApp does not allow it here) — change it in the WhatsApp Business app. It is shown read-only.");
+    }
+    if (ignored.includes("name") && ignored.length === 1) {
+      actionFail("Use the profile-name action to change the business name.");
+    }
+    actionFail("Nothing to update: send at least one of address, description, email, websites, hours.");
+  }
+  return { props, ignored };
+}
+
+// ProductCreate/ProductUpdate (Types/Product.d.ts). Images are optional
+// base64 (images: [base64|{base64}] or image_base64) decoded to Buffers
+// — WAMediaUpload accepts a Buffer. Price must be a finite number >= 0;
+// currency a 3-letter code (default PKR, the shop's currency).
+export function buildProductPayload(body = {}, { forCreate = true } = {}) {
+  const name = reqString(body.name, "name", 255).trim();
+  const price = Number(body.price);
+  if (body.price === undefined || body.price === null || body.price === ""
+    || !Number.isFinite(price) || price < 0) {
+    actionFail("price must be a number of 0 or more.");
+  }
+  const currency = String(body.currency || "PKR").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    actionFail("currency must be a 3-letter code (for example PKR).");
+  }
+  const payload = {
+    name,
+    description: optString(body.description, "description", 2048),
+    price,
+    currency,
+    isHidden: Boolean(body.is_hidden ?? body.isHidden ?? false),
+    images: [],
+  };
+  const retailerId = optString(body.retailer_id ?? body.retailerId, "retailer_id", 255).trim();
+  if (retailerId) payload.retailerId = retailerId;
+  const url = optString(body.url, "url", 512).trim();
+  if (url) {
+    try { new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`); }
+    catch { actionFail("url is not a valid web address."); }
+    payload.url = url;
+  }
+  const imageInputs = [];
+  if (body.images !== undefined) {
+    if (!Array.isArray(body.images)) actionFail("images must be a list of base64 images.");
+    imageInputs.push(...body.images);
+  }
+  if (body.image_base64) imageInputs.push(body.image_base64);
+  if (imageInputs.length > 10) actionFail("A product can have at most 10 images.");
+  payload.images = imageInputs.map((img, i) => decodeBase64Payload(
+    typeof img === "string" ? img : img?.base64,
+    { field: `images[${i}]`, maxBytes: 5 * 1024 * 1024 },
+  ));
+  if (forCreate) {
+    const origin = String(body.origin_country_code ?? body.originCountryCode ?? "").trim().toUpperCase();
+    if (origin && !/^[A-Z]{2}$/.test(origin)) {
+      actionFail("origin_country_code must be a 2-letter country code (for example PK).");
+    }
+    payload.originCountryCode = origin || undefined;
+  }
+  return payload;
+}
+
+// Product (Types/Product.d.ts) -> contract shape; unknown fields are
+// dropped rather than echoed raw.
+export function normalizeProduct(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const price = Number(raw.price);
+  return {
+    id: raw.id != null ? String(raw.id) : null,
+    name: typeof raw.name === "string" ? raw.name : null,
+    description: typeof raw.description === "string" ? raw.description : null,
+    price: Number.isFinite(price) ? price : null,
+    currency: typeof raw.currency === "string" ? raw.currency : null,
+    retailer_id: raw.retailerId ?? null,
+    url: raw.url ?? null,
+    is_hidden: Boolean(raw.isHidden),
+    availability: raw.availability ?? null,
+    image_urls: raw.imageUrls && typeof raw.imageUrls === "object" ? raw.imageUrls : {},
+    review_status: raw.reviewStatus && typeof raw.reviewStatus === "object" ? raw.reviewStatus : {},
+  };
+}
+
+export function normalizeCatalogCollection(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    id: raw.id != null ? String(raw.id) : null,
+    name: typeof raw.name === "string" ? raw.name : null,
+    status: raw.status && typeof raw.status === "object"
+      ? { status: raw.status.status ?? null, can_appeal: Boolean(raw.status.canAppeal) }
+      : null,
+    products: (Array.isArray(raw.products) ? raw.products : [])
+      .map(normalizeProduct).filter(Boolean),
+  };
+}
+
+// QuickReplyAction (protococktail IQuickReplyAction + optional
+// timestamp for edits). Manual saved replies only — nothing here sends.
+export function buildQuickReply(body = {}) {
+  const shortcut = reqString(body.shortcut, "shortcut", 64).trim();
+  if (/\s/.test(shortcut)) actionFail("shortcut cannot contain spaces (for example: price).");
+  const message = reqString(body.message, "message", 4096);
+  const quickReply = { shortcut, message };
+  if (body.keywords !== undefined) {
+    if (!Array.isArray(body.keywords)) actionFail("keywords must be a list of words.");
+    if (body.keywords.length > 10) actionFail("keywords has too many entries (max 10).");
+    quickReply.keywords = body.keywords.map((k) => {
+      const word = String(k || "").trim();
+      if (!word || word.length > 64) actionFail("Each keyword must be 1 to 64 characters.");
+      return word;
+    });
+  }
+  const labelIds = body.associated_label_ids ?? body.associatedLabelIds;
+  if (labelIds !== undefined) {
+    if (!Array.isArray(labelIds)) actionFail("associated_label_ids must be a list of label ids.");
+    quickReply.associatedLabelIds = labelIds.map((id) => String(id));
+  }
+  if (body.timestamp !== undefined && body.timestamp !== null && body.timestamp !== "") {
+    quickReply.timestamp = String(body.timestamp);
+  }
+  return quickReply;
+}
+
+// LabelActionBody (Types/Label.d.ts). A new label without an id gets a
+// timestamp id (WhatsApp label ids are numeric strings) which the
+// caller returns so the UI can reference it afterwards.
+export function buildLabel(body = {}, { now = Date.now() } = {}) {
+  const deleted = Boolean(body.deleted ?? false);
+  const name = deleted
+    ? optString(body.name, "name", 100).trim()
+    : reqString(body.name, "name", 100).trim();
+  const color = body.color === undefined ? 0 : Number(body.color);
+  if (!Number.isInteger(color) || color < 0 || color > 19) {
+    actionFail("color must be a whole number between 0 and 19.");
+  }
+  const rawId = body.label_id ?? body.id;
+  const id = rawId === undefined || rawId === null || rawId === ""
+    ? String(now)
+    : String(rawId).trim();
+  if (!id || id.length > 64) actionFail("label_id is invalid.");
+  const label = { id, color, deleted };
+  if (name) label.name = name;
+  const predefined = body.predefined_id ?? body.predefinedId;
+  if (predefined !== undefined && predefined !== null) {
+    const n = Number(predefined);
+    if (!Number.isInteger(n) || n < 0) actionFail("predefined_id must be a whole number of 0 or more.");
+    label.predefinedId = n;
+  }
+  return label;
+}
+
+function requireLabelId(body) {
+  const raw = body.label_id ?? body.labelId;
+  const id = raw === undefined || raw === null ? "" : String(raw).trim();
+  if (!id || id.length > 64) actionFail("label_id is required.");
+  return id;
+}
+
+// ---------------------------------------------------------------------------
+// Action executor. `sock` is the Baileys socket (fake in tests).
+// `resolveTarget({phone, jid})` -> { jid } | { error } is injected by the
+// agent (its onWhatsApp-backed resolver); the default here is the pure
+// explicit-JID / phone-construction fallback used in tests.
+// `ownJid` is our linked account JID (profile photo target).
+// `onSent(sentMessage)` lets the agent remember outbound messages for
+// Baileys retries. Returns { message_id?, data? }; throws ActionError
+// (422) for every caller-facing failure, including socket errors wrapped
+// with the action name — the HTTP layer never returns a bare 500 for
+// /action, per the shared contract.
+// ---------------------------------------------------------------------------
+const MESSAGE_CONTENT_ACTIONS = new Set([
+  "send-text", "react", "edit", "delete-everyone", "pin-message",
+  "forward", "send-media", "send-poll", "send-location", "send-contact",
+]);
+const CHAT_MODIFY_ACTIONS = new Set([
+  "star", "delete-for-me", "chat-archive", "chat-mute", "chat-pin",
+  "chat-clear", "chat-delete", "mark-unread", "mark-read",
+]);
+const PRESENCE_TYPES = ["available", "unavailable", "composing", "recording", "paused"];
+
+function defaultResolveTarget({ phone, jid }) {
+  const explicit = normalizeActionJid(jid);
+  if (explicit) return { jid: explicit };
+  const fromPhone = phoneToJid(phone);
+  if (fromPhone) return { jid: fromPhone };
+  return { error: "Recipient phone number or jid is required." };
+}
+
+export async function executeWhatsAppAction({
+  sock,
+  body = {},
+  resolveTarget = defaultResolveTarget,
+  ownJid = null,
+  ownName = null,
+  accountType = "unknown",
+  coverPhotoId = null,
+  onSent = null,
+} = {}) {
+  const action = String(body?.action || "").trim();
+  if (!action) actionFail("action is required.");
+  if (UNSUPPORTED_WHATSAPP_ACTIONS[action]) actionFail(UNSUPPORTED_WHATSAPP_ACTIONS[action]);
+  if (!WHATSAPP_ACTIONS.includes(action)) {
+    actionFail(`Unknown WhatsApp action "${action.slice(0, 64)}".`);
+  }
+  // Business-only: a definitively-personal account refuses every action.
+  // 'unknown' (detection inconclusive) is allowed — see detectAccountType.
+  if (accountType === "personal") actionFail(PERSONAL_ACCOUNT_MESSAGE);
+  if (!sock) actionFail("WhatsApp is not connected.");
+
+  const need = (fn) => {
+    if (typeof sock[fn] !== "function") {
+      actionFail(`"${action}" is not supported by this WhatsApp library build (${fn} missing).`);
+    }
+    return sock[fn].bind(sock);
+  };
+
+  const target = async () => {
+    const resolved = await resolveTarget({ phone: body.phone, jid: body.jid });
+    if (!resolved?.jid) actionFail(resolved?.error || "Recipient phone number or jid is required.");
+    return resolved.jid;
+  };
+
+  const groupTarget = async () => {
+    const jid = await target();
+    if (!isGroupJid(jid)) actionFail("A group jid (…@g.us) is required for this action.");
+    return jid;
+  };
+
+  const newsletterTarget = async () => {
+    // Bare newsletter ids are accepted for newsletter actions only (a bare
+    // digit string is unambiguous there, unlike group vs phone).
+    const raw = String(body.jid || "").trim();
+    if (/^\d+$/.test(raw)) return `${raw}@newsletter`;
+    const jid = await target();
+    if (!isNewsletterJid(jid)) actionFail("A newsletter jid (…@newsletter) is required for this action.");
+    return jid;
+  };
+
+  const send = async (jid, content, options = {}) => {
+    const sent = await need("sendMessage")(jid, content, options);
+    try { onSent?.(sent); } catch { /* remembering must never fail a send */ }
+    return { message_id: sent?.key?.id || null };
+  };
+
+  try {
+    // --- Message-shaped actions (sendMessage content) ---
+    if (MESSAGE_CONTENT_ACTIONS.has(action)) {
+      const jid = await target();
+      const { content, options } = buildActionContent(action, body, { jid });
+      return await send(jid, content, options);
+    }
+
+    // --- Chat-shaped actions (chatModify app-state patches) ---
+    if (CHAT_MODIFY_ACTIONS.has(action)) {
+      const jid = await target();
+      await need("chatModify")(buildChatModification(action, body, jid), jid);
+      return {};
+    }
+
+    switch (action) {
+      case "block":
+      case "unblock": {
+        const jid = await target();
+        if (!jid.endsWith("@s.whatsapp.net") && !jid.endsWith("@lid")) {
+          actionFail("Only a contact (phone number) can be blocked or unblocked.");
+        }
+        await need("updateBlockStatus")(jid, action);
+        return { data: { jid, blocked: action === "block" } };
+      }
+      case "blocklist": {
+        const list = await need("fetchBlocklist")();
+        return { data: (Array.isArray(list) ? list : []).filter((j) => typeof j === "string" && j) };
+      }
+      case "disappearing": {
+        const jid = await target();
+        const { content } = buildActionContent(action, body, { jid }); // validates duration
+        if (isGroupJid(jid)) {
+          // Groups take the group-settings path, not a protocol message.
+          await need("groupToggleEphemeral")(jid, content.disappearingMessagesInChat);
+          return { data: { jid, duration_seconds: content.disappearingMessagesInChat } };
+        }
+        const sent = await send(jid, content);
+        return { ...sent, data: { jid, duration_seconds: content.disappearingMessagesInChat } };
+      }
+      case "group-create": {
+        const subject = reqString(body.subject, "subject", 100).trim();
+        const { jids } = requirePhoneList(body.participants, { field: "participants" });
+        const meta = await need("groupCreate")(subject, jids);
+        if (!meta?.id) actionFail("WhatsApp did not return the new group. Try again.");
+        return { data: { jid: meta.id, subject: meta.subject || subject } };
+      }
+      case "group-participants": {
+        const jid = await groupTarget();
+        const op = String(body.op || "").trim().toLowerCase();
+        if (!["add", "remove", "promote", "demote"].includes(op)) {
+          actionFail("op must be one of: add, remove, promote, demote.");
+        }
+        const { jids } = requirePhoneList(body.participants, { field: "participants" });
+        const results = await need("groupParticipantsUpdate")(jid, jids, op);
+        return {
+          data: {
+            jid,
+            op,
+            results: (Array.isArray(results) ? results : []).map((r) => ({
+              jid: r?.jid || null,
+              status: r?.status || null,
+            })),
+          },
+        };
+      }
+      case "group-subject": {
+        const jid = await groupTarget();
+        const subject = reqString(body.subject, "subject", 100).trim();
+        await need("groupUpdateSubject")(jid, subject);
+        return { data: { jid, subject } };
+      }
+      case "group-description": {
+        const jid = await groupTarget();
+        const description = optString(body.description, "description", 2048);
+        // Empty string clears the description (Baileys: undefined = remove).
+        await need("groupUpdateDescription")(jid, description.trim() ? description : undefined);
+        return { data: { jid, description: description.trim() ? description : null } };
+      }
+      case "group-leave": {
+        const jid = await groupTarget();
+        await need("groupLeave")(jid);
+        return { data: { jid } };
+      }
+      case "group-invite-code": {
+        const jid = await groupTarget();
+        const code = await need("groupInviteCode")(jid);
+        if (!code) actionFail("WhatsApp did not return an invite code (you may not be a group admin).");
+        return { data: { jid, code, url: `https://chat.whatsapp.com/${code}` } };
+      }
+      case "group-join": {
+        let code = reqString(body.code, "code", 512).trim();
+        const urlMatch = code.match(/chat\.whatsapp\.com\/([A-Za-z0-9]+)/);
+        if (urlMatch) code = urlMatch[1];
+        if (!/^[A-Za-z0-9]{10,64}$/.test(code)) actionFail("code must be a WhatsApp group invite code or invite link.");
+        const jid = await need("groupAcceptInvite")(code);
+        if (!jid) actionFail("WhatsApp did not accept the invite code (it may have expired or been revoked).");
+        return { data: { jid } };
+      }
+      case "group-setting": {
+        const jid = await groupTarget();
+        const setting = String(body.setting || "").trim().toLowerCase();
+        if (!["announcement", "not_announcement", "locked", "unlocked"].includes(setting)) {
+          actionFail("setting must be one of: announcement, not_announcement, locked, unlocked.");
+        }
+        await need("groupSettingUpdate")(jid, setting);
+        return { data: { jid, setting } };
+      }
+      case "group-metadata": {
+        const jid = await groupTarget();
+        const meta = await need("groupMetadata")(jid);
+        if (!meta) actionFail("WhatsApp did not return group details.");
+        return {
+          data: {
+            jid: meta.id || jid,
+            subject: meta.subject || null,
+            description: meta.desc || null,
+            size: meta.size ?? (Array.isArray(meta.participants) ? meta.participants.length : null),
+            announce: Boolean(meta.announce),
+            restrict: Boolean(meta.restrict),
+            ephemeral_duration: meta.ephemeralDuration ?? null,
+            participants: (Array.isArray(meta.participants) ? meta.participants : []).map((p) => ({
+              jid: p?.id || null,
+              admin: p?.admin || (p?.isSuperAdmin ? "superadmin" : p?.isAdmin ? "admin" : null),
+            })),
+          },
+        };
+      }
+      case "broadcast-send": {
+        // Honest broadcast: Baileys 7.1.1 has no broadcast-list API, so
+        // each recipient gets an individual message (exactly what the
+        // recipient sees from a real broadcast list). Sequential sends,
+        // per-recipient failures reported — never a fake all-sent.
+        const text = reqString(body.text, "text", 65536);
+        const { phones } = requirePhoneList(body.recipients, {
+          field: "recipients", max: MAX_BROADCAST_RECIPIENTS,
+        });
+        let sent = 0;
+        const failed = [];
+        for (const phone of phones) {
+          try {
+            const resolved = await resolveTarget({ phone });
+            if (!resolved?.jid) throw new Error(resolved?.error || "unresolvable");
+            const msg = await need("sendMessage")(resolved.jid, { text });
+            try { onSent?.(msg); } catch { /* ignore */ }
+            sent += 1;
+          } catch {
+            failed.push(phone);
+          }
+        }
+        return { data: { sent, failed } };
+      }
+      case "status-post": {
+        const { jids } = requirePhoneList(body.recipients, {
+          field: "recipients", max: MAX_STATUS_RECIPIENTS,
+        });
+        const { content } = buildActionContent(action, body, { jid: "status@broadcast" });
+        const options = { statusJidList: jids };
+        const bg = optString(body.background_color, "background_color", 32).trim();
+        if (bg) options.backgroundColor = bg;
+        if (body.font != null) {
+          const font = Number(body.font);
+          if (!Number.isInteger(font) || font < 0 || font > 10) actionFail("font must be a whole number between 0 and 10.");
+          options.font = font;
+        }
+        const sent = await send("status@broadcast", content, options);
+        return { ...sent, data: { recipients: jids.length } };
+      }
+      case "profile-name": {
+        const name = reqString(body.name, "name", 25).trim();
+        await need("updateProfileName")(name);
+        return { data: { name } };
+      }
+      case "profile-status": {
+        const status = optString(body.status, "status", 139);
+        if (body.status == null) actionFail("status is required (use an empty string to clear it).");
+        await need("updateProfileStatus")(status);
+        return { data: { status } };
+      }
+      case "profile-photo": {
+        const me = normalizeActionJid(ownJid);
+        if (!me) actionFail("WhatsApp is not connected.");
+        const buffer = decodeBase64Payload(body.base64, { field: "base64", maxBytes: 5 * 1024 * 1024 });
+        await need("updateProfilePicture")(me, buffer);
+        return {};
+      }
+      case "profile-photo-remove": {
+        const me = normalizeActionJid(ownJid);
+        if (!me) actionFail("WhatsApp is not connected.");
+        await need("removeProfilePicture")(me);
+        return {};
+      }
+      case "privacy-get": {
+        const raw = await need("fetchPrivacySettings")(true);
+        return { data: normalizePrivacySettings(raw) };
+      }
+      case "privacy-set": {
+        const key = String(body.key || "").trim().toLowerCase();
+        const value = normalizePrivacyValue(key, body.value);
+        await need(PRIVACY_ACTIONS[key].fn)(value);
+        return { data: { key, value } };
+      }
+      case "presence": {
+        const type = String(body.type || "").trim().toLowerCase();
+        if (!PRESENCE_TYPES.includes(type)) {
+          actionFail(`type must be one of: ${PRESENCE_TYPES.join(", ")}.`);
+        }
+        let jid = null;
+        if (body.jid || body.phone) jid = await target();
+        if (!jid && ["composing", "recording", "paused"].includes(type)) {
+          actionFail(`A chat (jid or phone) is required for ${type} presence.`);
+        }
+        await need("sendPresenceUpdate")(type, jid || undefined);
+        return { data: { type, jid } };
+      }
+      case "reject-call": {
+        const callId = reqString(body.call_id, "call_id", 256).trim();
+        const fromJid = normalizeActionJid(body.from_jid);
+        if (!fromJid) actionFail("from_jid must be the caller's WhatsApp jid.");
+        await need("rejectCall")(callId, fromJid);
+        return {};
+      }
+      case "newsletter-create": {
+        const name = reqString(body.name, "name", 100).trim();
+        const description = optString(body.description, "description", 512);
+        const meta = await need("newsletterCreate")(name, description || undefined);
+        if (!meta?.id) actionFail("WhatsApp did not return the new channel. Try again.");
+        return {
+          data: {
+            jid: meta.id,
+            name: meta.name || name,
+            description: meta.description || description || null,
+            invite: meta.invite || null,
+          },
+        };
+      }
+      case "newsletter-follow":
+      case "newsletter-unfollow":
+      case "newsletter-mute":
+      case "newsletter-unmute": {
+        const jid = await newsletterTarget();
+        const fn = {
+          "newsletter-follow": "newsletterFollow",
+          "newsletter-unfollow": "newsletterUnfollow",
+          "newsletter-mute": "newsletterMute",
+          "newsletter-unmute": "newsletterUnmute",
+        }[action];
+        await need(fn)(jid);
+        return { data: { jid } };
+      }
+      case "newsletter-react": {
+        const jid = await newsletterTarget();
+        const serverId = reqString(
+          body.server_id == null ? "" : String(body.server_id), "server_id", 64,
+        ).trim();
+        if (typeof body.emoji !== "string") actionFail("emoji is required (use an empty string to remove a reaction).");
+        if (body.emoji.length > 64) actionFail("emoji is too long.");
+        await need("newsletterReactMessage")(jid, serverId, body.emoji);
+        return { data: { jid, server_id: serverId } };
+      }
+      case "community-create": {
+        const subject = reqString(body.subject, "subject", 100).trim();
+        const description = optString(body.body, "body", 2048);
+        const meta = await need("communityCreate")(subject, description);
+        if (!meta?.id) actionFail("WhatsApp did not return the new community. Try again.");
+        return { data: { jid: meta.id, subject: meta.subject || subject } };
+      }
+      case "community-leave": {
+        const raw = String(body.jid || "").trim();
+        const jid = normalizeActionJid(raw) || (await target());
+        if (!isGroupJid(jid)) actionFail("A community jid (…@g.us) is required for this action.");
+        await need("communityLeave")(jid);
+        return { data: { jid } };
+      }
+      // --- WhatsApp Business (2026-12-18) ---
+      case "business-profile-get": {
+        const me = normalizeActionJid(ownJid);
+        if (!me) actionFail("WhatsApp is not connected.");
+        const raw = await need("getBusinessProfile")(me);
+        const profile = normalizeBusinessProfile(raw, { name: ownName });
+        return {
+          data: {
+            ...profile,
+            account_type: profile.is_business ? "business" : "personal",
+          },
+        };
+      }
+      case "business-profile-update": {
+        const { props, ignored } = buildBusinessProfileUpdate(body);
+        // Baileys' own spelling (updateBussinesProfile) — verified 7.1.1.
+        await need("updateBussinesProfile")(props);
+        return {
+          data: {
+            updated: Object.keys(props),
+            ...(ignored.includes("category")
+              ? { category_read_only: true, category_note: "Business category is read-only here — change it in the WhatsApp Business app." }
+              : {}),
+            ...(ignored.includes("name")
+              ? { name_note: "Business name was not changed here — use the profile-name action." }
+              : {}),
+          },
+        };
+      }
+      case "business-cover-photo": {
+        const buffer = decodeBase64Payload(body.base64, {
+          field: "base64", maxBytes: 5 * 1024 * 1024,
+        });
+        const id = await need("updateCoverPhoto")(buffer);
+        return { data: { cover_photo_id: id == null ? null : String(id) } };
+      }
+      case "business-cover-remove": {
+        // Baileys removeCoverPhoto(id) needs the cover id; the profile
+        // payload does not expose it in 7.1.1, so it must come from the
+        // caller or from the agent's last cover-photo upload.
+        const rawId = body.cover_photo_id ?? body.id ?? coverPhotoId;
+        const id = rawId === undefined || rawId === null ? "" : String(rawId).trim();
+        if (!id) {
+          actionFail("cover_photo_id is required to remove the cover photo (WhatsApp does not report the current cover id here — upload a cover photo from Karobar first, or remove it in the WhatsApp Business app).");
+        }
+        await need("removeCoverPhoto")(id);
+        return { data: { cover_photo_id: id, removed: true } };
+      }
+      case "catalog-get": {
+        const me = normalizeActionJid(ownJid);
+        if (!me) actionFail("WhatsApp is not connected.");
+        const limitRaw = body.limit === undefined ? 50 : Number(body.limit);
+        if (!Number.isInteger(limitRaw) || limitRaw < 1 || limitRaw > 100) {
+          actionFail("limit must be a whole number between 1 and 100.");
+        }
+        const cursor = optString(body.cursor, "cursor", 512).trim();
+        const catalog = await need("getCatalog")({
+          jid: me, limit: limitRaw, ...(cursor ? { cursor } : {}),
+        });
+        let collections = [];
+        let collectionsError = null;
+        if (typeof sock.getCollections === "function") {
+          try {
+            const raw = await sock.getCollections(me, limitRaw);
+            collections = (Array.isArray(raw?.collections) ? raw.collections : [])
+              .map(normalizeCatalogCollection).filter(Boolean);
+          } catch (err) {
+            // Products are the answer; a collections failure is reported,
+            // not allowed to sink the whole catalog read.
+            collectionsError = String(err?.message || err).slice(0, 200);
+          }
+        }
+        return {
+          data: {
+            products: (Array.isArray(catalog?.products) ? catalog.products : [])
+              .map(normalizeProduct).filter(Boolean),
+            next_cursor: catalog?.nextPageCursor ?? null,
+            collections,
+            ...(collectionsError ? { collections_error: collectionsError } : {}),
+          },
+        };
+      }
+      case "product-create": {
+        const payload = buildProductPayload(body, { forCreate: true });
+        const product = await need("productCreate")(payload);
+        return { data: { product: normalizeProduct(product) } };
+      }
+      case "product-update": {
+        const rawId = body.product_id ?? body.id;
+        const productId = rawId === undefined || rawId === null ? "" : String(rawId).trim();
+        if (!productId || productId.length > 128) actionFail("product_id is required.");
+        const payload = buildProductPayload(body, { forCreate: false });
+        const product = await need("productUpdate")(productId, payload);
+        return { data: { product: normalizeProduct(product) } };
+      }
+      case "product-delete": {
+        const idsIn = Array.isArray(body.product_ids) ? body.product_ids
+          : (body.product_id ?? body.id) !== undefined ? [body.product_id ?? body.id] : null;
+        if (!idsIn || !idsIn.length) actionFail("product_id (or product_ids) is required.");
+        if (idsIn.length > 100) actionFail("product_ids has too many entries (max 100).");
+        const ids = idsIn.map((v) => String(v ?? "").trim());
+        if (ids.some((id) => !id || id.length > 128)) actionFail("Every product id must be a non-empty id.");
+        const result = await need("productDelete")(ids);
+        return { data: { deleted: Number(result?.deleted) || 0, product_ids: ids } };
+      }
+      case "quick-reply-save": {
+        const quickReply = buildQuickReply(body);
+        await need("addOrEditQuickReply")(quickReply);
+        return {
+          data: {
+            shortcut: quickReply.shortcut,
+            ...(quickReply.timestamp ? { timestamp: quickReply.timestamp } : {}),
+          },
+        };
+      }
+      case "quick-reply-remove": {
+        const raw = body.timestamp;
+        const timestamp = raw === undefined || raw === null ? "" : String(raw).trim();
+        if (!timestamp) actionFail("timestamp is required to remove a quick reply.");
+        await need("removeQuickReply")(timestamp);
+        return { data: { timestamp, removed: true } };
+      }
+      case "label-save": {
+        const label = buildLabel(body);
+        // addLabel(jid, body): the jid does not enter the syncd index
+        // (label_edit + label id) — pass our own JID when known.
+        await need("addLabel")(normalizeActionJid(ownJid) || "", label);
+        return { data: { label } };
+      }
+      case "label-chat-add":
+      case "label-chat-remove": {
+        const jid = await target();
+        const labelId = requireLabelId(body);
+        await need(action === "label-chat-add" ? "addChatLabel" : "removeChatLabel")(jid, labelId);
+        return { data: { jid, label_id: labelId, labeled: action === "label-chat-add" } };
+      }
+      case "label-message-add":
+      case "label-message-remove": {
+        const jid = await target();
+        const labelId = requireLabelId(body);
+        const messageId = reqString(
+          body.target_id ?? body.provider_message_id ?? body.message_id, "message_id", 128,
+        ).trim();
+        await need(action === "label-message-add" ? "addMessageLabel" : "removeMessageLabel")(
+          jid, messageId, labelId,
+        );
+        return {
+          data: {
+            jid, message_id: messageId, label_id: labelId,
+            labeled: action === "label-message-add",
+          },
+        };
+      }
+      default:
+        actionFail(`Unknown WhatsApp action "${action}".`);
+    }
+  } catch (err) {
+    if (err instanceof ActionError) throw err;
+    // Socket/protocol failure: surface WhatsApp's reason, capped, with no
+    // payload echo (bodies must never reach logs or error strings).
+    const detail = String(err?.message || err || "unknown error").slice(0, 300);
+    throw new ActionError(`WhatsApp ${action} failed: ${detail}`);
   }
 }

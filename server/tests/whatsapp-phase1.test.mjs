@@ -643,3 +643,49 @@ test('photos: duplicate delivery still refreshes the stored photo; refresh-photo
   const anon = await api(`/api/whatsapp/contacts/${phone}/refresh-photo`, { method: 'POST' });
   assert.equal(anon.status, 401);
 });
+
+// --- Calls + Status tabs (2026-12-18): call signalling history and the
+// 24h status feed grouped by author.
+test('calls/status: call events upsert history; status feed groups by author, expires after 24h', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const call = (status, ts) => api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'call', provider_message_id: 'CALL-1', call_id: 'CALL-1',
+      from_jid: '923001234567@s.whatsapp.net', phone: '923001234567',
+      call_status: status, is_video: 1, direction: 'incoming', message_timestamp: ts,
+    },
+  });
+  assert.equal((await call('offer', now - 60)).status, 200);
+  assert.equal((await call('timeout', now - 30)).status, 200);
+  const calls = await api('/api/whatsapp/calls', { token: bearer });
+  assert.equal(calls.status, 200, JSON.stringify(calls.json));
+  assert.equal(calls.json.can_call, false);
+  const row = calls.json.data.find((c) => c.call_id === 'CALL-1');
+  assert.ok(row, 'call row stored');
+  assert.equal(row.status, 'timeout');
+  assert.equal(row.missed, true);
+  assert.equal(row.ringing, false);
+  assert.equal(Number(row.is_video), 1);
+
+  const statusMsg = (id, participant, name, body, ts, direction = 'inbound') => api('/api/whatsapp/agent/events', {
+    method: 'POST', key: AGENT_KEY,
+    body: {
+      event_type: 'message', provider_message_id: id, remote_jid: 'status@broadcast',
+      phone: '', account_phone: '923000000001', direction, message_type: 'text',
+      body, push_name: name, participant_phone: participant,
+      participant_jid: participant ? `${participant}@s.whatsapp.net` : null,
+      message_timestamp: ts, status: 'received',
+    },
+  });
+  assert.equal((await statusMsg('STATUS-1', '923001234567', 'Test Customer', 'Open today', now - 120)).status, 200);
+  assert.equal((await statusMsg('STATUS-2', '923001234567', 'Test Customer', 'New stock', now - 60)).status, 200);
+  assert.equal((await statusMsg('STATUS-OLD', '923009999999', 'Old', 'Expired', now - 25 * 3600)).status, 200);
+  const feed = await api('/api/whatsapp/status-feed', { token: bearer });
+  assert.equal(feed.status, 200, JSON.stringify(feed.json));
+  const group = feed.json.data.find((g) => g.phone === '923001234567');
+  assert.ok(group, 'status grouped by author');
+  assert.equal(group.updates.length, 2);
+  assert.equal(group.updates[0].body, 'Open today');
+  assert.ok(!feed.json.data.some((g) => g.phone === '923009999999'), 'expired status hidden');
+});
