@@ -829,6 +829,8 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
 
     val placeOrder = {
         formError = when {
+            !state.catalogue.profile.orderingEnabled ->
+                "Online ordering is paused by the pharmacy right now. Please call the pharmacy to place your order."
             name.isBlank() -> "Please enter your name."
             phone.trim().length < 10 -> "Please enter a valid mobile number."
             fulfilment == Fulfilment.DELIVERY && address.isBlank() ->
@@ -1021,7 +1023,8 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
 
         Button(
             onClick = { placeOrder() },
-            enabled = !state.submitting && state.cart.isNotEmpty(),
+            enabled = !state.submitting && state.cart.isNotEmpty()
+                && state.catalogue.profile.orderingEnabled,
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
@@ -1031,7 +1034,10 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                 Spacer(Modifier.width(10.dp))
                 Text("Sending order…")
             } else {
-                Text("Place order")
+                Text(
+                    if (state.catalogue.profile.orderingEnabled) "Place order"
+                    else "Ordering paused"
+                )
             }
         }
         // Scroll room so the last field can rise above the keyboard.

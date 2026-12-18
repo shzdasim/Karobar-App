@@ -37,10 +37,21 @@ router.get('/customer-app/settings', requirePerm('customer_app.settings'),
 router.put('/customer-app/settings', requirePerm('customer_app.settings'),
   async (req, res, next) => {
     try {
-      return res.json(await customerAppSettings.updateSettings(req.body || {}, {
+      const settings = await customerAppSettings.updateSettings(req.body || {}, {
         userId: req.user?.id ?? null,
         terminalId: req.terminal?.id ?? null,
-      }));
+      });
+      // Ordering ON is a watcher trigger: if the relay watcher is
+      // down (config arrived after boot, earlier start failed), this
+      // save must bring it up so pending orders import — never leave
+      // "ordering on, watcher down" stranded (2026-12-18).
+      let watcherRunning = customerAppWatcher.isWatcherStarted();
+      if (settings.ordering_enabled) {
+        watcherRunning = await customerAppWatcher
+          .ensureCustomerAppWatcher({}, 'ordering-enabled')
+          .catch(() => false);
+      }
+      return res.json({ ...settings, watcher_running: watcherRunning });
     } catch (e) {
       if (e.status === 422 && e.errors) return validationError(res, e.errors);
       return next(e);
@@ -59,7 +70,11 @@ router.post('/customer-app/publish', requirePerm('customer_app.settings'),
           userId: req.user?.id ?? null,
           terminalId: req.terminal?.id ?? null,
         });
+      const watcherRunning = await customerAppWatcher
+        .ensureCustomerAppWatcher({}, 'catalogue-publish')
+        .catch(() => false);
       return res.json({
+        watcher_running: watcherRunning,
         version: manifest.version,
         published_at: manifest.published_at,
         product_count: manifest.product_count,
@@ -93,6 +108,14 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
   async (req, res, next) => {
     try {
       const settings = await customerAppSettings.getSettings();
+      // Opening Settings is a self-heal trigger: config present but
+      // watcher down starts it now instead of only reporting it.
+      if (resolveRelayMode() === 'firebase'
+        && !customerAppWatcher.isWatcherStarted()) {
+        await customerAppWatcher
+          .ensureCustomerAppWatcher({}, 'settings-connect-info')
+          .catch(() => false);
+      }
       const firebaseStatus = await bookerFirebase.getStatus().catch(() => null);
       let firestoreRules = null;
       try {
@@ -108,6 +131,10 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         relay_mode: resolveRelayMode(),
         firebase_configured: isFirebaseConfigured(),
         watcher_running: customerAppWatcher.isWatcherStarted(),
+        watcher_state: resolveRelayMode() !== 'firebase'
+          ? 'no_config'
+          : (customerAppWatcher.isWatcherStarted() ? 'running' : 'down'),
+        watcher_health: customerAppWatcher.getWatcherHealth(),
         otp_watcher_running: customerAppOtp.isCustomerOtpWatcherStarted(),
         ordering_enabled: settings.ordering_enabled,
         project_id: firebaseStatus?.project_id
@@ -138,6 +165,36 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
           metadata_fields: ['storage_path', 'file_name', 'content_type',
             'size_bytes', 'uploaded_at'],
         },
+      });
+    } catch (e) { return next(e); }
+  });
+
+// Manual watcher restart (Settings → Customer App connection).
+// Stop + start + pending drain; returns the same status shape the
+// Settings tab renders so the UI updates without a page reload.
+router.post('/customer-app/watcher/restart',
+  requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const running = await customerAppWatcher
+        .restartCustomerAppWatcher()
+        .catch(() => false);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_watcher', entityId: 0,
+        action: 'restarted',
+        reason: `Customer app order watcher manually restarted `
+          + `(running: ${running}, relay: ${resolveRelayMode()})`,
+        before: null, after: { running },
+      }).catch(() => {});
+      return res.json({
+        watcher_running: running,
+        watcher_state: resolveRelayMode() !== 'firebase'
+          ? 'no_config' : (running ? 'running' : 'down'),
+        relay_mode: resolveRelayMode(),
+        firebase_configured: isFirebaseConfigured(),
+        watcher_health: customerAppWatcher.getWatcherHealth(),
       });
     } catch (e) { return next(e); }
   });

@@ -389,6 +389,12 @@ test('watcher: invalid order stamped failed with customer-readable error; orderi
   });
   assert.deepEqual(heldOutcome, { outcome: 'held', reason: 'ordering_disabled' });
   assert.equal(mock.docData('customer_order_status', 'uuid-relay-held'), null);
+  // Held orders must be VISIBLE in watcher health (desk/settings
+  // banners) — never a silent pending pile (2026-12-18).
+  const health = watcher.getWatcherHealth();
+  assert.equal(health.held_reasons['doc-held'], 'ordering_disabled');
+  assert.ok(health.held_count >= 1);
+  assert.match(health.last_error, /phone_invalid/);
   watcher.stopCustomerAppWatcher(); // clears the retry timer
 });
 
@@ -434,6 +440,74 @@ test('watcher start: onSnapshot pending docs import sequentially', async () => {
     mock.docData('customer_order_status', 'uuid-relay-live').status, 'received');
   watcher.stopCustomerAppWatcher();
   assert.equal(watcher.isWatcherStarted(), false);
+});
+
+test('watcher ensure: config-after-boot starts watcher and drains stuck pending order; concurrent ensure = one listener', async () => {
+  watcher.stopCustomerAppWatcher();
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const data = orderDoc({
+    doc_id: 'doc-stuck', idempotency_key: 'uuid-relay-stuck',
+    customer: { name: 'Stuck Patient', phone: '0321 1112223', address: 'House 1', area: null },
+  });
+  const { doc_id, ...body } = data;
+  mock.seed('customer_orders', doc_id, body);
+  // Boot happened with no config (watcher down, order pending).
+  assert.equal(watcher.isWatcherStarted(), false);
+  const results = await Promise.all([
+    watcher.ensureCustomerAppWatcher({ relay }, 'config-saved'),
+    watcher.ensureCustomerAppWatcher({ relay }, 'ordering-enabled'),
+    watcher.ensureCustomerAppWatcher({ relay }, 'supervisor'),
+  ]);
+  assert.deepEqual(results, [true, true, true]);
+  assert.equal(mock.listeners.length, 1, 'no double listeners');
+  await waitFor(
+    () => mock.docData('customer_orders', 'doc-stuck')?.relay_status === 'imported',
+    'stuck order drained on ensure');
+  assert.equal(watcher.getWatcherHealth().last_start_reason, 'config-saved');
+  watcher.stopCustomerAppWatcher();
+});
+
+test('watcher restart: manual restart imports pending; ordering-off hold releases when ordering opens', async () => {
+  const mock = new MockFirestore();
+  const relay = new relayMod.FirebaseRelayAdapter({ db: mock });
+  const data = orderDoc({
+    doc_id: 'doc-restart', idempotency_key: 'uuid-relay-restart',
+    customer: { name: 'Restart Patient', phone: '0321 4445556', address: 'House 2', area: null },
+  });
+  const { doc_id, ...body } = data;
+  mock.seed('customer_orders', doc_id, body);
+  // Ordering OFF: watcher runs, order held pending (not failed).
+  dbq('UPDATE customer_app_settings SET ordering_enabled = 0 WHERE id = 1;');
+  try {
+    assert.equal(await watcher.restartCustomerAppWatcher({ relay }), true);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(mock.docData('customer_orders', 'doc-restart').relay_status, 'pending');
+    assert.ok(watcher.getWatcherHealth().held_count >= 1);
+    // Ordering ON + ensure (settings-save trigger): held order imports.
+    dbq('UPDATE customer_app_settings SET ordering_enabled = 1 WHERE id = 1;');
+    watcher.stopCustomerAppWatcher();
+    assert.equal(
+      await watcher.ensureCustomerAppWatcher({ relay }, 'ordering-enabled'), true);
+    await waitFor(
+      () => mock.docData('customer_orders', 'doc-restart')?.relay_status === 'imported',
+      'held order imports after ordering on');
+  } finally {
+    dbq('UPDATE customer_app_settings SET ordering_enabled = 1 WHERE id = 1;');
+    watcher.stopCustomerAppWatcher();
+  }
+});
+
+test('watcher restart endpoint: permission-gated, returns status shape', async () => {
+  assert.equal(
+    (await api(plainToken, '/api/customer-app/watcher/restart', { method: 'POST' })).status,
+    403);
+  const r = await api(adminToken, '/api/customer-app/watcher/restart', { method: 'POST' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.relay_mode, 'file'); // pinned test server: no config
+  assert.equal(r.json.watcher_state, 'no_config');
+  assert.equal(r.json.watcher_running, false);
+  assert.ok(r.json.watcher_health);
 });
 
 test('connect-info: permission-gated, public config only, no secrets', async () => {

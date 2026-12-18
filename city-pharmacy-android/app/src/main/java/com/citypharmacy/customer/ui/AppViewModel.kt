@@ -1115,6 +1115,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val repository = repo ?: return
         val s = _state.value
         if (s.cart.isEmpty() || s.submitting) return
+        if (!s.catalogue.profile.orderingEnabled) {
+            _state.update {
+                it.copy(submitError =
+                    "Online ordering is paused by the pharmacy right now. " +
+                        "Please call the pharmacy to place your order.")
+            }
+            return
+        }
         if (s.cartHasNarcotic &&
             (s.uploadedPrescriptionFiles.isEmpty() || s.hasUnfinishedPrescriptionUploads)
         ) {

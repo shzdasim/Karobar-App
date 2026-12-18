@@ -31,6 +31,9 @@ const { serialize, paginate, pageParams } = require('../helpers');
 const svc = require('../services/customerAppOrders');
 const rxFiles = require('../services/customerAppPrescriptions');
 const { syncOrderStatus } = require('../services/customerAppStatus');
+const customerAppWatcher = require('../services/customerAppWatcher');
+const customerAppSettings = require('../services/customerAppSettings');
+const { resolveRelayMode } = require('../services/customerAppRelay');
 const { serializeOrder, loadOrder } = require('../services/bookerOrders');
 
 const router = express.Router();
@@ -200,6 +203,20 @@ router.get('/customer-app/orders', async (req, res, next) => {
     const body = paginate(req, Number(cnt.n), out, perPage, page);
     body.counts = counts;
     body.channel = channel;
+    // Relay health on the desk list itself (2026-12-18): staff with
+    // only orders.view must still see WHY app orders are not arriving
+    // (ordering OFF / watcher down / held pending) instead of a bare
+    // "No orders here yet". Best-effort: never fail the list for it.
+    if (canCustomer) {
+      try {
+        const settings = await customerAppSettings.getSettings();
+        body.relay_health = {
+          relay_mode: resolveRelayMode(),
+          ordering_enabled: Boolean(settings.ordering_enabled),
+          ...customerAppWatcher.getWatcherHealth(),
+        };
+      } catch { body.relay_health = null; }
+    }
     return res.json(serialize(body));
   } catch (e) { return next(e); }
 });

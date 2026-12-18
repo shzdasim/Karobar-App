@@ -43,6 +43,46 @@ const RETRY_MAX_MS = 5 * 60 * 1000;
 let started = false;
 let unsubscribe = null;
 let activeRelay = null;
+// Health surfaced to Settings + Online Orders desk (2026-12-18: an
+// order sat pending in Firestore while the desk showed 0 and nothing
+// anywhere said why). Every failure path below stamps this; the UI
+// reads it via getWatcherHealth(). Console-only errors are banned
+// for relay failures from here on.
+const health = {
+  listener_error: null, listener_error_at: null,
+  last_import_at: null, last_import_reference: null,
+  last_error: null, last_error_at: null,
+  held: {}, // docId -> reason (ordering_disabled / transient / ...)
+  restart_attempts: 0,
+  last_start_attempt_at: null, last_started_at: null, last_start_reason: null,
+};
+let restartTimer = null;
+let startArgs = null; // { relay, deps } for listener-error restart
+let startingPromise = null; // concurrent ensure/start share one attempt
+let supervisorTimer = null;
+
+function stampError(message) {
+  health.last_error = String(message || 'unknown error');
+  health.last_error_at = new Date().toISOString();
+}
+
+function getWatcherHealth() {
+  return {
+    started,
+    listener_error: health.listener_error,
+    listener_error_at: health.listener_error_at,
+    last_import_at: health.last_import_at,
+    last_import_reference: health.last_import_reference,
+    last_error: health.last_error,
+    last_error_at: health.last_error_at,
+    held_count: Object.keys(health.held).length,
+    held_reasons: { ...health.held },
+    restart_attempts: health.restart_attempts,
+    last_start_attempt_at: health.last_start_attempt_at,
+    last_started_at: health.last_started_at,
+    last_start_reason: health.last_start_reason,
+  };
+}
 const retryTimers = new Map(); // docId -> timer
 const retryAttempts = new Map(); // docId -> count
 
@@ -99,11 +139,14 @@ async function handleOrderData(data, relay, deps = {}) {
     settings = await getSettings();
   } catch (e) {
     console.error('[customer-app] settings read failed, order held pending:', e.message);
+    health.held[docId] = 'settings-unavailable';
+    stampError(`settings read failed: ${e.message}`);
     scheduleRetry(docId, relay, deps);
     return { outcome: 'held', reason: 'settings-unavailable' };
   }
   if (!settings.ordering_enabled) {
     // Kill switch: hold, do not fail. Retried until ordering opens.
+    health.held[docId] = 'ordering_disabled';
     scheduleRetry(docId, relay, deps);
     return { outcome: 'held', reason: 'ordering_disabled' };
   }
@@ -156,10 +199,14 @@ async function handleOrderData(data, relay, deps = {}) {
         return { outcome: 'held', reason: 'stamp-failed' };
       }
       clearRetry(docId);
+      delete health.held[docId];
+      stampError(`order rejected at import: ${e.code} — ${e.message}`);
       console.log(`[customer-app] order doc ${docId} rejected at import: ${e.code}`);
       return { outcome: 'failed', code: e.code };
     }
     console.error('[customer-app] order import failed (held pending):', e.message);
+    health.held[docId] = 'transient-import-failure';
+    stampError(`order import failed: ${e.message}`);
     scheduleRetry(docId, relay, deps);
     return { outcome: 'held', reason: 'transient' };
   }
@@ -231,6 +278,9 @@ async function handleOrderData(data, relay, deps = {}) {
     scheduleRetry(docId, relay, deps);
     return { outcome: 'imported-unstamped', reference: result.reference };
   }
+  delete health.held[docId];
+  health.last_import_at = new Date().toISOString();
+  health.last_import_reference = result.reference;
   console.log(`[customer-app] order ${result.reference} imported from relay`
     + (result.already_submitted ? ' (idempotent replay)' : ''));
   return {
@@ -241,35 +291,107 @@ async function handleOrderData(data, relay, deps = {}) {
   };
 }
 
-async function startCustomerAppWatcher({ relay = null, deps = {} } = {}) {
+async function startCustomerAppWatcher(args = {}) {
   if (started) return true;
+  if (startingPromise) return startingPromise;
+  startingPromise = doStartCustomerAppWatcher(args)
+    .finally(() => { startingPromise = null; });
+  return startingPromise;
+}
+
+// Idempotent desired-state entry point: every trigger that means
+// "Firebase may now be usable" calls this — boot, Bookers-page config
+// save, ordering toggled ON, catalogue publish, Settings page load,
+// supervisor tick, manual restart. 2026-12-18 root cause: start was
+// single-shot at boot/config-save; one failure (or config appearing
+// after boot in a build without the save-restart) left started=false
+// forever, orders pending in Firestore, desk at 0, no retry, no
+// button. ensure* + supervisor make "config present but watcher
+// down" a transient, self-healing state instead of a stranded one.
+async function ensureCustomerAppWatcher(args = {}, reason = 'ensure') {
+  if (started) return true;
+  return startCustomerAppWatcher({ ...args, reason });
+}
+
+async function restartCustomerAppWatcher(args = {}) {
+  const keepArgs = (args.relay || args.deps) ? args : (startArgs || {});
+  stopCustomerAppWatcher({ keepSupervisor: true });
+  return startCustomerAppWatcher({ ...keepArgs, reason: 'manual-restart' });
+}
+
+// Periodic self-heal: if Firebase config exists and the watcher is
+// down for any reason, start it. No-op in file-relay mode.
+function startCustomerAppWatcherSupervisor(intervalMs = 60 * 1000) {
+  if (supervisorTimer) return supervisorTimer;
+  supervisorTimer = setInterval(() => {
+    if (!started) {
+      ensureCustomerAppWatcher({}, 'supervisor').catch((e) => {
+        stampError(`relay watcher supervisor start failed: ${e.message}`);
+      });
+    }
+  }, intervalMs);
+  if (supervisorTimer.unref) supervisorTimer.unref();
+  return supervisorTimer;
+}
+
+function stopCustomerAppWatcherSupervisor() {
+  if (supervisorTimer) { clearInterval(supervisorTimer); supervisorTimer = null; }
+}
+
+async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'start' } = {}) {
+  if (started) return true;
+  startArgs = { relay, deps };
+  health.last_start_attempt_at = new Date().toISOString();
+  health.last_start_reason = reason;
   if (!relay && resolveRelayMode() !== 'firebase') {
+    stampError('relay watcher not started — file relay mode '
+      + '(Firebase not configured on the Bookers page)');
     console.log('[customer-app] relay watcher not started — file relay mode '
       + '(configure Firebase on the Bookers page or set CUSTOMER_APP_RELAY=firebase)');
     return false;
   }
   const adapter = relay || new FirebaseRelayAdapter();
   let chain = Promise.resolve();
+  const enqueue = (data) => {
+    chain = chain
+      .then(() => handleOrderData(data, adapter, deps))
+      .catch((e) => console.error('[customer-app] order handler error:', e.message));
+    return chain;
+  };
   try {
     unsubscribe = await adapter.watchPendingOrders((docSnap) => {
-      const data = { doc_id: docSnap.id, ...(docSnap.data() || {}) };
-      chain = chain
-        .then(() => handleOrderData(data, adapter, deps))
-        .catch((e) => console.error('[customer-app] order handler error:', e.message));
+      enqueue({ doc_id: docSnap.id, ...(docSnap.data() || {}) });
     }, (err) => {
       console.error('[customer-app] relay listener error:', err.message);
+      health.listener_error = err.message;
+      health.listener_error_at = new Date().toISOString();
+      stampError(`relay listener error: ${err.message}`);
+      scheduleWatcherRestart();
     });
   } catch (e) {
     console.error('[customer-app] relay watcher failed to start:', e.message);
+    stampError(`relay watcher failed to start: ${e.message}`);
+    scheduleWatcherRestart();
     return false;
   }
   activeRelay = adapter;
   started = true;
-  console.log('[customer-app] relay watcher started (collection customer_orders)');
-  // WhatsApp OTP watcher rides the same firebase-mode start/stop
-  // (boot, Bookers-page save/disconnect restarts). Its failure never
-  // takes the order watcher down: OTP requests then sit pending and
-  // expire as desktop-offline instead of sending.
+  health.listener_error = null;
+  health.listener_error_at = null;
+  health.last_started_at = new Date().toISOString();
+  console.log(`[customer-app] relay watcher started (collection customer_orders, ${reason})`);
+  // Drain anything already pending (e.g. Malik's stuck order): the
+  // listener's initial 'added' events normally cover this, but an
+  // explicit queue read makes start-import guaranteed and testable.
+  // Idempotent import makes double-delivery harmless.
+  if (typeof adapter.readOrderQueue === 'function') {
+    adapter.readOrderQueue()
+      .then((docs) => { docs.forEach((doc) => enqueue(doc)); })
+      .catch((e) => {
+        stampError(`pending order drain failed: ${e.message}`);
+        console.error('[customer-app] pending order drain failed:', e.message);
+      });
+  }
   if (!relay || deps.otp) {
     try {
       const otpDeps = { ...(deps.otp || {}) };
@@ -277,12 +399,35 @@ async function startCustomerAppWatcher({ relay = null, deps = {} } = {}) {
       await otpService.startCustomerOtpWatcher(otpDeps);
     } catch (e) {
       console.error('[customer-otp] watcher failed to start:', e.message);
+      stampError(`OTP watcher failed to start: ${e.message}`);
     }
   }
   return true;
 }
 
-function stopCustomerAppWatcher() {
+function scheduleWatcherRestart() {
+  if (restartTimer) return;
+  health.restart_attempts += 1;
+  const delay = Math.min(RETRY_BASE_MS * 2 ** (health.restart_attempts - 1), RETRY_MAX_MS);
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    const args = startArgs || {};
+    // Tear down the dead listener without wiping held-order retries.
+    if (unsubscribe) { try { unsubscribe(); } catch { /* gone */ } unsubscribe = null; }
+    started = false;
+    activeRelay = null;
+    startCustomerAppWatcher(args).catch((e) => {
+      stampError(`relay watcher restart failed: ${e.message}`);
+      scheduleWatcherRestart();
+    });
+  }, delay);
+  if (restartTimer.unref) restartTimer.unref();
+}
+
+function stopCustomerAppWatcher({ keepSupervisor = false } = {}) {
+  if (!keepSupervisor) stopCustomerAppWatcherSupervisor();
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+  startArgs = null;
   otpService.stopCustomerOtpWatcher();
   if (unsubscribe) {
     try { unsubscribe(); } catch { /* already gone */ }
@@ -297,7 +442,12 @@ function stopCustomerAppWatcher() {
 
 module.exports = {
   startCustomerAppWatcher,
+  ensureCustomerAppWatcher,
+  restartCustomerAppWatcher,
+  startCustomerAppWatcherSupervisor,
+  stopCustomerAppWatcherSupervisor,
   stopCustomerAppWatcher,
   isWatcherStarted,
+  getWatcherHealth,
   handleOrderData,
 };

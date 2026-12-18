@@ -310,9 +310,13 @@ const server = app.listen(PORT, '0.0.0.0', () => {
   // firebase, or unset with the shop Firebase project configured —
   // like the Booker watcher); file-relay shops boot exactly as
   // Phase 1. Non-fatal on failure.
-  require('./services/customerAppWatcher').startCustomerAppWatcher().catch((e) => {
+  const customerAppWatcher = require('./services/customerAppWatcher');
+  customerAppWatcher.ensureCustomerAppWatcher({}, 'boot').catch((e) => {
     console.error('[customer-app] relay watcher failed to start:', e.message);
   });
+  // Self-heal: config saved after boot / a failed first start must
+  // not strand pending orders until someone restarts Karobar.
+  customerAppWatcher.startCustomerAppWatcherSupervisor();
   // Multi-terminal Phase 1B: TLS listener + mDNS discovery follow the
   // server-mode flag (on => both up, off => standalone, nothing extra
   // listening). Non-fatal on failure; status shows in Server Dashboard.

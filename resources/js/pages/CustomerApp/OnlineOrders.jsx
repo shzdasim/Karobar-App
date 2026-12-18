@@ -81,6 +81,9 @@ export default function OnlineOrders() {
   // Ordering switch state for the OFF banner (null = unknown / no
   // settings permission — then no banner, desk works as before).
   const [orderingEnabled, setOrderingEnabled] = useState(null);
+  // Relay health from the desk list response (no settings permission
+  // needed): why app orders may not be arriving.
+  const [relayHealth, setRelayHealth] = useState(null);
   const firstLoadRef = useRef(true);
 
   // usePageTitle (not a bare document.title effect): DashboardLayout's
@@ -119,6 +122,7 @@ export default function OnlineOrders() {
       setTotal(Number(data?.total || 0));
       setLastPage(Math.max(1, Number(data?.last_page || 1)));
       setCounts(data?.counts || null);
+      if (data?.relay_health) setRelayHealth(data.relay_health);
       setHasLoaded(true);
     } catch (err) {
       if (!silent) {
@@ -217,15 +221,47 @@ export default function OnlineOrders() {
         </div>
       </GlassCard>
 
-      {orderingEnabled === false && (
+      {(orderingEnabled === false || relayHealth?.ordering_enabled === false) && (
         <GlassCard className="p-4 border-l-4" style={{ borderLeftColor: "#B45309" }}>
           <p className="text-sm font-bold text-gray-900 dark:text-white">
-            Customer ordering is OFF
+            Customer ordering is OFF — app orders are held, not imported
           </p>
           <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
-            Customers cannot place new orders right now. Orders already
-            received below can still be finished. Turn ordering on in{" "}
+            Orders placed in the app wait safely and import automatically
+            once ordering is turned on in{" "}
             <Link to="/settings" className="font-bold underline">Settings → Customer App</Link>.
+            {relayHealth?.held_count > 0 && (
+              <> {relayHealth.held_count} order(s) are waiting right now.</>
+            )}
+          </p>
+        </GlassCard>
+      )}
+
+      {relayHealth && relayHealth.ordering_enabled !== false
+        && (relayHealth.relay_mode !== "firebase" || !relayHealth.started
+          || relayHealth.listener_error || relayHealth.held_count > 0) && (
+        <GlassCard className="p-4 border-l-4" style={{ borderLeftColor: "#e11d48" }}>
+          <p className="text-sm font-bold text-gray-900 dark:text-white">
+            App orders are not reaching this desk
+          </p>
+          <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+            {relayHealth.relay_mode !== "firebase"
+              ? "Firebase is not configured on this computer (Bookers page), so the order watcher is not running. "
+              : !relayHealth.started
+                ? "The Firebase order watcher is not running on this computer. "
+                : relayHealth.listener_error
+                  ? `The Firebase order listener hit an error and is restarting: ${relayHealth.listener_error}. `
+                  : ""}
+            {relayHealth.held_count > 0 && (
+              <>{relayHealth.held_count} order(s) are waiting to import. </>
+            )}
+            {relayHealth.last_error && (
+              <>Last error: {relayHealth.last_error}
+                {relayHealth.last_error_at
+                  ? ` (${new Date(relayHealth.last_error_at).toLocaleString()})` : ""}. </>
+            )}
+            Check <Link to="/settings" className="font-bold underline">Settings → Customer App</Link>
+            {" "}for the connection status.
           </p>
         </GlassCard>
       )}

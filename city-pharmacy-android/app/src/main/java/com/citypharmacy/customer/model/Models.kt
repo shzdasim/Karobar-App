@@ -67,6 +67,11 @@ data class ShopProfile(
     val deliveryFee: Double? = null,
     val freeDeliveryAbove: Double? = null,
     val minimumOrder: Double? = null,
+    // Published by desktop Settings -> Customer App. Default true so
+    // older snapshots without the field keep ordering; when the shop
+    // turns ordering OFF the app must say so instead of placing an
+    // order the desktop silently holds (2026-12-18).
+    val orderingEnabled: Boolean = true,
 )
 
 data class Catalogue(
@@ -146,7 +151,7 @@ data class OrderStatus(
             "delivered" -> "Delivered"
             "ready_for_pickup" -> "Ready for pickup"
             "cancelled" -> "Cancelled"
-            "rejected" -> "Could not be accepted"
+            "rejected", "failed" -> "Could not be accepted — please call the pharmacy"
             else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
         }
 }

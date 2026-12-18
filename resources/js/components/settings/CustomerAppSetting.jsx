@@ -105,6 +105,7 @@ export default function CustomerAppSetting() {
   const [blockPhone, setBlockPhone] = useState("");
   const [blockReason, setBlockReason] = useState("");
   const [blockBusy, setBlockBusy] = useState(false);
+  const [watcherBusy, setWatcherBusy] = useState(false);
 
   const set = (name, value) => setForm((s) => ({ ...s, [name]: value }));
 
@@ -154,6 +155,25 @@ export default function CustomerAppSetting() {
   }, []);
 
   useEffect(() => { load(); loadBlocklist(); }, [load, loadBlocklist]);
+
+  const restartWatcher = async () => {
+    if (watcherBusy) return;
+    setWatcherBusy(true);
+    try {
+      const { data } = await axios.post("/api/customer-app/watcher/restart");
+      if (data?.watcher_running) {
+        toast.success("Order watcher restarted — waiting app orders will import now.");
+      } else {
+        toast.error("Order watcher still not running — check the Firebase setup on the Bookers page.");
+      }
+    } catch (err) {
+      apiErrorMessages(err, "Could not restart the order watcher.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setWatcherBusy(false);
+      loadConnectInfo();
+    }
+  };
 
   const addBlockedPhone = async () => {
     if (blockBusy || !blockPhone.trim()) return;
@@ -426,6 +446,32 @@ export default function CustomerAppSetting() {
                       : "Local file relay — configure Firebase on the Bookers page to connect the Android app"
                     : "Loading…"}
                 </p>
+                {connectInfo?.watcher_health && (
+                  <p>
+                    <span className="font-bold text-gray-900 dark:text-slate-100">Order import:</span>{" "}
+                    {connectInfo.watcher_health.last_import_at
+                      ? `last order ${connectInfo.watcher_health.last_import_reference || ""} imported ${new Date(connectInfo.watcher_health.last_import_at).toLocaleString()}`
+                      : "no app order imported yet on this computer"}
+                    {connectInfo.watcher_health.held_count > 0
+                      ? ` — ${connectInfo.watcher_health.held_count} order(s) waiting (${Object.values(connectInfo.watcher_health.held_reasons || {}).join(", ")})`
+                      : ""}
+                  </p>
+                )}
+                {connectInfo?.watcher_health?.last_error && (
+                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                    Last relay error: {connectInfo.watcher_health.last_error}
+                    {connectInfo.watcher_health.last_error_at
+                      ? ` (${new Date(connectInfo.watcher_health.last_error_at).toLocaleString()})` : ""}
+                  </p>
+                )}
+                {connectInfo?.relay_mode === "firebase" && !connectInfo.watcher_running && (
+                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                    Firebase is configured but the order watcher is DOWN —
+                    app orders will not reach the Online Orders desk.
+                    Press Restart watcher below; if it stays down, check
+                    the Firebase setup on the Bookers page.
+                  </p>
+                )}
                 {connectInfo?.relay_mode === "firebase" && !connectInfo.web_config && (
                   <p className="font-semibold text-rose-600 dark:text-rose-400">
                     Firebase web config is missing — save it on the Bookers page so the Android app can connect.
@@ -443,6 +489,15 @@ export default function CustomerAppSetting() {
                   <code>server/firestore.rules</code> into Firestore Rules —
                   merge with the Booker rules, do not replace them.
                 </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    className="products-action shrink-0"
+                    disabled={watcherBusy}
+                    onClick={restartWatcher}
+                  >
+                    {watcherBusy ? "Restarting watcher…" : "Restart watcher"}
+                  </button>
                 {connectInfo?.web_config && (
                   <button
                     type="button"
@@ -461,6 +516,7 @@ export default function CustomerAppSetting() {
                     Copy connect info (JSON)
                   </button>
                 )}
+                </div>
               </div>
             </Section>
 

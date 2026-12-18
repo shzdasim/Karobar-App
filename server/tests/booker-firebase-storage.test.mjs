@@ -79,3 +79,23 @@ test('matching Android project saves with no warning; disconnect removes key', a
   await bookerFirebase.disconnectUiConfig();
   assert.ok(!fs.existsSync(bookerFirebase.uiKeyPath()), 'key file removed');
 });
+
+test('concurrent ensureDb shares one init (boot watcher race regression)', async () => {
+  // Cold state like packaged-app boot: key file on disk, no Admin
+  // app yet. bookerWatcher + customerAppWatcher both ensureDb()
+  // concurrently; before the fix the second init threw
+  // 'app already exists' and teardown killed the winner, so the
+  // customer order watcher never started after a restart.
+  await bookerFirebase.disconnectUiConfig().catch(() => {});
+  const keyPath = bookerFirebase.uiKeyPath();
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+  fs.writeFileSync(keyPath, JSON.stringify(
+    fakeServiceAccount('karobar-app-399ae')), { mode: 0o600 });
+  const [a, b] = await Promise.all([
+    bookerFirebase.ensureDb(), bookerFirebase.ensureDb(),
+  ]);
+  assert.ok(a && b && a === b, 'both watchers get the same live db');
+  assert.equal(bookerFirebase.getInitError(), null);
+  assert.ok(bookerFirebase.getDb(), 'db survives concurrent ensure');
+  await bookerFirebase.disconnectUiConfig();
+});

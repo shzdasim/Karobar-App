@@ -78,6 +78,7 @@ let app = null;
 let db = null;
 let initError = null;
 let active = null; // { source: 'ui' | 'env', projectId, clientEmail }
+let initPromise = null; // concurrent ensureDb() shares ONE init (see init)
 
 // ---- Validation (never include key material in an error message) --------
 
@@ -236,6 +237,22 @@ async function teardown() {
 async function init() {
   // Already up: nothing to do.
   if (db && app) return db;
+  // ROOT CAUSE 2026-12-18 (watcher never running after restart):
+  // boot starts bookerWatcher and customerAppWatcher concurrently;
+  // both called ensureDb()->init(). Two racing inits: first
+  // initializeApp('booker') wins, second throws "app already
+  // exists", its catch teardown() deleted the winner's app and
+  // nulled db — customer watcher start then failed with
+  // not-configured and (pre-fix) never retried. Deterministic on
+  // every restart; config save worked only because that route
+  // starts the watchers sequentially. Share one init promise.
+  if (initPromise) return initPromise;
+  initPromise = doInit().finally(() => { initPromise = null; });
+  return initPromise;
+}
+
+async function doInit() {
+  if (db && app) return db;
   initError = null;
   let creds;
   try {
@@ -268,6 +285,7 @@ async function init() {
 // Rebuild the Admin SDK from the current credential source (called after a
 // save/disconnect). The caller stops the watcher first and restarts it after.
 async function reconnect() {
+  if (initPromise) await initPromise.catch(() => {});
   await teardown();
   initError = null;
   return init();
