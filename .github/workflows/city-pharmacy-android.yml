@@ -184,3 +184,89 @@ jobs:
             echo "Deleting stale asset: $name"
             gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
           done
+
+  # Real-device screenshots on GitHub's KVM runners (Malik, 2026-12-18).
+  # Separate non-blocking job: the signed APK already published inside
+  # build-android, so a screenshot failure can never block a release.
+  emulator-screenshots:
+    needs: build-android
+    if: ${{ !cancelled() && needs.build-android.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tall-1080x2400
+            width: 1080
+            height: 2400
+            density: 420
+          - name: small-720x1280
+            width: 720
+            height: 1280
+            density: 320
+    steps:
+      - name: Download published APK artifact (no rebuild, no secrets)
+        uses: actions/download-artifact@v4
+        with:
+          name: city-pharmacy-android-${{ needs.build-android.outputs.version }}
+          path: apk
+
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator and capture guest screens
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            mkdir -p screenshots
+            adb shell wm size ${{ matrix.width }}x${{ matrix.height }}
+            adb shell wm density ${{ matrix.density }}
+            adb install -r apk/CityPharmacy-Android.apk
+            adb shell am start -n com.citypharmacy.customer/.MainActivity
+            sleep 8
+            adb exec-out screencap -p > screenshots/01-onboarding.png
+            adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+            adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1 || true
+            python3 - <<'PY'
+            import re, subprocess, sys
+            try:
+                xml = open('/tmp/ui.xml', encoding='utf-8', errors='ignore').read()
+            except Exception:
+                xml = ''
+            for label in ('Skip', 'SKIP', 'Browse as guest', 'Get Started', 'GET STARTED'):
+                m = re.search(r'text="' + re.escape(label) + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+                if m:
+                    x = (int(m.group(1)) + int(m.group(3))) // 2
+                    y = (int(m.group(2)) + int(m.group(4))) // 2
+                    subprocess.run(['adb', 'shell', 'input', 'tap', str(x), str(y)])
+                    print('tapped', label, x, y)
+                    break
+            PY
+            sleep 5
+            adb exec-out screencap -p > screenshots/02-home.png
+            W=${{ matrix.width }}; H=${{ matrix.height }}; Y=$((H * 96 / 100))
+            adb shell input tap $((W * 30 / 100)) $Y; sleep 3
+            adb exec-out screencap -p > screenshots/03-deals.png
+            adb shell input tap $((W * 70 / 100)) $Y; sleep 3
+            adb exec-out screencap -p > screenshots/04-prescription.png
+            adb shell input tap $((W * 90 / 100)) $Y; sleep 3
+            adb exec-out screencap -p > screenshots/05-user-login.png
+            ls -la screenshots
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots-${{ matrix.name }}-${{ needs.build-android.outputs.version }}
+          path: screenshots/*.png
+          if-no-files-found: warn
