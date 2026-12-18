@@ -71,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -96,9 +97,26 @@ import com.citypharmacy.customer.model.QuantitySelection
 import com.citypharmacy.customer.model.SellOption
 import com.citypharmacy.customer.model.formatRs
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
+    // In-app updater: silent check on start, dialog over every screen
+    // (auth included) without blocking the flow underneath; Later is
+    // remembered per version. See ui/UpdateDialog.kt.
+    val updateController = rememberUpdateController()
+    LaunchedEffect(Unit) { updateController.silentCheck() }
+    Box(Modifier.fillMaxSize()) {
+        CityPharmacyContent(viewModel, firebaseConfigured, updateController)
+        UpdateDialogs(updateController)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CityPharmacyContent(
+    viewModel: AppViewModel,
+    firebaseConfigured: Boolean,
+    updateController: UpdateController,
+) {
     val state by viewModel.state.collectAsState()
 
     if (!firebaseConfigured) {
@@ -248,7 +266,7 @@ fun CityPharmacyApp(viewModel: AppViewModel, firebaseConfigured: Boolean) {
                 Screen.CART -> CartScreen(state, viewModel)
                 Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
                 Screen.STATUS -> StatusScreen(state, viewModel)
-                Screen.ACCOUNT -> AccountScreen(state, viewModel)
+                Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
             }
           }
         }
@@ -1154,7 +1172,11 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
 }
 
 @Composable
-private fun AccountScreen(state: UiState, viewModel: AppViewModel) {
+private fun AccountScreen(
+    state: UiState,
+    viewModel: AppViewModel,
+    updateController: UpdateController,
+) {
     val account = state.account
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -1234,6 +1256,30 @@ private fun AccountScreen(state: UiState, viewModel: AppViewModel) {
                     "Verification",
                     if (account?.phoneVerified == true) "WhatsApp verified" else "Not verified",
                 )
+            }
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            shape = RoundedCornerShape(20.dp),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("App", style = MaterialTheme.typography.titleMedium)
+                AccountDetailRow(
+                    "Version",
+                    updateController.currentVersionName.ifBlank { "—" },
+                )
+                OutlinedButton(
+                    onClick = { updateController.manualCheck() },
+                    enabled = !updateController.isChecking,
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(
+                        if (updateController.isChecking) "Checking…"
+                        else "Check for updates"
+                    )
+                }
             }
         }
         OutlinedButton(

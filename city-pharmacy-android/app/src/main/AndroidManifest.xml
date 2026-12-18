@@ -4,6 +4,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- In-app updater: lets the app hand a downloaded update APK to the
+         Android installer. The user still confirms every install, and on
+         Android 8+ must allow this app under "Install unknown apps" once. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Prescription photo capture delegates to the system camera app via
          ActivityResultContracts.TakePicture, so no CAMERA permission is
          requested. Camera is optional: gallery/PDF picking still works. -->
@@ -31,9 +36,11 @@
         </activity>
 
         <!-- Hands the system camera app one private capture file to write
-             (files/prescription_captures/, see res/xml/file_paths.xml).
-             Authority must stay "${applicationId}.fileprovider"; the UI
-             builds it as "${packageName}.fileprovider". -->
+             (files/prescription_captures/) and the Android installer one
+             downloaded update APK (cache/updates/); see
+             res/xml/file_paths.xml. Authority must stay
+             "${applicationId}.fileprovider"; the UI builds it as
+             "${packageName}.fileprovider". -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
