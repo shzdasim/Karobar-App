@@ -33,37 +33,67 @@ export function updateForecastRowPacks(rows, rowId, rawValue) {
   const inputStr = sanitizeOrderPacksInput(rawValue);
   const packs = parseOrderPacksValue(inputStr);
 
-  return rows.map((row) => {
+  let changed = false;
+  const next = rows.map((row) => {
     if (row._rowId !== rowId) return row;
     const packSize = Math.max(1, Number(row.pack_size || 1));
     const packPrice = Number(row.pack_price || 0);
+    const orderUnits = packs * packSize;
+    const orderAmount = packs * packPrice;
+    if (
+      row.order_packs_input === inputStr &&
+      Number(row.order_packs || 0) === packs &&
+      Number(row.order_units || 0) === orderUnits &&
+      Number(row.order_amount || 0) === orderAmount
+    ) {
+      return row;
+    }
+    changed = true;
     return {
       ...row,
       order_packs_input: inputStr,
       order_packs: packs,
-      order_units: packs * packSize,
-      order_amount: packs * packPrice,
+      order_units: orderUnits,
+      order_amount: orderAmount,
     };
   });
+  // Identity when nothing changed: a no-op edit must not churn `rows`
+  // (rerenders / window resets downstream can drop keyboard focus).
+  return changed ? next : rows;
 }
 
 /**
  * Normalize a row's editable input string on blur (e.g. "" -> "0").
  */
 export function finalizeForecastRowPacks(rows, rowId) {
-  return rows.map((row) => {
+  let changed = false;
+  const next = rows.map((row) => {
     if (row._rowId !== rowId) return row;
     const packs = Math.max(0, parseOrderPacksValue(row.order_packs_input ?? row.order_packs));
     const packSize = Math.max(1, Number(row.pack_size || 1));
     const packPrice = Number(row.pack_price || 0);
+    const orderUnits = packs * packSize;
+    const orderAmount = packs * packPrice;
+    if (
+      row.order_packs_input === String(packs) &&
+      Number(row.order_packs || 0) === packs &&
+      Number(row.order_units || 0) === orderUnits &&
+      Number(row.order_amount || 0) === orderAmount
+    ) {
+      return row;
+    }
+    changed = true;
     return {
       ...row,
       order_packs_input: String(packs),
       order_packs: packs,
-      order_units: packs * packSize,
-      order_amount: packs * packPrice,
+      order_units: orderUnits,
+      order_amount: orderAmount,
     };
   });
+  // Blur fires on every ArrowDown/Up row move; when the value was
+  // already normalized this must be a no-op, not a fresh `rows` array.
+  return changed ? next : rows;
 }
 
 /**
@@ -259,10 +289,3 @@ export function calculateRowScrollOffset({
 }
 
 
-/** Delta to add to page/ancestor scroll so row is inside viewport. */
-export function calculateViewportScrollOffset({trTop,trBottom,viewportHeight,topInset=76,bottomInset=20,padding=12}) {
-  const minTop=topInset+padding, maxBottom=viewportHeight-bottomInset-padding;
-  if (trBottom>maxBottom) return trBottom-maxBottom;
-  if (trTop<minTop) return trTop-minTop;
-  return 0;
-}
