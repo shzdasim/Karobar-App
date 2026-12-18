@@ -139,7 +139,7 @@ after(async () => {
 });
 
 
-test('summary: still-to-receive value over all open orders, cancelled/received excluded, partial counts remaining only', async () => {
+test('summary: still-to-receive over awaiting-delivery orders only, cancelled/received/partially-received excluded', async () => {
   const sup = makeSupplier();
   const today = new Date().toLocaleDateString('en-CA');
   const mkPo = (status, qty, price, disc = 0, expected = today) => {
@@ -151,23 +151,28 @@ test('summary: still-to-receive value over all open orders, cancelled/received e
   mkPo('ordered', 20, 50);            // 1000, 2 packs, due today
   mkPo('cancelled', 100, 50);         // excluded
   mkPo('received', 100, 50);          // excluded
-  const partial = mkPo('partially_received', 30, 50, 10); // gross 1350
+  const yesterday = new Date(Date.now() - 86400000).toLocaleDateString('en-CA');
+  const partial = mkPo('partially_received', 30, 50, 10, yesterday); // delivery arrived, short-supplied: NOT overdue, NOT still to receive
+  mkPo('ordered', 10, 100, 0, yesterday); // genuinely overdue awaiting delivery: +1000, +1 pack
   const itemId = Number(dbq(`SELECT id FROM purchase_order_items WHERE purchase_order_id=${partial};`));
   dbq(`INSERT INTO purchase_invoices (supplier_id, posted_number, posted_date, invoice_number, invoice_amount, total_amount, purchase_order_id, status)
        VALUES (${sup}, 'CV-1', '${DATE}', 'CV-1', 450, 450, ${partial}, 'posted');`);
   const piId = Number(dbq(`SELECT MAX(id) FROM purchase_invoices;`));
   dbq(`INSERT INTO purchase_invoice_items (purchase_invoice_id, product_id, purchase_order_item_id, pack_size, pack_quantity, unit_quantity, pack_purchase_price, unit_purchase_price, pack_sale_price, unit_sale_price, margin, sub_total, avg_price, quantity)
        VALUES (${piId}, ${prodA}, ${itemId}, 10, 1, 10, 500, 50, 1000, 100, 0, 500, 50, 10);`);
-  // remaining partial: 20 units * 50 * 0.9 = 900, 2 packs
+  // Malik 2026-12-18: partly received orders must not inflate the
+  // cards (110 phantom overdue). Only 'ordered' counts: 1000 due
+  // today + 1000 overdue = 2000, 3 packs, 2 active, 1 overdue.
   const r = await api('/api/purchase-orders?per_page=1');
   assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 300));
   assert.equal(r.json.data.length, 1, 'page size 1 proves summary is not page-local');
   const s = r.json.summary;
   assert.ok(s, 'summary present');
-  assert.equal(s.committed_value, 1900);
-  assert.equal(s.packs_in_pipeline, 4);
+  assert.equal(s.committed_value, 2000);
+  assert.equal(s.packs_in_pipeline, 3);
   assert.equal(s.active_orders, 2);
-  assert.equal(s.due_today_orders, 2);
+  assert.equal(s.due_today_orders, 1);
+  assert.equal(s.overdue_orders, 1);
   // supplier search narrows summary too
   const none = await api('/api/purchase-orders?supplier=NO-SUCH-SUPPLIER-XYZ');
   assert.equal(none.json.summary.committed_value, 0);

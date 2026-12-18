@@ -9,10 +9,11 @@ test('committed value card explains itself in plain words', () => {
   assert.match(page, /roughly the supplier bill to pay/);
   assert.doesNotMatch(page, /Committed Value|committed value/);
 });
-test('card uses server summary over all open orders, not the current page', () => {
+test('card uses server summary over awaiting-delivery orders, not the current page', () => {
   assert.match(page, /listing\?\.summary/);
   assert.match(page, /sum\.committed_value/);
-  assert.match(route, /status IN \('ordered', 'partially_received'\)/);
+  assert.match(route, /po\.status = 'ordered'/);
+  assert.doesNotMatch(route, /summaryWhere = \["po\.status IN/);
   assert.match(route, /committed_value/);
   assert.match(route, /packs_in_pipeline/);
 });

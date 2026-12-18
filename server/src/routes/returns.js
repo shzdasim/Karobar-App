@@ -49,7 +49,7 @@ router.param('id', (req, res, next, val) => {
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const toNum = (v) => (v === null || v === undefined || v === '' ? 0 : Number(v));
-const { deposit, withdraw, resolveAccount, METHOD_TYPE_MAP, piMethodLabel } = require('../routes/accounts');
+const { deposit, withdraw, resolveAccount, keepDrawerAsIs, recordDrawerSkip, METHOD_TYPE_MAP, piMethodLabel } = require('../routes/accounts');
 
 async function withTx(fn) {
   const conn = await pool.getConnection();
@@ -406,11 +406,15 @@ async function resolveReturnAccount(conn, ret) {
   return account;
 }
 
-async function postReturnCashMovement(conn, kind, ret, userId) {
+async function postReturnCashMovement(conn, kind, ret, userId, options = {}) {
   const amount = r2(toNum(ret.total));
   if (amount <= 0) return null;
   const method = ret.payment_method || 'cash';
   const account = await resolveReturnAccount(conn, ret);
+  // "No, Keep Drawer As-Is": no movement on a cash account. The edit
+  // also skips reversing the old movement, so the log still holds the
+  // amount actually moved and a later Yes edit settles it once.
+  if ((options.keepDrawer || options.skipCashMovement) && account.type === 'cash') return null;
   const label = piMethodLabel(method);
   if (kind === 'sale') {
     return withdraw(conn, account, amount, 'sale_return', ret.id, `${label} refund — Sale Return ${ret.posted_number}`, userId);
@@ -418,7 +422,7 @@ async function postReturnCashMovement(conn, kind, ret, userId) {
   return deposit(conn, account, amount, 'purchase_return', ret.id, `${label} refund received — Purchase Return ${ret.posted_number}`, userId);
 }
 
-async function reverseReturnCashMovement(conn, kind, ret, userId) {
+async function reverseReturnCashMovement(conn, kind, ret, userId, options = {}) {
   const origType = kind === 'sale' ? 'sale_return' : 'purchase_return';
   const revType = kind === 'sale' ? 'sale_return_reversal' : 'purchase_return_reversal';
   const [orig] = await conn.query(
@@ -432,6 +436,7 @@ async function reverseReturnCashMovement(conn, kind, ret, userId) {
   if (rev.length) return null; // this movement was already reversed
   const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [txn.account_id]);
   if (!acc) return null;
+  if ((options.keepDrawer || options.skipCashMovement) && acc.type === 'cash') return null;
   const amount = r2(Number(txn.amount));
   if (amount <= 0) return null;
   if (kind === 'sale') {
@@ -838,7 +843,7 @@ async function syncReturnAdvanceTaxEntry(conn, kind, ret, adv, userId) {
   });
 }
 
-async function applySaleReturnSettlement(conn, saleReturn, user) {
+async function applySaleReturnSettlement(conn, saleReturn, user, options = {}) {
   const mode = saleReturn.settlement_mode || 'cash_refund';
   let amount = r2(toNum(saleReturn.total));
   // Insurance (gap #7): on an insured invoice the patient only paid the
@@ -910,10 +915,10 @@ async function applySaleReturnSettlement(conn, saleReturn, user) {
     ['cash_refund', saleReturn.payment_method || 'cash', saleReturn.id]);
   saleReturn.settlement_mode = 'cash_refund';
   saleReturn.credited_amount = 0;
-  await postReturnCashMovement(conn, 'sale', { ...saleReturn, total: amount }, user?.id);
+  await postReturnCashMovement(conn, 'sale', { ...saleReturn, total: amount }, user?.id, options);
 }
 
-async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
+async function applyPurchaseReturnSettlement(conn, purchaseReturn, user, options = {}) {
   const mode = purchaseReturn.settlement_mode || 'cash_refund';
   const amount = r2(toNum(purchaseReturn.total));
   if (['credit_note', 'invoice_offset'].includes(mode)) {
@@ -931,21 +936,66 @@ async function applyPurchaseReturnSettlement(conn, purchaseReturn, user) {
   purchaseReturn.settlement_mode = 'cash_refund';
   purchaseReturn.credited_amount = 0;
   // Cash in Hand: the supplier returns the cash now.
-  await postReturnCashMovement(conn, 'purchase', purchaseReturn, user?.id);
+  await postReturnCashMovement(conn, 'purchase', purchaseReturn, user?.id, options);
 }
 
 // Revert settlement on update/delete: delete ledger + credit payment rows,
 // and reverse the cash movement when the old settlement refunded cash.
-async function revertSaleReturnSettlement(conn, saleReturn) {
+async function revertSaleReturnSettlement(conn, saleReturn, options = {}) {
   await deleteCustomerLedgerForSaleReturn(conn, saleReturn);
   if ((saleReturn.settlement_mode || 'cash_refund') === 'cash_refund') {
-    await reverseReturnCashMovement(conn, 'sale', saleReturn, saleReturn.user_id ?? null);
+    await reverseReturnCashMovement(conn, 'sale', saleReturn, saleReturn.user_id ?? null, options);
   }
 }
-async function revertPurchaseReturnSettlement(conn, purchaseReturn) {
+async function revertPurchaseReturnSettlement(conn, purchaseReturn, options = {}) {
   await deleteSupplierLedgerForPurchaseReturn(conn, purchaseReturn);
   if ((purchaseReturn.settlement_mode || 'cash_refund') === 'cash_refund') {
-    await reverseReturnCashMovement(conn, 'purchase', purchaseReturn, purchaseReturn.user_id ?? null);
+    await reverseReturnCashMovement(conn, 'purchase', purchaseReturn, purchaseReturn.user_id ?? null, options);
+  }
+}
+
+// Drawer-prompt delta path for return edits (Malik 2026-12-18): when the
+// operator answers "No, Keep Drawer As-Is", or an earlier No left a
+// drawer_skip marker, the cash leg settles by delta against the log
+// instead of revert-then-repost (which would catch the skipped
+// difference up on the next edit). Actual net = deposits-withdrawals on
+// the return's refs; skipped = signed drawer_skip sum; virtual net =
+// actual + skipped. No: record only the marker change, cash untouched.
+// Yes: move cash by exactly (target virtual - skipped) - actual, once.
+async function returnDrawerState(conn, kind, returnId, cashAccountId) {
+  const refs = kind === 'sale'
+    ? ['sale_return', 'sale_return_reversal', 'sale_return_update']
+    : ['purchase_return', 'purchase_return_reversal', 'purchase_return_update'];
+  const [rows] = await conn.query(
+    `SELECT type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
+      WHERE account_id = ? AND reference_id = ? AND reference_type IN (${refs.map(() => '?').join(',')})
+      GROUP BY type`,
+    [cashAccountId, returnId, ...refs]);
+  let actual = 0; let skipped = 0;
+  for (const r of rows) {
+    if (r.type === 'drawer_skip') skipped += Number(r.s);
+    else actual += r.type === 'deposit' ? Number(r.s) : -Number(r.s);
+  }
+  return { actual: r2(actual), skipped: r2(skipped), hasSkip: rows.some((r) => r.type === 'drawer_skip') };
+}
+async function settleReturnDrawerDelta(conn, kind, ret, { keepDrawer, targetTotal, cashRefund }, userId) {
+  const cashAccount = await resolveAccount(conn, null, 'cash');
+  const { actual, skipped } = await returnDrawerState(conn, kind, ret.id, cashAccount.id);
+  const targetVirtual = cashRefund ? (kind === 'sale' ? -r2(targetTotal) : r2(targetTotal)) : 0;
+  const refType = kind === 'sale' ? 'sale_return_update' : 'purchase_return_update';
+  if (keepDrawer) {
+    const markerDelta = r2((targetVirtual - actual) - skipped);
+    await recordDrawerSkip(conn, cashAccount, markerDelta, refType, ret.id,
+      `Drawer kept as-is editing ${kind} return ${ret.posted_number} — cash difference not applied`, userId);
+    return;
+  }
+  const cashDelta = r2((targetVirtual - skipped) - actual);
+  if (cashDelta > 0) {
+    await deposit(conn, cashAccount, cashDelta, refType, ret.id,
+      `Cash refund adjustment — ${kind === 'sale' ? 'Sale' : 'Purchase'} Return ${ret.posted_number}`, userId);
+  } else if (cashDelta < 0) {
+    await withdraw(conn, cashAccount, -cashDelta, refType, ret.id,
+      `Cash refund adjustment — ${kind === 'sale' ? 'Sale' : 'Purchase'} Return ${ret.posted_number}`, userId);
   }
 }
 
@@ -1481,8 +1531,16 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
         }
       }
       await createSaleItemsAndIncrease(conn, sr, data.items, sameSource ? originalItems : null);
-      // Settlement: revert old, then apply new (equivalent here — no account rows).
-      await revertSaleReturnSettlement(conn, existing);
+      // Settlement: revert old, then apply new. keepDrawer = the prompt's
+      // "No, Keep Drawer As-Is" — neither leg moves a cash account.
+      const keepDrawerFlag = keepDrawerAsIs(req.body);
+      const srCashAccount = await resolveAccount(conn, null, 'cash');
+      const srDrawerState = await returnDrawerState(conn, 'sale', id, srCashAccount.id);
+      const srDeltaPath = (keepDrawerFlag || srDrawerState.hasSkip)
+        && (existing.payment_method || 'cash') === 'cash'
+        && (data.payment_method || existing.payment_method || 'cash') === 'cash';
+      const keepDrawer = srDeltaPath ? { skipCashMovement: true } : { keepDrawer: keepDrawerFlag };
+      await revertSaleReturnSettlement(conn, existing, keepDrawer);
       let invoice = null;
       if (data.sale_invoice_id) {
         const [inv] = await conn.query('SELECT * FROM sale_invoices WHERE id = ? LIMIT 1', [data.sale_invoice_id]);
@@ -1493,7 +1551,14 @@ router.put('/sale-returns/:id', requirePerm('sale-return.update'), async (req, r
       sr.account_id = data.account_id !== undefined ? (data.account_id ? Number(data.account_id) : null) : existing.account_id;
       await conn.query('UPDATE sale_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [sr.settlement_mode, sr.payment_method, sr.account_id, id]);
-      await applySaleReturnSettlement(conn, sr, req.user);
+      await applySaleReturnSettlement(conn, sr, req.user, keepDrawer);
+      if (srDeltaPath) {
+        await settleReturnDrawerDelta(conn, 'sale', sr, {
+          keepDrawer: keepDrawerFlag,
+          targetTotal: sr._settlement_amount ?? calc.total,
+          cashRefund: sr.settlement_mode === 'cash_refund',
+        }, req.user?.id);
+      }
       await syncReturnAdvanceTaxEntry(conn, 'sale', sr, advTax, req.user?.id);
       const loyaltyResult = invoice
         ? await loyalty.applyReturnLoyalty(conn, {
@@ -1735,7 +1800,14 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
         advance_tax_amount: advTax.amount, _advance_tax_mode: advTax.mode,
         _advance_base_amount: calc.base_amount };
       await createPurchaseItemsAndReduce(conn, pr, data.items);
-      await revertPurchaseReturnSettlement(conn, existing);
+      const keepDrawerFlag = keepDrawerAsIs(req.body);
+      const prCashAccount = await resolveAccount(conn, null, 'cash');
+      const prDrawerState = await returnDrawerState(conn, 'purchase', id, prCashAccount.id);
+      const prDeltaPath = (keepDrawerFlag || prDrawerState.hasSkip)
+        && (existing.payment_method || 'cash') === 'cash'
+        && (data.payment_method || existing.payment_method || 'cash') === 'cash';
+      const keepDrawer = prDeltaPath ? { skipCashMovement: true } : { keepDrawer: keepDrawerFlag };
+      await revertPurchaseReturnSettlement(conn, existing, keepDrawer);
       let invoice = null;
       if (data.purchase_invoice_id) {
         const [inv] = await conn.query('SELECT * FROM purchase_invoices WHERE id = ? LIMIT 1', [data.purchase_invoice_id]);
@@ -1746,7 +1818,14 @@ router.put('/purchase-returns/:id', requirePerm('purchase-return.update'), async
       pr.account_id = data.account_id !== undefined ? (data.account_id ? Number(data.account_id) : null) : existing.account_id;
       await conn.query('UPDATE purchase_returns SET settlement_mode = ?, payment_method = ?, account_id = ? WHERE id = ?',
         [pr.settlement_mode, pr.payment_method, pr.account_id, id]);
-      await applyPurchaseReturnSettlement(conn, pr, req.user);
+      await applyPurchaseReturnSettlement(conn, pr, req.user, keepDrawer);
+      if (prDeltaPath) {
+        await settleReturnDrawerDelta(conn, 'purchase', pr, {
+          keepDrawer: keepDrawerFlag,
+          targetTotal: calc.total,
+          cashRefund: pr.settlement_mode === 'cash_refund',
+        }, req.user?.id);
+      }
       await syncReturnAdvanceTaxEntry(conn, 'purchase', pr, advTax, req.user?.id);
       return loadPurchaseReturn(conn, id);
     });

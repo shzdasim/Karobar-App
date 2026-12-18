@@ -1087,11 +1087,16 @@ router.get('/', requirePerm('purchase-order.view'), async (req, res, next) => {
       supplier: supById.get(Number(r.supplier_id)) || null,
       invoices_count: invCountByOrder.get(Number(r.id)) || 0,
     }));
-    // Card summary over ALL open orders (not just this page): value of
-    // goods ordered but not yet received = the supplier bills to plan
-    // cash for. Cancelled/received excluded; partially received counts
-    // only the remaining quantity. Respects the supplier search.
-    const summaryWhere = ["po.status IN ('ordered', 'partially_received')"];
+    // Card summary over ALL orders still awaiting delivery (not just
+    // this page), matching the list below: status 'ordered' only.
+    // Partially received orders are deliberately excluded — their
+    // delivery already arrived (supplier short-supplied the rest, which
+    // is not coming), they are hidden from this list, and counting them
+    // made the cards show 110 "overdue" deliveries that do not exist
+    // plus a still-to-receive value for goods that will never arrive
+    // (Malik, 2026-12-18). Cancelled/received excluded too. Respects
+    // the supplier search.
+    const summaryWhere = ["po.status = 'ordered'"];
     const summaryParams = [];
     if (supplier !== '') {
       summaryWhere.push(`EXISTS (SELECT 1 FROM suppliers s WHERE s.id = po.supplier_id AND s.name LIKE ?)`);

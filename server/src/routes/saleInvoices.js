@@ -27,7 +27,7 @@ const {
   findPostedSettleAllocations,
 } = require('../services/stock');
 const { applyPartyCredits } = require('../services/payments');
-const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSalePaymentAccount, resolveChequeAccount, isDefaultCashDrawerAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
+const { deposit, withdraw, resolveAccount, invoiceMoneyMovedByAccount, resolveSalePaymentAccount, resolveChequeAccount, isDefaultCashDrawerAccount, keepDrawerAsIs, recordDrawerSkip, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 const { checkStringLengths } = require('../crud');
 const { currentTerminalId, emitActorEvent } = require('../services/actorContext');
 const { recordEntityTombstone, findEntityTombstone, ensureTable: ensureIdempotencyTable } = require('../services/idempotency');
@@ -2222,7 +2222,7 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       const oldSaleMethod = locked.payment_method || 'cash';
       const newSaleMethod = data.payment_method || locked.payment_method || 'cash';
       const isSplitPut = Array.isArray(data.split_payments) && data.split_payments.length > 0;
-      const oldSaleMoney = await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id);
+      const oldSaleMoney = await invoiceMoneyMovedByAccount(conn, ['sale_invoice', 'sale_invoice_update'], id, { includeDrawerSkips: true });
       let saleHeaderAccountId;
       if (isSplitPut) {
         saleHeaderAccountId = data.account_id !== undefined ? data.account_id : null;
@@ -2400,12 +2400,27 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
       // neutrally (split sales have no single old method on file).
       const saleMoneyAccounts = new Set([...oldSaleMoney.keys(), ...newSaleMoney.keys()]);
       const oldSalePositive = [...oldSaleMoney.values()].filter((v) => v > 0.009).length;
+      const keepDrawer = keepDrawerAsIs(body);
       for (const accountId of saleMoneyAccounts) {
         const oldAmt = Math.max(0, oldSaleMoney.get(accountId) || 0);
         const next = newSaleMoney.get(accountId);
         const newAmt = next ? next.amount : 0;
         const saleDelta = r2(newAmt - oldAmt);
         if (saleDelta === 0) continue;
+        if (keepDrawer) {
+          // "No, Keep Drawer As-Is": no movement on a cash account; the
+          // skipped difference is recorded so it is never caught up later.
+          let acct = next?.account;
+          if (!acct?.type) {
+            const [[accRow]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+            acct = accRow;
+          }
+          if (acct?.type === 'cash') {
+            await recordDrawerSkip(conn, acct, saleDelta, 'sale_invoice_update', id,
+              `Drawer kept as-is editing sale ${data.posted_number || locked.posted_number} — cash difference ${saleDelta.toFixed(2)} not applied`, req.user.id);
+            continue;
+          }
+        }
         if (saleDelta > 0) {
           await deposit(conn, next.account, saleDelta, 'sale_invoice_update', id, `${piMethodLabel(next.method)} sale ${data.posted_number || locked.posted_number} updated`, req.user.id);
         } else {

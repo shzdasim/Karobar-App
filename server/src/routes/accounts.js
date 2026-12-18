@@ -66,6 +66,21 @@ function isDefaultCashDrawerAccount(account) {
   return !!account && account.type === 'cash' && !!account.is_default;
 }
 
+// Pre-shift drawer prompt (Malik 2026-12-18): editing a bill from before
+// the current shift asks "Update Cash Drawer?" — "No, Keep Drawer As-Is"
+// sends update_drawer:false (returns/purchase also
+// update_drawer_if_pre_shift:false). The server ignored the flag, so No
+// still moved Cash in Hand and the drawer. Explicit false on either key
+// means: save the edit, but post NO movement on any cash account for it
+// (Cash in Hand and the open drawer session stay exactly as they were;
+// non-cash legs still move). Absent/true keeps the normal single delta.
+// The account_transactions log then still holds the amount actually
+// moved, so a later edit/reverse settles against real cash, once.
+function keepDrawerAsIs(body) {
+  const isNo = (v) => v === false || v === 0 || v === 'false' || v === '0';
+  return !!body && (isNo(body.update_drawer) || isNo(body.update_drawer_if_pre_shift));
+}
+
 function boolify(row, fields) {
   if (!row) return row;
   for (const f of fields) if (row[f] !== undefined && row[f] !== null) row[f] = !!row[f];
@@ -1060,15 +1075,38 @@ router.post('/:id/adjust', requirePerm('account.adjust', 'account.update'), asyn
 // never deposited when reversing a pre-change sale. The log holds exactly
 // what this code deposited/withdrew, so reverse/delete/PUT deltas are
 // exact in all three cases (and 0 for pre-change rows).
-async function invoiceCashMoved(conn, accountId, refTypes, refId) {
+async function invoiceCashMoved(conn, accountId, refTypes, refId, options = {}) {
   const [rows] = await conn.query(
     `SELECT type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
       WHERE account_id = ? AND reference_id = ? AND reference_type IN (${refTypes.map(() => '?').join(',')})
+        AND (type <> 'drawer_skip' OR ? = 1)
       GROUP BY type`,
-    [accountId, refId, ...refTypes]);
+    [accountId, refId, ...refTypes, options.includeDrawerSkips ? 1 : 0]);
   let net = 0;
-  for (const r of rows) net += r.type === 'deposit' ? Number(r.s) : -Number(r.s);
+  for (const r of rows) {
+    // drawer_skip amount is already signed (virtual net change).
+    net += (r.type === 'deposit' || r.type === 'drawer_skip') ? Number(r.s) : -Number(r.s);
+  }
   return Math.round(net * 100) / 100;
+}
+
+// Record a cash difference the operator chose NOT to apply to the drawer
+// ("No, Keep Drawer As-Is"): an audited drawer_skip row with the signed
+// virtual net change, balance_after = the unchanged balance, and NO
+// drawer mirror. Edit-delta reads include it (so the skipped difference
+// is never caught up by a later edit/re-save); reverse/delete reads
+// exclude it (only money actually moved is returned).
+async function recordDrawerSkip(conn, account, signedAmount, refType, refId, description, userId) {
+  const amt = Math.round(Number(signedAmount) * 100) / 100;
+  if (!account || Math.abs(amt) < 0.005) return null;
+  const [[row]] = await conn.query('SELECT current_balance FROM accounts WHERE id = ? LIMIT 1', [account.id]);
+  const balance = Math.round(Number(row?.current_balance || 0) * 100) / 100;
+  const [ins] = await conn.query(
+    `INSERT INTO account_transactions (account_id, user_id, terminal_id, type, amount, balance_after, reference_type, reference_id, description, transaction_date)
+     VALUES (?, ?, ?, 'drawer_skip', ?, ?, ?, ?, ?, NOW())`,
+    [account.id, userId || null, currentTerminalId(), amt, balance, refType, refId || null,
+     txnDesc(description || 'Drawer kept as-is on edit — cash difference not applied')]);
+  return ins.insertId;
 }
 
 // Net money an invoice has actually moved, per account, read from the
@@ -1080,16 +1118,18 @@ async function invoiceCashMoved(conn, accountId, refTypes, refId) {
 // (positive = money the invoice put into the account). A pre-fix row reads
 // 0 everywhere — reversing one returns nothing, exactly as before (manual
 // review on a live DB, no backfill).
-async function invoiceMoneyMovedByAccount(conn, refTypes, refId) {
+async function invoiceMoneyMovedByAccount(conn, refTypes, refId, options = {}) {
   const [rows] = await conn.query(
     `SELECT account_id, type, COALESCE(SUM(amount), 0) AS s FROM account_transactions
       WHERE reference_id = ? AND reference_type IN (${refTypes.map(() => '?').join(',')})
+        AND (type <> 'drawer_skip' OR ? = 1)
       GROUP BY account_id, type`,
-    [refId, ...refTypes]);
+    [refId, ...refTypes, options.includeDrawerSkips ? 1 : 0]);
   const byAccount = new Map();
   for (const r of rows) {
     const cur = byAccount.get(Number(r.account_id)) || 0;
-    byAccount.set(Number(r.account_id), Math.round((cur + (r.type === 'deposit' ? Number(r.s) : -Number(r.s))) * 100) / 100);
+    const signed = (r.type === 'deposit' || r.type === 'drawer_skip') ? Number(r.s) : -Number(r.s);
+    byAccount.set(Number(r.account_id), Math.round((cur + signed) * 100) / 100);
   }
   return byAccount;
 }
@@ -1119,6 +1159,8 @@ module.exports.resolveInvoiceMoneyAccount = resolveInvoiceMoneyAccount;
 module.exports.piMethodLabel = piMethodLabel;
 module.exports.SETTLED_NONCASH_METHODS = SETTLED_NONCASH_METHODS;
 module.exports.isDefaultCashDrawerAccount = isDefaultCashDrawerAccount;
+module.exports.keepDrawerAsIs = keepDrawerAsIs;
+module.exports.recordDrawerSkip = recordDrawerSkip;
 module.exports.serializeAccount = serializeAccount;
 module.exports.getSummary = getSummary;
 module.exports.invoiceCashMoved = invoiceCashMoved;

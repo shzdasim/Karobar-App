@@ -20,7 +20,7 @@ const {
   findPostedSettleAllocations,
 } = require('../services/stock');
 const advanceTax = require('../services/advanceTax');
-const { deposit, withdraw, invoiceCashMoved, resolvePurchasePaymentAccount, resolveInvoiceMoneyAccount, resolveChequeAccount, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
+const { deposit, withdraw, invoiceCashMoved, resolvePurchasePaymentAccount, resolveInvoiceMoneyAccount, resolveChequeAccount, keepDrawerAsIs, recordDrawerSkip, piMethodLabel, SETTLED_NONCASH_METHODS } = require('../routes/accounts');
 
 const router = express.Router();
 router.param('id', (req, res, next, val) => {
@@ -1051,7 +1051,7 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       const oldPiMethod = locked.payment_method || 'cash';
       const newPiMethod = data.payment_method || locked.payment_method || 'cash';
       const oldPiAccount = await resolveInvoiceMoneyAccount(conn, locked);
-      const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id));
+      const oldPiCash = Math.max(0, -await invoiceCashMoved(conn, oldPiAccount.id, ['purchase_invoice', 'purchase_invoice_update'], id, { includeDrawerSkips: true }));
       // Cleared-cheque edit (mirror of the sale PUT): staying on cheque
       // after clearance keeps the cleared money as the target — an
       // unchanged edit is a zero delta instead of depositing the cleared
@@ -1126,22 +1126,47 @@ router.put('/:id', requirePerm('purchase-invoice.update'), async (req, res, next
       // the old account first and the new amount withdrawn from the new
       // one — the withdraw guard applies to non-cash accounts (a cash
       // drawer may go negative, Malik 2026-12-12, so saving never snags).
+      // "No, Keep Drawer As-Is" (update_drawer:false): save the edit but
+      // post no movement on a cash account — Cash in Hand and the open
+      // drawer session stay exactly as they were.
+      const keepDrawer = keepDrawerAsIs(req.body);
+      const movesMoney = (account) => !(keepDrawer && account?.type === 'cash');
+      const skipMovement = async (account, signedAmount) => {
+        if (!movesMoney(account)) {
+          await recordDrawerSkip(conn, account, signedAmount, 'purchase_invoice_update', id,
+            `Drawer kept as-is editing purchase ${locked.posted_number} — cash difference not applied`, req.user?.id);
+        }
+      };
       if (newPiCash > 0) {
         if (newPiAccount.id === oldPiAccount.id) {
           const piCashDelta = r2(newPiCash - oldPiCash);
-          if (piCashDelta > 0) {
+          if (piCashDelta !== 0 && !movesMoney(newPiAccount)) {
+            await skipMovement(newPiAccount, -piCashDelta);
+          } else if (piCashDelta > 0) {
             await withdraw(conn, newPiAccount, piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id, { allowNegative: newPiAccount.type === 'cash' });
           } else if (piCashDelta < 0) {
             await deposit(conn, newPiAccount, -piCashDelta, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
           }
         } else {
           if (oldPiCash > 0) {
-            await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+            if (movesMoney(oldPiAccount)) {
+              await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+            } else {
+              await skipMovement(oldPiAccount, oldPiCash);
+            }
           }
-          await withdraw(conn, newPiAccount, newPiCash, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id, { allowNegative: newPiAccount.type === 'cash' });
+          if (movesMoney(newPiAccount)) {
+            await withdraw(conn, newPiAccount, newPiCash, 'purchase_invoice_update', id, `${piMethodLabel(newPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id, { allowNegative: newPiAccount.type === 'cash' });
+          } else {
+            await skipMovement(newPiAccount, -newPiCash);
+          }
         }
       } else if (oldPiCash > 0) {
-        await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+        if (movesMoney(oldPiAccount)) {
+          await deposit(conn, oldPiAccount, oldPiCash, 'purchase_invoice_update', id, `${piMethodLabel(oldPiMethod)} purchase ${locked.posted_number} updated`, req.user?.id);
+        } else {
+          await skipMovement(oldPiAccount, oldPiCash);
+        }
       }
       await conn.query('DELETE FROM purchase_invoice_items WHERE purchase_invoice_id = ?', [id]);
       await bulkInsert(conn, 'purchase_invoice_items',
