@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,7 +92,10 @@ fun CityHeader(
 ) {
     Surface(color = Color.White, shadowElevation = 2.dp) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            // Edge-to-edge: white surface extends under status bar,
+            // header content stays below it.
+            Modifier.fillMaxWidth().statusBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onMenu) {
@@ -140,7 +145,8 @@ fun CityHeader(
 fun CitySubHeader(title: String, onBack: () -> Unit) {
     Surface(color = Color.White, shadowElevation = 2.dp) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().statusBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
@@ -164,7 +170,7 @@ fun CitySubHeader(title: String, onBack: () -> Unit) {
 fun CityBottomNav(state: UiState, viewModel: AppViewModel) {
     val active = ShellLogic.tabForScreen(state.screen.name)
     Surface(color = Color.White, shadowElevation = 10.dp) {
-        Column {
+        Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = CityBorder)
             Row(
                 Modifier.fillMaxWidth().height(68.dp)
