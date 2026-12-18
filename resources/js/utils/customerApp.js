@@ -38,7 +38,10 @@ export function emptyMerchandisingBanner() {
 }
 
 export function emptyMerchandising() {
-  return { banners: [], promise_text: "", category_order: [] };
+  return {
+    banners: [], promise_text: "", category_order: [],
+    google_review_url: "", pharmacist_hours: "",
+  };
 }
 
 // API merchandising -> form state (percent_off/category become "" for
@@ -72,6 +75,10 @@ export function parseMerchandising(data) {
     banners,
     promise_text: typeof d.promise_text === "string" ? d.promise_text : "",
     category_order: categoryOrder,
+    google_review_url: typeof d.google_review_url === "string"
+      ? d.google_review_url : "",
+    pharmacist_hours: typeof d.pharmacist_hours === "string"
+      ? d.pharmacist_hours : "",
   };
 }
 
@@ -88,6 +95,8 @@ export function buildMerchandisingPayload(merchandising) {
     })),
     promise_text: m.promise_text.trim(),
     category_order: [...m.category_order],
+    google_review_url: m.google_review_url.trim(),
+    pharmacist_hours: m.pharmacist_hours.trim(),
   };
 }
 
@@ -222,6 +231,8 @@ export const FLAG_LABELS = {
   confirm_call_required: "Confirm call required",
   possible_duplicate: "Possible duplicate",
   refused_cod_history: "Refused COD before",
+  deal_applied: "Deal applied",
+  coupon_applied: "Coupon applied",
 };
 
 // A held order (narcotic without a prescription) can be reviewed,
@@ -379,7 +390,7 @@ export function paymentLabel(order) {
 // from the price that will be charged, or the current retail price has
 // moved since the order was placed.
 export function linePriceWarning(line) {
-  if (!line) return null;
+  if (!line || line.is_free) return null;
   const seenDiff = line.price_seen_diff === null || line.price_seen_diff === undefined
     ? 0 : Number(line.price_seen_diff);
   const currentDiff = line.price_diff === null || line.price_diff === undefined

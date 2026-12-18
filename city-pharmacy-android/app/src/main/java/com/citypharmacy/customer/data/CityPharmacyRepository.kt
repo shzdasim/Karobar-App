@@ -10,6 +10,7 @@ import com.citypharmacy.customer.model.PrescriptionAttachment
 import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.SellOption
+import com.citypharmacy.customer.model.DealsParser
 import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
@@ -82,6 +83,8 @@ class CityPharmacyRepository(
             version = manifest["version"]?.toString() ?: manifest["catalogue_version"]?.toString() ?: "",
             profile = parseProfile(profileMap, root, manifest),
             products = products,
+            // Deals may be published on the profile and/or manifest.
+            deals = DealsParser.parse(profileMap, manifest, root),
         )
     }
 
@@ -98,6 +101,8 @@ class CityPharmacyRepository(
         prescriptionRefs: List<String>,
         prescriptionFiles: List<PrescriptionFileMetadata> = emptyList(),
         idempotencyKey: String = UUID.randomUUID().toString(),
+        orderNote: String = "",
+        couponCode: String = "",
     ): String {
         val uid = ensureSignedIn()
         // Defence in depth (UI + storage rules already enforce this): the
@@ -125,9 +130,28 @@ class CityPharmacyRepository(
                 "phone" to customer.phone.trim(),
                 "address" to customer.address.trim(),
                 "area" to customer.area.trim(),
+                // Phase 3: saved-address label + map pin (null = none).
+                "address_label" to customer.addressLabel.trim(),
+                "latitude" to customer.latitude,
+                "longitude" to customer.longitude,
+                "address_lat" to customer.latitude,
+                "address_lng" to customer.longitude,
             ),
+            // Same label/pin at top level for the desk order view.
+            "address_label" to customer.addressLabel.trim(),
+            "latitude" to customer.latitude,
+            "longitude" to customer.longitude,
+            "address_lat" to customer.latitude,
+            "address_lng" to customer.longitude,
+            "order_note" to orderNote.trim(),
+            // Coupon codes are not published to the app: the code is
+            // sent for the pharmacy to check at confirmation; any
+            // discount returns on the order status, never previewed.
+            "coupon_code" to couponCode.trim().uppercase(),
             "fulfilment" to fulfilment.wire,
             "payment_method" to fulfilment.paymentMethod,
+            // Paid lines only: deal free lines / bundle discounts are
+            // applied by the server at invoicing, never sent here.
             "lines" to lines.map { line ->
                 mapOf(
                     "product_id" to line.product.id,
@@ -153,6 +177,33 @@ class CityPharmacyRepository(
         )
         db.collection(COL_ORDERS).document(idempotencyKey).set(doc).await()
         return idempotencyKey
+    }
+
+    /**
+     * Feedback/complaint relay (Phase 4): writes one pending
+     * customer_feedback doc for the shop PC watcher to import to the
+     * desk. Rules require a phone-verified account and phone equal to
+     * the verified number; callers fall back to WhatsApp on failure.
+     */
+    suspend fun submitFeedback(
+        category: String,
+        name: String,
+        phone: String,
+        message: String,
+    ): String {
+        val uid = ensureSignedIn()
+        val id = UUID.randomUUID().toString()
+        val doc = mutableMapOf<String, Any?>(
+            "relay_status" to "pending",
+            "uid" to uid,
+            "phone" to phone.trim(),
+            "category" to category,
+            "message" to message.trim().take(2000),
+            "created_at" to Instant.now().toString(),
+        )
+        if (name.isNotBlank()) doc["name"] = name.trim().take(255)
+        db.collection(COL_FEEDBACK).document(id).set(doc).await()
+        return id
     }
 
     /**
@@ -291,7 +342,20 @@ class CityPharmacyRepository(
             category = row["category"]?.toString() ?: "",
             sellOptions = options,
             available = row["availability"]?.toString() != "not_available",
-            imageUrl = row["image_url"]?.toString() ?: "",
+            imageUrl = MerchandisingParser.cleanString(
+                row["image_url"] ?: row["imageUrl"] ?: row["image"]
+            )?.takeIf {
+                it.startsWith("http://") || it.startsWith("https://")
+            } ?: "",
+            mrpPackPrice = DealsParser.numberOf(
+                row["mrp_pack_price"] ?: row["mrpPackPrice"]
+            )?.takeIf { it > 0 },
+            mrpUnitPrice = DealsParser.numberOf(
+                row["mrp_unit_price"] ?: row["mrpUnitPrice"]
+            )?.takeIf { it > 0 },
+            packUnits = DealsParser.numberOf(
+                row["pack_units"] ?: row["packUnits"] ?: row["units_per_pack"]
+            )?.toInt()?.takeIf { it > 0 },
             requiresPrescription = row["requires_prescription"] == true,
         )
     }
@@ -332,8 +396,28 @@ class CityPharmacyRepository(
             pickupEnabled = map["pickup_enabled"] as? Boolean ?: true,
             deliveryEnabled = map["delivery_enabled"] as? Boolean ?: true,
             orderingEnabled = map["ordering_enabled"] as? Boolean ?: true,
+            pharmacistHours = pharmacistHoursOf(map),
+            googleReviewUrl = str(
+                "google_review_url", "googleReviewUrl", "review_url",
+            ).takeIf { it.startsWith("https://") } ?: "",
+            latitude = DealsParser.numberOf(map["latitude"] ?: map["shop_latitude"])
+                ?.takeIf { it in -90.0..90.0 },
+            longitude = DealsParser.numberOf(map["longitude"] ?: map["shop_longitude"])
+                ?.takeIf { it in -180.0..180.0 },
             merchandising = MerchandisingParser.parse(map, manifest, root),
         )
+    }
+
+    /** pharmacist_hours may be a plain string or {label|open_time,close_time}. */
+    private fun pharmacistHoursOf(map: Map<String, Any?>): String {
+        MerchandisingParser.cleanString(map["pharmacist_hours"])?.let { return it }
+        @Suppress("UNCHECKED_CAST")
+        val hours = map["pharmacist_hours"] as? Map<String, Any?> ?: return ""
+        MerchandisingParser.cleanString(hours["label"] ?: hours["hours"])
+            ?.let { return it }
+        val open = MerchandisingParser.cleanString(hours["open_time"]) ?: ""
+        val close = MerchandisingParser.cleanString(hours["close_time"]) ?: ""
+        return if (open.isNotBlank() && close.isNotBlank()) "$open – $close" else ""
     }
 
     private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus = OrderStatus(
@@ -346,6 +430,10 @@ class CityPharmacyRepository(
         fulfilment = map["fulfilment"]?.toString() ?: "",
         invoiceNumber = map["sale_invoice_number"]?.toString() ?: "",
         rejectedReason = map["rejected_reason"]?.toString() ?: "",
+        couponCode = MerchandisingParser.cleanString(map["coupon_code"]) ?: "",
+        couponDiscount = DealsParser.numberOf(
+            map["coupon_discount"] ?: map["coupon_discount_amount"]
+        )?.takeIf { it > 0 },
     )
 
     companion object {
@@ -354,5 +442,6 @@ class CityPharmacyRepository(
         const val COL_CHUNKS = "customer_catalogue_chunks"
         const val COL_ORDERS = "customer_orders"
         const val COL_STATUS = "customer_order_status"
+        const val COL_FEEDBACK = "customer_feedback"
     }
 }

@@ -10,12 +10,17 @@ import com.citypharmacy.customer.data.AuthRepository
 import com.citypharmacy.customer.data.CityPharmacyRepository
 import com.citypharmacy.customer.data.PickedPrescriptionFile
 import com.citypharmacy.customer.data.PrescriptionFileRules
+import com.citypharmacy.customer.data.RefillScheduler
 import com.citypharmacy.customer.data.inspectPrescriptionFile
 import com.citypharmacy.customer.model.AuthValidation
 import com.citypharmacy.customer.model.CartLine
 import com.citypharmacy.customer.model.CustomerAccount
 import com.citypharmacy.customer.model.Catalogue
+import com.citypharmacy.customer.model.CartPricing
 import com.citypharmacy.customer.model.CustomerDetails
+import com.citypharmacy.customer.model.Deal
+import com.citypharmacy.customer.model.DealKind
+import com.citypharmacy.customer.model.DealsEngine
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.OrderStatus
 import com.citypharmacy.customer.model.PrescriptionAttachment
@@ -28,8 +33,24 @@ import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.InfoPage
 import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.QuantitySelection
+import com.citypharmacy.customer.model.SearchLogic
+import com.citypharmacy.customer.model.SortOption
 import com.citypharmacy.customer.model.ShellLogic
 import com.citypharmacy.customer.model.WhatsAppOtp
+import com.citypharmacy.customer.model.AddressBook
+import com.citypharmacy.customer.model.CartPersistence
+import com.citypharmacy.customer.model.Coupon
+import com.citypharmacy.customer.model.DeliveryPricing
+import com.citypharmacy.customer.model.DeliveryQuote
+import com.citypharmacy.customer.model.GoogleReview
+import com.citypharmacy.customer.model.LocalCodec
+import com.citypharmacy.customer.model.OrderHistory
+import com.citypharmacy.customer.model.PlacedOrder
+import com.citypharmacy.customer.model.PlacedOrderLine
+import com.citypharmacy.customer.model.PrescriptionGate
+import com.citypharmacy.customer.model.RefillReminder
+import com.citypharmacy.customer.model.RefillReminders
+import com.citypharmacy.customer.model.SavedAddress
 import com.citypharmacy.customer.model.SellOption
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.storage.UploadTask
@@ -47,8 +68,8 @@ import java.io.File
 import java.util.UUID
 
 enum class Screen {
-    HOME, DEALS, PRODUCTS, CART, CHECKOUT, PRESCRIPTION,
-    STATUS, ACCOUNT, INFO, FAVOURITES, AUTH,
+    HOME, DEALS, PRODUCTS, PRODUCT_DETAIL, CART, CHECKOUT, PRESCRIPTION,
+    STATUS, ORDERS, ADDRESSES, ACCOUNT, INFO, FAVOURITES, AUTH,
 }
 
 enum class AuthStep { REGISTER, LOGIN, OTP, RESET_OTP, DONE }
@@ -59,7 +80,24 @@ data class UiState(
     val catalogue: Catalogue = Catalogue(),
     val query: String = "",
     val category: String = "All",
+    /** Phase 2: brand filter, sort, persisted recents, open detail. */
+    val brand: String = "All",
+    val sort: SortOption = SortOption.RELEVANCE,
+    val recentSearches: List<String> = emptyList(),
+    val selectedProductId: String? = null,
+    val detailReturn: Screen = Screen.PRODUCTS,
     val cart: List<CartLine> = emptyList(),
+    // ---- Phase 3-5 local state (this phone only) ----
+    val fulfilment: Fulfilment = Fulfilment.DELIVERY,
+    val savedAddresses: List<SavedAddress> = emptyList(),
+    val placedOrders: List<PlacedOrder> = emptyList(),
+    val orderStatuses: Map<String, OrderStatus> = emptyMap(),
+    val selectedOrderKey: String? = null,
+    val refillReminders: List<RefillReminder> = emptyList(),
+    val savedPrescriptionRefs: List<String> = emptyList(),
+    val reviewPromptedKeys: Set<String> = emptySet(),
+    /** One-line confirmation (reorder, reminder set…), dismissible. */
+    val notice: String? = null,
     val screen: Screen = Screen.HOME,
     /** First-launch onboarding shown once, then persisted (Phase 1). */
     val onboardingSeen: Boolean = true,
@@ -93,8 +131,33 @@ data class UiState(
 ) {
     val isRegistered: Boolean get() = account != null && account.phoneVerified
     val cartCount: Int get() = cart.sumOf { it.qty }
-    val cartTotal: Double get() = cart.sumOf { it.lineTotal }
+    /** Deals live right now (expired / upcoming ones are hidden). */
+    val activeDeals: List<Deal>
+        get() = DealsEngine.activeDeals(catalogue.deals, System.currentTimeMillis())
+    /** Cart priced with deals mirrored (free lines + bundle discount). */
+    val pricing: CartPricing
+        get() = DealsEngine.price(
+            cart, catalogue.deals, catalogue.productsById,
+            System.currentTimeMillis(),
+        )
+    /** What the customer pays for the medicines (after bundle discount). */
+    val cartTotal: Double get() = pricing.total
     val cartHasNarcotic: Boolean get() = cart.any { it.product.requiresPrescription }
+    /** Paid OR free-deal narcotic — both need the Rx gate. */
+    val requiresPrescription: Boolean
+        get() = PrescriptionGate.requiresPrescription(cart, pricing)
+    val prescriptionWarning: String?
+        get() = PrescriptionGate.warning(cart, pricing)
+    /** Honest fee/free-delivery/minimum quote from published profile. */
+    val deliveryQuote: DeliveryQuote
+        get() = DeliveryPricing.quote(cartTotal, fulfilment, catalogue.profile)
+    val defaultAddress: SavedAddress?
+        get() = savedAddresses.firstOrNull { it.isDefault } ?: savedAddresses.firstOrNull()
+    val selectedOrder: PlacedOrder?
+        get() = placedOrders.firstOrNull { it.key == (selectedOrderKey ?: lastOrderKey) }
+    fun statusFor(key: String): OrderStatus? = orderStatuses[key]
+    fun shouldPromptReview(status: OrderStatus?): Boolean =
+        GoogleReview.shouldPrompt(status, catalogue.profile, reviewPromptedKeys)
     /** Metadata of fully uploaded files — exactly what the order carries. */
     val uploadedPrescriptionFiles: List<PrescriptionFileMetadata>
         get() = prescriptionAttachments.mapNotNull {
@@ -111,14 +174,14 @@ data class UiState(
     val categories: List<String>
         get() = listOf("All") + realCategories
     val visibleProducts: List<Product>
-        get() {
-            val q = query.trim().lowercase()
-            return catalogue.products.filter { p ->
-                (category == "All" || p.category == category) &&
-                    (q.isEmpty() || listOf(p.name, p.formulation, p.brand, p.category)
-                        .any { it.lowercase().contains(q) })
-            }
-        }
+        get() = SearchLogic.filter(catalogue.products, query, category, brand, sort)
+    /** Brand filter options inside the current category. */
+    val brands: List<String>
+        get() = SearchLogic.brands(catalogue.products, category)
+    val suggestions: List<Product>
+        get() = SearchLogic.suggestions(catalogue.products, query)
+    val selectedProduct: Product?
+        get() = catalogue.products.firstOrNull { it.id == selectedProductId }
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -138,13 +201,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingName: String = ""
     private var pendingEmail: String = ""
     private var statusListener: ListenerRegistration? = null
+    private val statusListeners = mutableMapOf<String, ListenerRegistration>()
     private val uploadTasks = mutableMapOf<String, UploadTask>()
     private val uploadJobs = mutableMapOf<String, Job>()
 
     private val _state = MutableStateFlow(
         UiState(
             lastOrderKey = prefs.getString(KEY_LAST_ORDER, null),
+            selectedOrderKey = prefs.getString(KEY_LAST_ORDER, null),
+            fulfilment = if (prefs.getString(KEY_FULFILMENT, null) == "pickup") {
+                Fulfilment.PICKUP
+            } else {
+                Fulfilment.DELIVERY
+            },
+            savedAddresses = AddressBook.decode(prefs.getString(KEY_ADDRESSES, null)),
+            placedOrders = OrderHistory.decode(prefs.getString(KEY_PLACED_ORDERS, null)),
+            refillReminders = RefillReminders.decode(
+                prefs.getString(RefillScheduler.KEY_REMINDERS, null)
+            ),
+            savedPrescriptionRefs = LocalCodec.decodeStrings(
+                prefs.getString(KEY_RX_REFS, null)
+            ),
+            reviewPromptedKeys = LocalCodec.decodeStrings(
+                prefs.getString(KEY_REVIEW_PROMPTED, null)
+            ).toSet(),
             onboardingSeen = prefs.getBoolean(KEY_ONBOARDING_SEEN, false),
+            recentSearches = SearchLogic.decodeRecents(
+                prefs.getString(KEY_RECENT_SEARCHES, null)
+            ),
         )
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -178,7 +262,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             loadCatalogue()
             if (account != null && account.phoneVerified) {
                 hydrateProfile()
-                _state.value.lastOrderKey?.let { listenStatus(it) }
+                listenAllPlacedOrders()
             }
         }
     }
@@ -378,7 +462,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { auth.signOut() }
             statusListener?.remove()
             statusListener = null
-            prefs.edit().remove(KEY_LAST_ORDER).remove(KEY_PENDING_ORDER).apply()
+            statusListeners.values.forEach { it.remove() }
+            statusListeners.clear()
+            // Local order history belongs to the signed-in customer:
+            // clear it (and its alarms) so the next user of this phone
+            // never sees it. Saved addresses stay — they are the
+            // household's, and guests may keep them.
+            _state.value.refillReminders.forEach {
+                RefillScheduler.cancel(appContext, it)
+            }
+            prefs.edit().remove(KEY_LAST_ORDER).remove(KEY_PENDING_ORDER)
+                .remove(KEY_CART).remove(KEY_PLACED_ORDERS)
+                .remove(RefillScheduler.KEY_REMINDERS).remove(KEY_RX_REFS)
+                .remove(KEY_REVIEW_PROMPTED).apply()
             _state.update {
                 it.copy(
                     account = null,
@@ -393,6 +489,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     cart = emptyList(),
                     prescriptionAttachments = emptyList(),
                     lastOrderKey = null,
+                    selectedOrderKey = null,
+                    placedOrders = emptyList(),
+                    orderStatuses = emptyMap(),
+                    refillReminders = emptyList(),
+                    savedPrescriptionRefs = emptyList(),
+                    reviewPromptedKeys = emptySet(),
                     orderStatus = null,
                     screen = Screen.HOME,
                     authReturn = Screen.HOME,
@@ -756,7 +858,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         hydrateProfile()
         if (_state.value.catalogue.products.isEmpty()) loadCatalogue()
-        _state.value.lastOrderKey?.let { listenStatus(it) }
+        listenAllPlacedOrders()
     }
 
     private fun hydrateProfile() {
@@ -796,7 +898,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching { repository.loadCatalogue() }
                 .onSuccess { catalogue ->
-                    _state.update { it.copy(loading = false, catalogue = catalogue) }
+                    _state.update { state ->
+                        // Phase 3: cart survives restart. Restored once
+                        // from local storage at today's published
+                        // prices; unavailable/vanished lines drop.
+                        val restored = if (state.cart.isEmpty()) {
+                            CartPersistence.restore(
+                                prefs.getString(KEY_CART, null),
+                                catalogue.productsById,
+                            )
+                        } else {
+                            state.cart
+                        }
+                        if (restored != state.cart) persistCart(restored)
+                        state.copy(
+                            loading = false, catalogue = catalogue, cart = restored,
+                        )
+                    }
                 }
                 .onFailure { e ->
                     _state.update {
@@ -811,7 +929,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setQuery(query: String) = _state.update { it.copy(query = query) }
-    fun setCategory(category: String) = _state.update { it.copy(category = category) }
+
+    /** Search submitted (keyboard Search / recent / suggestion tap):
+     *  remember it for the recent-searches row, persisted on device. */
+    fun submitSearch(query: String = _state.value.query) {
+        val recents = SearchLogic.addRecent(_state.value.recentSearches, query)
+        prefs.edit().putString(
+            KEY_RECENT_SEARCHES, SearchLogic.encodeRecents(recents)
+        ).apply()
+        _state.update { it.copy(query = query.trim(), recentSearches = recents) }
+    }
+
+    fun clearRecentSearches() {
+        prefs.edit().remove(KEY_RECENT_SEARCHES).apply()
+        _state.update { it.copy(recentSearches = emptyList()) }
+    }
+
+    fun setCategory(category: String) =
+        _state.update { it.copy(category = category, brand = "All") }
+    fun setBrand(brand: String) = _state.update { it.copy(brand = brand) }
+    fun setSort(sort: SortOption) = _state.update { it.copy(sort = sort) }
+
+    /** Open product detail; back returns to where the tap happened. */
+    fun openProduct(productId: String) {
+        val from = _state.value.screen
+        _state.update {
+            it.copy(
+                selectedProductId = productId,
+                detailReturn = if (from == Screen.PRODUCT_DETAIL) it.detailReturn else from,
+                screen = Screen.PRODUCT_DETAIL,
+                submitError = null,
+            )
+        }
+    }
+
+    fun closeProduct() =
+        _state.update { it.copy(screen = it.detailReturn, submitError = null) }
     fun go(screen: Screen) {
         val s = _state.value
         if (ShellLogic.requiresLogin(screen.name) && !s.isRegistered) {
@@ -825,7 +978,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(screen = Screen.INFO, infoPage = page, submitError = null) }
 
     fun openCategory(category: String) =
-        _state.update { it.copy(category = category, screen = Screen.PRODUCTS, submitError = null) }
+        _state.update {
+            it.copy(
+                category = category, brand = "All",
+                screen = Screen.PRODUCTS, submitError = null,
+            )
+        }
 
     /**
      * Auth gate: remember where the customer was heading, then show
@@ -873,18 +1031,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(onboardingSeen = true) }
     }
 
+    /** Every cart change is persisted so the cart survives restart. */
+    private fun updateCart(cart: List<CartLine>) {
+        persistCart(cart)
+        _state.update { it.copy(cart = cart) }
+    }
+
+    private fun persistCart(cart: List<CartLine>) {
+        prefs.edit().putString(KEY_CART, CartPersistence.encode(cart)).apply()
+    }
+
     fun addToCart(product: Product, option: SellOption) {
         if (!product.available) return
-        _state.update { s ->
-            val existing = s.cart.find { it.product.id == product.id && it.option.kind == option.kind }
-            val cart = if (existing == null) {
+        val s = _state.value
+        val existing = s.cart.find { it.product.id == product.id && it.option.kind == option.kind }
+        updateCart(
+            if (existing == null) {
                 s.cart + CartLine(product, option, 1)
             } else {
-                s.cart.map { if (it.key == existing.key) it.copy(qty = it.qty + 1) else it }
+                s.cart.map {
+                    if (it.key == existing.key) {
+                        it.copy(qty = (it.qty + 1).coerceAtMost(CartPersistence.MAX_QTY))
+                    } else {
+                        it
+                    }
+                }
             }
-            s.copy(cart = cart)
-        }
+        )
     }
+
+    /**
+     * Deals tab "Add to cart": adds the qualifying paid items only
+     * (buy qty for buy-get, one of each bundle member). The free /
+     * discounted part is earned in the cart and applied by the
+     * server — it is never added as a paid line. Returns false when
+     * nothing could be added (unavailable / not in catalogue).
+     */
+    fun addDealToCart(deal: Deal): Boolean {
+        val byId = _state.value.catalogue.productsById
+        val wanted: List<Pair<Product, SellOption>> = when (deal.kind) {
+            DealKind.BUY_GET -> {
+                val buy = deal.buy ?: return false
+                val product = byId[buy.productId] ?: return false
+                val option = dealOption(product, buy.kind) ?: return false
+                List(buy.qty.coerceAtLeast(1)) { product to option }
+            }
+            DealKind.BUNDLE -> deal.bundleProductIds.distinct().mapNotNull { id ->
+                val product = byId[id] ?: return@mapNotNull null
+                dealOption(product, "")?.let { product to it }
+            }
+            null -> return false
+        }
+        val addable = wanted.filter { it.first.available }
+        if (addable.isEmpty()) return false
+        // Bundle only counts when every member can be added.
+        if (deal.kind == DealKind.BUNDLE &&
+            addable.size != deal.bundleProductIds.distinct().size
+        ) {
+            return false
+        }
+        addable.forEach { (product, option) -> addToCart(product, option) }
+        return true
+    }
+
+    private fun dealOption(product: Product, kind: String): SellOption? =
+        product.sellOptions.firstOrNull {
+            kind.isNotBlank() && it.kind.equals(kind, ignoreCase = true)
+        } ?: product.sellOptions.firstOrNull { it.kind == "unit" }
+            ?: product.sellOptions.firstOrNull()
 
     /**
      * Quantity popup confirm: sets the chosen unit/pack quantity
@@ -898,18 +1112,158 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         qty: Int,
         editingKind: String? = null,
     ) {
-        _state.update { s ->
-            s.copy(cart = QuantitySelection.apply(s.cart, product, option, qty, editingKind))
-        }
+        updateCart(
+            QuantitySelection.apply(_state.value.cart, product, option, qty, editingKind)
+        )
     }
 
     fun setQty(line: CartLine, qty: Int) {
-        _state.update { s ->
-            s.copy(
-                cart = if (qty <= 0) s.cart.filterNot { it.key == line.key }
-                else s.cart.map { if (it.key == line.key) it.copy(qty = qty) else it }
+        val cart = _state.value.cart
+        updateCart(
+            if (qty <= 0) cart.filterNot { it.key == line.key }
+            else cart.map {
+                if (it.key == line.key) {
+                    it.copy(qty = qty.coerceAtMost(CartPersistence.MAX_QTY))
+                } else {
+                    it
+                }
+            }
+        )
+    }
+
+    // ------------------------------------------- Phase 3-5 local state
+
+    fun clearNotice() = _state.update { it.copy(notice = null) }
+
+    /** Delivery/pickup choice is remembered across restarts. */
+    fun setFulfilment(fulfilment: Fulfilment) {
+        prefs.edit().putString(KEY_FULFILMENT, fulfilment.wire).apply()
+        _state.update { it.copy(fulfilment = fulfilment) }
+    }
+
+    fun saveAddress(address: SavedAddress) {
+        val withId = if (address.id.isBlank()) {
+            address.copy(id = UUID.randomUUID().toString())
+        } else {
+            address
+        }
+        val addresses = AddressBook.upsert(_state.value.savedAddresses, withId)
+        persistAddresses(addresses)
+        _state.update {
+            it.copy(savedAddresses = addresses, notice = "Address saved on this phone.")
+        }
+    }
+
+    fun deleteAddress(id: String) {
+        val addresses = AddressBook.delete(_state.value.savedAddresses, id)
+        persistAddresses(addresses)
+        _state.update { it.copy(savedAddresses = addresses) }
+    }
+
+    fun setDefaultAddress(id: String) {
+        val addresses = AddressBook.setDefault(_state.value.savedAddresses, id)
+        persistAddresses(addresses)
+        _state.update { it.copy(savedAddresses = addresses) }
+    }
+
+    private fun persistAddresses(addresses: List<SavedAddress>) {
+        prefs.edit().putString(KEY_ADDRESSES, AddressBook.encode(addresses)).apply()
+    }
+
+    fun savePrescriptionRef(ref: String) {
+        val clean = ref.trim()
+        if (clean.isBlank()) return
+        val refs = (listOf(clean) + _state.value.savedPrescriptionRefs)
+            .distinct().take(10)
+        prefs.edit().putString(KEY_RX_REFS, LocalCodec.encodeStrings(refs)).apply()
+        _state.update { it.copy(savedPrescriptionRefs = refs) }
+    }
+
+    fun deletePrescriptionRef(ref: String) {
+        val refs = _state.value.savedPrescriptionRefs.filterNot { it == ref }
+        prefs.edit().putString(KEY_RX_REFS, LocalCodec.encodeStrings(refs)).apply()
+        _state.update { it.copy(savedPrescriptionRefs = refs) }
+    }
+
+    /** Open one placed order's live status (My Orders tap). */
+    fun openOrder(key: String) {
+        _state.update {
+            it.copy(
+                selectedOrderKey = key,
+                orderStatus = it.orderStatuses[key]
+                    ?: OrderStatus(key, status = "pending"),
             )
         }
+        listenStatus(key)
+        go(Screen.STATUS)
+    }
+
+    /** Reorder: paid lines back into the cart at today's prices. */
+    fun reorder(order: PlacedOrder) {
+        val s = _state.value
+        val result = OrderHistory.reorder(order, s.cart, s.catalogue.productsById)
+        if (result.addedLines == 0) {
+            _state.update {
+                it.copy(
+                    notice = "None of those medicines are available right now" +
+                        if (result.skippedNames.isNotEmpty()) {
+                            ": ${result.skippedNames.joinToString(", ")}."
+                        } else {
+                            "."
+                        },
+                )
+            }
+            return
+        }
+        updateCart(result.cart)
+        _state.update {
+            it.copy(
+                notice = "Added ${result.addedLines} item" +
+                    (if (result.addedLines == 1) "" else "s") +
+                    " from your previous order to the cart." +
+                    if (result.skippedNames.isNotEmpty()) {
+                        " Not available now: ${result.skippedNames.joinToString(", ")}."
+                    } else {
+                        ""
+                    },
+            )
+        }
+        go(Screen.CART)
+    }
+
+    fun setRefillReminder(order: PlacedOrder, days: Int) {
+        val reminder = RefillReminders.create(order, days, System.currentTimeMillis())
+        val reminders = RefillReminders.upsert(_state.value.refillReminders, reminder)
+        prefs.edit().putString(
+            RefillScheduler.KEY_REMINDERS, RefillReminders.encode(reminders)
+        ).apply()
+        RefillScheduler.schedule(appContext, reminder)
+        _state.update {
+            it.copy(
+                refillReminders = reminders,
+                notice = "Refill reminder set for $days days. It will also " +
+                    "show here in My Orders when due.",
+            )
+        }
+    }
+
+    fun deleteRefillReminder(orderKey: String) {
+        _state.value.refillReminders.firstOrNull { it.orderKey == orderKey }
+            ?.let { RefillScheduler.cancel(appContext, it) }
+        val reminders = _state.value.refillReminders.filterNot { it.orderKey == orderKey }
+        prefs.edit().putString(
+            RefillScheduler.KEY_REMINDERS, RefillReminders.encode(reminders)
+        ).apply()
+        _state.update { it.copy(refillReminders = reminders) }
+    }
+
+    /** Review prompt is once per order, tap or dismiss alike. */
+    fun markReviewPrompted(key: String) {
+        val keys = _state.value.reviewPromptedKeys + key
+        prefs.edit().putString(
+            KEY_REVIEW_PROMPTED, LocalCodec.encodeStrings(keys.toList())
+        ).apply()
+        _state.update { it.copy(reviewPromptedKeys = keys) }
     }
 
     // ------------------------------------------------- prescription files
@@ -942,7 +1296,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Prescription upload is account-gated (guest browsing is not):
         // uploads live under the verified customer's uid.
         if (!_state.value.isRegistered) {
-            requestAuth(Screen.CHECKOUT)
+            // Return to wherever the upload started (tab or checkout).
+            requestAuth(
+                if (_state.value.screen == Screen.PRESCRIPTION) {
+                    Screen.PRESCRIPTION
+                } else {
+                    Screen.CHECKOUT
+                }
+            )
             return
         }
         viewModelScope.launch {
@@ -1199,12 +1560,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Feedback relay; onResult(true)=desk queue, false=use WhatsApp. */
+    fun submitFeedback(
+        isComplaint: Boolean, name: String, phone: String,
+        message: String, onResult: (Boolean) -> Unit,
+    ) {
+        val repository = repo
+        if (repository == null || message.isBlank() || phone.isBlank()) {
+            onResult(false); return
+        }
+        viewModelScope.launch {
+            val ok = runCatching {
+                repository.submitFeedback(
+                    if (isComplaint) "complaint" else "feedback",
+                    name, phone, message,
+                )
+            }.isSuccess
+            onResult(ok)
+        }
+    }
+
     // ------------------------------------------------------------ submit
 
     fun submitOrder(
         customer: CustomerDetails,
         fulfilment: Fulfilment,
         prescriptionRefs: List<String>,
+        orderNote: String = "",
+        couponCode: String = "",
     ) {
         val repository = repo ?: return
         val s = _state.value
@@ -1222,7 +1605,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        if (s.cartHasNarcotic &&
+        val cleanCoupon = Coupon.normalize(couponCode)
+        if (cleanCoupon == null) {
+            _state.update {
+                it.copy(submitError =
+                    "That coupon code has characters we cannot send. " +
+                        "Please check it and try again.")
+            }
+            return
+        }
+        val quote = DeliveryPricing.quote(s.cartTotal, fulfilment, s.catalogue.profile)
+        if (!quote.meetsMinimum) {
+            _state.update { it.copy(submitError = quote.minimumLabel) }
+            return
+        }
+        // Free-deal narcotics go through the same Rx gate as paid ones.
+        if (s.requiresPrescription &&
             (s.uploadedPrescriptionFiles.isEmpty() || s.hasUnfinishedPrescriptionUploads)
         ) {
             _state.update {
@@ -1237,25 +1635,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // desktop can never receive the order twice.
         val key = orderDraftId()
         val prescriptionFiles =
-            if (s.cartHasNarcotic) s.uploadedPrescriptionFiles else emptyList()
+            if (s.requiresPrescription) s.uploadedPrescriptionFiles else emptyList()
         _state.update { it.copy(submitting = true, submitError = null) }
         viewModelScope.launch {
             runCatching {
                 repository.submitOrder(
-                    customer, fulfilment, s.cart, prescriptionRefs, prescriptionFiles, key
+                    customer, fulfilment, s.cart, prescriptionRefs, prescriptionFiles,
+                    key, orderNote = orderNote, couponCode = cleanCoupon,
                 )
             }.onSuccess { submittedKey ->
+                // Local order history for My Orders / reorder / refill.
+                val placed = PlacedOrder(
+                    key = submittedKey,
+                    placedAtMillis = System.currentTimeMillis(),
+                    fulfilment = fulfilment.wire,
+                    medicinesTotal = s.cartTotal,
+                    lines = s.cart.map { line ->
+                        PlacedOrderLine(
+                            productId = line.product.id,
+                            name = line.product.name,
+                            kind = line.option.kind,
+                            optionLabel = line.option.label,
+                            qty = line.qty,
+                            unitPrice = line.option.price,
+                            requiresPrescription = line.product.requiresPrescription,
+                        )
+                    },
+                    couponCode = cleanCoupon,
+                    orderNote = orderNote.trim(),
+                    addressLabel = customer.addressLabel.trim(),
+                )
+                val orders = OrderHistory.add(_state.value.placedOrders, placed)
                 prefs.edit()
                     .remove(KEY_PENDING_ORDER)
+                    .remove(KEY_CART)
                     .putString(KEY_LAST_ORDER, submittedKey)
+                    .putString(KEY_PLACED_ORDERS, OrderHistory.encode(orders))
                     .apply()
+                prescriptionRefs.forEach { savePrescriptionRef(it) }
                 // Uploaded objects referenced by the order stay for the
                 // pharmacy; local camera captures are cleaned up. If the
                 // cart ended up non-narcotic, its uploads were not sent
                 // with the order, so delete those objects instead.
                 s.prescriptionAttachments.forEach { attachment ->
                     deleteLocalCapture(attachment)
-                    if (!s.cartHasNarcotic) deleteUploadedObject(attachment)
+                    if (!s.requiresPrescription) deleteUploadedObject(attachment)
                 }
                 _state.update {
                     it.copy(
@@ -1264,11 +1688,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         prescriptionAttachments = emptyList(),
                         prescriptionError = null,
                         lastOrderKey = submittedKey,
+                        selectedOrderKey = submittedKey,
+                        placedOrders = orders,
                         orderStatus = OrderStatus(submittedKey, status = "pending"),
+                        orderStatuses = it.orderStatuses +
+                            (submittedKey to OrderStatus(submittedKey, status = "pending")),
                         screen = Screen.STATUS,
                     )
                 }
-                listenStatus(submittedKey)
+                listenAllPlacedOrders()
             }.onFailure { e ->
                 _state.update {
                     it.copy(
@@ -1287,7 +1715,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * never needs an app restart to show Packed/Dispatched/Delivered.
      */
     fun refreshOrderStatus() {
-        val key = _state.value.lastOrderKey ?: return
+        val key = _state.value.selectedOrderKey
+            ?: _state.value.lastOrderKey ?: return
         val repository = repo ?: return
         if (_state.value.orderRefreshing) return
         _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
@@ -1295,9 +1724,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val status = repository.fetchOrderStatusOnce(key)
                 _state.update {
-                    it.copy(orderStatus = status, orderRefreshing = false)
+                    it.copy(
+                        orderStatus = status,
+                        orderStatuses = it.orderStatuses + (key to status),
+                        orderRefreshing = false,
+                    )
                 }
-                listenStatus(key)
+                listenAllPlacedOrders()
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -1312,18 +1745,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun listenStatus(key: String) {
         val repository = repo ?: return
-        statusListener?.remove()
-        statusListener = repository.listenOrderStatus(
+        if (statusListeners.containsKey(key)) return
+        statusListeners[key] = repository.listenOrderStatus(
             idempotencyKey = key,
-            onStatus = { status -> _state.update { it.copy(orderStatus = status) } },
+            onStatus = { status ->
+                _state.update { state ->
+                    state.copy(
+                        orderStatuses = state.orderStatuses + (key to status),
+                        orderStatus = if (
+                            key == (state.selectedOrderKey ?: state.lastOrderKey)
+                        ) {
+                            status
+                        } else {
+                            state.orderStatus
+                        },
+                    )
+                }
+            },
             onError = { /* keep last known status; listener retries itself */ },
         )
+        statusListener = statusListeners[key]
+    }
+
+    /** Live status docs for every locally placed order (My Orders). */
+    private fun listenAllPlacedOrders() {
+        val keys = (_state.value.placedOrders.map { it.key } +
+            listOfNotNull(_state.value.lastOrderKey)).distinct()
+        keys.forEach { listenStatus(it) }
+    }
+
+    /** Pull-to-refresh on My Orders: refetch every placed order. */
+    fun refreshAllOrderStatuses() {
+        val repository = repo ?: return
+        if (_state.value.orderRefreshing) return
+        val keys = _state.value.placedOrders.map { it.key }
+        if (keys.isEmpty()) return
+        _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
+        viewModelScope.launch {
+            var failed = false
+            val fresh = mutableMapOf<String, OrderStatus>()
+            for (key in keys) {
+                runCatching { repository.fetchOrderStatusOnce(key) }
+                    .onSuccess { fresh[key] = it }
+                    .onFailure { failed = true }
+            }
+            _state.update { state ->
+                val selected = state.selectedOrderKey ?: state.lastOrderKey
+                state.copy(
+                    orderStatuses = state.orderStatuses + fresh,
+                    orderStatus = fresh[selected] ?: state.orderStatus,
+                    orderRefreshing = false,
+                    orderRefreshError = if (failed && fresh.isEmpty()) {
+                        "Could not refresh just now — check your internet " +
+                            "and pull down again."
+                    } else {
+                        null
+                    },
+                )
+            }
+            listenAllPlacedOrders()
+        }
     }
 
     override fun onCleared() {
         otpListener?.remove()
         otpAttemptTimeoutJob?.cancel()
         statusListener?.remove()
+        statusListeners.values.forEach { it.remove() }
+        statusListeners.clear()
         uploadTasks.values.forEach { it.cancel() }
         uploadTasks.clear()
         super.onCleared()
@@ -1333,5 +1822,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_LAST_ORDER = "last_order_key"
         private const val KEY_ONBOARDING_SEEN = "onboarding_seen_v1"
         private const val KEY_PENDING_ORDER = "pending_order_key"
+        private const val KEY_RECENT_SEARCHES = "recent_searches_v1"
+        private const val KEY_CART = "cart_v1"
+        private const val KEY_FULFILMENT = "fulfilment_v1"
+        private const val KEY_ADDRESSES = "saved_addresses_v1"
+        private const val KEY_PLACED_ORDERS = "placed_orders_v1"
+        private const val KEY_RX_REFS = "prescription_refs_v1"
+        private const val KEY_REVIEW_PROMPTED = "review_prompted_v1"
     }
 }

@@ -31,7 +31,29 @@ Firestore contract:
 | Cloud Storage `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` | object | app → desktop | prescription JPG/PNG/WebP/PDF; `orderDraftId` **is** the `idempotency_key` |
 
 Catalogue row:
-`{ id, name, formulation, pack_label, brand, category, sell_options: [{kind: "unit"|"pack", label, price}], availability: "available"|"not_available", image_url, requires_prescription }`
+`{ id, name, formulation, pack_label, brand, category, sell_options: [{kind: "unit"|"pack", label, price}], mrp_pack_price, mrp_unit_price, pack_units, availability: "available"|"not_available", image_url, requires_prescription }`
+
+MRP is our sale price (Malik 2026-12-18): cards, detail, quantity
+popup, cart and deals list **MRP (Pack)** and **MRP (Unit)** both
+when present — no strike-through, no invented discount. Older
+snapshots without `mrp_*_price` fall back to the `sell_options`
+price (the same money). `image_url` is shown on every product
+surface (cards, search suggestions, category, related, detail,
+cart, checkout, deals); missing/broken images fall back to an
+honest name-initial placeholder, never a guessed pack image.
+
+Deals (profile and/or manifest `deals`, parsed tolerantly; old
+snapshots without them simply show the honest empty Deals tab):
+
+`deals: [{ id, title, type, starts_at, ends_at, buy: {product_id, name, qty, kind}, get: {product_id, name, qty, kind}, bundle: {product_ids, percent} }]`
+
+Buy-X-get-Y-free (incl. buy 2 get 1 and buy-A-get-B) earns free
+items on top of the paid quantity per complete set; a bundle earns
+`percent`% off the bundle set value per complete set. Expired /
+not-yet-started deals are ignored. The app mirrors this maths in
+the cart (free lines at Rs 0 labelled FREE, bundle discount line,
+"You save …"); **the checkout payload is unchanged — paid lines
+only, the server applies the deal at invoicing.**
 
 Order payload:
 `{ idempotency_key, customer: {name, phone, address, area}, fulfilment: "delivery"|"pickup", payment_method: "cod"|"pay_at_pickup", lines: [{product_id, sell_kind, qty}], prescription_refs: [], prescription_files: [] }`
@@ -224,8 +246,51 @@ preview/                           labelled HTML design previews (not the APK),
   already-uploaded objects survive; re-attached files get new fileIds under
   the same draft). Gallery/PDF Uris are not copied into app storage.
   Pharmacy still verifies the original before supplying a controlled medicine.
-- Delivery fee/minimum from `profile` are parsed but the final total is
-  left to the pharmacy's confirmation (`confirmed_total` in status).
-- One order's status is tracked on-device (the latest); no order history.
+- Delivery fee/free-delivery/minimum from `profile` are shown honestly
+  (unpublished fee = "confirmed by the pharmacy", never Rs 0); the final
+  total is still the pharmacy's confirmation (`confirmed_total`).
+- Order history is local to the phone (orders placed from this device);
+  live status comes from `customer_order_status/<key>` per order.
 - Desktop side must publish the catalogue chunks and write status docs
   (including `uid`) for the app to show data.
+
+## Phase 3-5 (2026-12-18, local-first)
+
+- **Cart persistence**: cart + delivery/pickup choice survive restart
+  (SharedPreferences). Restored lines use today's published price and
+  availability; vanished/unavailable lines drop.
+- **Delivery honesty**: free-delivery progress bar, published fee /
+  free-above / minimum-order display. Unpublished values are labelled
+  as confirmed by the pharmacy, never invented. Minimum order blocks
+  delivery checkout (pickup exempt).
+- **Saved addresses** (local): label/address/area, default, edit/delete,
+  plus an **OpenStreetMap pin picker** in a WebView (tiles from
+  tile.openstreetmap.org with attribution; no Google Maps API key is
+  bundled). Drag under the centre pin, zoom +/-, "Use my location"
+  (permission asked on tap), or type latitude/longitude manually.
+  Checkout sends `customer.address_label/latitude/longitude` (also
+  top-level), `order_note`, and `coupon_code`.
+- **Coupon**: codes are not published to the app, so there is no
+  preview discount. The entered code travels with the order; any
+  discount returns on the status doc (`coupon_code` /
+  `coupon_discount`) and is shown in My Orders / tracking.
+- **Prescription tab**: Upload -> Notification -> Delivery steps,
+  Gallery/Camera/PDF tiles reusing the checkout upload flow
+  (attachments carry into checkout), guide checklist, saved
+  prescription references (local), Talk to Pharmacist (WhatsApp/call
+  from the published number; `pharmacist_hours` when published, else
+  shop hours labelled as such). A **free deal narcotic** goes through
+  the same Rx gate as a paid one, with a warning in cart/checkout.
+- **Feedback/Complaint**: radio + name/phone/message; SUBMIT opens
+  WhatsApp with the text prefilled (no fake server submit), plus a
+  WHATSAPP button. **Our Shop**: address/hours/phone/licence, map link
+  (published pin or address search), pharmacist card.
+- **My Orders**: locally stored placed orders + live status docs,
+  pull-to-refresh, reorder at today's prices (skipped items named),
+  refill reminder (7/14/30 days; local inexact alarm notification +
+  in-app due list, re-armed after reboot), and a once-per-order
+  Google review prompt after Delivered/Collected — only when the
+  profile publishes `google_review_url` (https), otherwise hidden.
+  Logout clears local order history/reminders/refs.
+- Pure logic lives in `model/Phase345.kt` with `Phase345Test.kt`;
+  screens in `ui/Phase345Screens.kt`; alarms in `data/RefillReminders.kt`.

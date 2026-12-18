@@ -197,13 +197,20 @@ test('snapshot scope, availability, image and whitelist shape', async () => {
   assert.equal(byId[1].pack_label, 'Pack of 10');
   assert.equal(byId[1].brand, 'BrandA');
   assert.equal(byId[1].category, 'General');
-  assert.ok(!('mrp' in byId[1]), 'no genuine MRP column -> mrp omitted');
+  assert.ok(!('mrp' in byId[1]), 'no bare mrp key');
+  // MRP = our sale price (Malik 2026-12-18): pack + unit both listed.
+  assert.equal(byId[1].mrp_unit_price, 10);
+  assert.equal(byId[1].mrp_pack_price, 90);
+  assert.equal(byId[1].pack_units, 10);
   // Whitelist: exactly the allowed keys, nothing else.
   assert.deepEqual(Object.keys(byId[1]).sort(), [
     'availability', 'brand', 'category', 'formulation', 'id', 'image_url',
-    'name', 'pack_label', 'price', 'price_unit_label',
-    'requires_prescription', 'sell_options',
+    'mrp_pack_price', 'mrp_unit_price', 'name', 'pack_label', 'pack_units',
+    'price', 'price_unit_label', 'requires_prescription', 'sell_options',
   ]);
+  // Deals array rides profile + manifest (empty when none built).
+  assert.deepEqual(snapshot.profile.deals, []);
+  assert.deepEqual(snapshot.manifest.deals, []);
   // Profile + manifest.
   assert.equal(snapshot.profile.name, 'City Pharmacy');
   assert.equal(snapshot.profile.license_number, 'LIC-123');

@@ -27,12 +27,14 @@ object ShellLogic {
 
     /** Screens a guest may open freely (names mirror ui.Screen). */
     val GUEST_ALLOWED = setOf(
-        "HOME", "DEALS", "PRODUCTS", "CART", "PRESCRIPTION",
+        "HOME", "DEALS", "PRODUCTS", "PRODUCT_DETAIL", "CART", "PRESCRIPTION",
         "INFO", "FAVOURITES", "AUTH",
+        // Saved addresses are local to the phone; guests may keep them.
+        "ADDRESSES",
     )
 
     /** Screens that require a verified account. */
-    val LOGIN_REQUIRED = setOf("CHECKOUT", "STATUS")
+    val LOGIN_REQUIRED = setOf("CHECKOUT", "STATUS", "ORDERS")
 
     fun canOpenAsGuest(screenName: String): Boolean = screenName in GUEST_ALLOWED
 
@@ -48,11 +50,11 @@ object ShellLogic {
 
     /** Which bottom tab lights up for a screen (null = none). */
     fun tabForScreen(screenName: String): BottomTab? = when (screenName) {
-        "HOME", "PRODUCTS" -> BottomTab.HOME
+        "HOME", "PRODUCTS", "PRODUCT_DETAIL" -> BottomTab.HOME
         "DEALS" -> BottomTab.DEALS
         "CART", "CHECKOUT" -> BottomTab.CART
         "PRESCRIPTION" -> BottomTab.PRESCRIPTION
-        "ACCOUNT", "STATUS", "AUTH" -> BottomTab.USER
+        "ACCOUNT", "STATUS", "ORDERS", "AUTH" -> BottomTab.USER
         else -> null // INFO, FAVOURITES
     }
 

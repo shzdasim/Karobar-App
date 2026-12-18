@@ -36,8 +36,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Chat
@@ -96,8 +99,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import com.citypharmacy.customer.model.BundleDiscount
 import com.citypharmacy.customer.model.CartLine
+import com.citypharmacy.customer.model.DealText
+import com.citypharmacy.customer.model.DealsEngine
+import com.citypharmacy.customer.model.FreeDealLine
+import com.citypharmacy.customer.model.MrpText
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.Product
@@ -105,6 +113,7 @@ import com.citypharmacy.customer.model.QuantitySelection
 import com.citypharmacy.customer.model.SellOption
 import com.citypharmacy.customer.model.InfoPage
 import com.citypharmacy.customer.model.ShellLogic
+import com.citypharmacy.customer.model.SortOption
 import com.citypharmacy.customer.model.formatRs
 import kotlinx.coroutines.launch
 
@@ -201,16 +210,21 @@ private fun CityPharmacyContent(
                         CityHeader(
                             state = state,
                             onMenu = { scope.launch { drawerState.open() } },
-                            onDeliverTo = { viewModel.openInfo(InfoPage.DELIVERY) },
+                            onDeliverTo = { viewModel.go(Screen.ADDRESSES) },
                             onFavourites = { viewModel.go(Screen.FAVOURITES) },
                         )
                     Screen.AUTH -> Unit // auth screen carries its own back + title
                     else -> CitySubHeader(
                         title = when (state.screen) {
-                            Screen.PRODUCTS -> "Medicines"
+                            Screen.PRODUCTS ->
+                                if (state.category == "All") "Medicines" else state.category
+                            Screen.PRODUCT_DETAIL ->
+                                state.selectedProduct?.name ?: "Medicine"
                             Screen.CART -> "Your cart"
                             Screen.CHECKOUT -> "Checkout"
                             Screen.STATUS -> "My order"
+                            Screen.ORDERS -> "My orders"
+                            Screen.ADDRESSES -> "Saved addresses"
                             Screen.INFO -> state.infoPage.title
                             Screen.FAVOURITES -> "Favourites"
                             else -> state.catalogue.profile.name
@@ -219,9 +233,12 @@ private fun CityPharmacyContent(
                             viewModel.go(
                                 when (state.screen) {
                                     Screen.CHECKOUT -> Screen.CART
+                                    Screen.PRODUCT_DETAIL -> state.detailReturn
                                     Screen.CART, Screen.PRODUCTS,
-                                    Screen.INFO, Screen.FAVOURITES -> Screen.HOME
-                                    Screen.STATUS -> Screen.ACCOUNT
+                                    Screen.INFO, Screen.FAVOURITES,
+                                    Screen.ADDRESSES -> Screen.HOME
+                                    Screen.STATUS -> Screen.ORDERS
+                                    Screen.ORDERS -> Screen.ACCOUNT
                                     else -> Screen.HOME
                                 }
                             )
@@ -237,10 +254,13 @@ private fun CityPharmacyContent(
                         Screen.HOME -> HomeScreen(state, viewModel)
                         Screen.DEALS -> DealsScreen(state, viewModel)
                         Screen.PRODUCTS -> ProductsScreen(state, viewModel)
+                        Screen.PRODUCT_DETAIL -> ProductDetailScreen(state, viewModel)
                         Screen.CART -> CartScreen(state, viewModel)
                         Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
                         Screen.PRESCRIPTION -> PrescriptionTabScreen(state, viewModel)
                         Screen.STATUS -> StatusScreen(state, viewModel)
+                        Screen.ORDERS -> OrdersScreen(state, viewModel)
+                        Screen.ADDRESSES -> AddressesScreen(state, viewModel)
                         Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
                         Screen.INFO -> InfoScreen(state, viewModel)
                         Screen.FAVOURITES -> FavouritesScreen(viewModel)
@@ -280,10 +300,14 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = CityDimens.screenPadding, vertical = 14.dp)) {
-            Text("What do you need today?", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                if (state.category == "All") "What do you need today?"
+                else state.category,
+                style = MaterialTheme.typography.headlineSmall,
+            )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Search by medicine or brand. Prices are per unit unless shown as a pack.",
+                "Search by medicine, generic or brand. Prices are per unit unless shown as a pack.",
                 color = CityMuted,
                 style = MaterialTheme.typography.bodyMedium,
             )
@@ -298,13 +322,108 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
                     value = state.query,
                     onValueChange = viewModel::setQuery,
                     modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
-                    placeholder = { Text("Search medicine, brand…") },
+                    placeholder = { Text("Search medicine, generic, brand…") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = searchFieldActions(),
+                    keyboardActions = searchFieldActions(
+                        onSearch = { viewModel.submitSearch() },
+                    ),
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = CityGreen) },
+                    trailingIcon = if (state.query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { viewModel.setQuery("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
                 )
+            }
+            // Live suggestions from the catalogue while typing.
+            if (state.suggestions.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        state.suggestions.forEach { suggestion ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        viewModel.submitSearch(suggestion.name)
+                                        viewModel.openProduct(suggestion.id)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ProductImage(
+                                    suggestion,
+                                    modifier = Modifier.size(44.dp),
+                                    cornerRadius = 12.dp,
+                                    initialFontSize = 18.sp,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        suggestion.name,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                    )
+                                    val sub = listOf(
+                                        suggestion.formulation, suggestion.brand,
+                                    ).filter { it.isNotBlank() }.joinToString(" · ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            sub, color = CityMuted,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                AvailabilityBadge(suggestion.available)
+                            }
+                        }
+                    }
+                }
+            } else if (state.query.isBlank() && state.recentSearches.isNotEmpty()) {
+                // Recent searches, persisted on device.
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "Recent searches",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    TextButton(onClick = viewModel::clearRecentSearches) {
+                        Text("Clear")
+                    }
+                }
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.recentSearches.forEach { recent ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { viewModel.submitSearch(recent) },
+                            label = { Text(recent) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            shape = RoundedCornerShape(50),
+                        )
+                    }
+                }
             }
         }
         if (state.categories.size > 1) {
@@ -324,6 +443,56 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
             }
             Spacer(Modifier.height(10.dp))
         }
+        if (state.brands.size > 1) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState())
+                    .padding(horizontal = CityDimens.screenPadding),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Brand", style = MaterialTheme.typography.titleSmall)
+                FilterChip(
+                    selected = state.brand == "All",
+                    onClick = { viewModel.setBrand("All") },
+                    label = { Text("All brands") },
+                    shape = RoundedCornerShape(50),
+                )
+                state.brands.forEach { brand ->
+                    FilterChip(
+                        selected = state.brand == brand,
+                        onClick = { viewModel.setBrand(brand) },
+                        label = { Text(brand) },
+                        shape = RoundedCornerShape(50),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState())
+                .padding(horizontal = CityDimens.screenPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Sort", style = MaterialTheme.typography.titleSmall)
+            SortOption.entries.forEach { sort ->
+                FilterChip(
+                    selected = state.sort == sort,
+                    onClick = { viewModel.setSort(sort) },
+                    label = { Text(sort.label) },
+                    shape = RoundedCornerShape(50),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "${state.visibleProducts.size} medicine" +
+                if (state.visibleProducts.size == 1) "" else "s",
+            color = CityMuted,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = CityDimens.screenPadding),
+        )
+        Spacer(Modifier.height(8.dp))
 
         when {
             state.loading -> Centered {
@@ -347,8 +516,12 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
                     body = if (state.catalogue.products.isEmpty())
                         "Please check again later. The pharmacy has not published its catalogue yet."
                     else "Try a shorter medicine or brand name.",
-                    action = if (state.query.isNotBlank()) "Clear search" else null,
-                    onAction = { viewModel.setQuery("") },
+                    action = if (state.query.isNotBlank() || state.brand != "All")
+                        "Clear search & filters" else null,
+                    onAction = {
+                        viewModel.setQuery("")
+                        viewModel.setBrand("All")
+                    },
                 )
             }
             else -> LazyVerticalGrid(
@@ -365,7 +538,11 @@ private fun ProductsScreen(state: UiState, viewModel: AppViewModel) {
                 gridItems(state.visibleProducts, key = { it.id }) { product ->
                     val inCart = QuantitySelection.existingLine(state.cart, product)
                     ProductCard(product, inCartQty = inCart?.qty ?: 0,
-                        inCartKind = inCart?.option?.kind) {
+                        inCartKind = inCart?.option?.kind,
+                        dealBadge = state.activeDeals
+                            .firstOrNull { product.id in it.productIds }
+                            ?.let { DealText.badge(it) },
+                        onOpen = { viewModel.openProduct(product.id) }) {
                         // Add always asks quantity first (unit by default).
                         if (product.sellOptions.isNotEmpty()) quantityFor = product
                     }
@@ -470,6 +647,13 @@ fun QuantityPopup(
                         .filter { it.isNotBlank() }.joinToString(" · ")
                     if (sub.isNotBlank()) {
                         Text(sub, color = CityMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    MrpText.lines(product).forEach { line ->
+                        Text(
+                            line, color = CityGreenDark,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     AvailabilityBadge(product.available)
@@ -584,13 +768,16 @@ fun ProductCard(
     product: Product,
     inCartQty: Int = 0,
     inCartKind: String? = null,
+    dealBadge: String? = null,
+    onOpen: (() -> Unit)? = null,
     onAdd: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         shape = RoundedCornerShape(CityDimens.cardRadius),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .then(if (onOpen != null) Modifier.clickable { onOpen() } else Modifier),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -613,6 +800,16 @@ fun ProductCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AvailabilityBadge(product.available)
+                        if (dealBadge != null) {
+                            Surface(color = CityGold, shape = RoundedCornerShape(50)) {
+                                Text(
+                                    dealBadge,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    fontSize = 12.sp, color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
                         if (product.requiresPrescription) {
                             Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
                                 Text(
@@ -631,23 +828,30 @@ fun ProductCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f)) {
-                    val unitOpt = product.sellOptions.firstOrNull { it.kind == "unit" }
-                    val packOpt = product.sellOptions.firstOrNull { it.kind == "pack" }
-                    Text(
-                        when {
-                            unitOpt != null -> "${formatRs(unitOpt.price)} / unit"
-                            packOpt != null -> "${formatRs(packOpt.price)} / pack"
-                            else -> product.displayPrice?.let { formatRs(it) } ?: "Price at counter"
-                        },
-                        fontWeight = FontWeight.ExtraBold,
-                        color = CityGreen,
-                        fontSize = 18.sp,
-                    )
-                    if (unitOpt != null && packOpt != null) {
+                    // MRP = our sale price; pack AND unit both listed,
+                    // no strike-through, no invented discount.
+                    val mrpLines = MrpText.lines(product)
+                    if (mrpLines.isEmpty()) {
                         Text(
-                            "${formatRs(packOpt.price)} / pack",
-                            fontSize = 12.sp, color = CityMuted,
+                            product.displayPrice?.let { formatRs(it) }
+                                ?: "Price at counter",
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CityGreen,
+                            fontSize = 18.sp,
                         )
+                    } else {
+                        mrpLines.forEachIndexed { index, line ->
+                            Text(
+                                line,
+                                fontWeight = if (index == 0) {
+                                    FontWeight.ExtraBold
+                                } else {
+                                    FontWeight.Bold
+                                },
+                                color = if (index == 0) CityGreen else CityMuted,
+                                fontSize = if (index == 0) 17.sp else 13.sp,
+                            )
+                        }
                     }
                 }
                 Button(
@@ -672,27 +876,67 @@ fun ProductCard(
     }
 }
 
+/**
+ * Product image everywhere (cards, search, category, related, cart,
+ * checkout, deals, detail): the published image_url when there is
+ * one, otherwise an honest name-initial placeholder — never a
+ * guessed pack image. A broken/slow URL falls back to the same
+ * placeholder instead of a blank box.
+ */
 @Composable
-fun ProductImage(product: Product) {
+fun ProductImage(
+    product: Product,
+    modifier: Modifier = Modifier.size(CityDimens.productImage),
+    cornerRadius: androidx.compose.ui.unit.Dp = 18.dp,
+    initialFontSize: androidx.compose.ui.unit.TextUnit = 30.sp,
+) {
+    ProductImage(
+        name = product.name,
+        imageUrl = product.imageUrl,
+        modifier = modifier,
+        cornerRadius = cornerRadius,
+        initialFontSize = initialFontSize,
+    )
+}
+
+@Composable
+fun ProductImage(
+    name: String,
+    imageUrl: String,
+    modifier: Modifier = Modifier.size(CityDimens.productImage),
+    cornerRadius: androidx.compose.ui.unit.Dp = 18.dp,
+    initialFontSize: androidx.compose.ui.unit.TextUnit = 30.sp,
+) {
     Box(
-        Modifier.size(CityDimens.productImage).clip(RoundedCornerShape(18.dp)).background(CityGreenSoft),
+        modifier.clip(RoundedCornerShape(cornerRadius)).background(CityGreenSoft),
         contentAlignment = Alignment.Center,
     ) {
-        if (product.imageUrl.isNotBlank()) {
-            AsyncImage(
-                model = product.imageUrl,
-                contentDescription = product.name,
+        if (imageUrl.isNotBlank()) {
+            SubcomposeAsyncImage(
+                model = imageUrl,
+                contentDescription = name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                loading = { ProductImagePlaceholder(name, initialFontSize) },
+                error = { ProductImagePlaceholder(name, initialFontSize) },
             )
         } else {
-            // Name placeholder — never a guessed pack image.
-            Text(
-                product.name.trim().firstOrNull()?.uppercase() ?: "?",
-                fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, color = CityGreen,
-            )
+            ProductImagePlaceholder(name, initialFontSize)
         }
     }
+}
+
+@Composable
+private fun ProductImagePlaceholder(
+    name: String,
+    initialFontSize: androidx.compose.ui.unit.TextUnit,
+) {
+    Text(
+        name.trim().firstOrNull()?.uppercase() ?: "?",
+        fontSize = initialFontSize,
+        fontWeight = FontWeight.ExtraBold,
+        color = CityGreen,
+    )
 }
 
 @Composable
@@ -740,8 +984,55 @@ private fun CartScreen(state: UiState, viewModel: AppViewModel) {
             contentPadding = PaddingValues(CityDimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item { NoticeCard(state, viewModel) }
+            item { DeliveryProgressCard(state, viewModel) }
+            item { PrescriptionWarningCard(state) }
             items(state.cart, key = { it.key }) { line ->
                 CartLineCard(line) { qty -> viewModel.setQty(line, qty) }
+            }
+            // Free items earned by deals — display only, Rs 0, never
+            // sent as paid lines (the server applies the deal).
+            items(
+                state.pricing.freeLines,
+                key = { "free:${it.deal.id}:${it.productId}:${it.kind}" },
+            ) { free -> FreeDealLineCard(free) }
+            items(
+                state.pricing.bundleDiscounts,
+                key = { "bundle:${it.deal.id}" },
+            ) { discount -> BundleDiscountCard(discount) }
+            // "Add 1 more…" hints for deals the cart is close to.
+            val hints = state.activeDeals.mapNotNull { deal ->
+                val progress = DealsEngine.progress(
+                    deal, state.cart, System.currentTimeMillis(),
+                )
+                if (progress.earned) {
+                    null
+                } else {
+                    DealText.progressHint(progress, state.catalogue.productsById)
+                        .takeIf { it.isNotBlank() }
+                        ?.let { deal.id to it }
+                }
+            }
+            items(hints, key = { "hint:${it.first}" }) { (_, hint) ->
+                Surface(color = CityGoldSoft, shape = RoundedCornerShape(14.dp)) {
+                    Row(
+                        Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.LocalOffer,
+                            contentDescription = null,
+                            tint = CityGold,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            hint, color = CityGold,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         }
         Surface(
@@ -750,13 +1041,76 @@ private fun CartScreen(state: UiState, viewModel: AppViewModel) {
             shadowElevation = 10.dp,
         ) {
             Column(Modifier.padding(18.dp)) {
+                if (state.pricing.hasDeals) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Subtotal", fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+                        Text(formatRs(state.pricing.subtotal), fontSize = 14.sp, color = Color.White)
+                    }
+                    if (state.pricing.discountTotal > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Bundle discount", fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+                            Text("- ${formatRs(state.pricing.discountTotal)}", fontSize = 14.sp, color = Color.White)
+                        }
+                    }
+                    if (state.pricing.freeValue > 0) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Free items value", fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+                            Text(formatRs(state.pricing.freeValue), fontSize = 14.sp, color = Color.White)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+                val quote = state.deliveryQuote
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White)
-                    Text(formatRs(state.cartTotal), fontWeight = FontWeight.ExtraBold,
-                        fontSize = 20.sp, color = Color.White)
+                    Text(
+                        if (state.fulfilment == Fulfilment.PICKUP) {
+                            "Pickup"
+                        } else {
+                            "Delivery fee"
+                        },
+                        fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f),
+                    )
+                    Text(
+                        when {
+                            quote.fee == null -> "Confirmed by pharmacy"
+                            quote.fee <= 0.0 -> "FREE"
+                            else -> formatRs(quote.fee)
+                        },
+                        fontSize = 14.sp, color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        if (quote.fee != null) "Total" else "Medicines total",
+                        fontWeight = FontWeight.Bold, fontSize = 17.sp, color = Color.White,
+                    )
+                    Text(
+                        formatRs(state.cartTotal + (quote.fee ?: 0.0)),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp, color = Color.White,
+                    )
+                }
+                if (!quote.meetsMinimum) {
+                    Text(
+                        quote.minimumLabel ?: "",
+                        fontSize = 12.sp, color = CityGoldSoft,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (state.pricing.totalSaving > 0) {
+                    Text(
+                        "You save ${formatRs(state.pricing.totalSaving)} with deals.",
+                        fontSize = 12.sp, color = Color.White.copy(alpha = 0.9f),
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Text(
-                    "Delivery fee (if any) is confirmed by the pharmacy.",
+                    if (state.deliveryQuote.fee == null) {
+                        "Delivery fee is confirmed by the pharmacy before packing."
+                    } else {
+                        "Final total is confirmed by the pharmacy."
+                    },
                     fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -796,6 +1150,9 @@ private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
                     "${line.option.label} · ${formatRs(line.option.price)}",
                     fontSize = 13.sp, color = CityMuted,
                 )
+                MrpText.lineForKind(line.product, line.option.kind)?.let { mrp ->
+                    Text(mrp, fontSize = 12.sp, color = CityMuted)
+                }
                 if (line.product.requiresPrescription) {
                     Text("Prescription required", fontSize = 12.sp,
                         color = CityGold, fontWeight = FontWeight.Bold)
@@ -817,41 +1174,171 @@ private fun CartLineCard(line: CartLine, onQty: (Int) -> Unit) {
     }
 }
 
+/** A free item earned by a deal: Rs 0, clearly labelled FREE. */
+@Composable
+private fun FreeDealLineCard(free: FreeDealLine) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CityMint),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        shape = RoundedCornerShape(CityDimens.cardRadius),
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (free.product != null) {
+                ProductImage(free.product)
+            } else {
+                ProductImage(name = free.name, imageUrl = free.imageUrl)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = CityGold, shape = RoundedCornerShape(50)) {
+                        Text(
+                            "FREE",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            fontSize = 12.sp, color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(free.name, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "${free.deal.title} · ${free.qty} × ${free.kind} free",
+                    fontSize = 13.sp, color = CityMuted,
+                )
+                if (free.value > 0) {
+                    Text(
+                        "Worth ${formatRs(free.value)}",
+                        fontSize = 12.sp, color = CityMuted,
+                    )
+                }
+            }
+            Text("Rs 0", fontWeight = FontWeight.ExtraBold, color = CityGreen)
+        }
+    }
+}
+
+@Composable
+private fun BundleDiscountCard(discount: BundleDiscount) {
+    Surface(color = CityGoldSoft, shape = RoundedCornerShape(14.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.LocalOffer,
+                    contentDescription = null,
+                    tint = CityGold,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${discount.deal.title} · " +
+                        "${DealText.trimNumber(discount.percent)}% off" +
+                        if (discount.sets > 1) " × ${discount.sets} bundles" else "",
+                    color = CityGold,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text(
+                "- ${formatRs(discount.amount)}",
+                color = CityGold, fontWeight = FontWeight.ExtraBold,
+            )
+        }
+    }
+}
+
 // ---------------------------------------------------------------- checkout
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
+    val profile = state.catalogue.profile
+    val defaultAddress = state.defaultAddress
     var name by remember { mutableStateOf(state.account?.name ?: "") }
     var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
-    var address by remember { mutableStateOf("") }
-    var area by remember { mutableStateOf("") }
-    var prescriptionRef by remember { mutableStateOf("") }
-    var fulfilment by remember { mutableStateOf(Fulfilment.DELIVERY) }
+    var address by remember { mutableStateOf(defaultAddress?.address ?: "") }
+    var area by remember { mutableStateOf(defaultAddress?.area ?: "") }
+    var addressLabel by remember { mutableStateOf(defaultAddress?.label ?: "Home") }
+    var latitude by remember { mutableStateOf(defaultAddress?.latitude) }
+    var longitude by remember { mutableStateOf(defaultAddress?.longitude) }
+    var selectedAddressId by remember { mutableStateOf(defaultAddress?.id) }
+    var prescriptionRef by remember {
+        mutableStateOf(state.savedPrescriptionRefs.firstOrNull() ?: "")
+    }
+    var orderNote by remember { mutableStateOf("") }
+    var couponCode by remember { mutableStateOf("") }
+    var showMap by remember { mutableStateOf(false) }
+    var addingAddress by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
+
+    // Remembered delivery/pickup choice, honouring what the shop enabled.
+    val fulfilment = when {
+        state.fulfilment == Fulfilment.DELIVERY && !profile.deliveryEnabled &&
+            profile.pickupEnabled -> Fulfilment.PICKUP
+        state.fulfilment == Fulfilment.PICKUP && !profile.pickupEnabled &&
+            profile.deliveryEnabled -> Fulfilment.DELIVERY
+        else -> state.fulfilment
+    }
+    val quote = com.citypharmacy.customer.model.DeliveryPricing.quote(
+        state.cartTotal, fulfilment, profile,
+    )
+    val cleanCoupon = com.citypharmacy.customer.model.Coupon.normalize(couponCode)
+
+    fun applyAddress(saved: com.citypharmacy.customer.model.SavedAddress) {
+        selectedAddressId = saved.id
+        addressLabel = saved.label
+        address = saved.address
+        area = saved.area
+        latitude = saved.latitude
+        longitude = saved.longitude
+    }
 
     val placeOrder = {
         formError = when {
-            !state.catalogue.profile.orderingEnabled ->
+            !profile.orderingEnabled ->
                 "Online ordering is paused by the pharmacy right now. Please call the pharmacy to place your order."
             name.isBlank() -> "Please enter your name."
             phone.trim().length < 10 -> "Please enter a valid mobile number."
             fulfilment == Fulfilment.DELIVERY && address.isBlank() ->
                 "Please enter your delivery address."
-            state.cartHasNarcotic && prescriptionRef.isBlank() ->
-                "A prescription reference is required for the controlled medicine in your cart."
-            state.cartHasNarcotic && state.uploadedPrescriptionFiles.isEmpty() ->
-                "Please attach a photo or PDF of your prescription for the controlled medicine in your cart."
-            state.cartHasNarcotic && state.hasUnfinishedPrescriptionUploads ->
+            !quote.meetsMinimum -> quote.minimumLabel
+            cleanCoupon == null ->
+                "That coupon code has characters we cannot send. Please check it."
+            state.requiresPrescription && prescriptionRef.isBlank() ->
+                "A prescription reference is required for the controlled medicine in your order."
+            state.requiresPrescription && state.uploadedPrescriptionFiles.isEmpty() ->
+                "Please attach a photo or PDF of your prescription for the controlled medicine in your order."
+            state.requiresPrescription && state.hasUnfinishedPrescriptionUploads ->
                 "Please wait for the prescription upload to finish — or retry/remove any failed file."
             else -> null
         }
         if (formError == null) {
             viewModel.submitOrder(
-                customer = CustomerDetails(name, phone, address, area),
+                customer = CustomerDetails(
+                    name = name,
+                    phone = phone,
+                    address = address,
+                    area = area,
+                    addressLabel = if (fulfilment == Fulfilment.DELIVERY) {
+                        addressLabel.trim()
+                    } else {
+                        ""
+                    },
+                    latitude = if (fulfilment == Fulfilment.DELIVERY) latitude else null,
+                    longitude = if (fulfilment == Fulfilment.DELIVERY) longitude else null,
+                ),
                 fulfilment = fulfilment,
                 prescriptionRefs = prescriptionRef
                     .split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() },
+                orderNote = orderNote,
+                couponCode = cleanCoupon ?: "",
             )
         }
     }
@@ -868,23 +1355,14 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("1  Details", "2  Confirm", "3  Pharmacy calls").forEachIndexed { index, label ->
-                Surface(
-                    color = if (index == 0) CityGreen else CityGreenSoft,
-                    shape = RoundedCornerShape(50),
-                ) {
-                    Text(
-                        label,
-                        color = if (index == 0) Color.White else CityGreenDark,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
+        NoticeCard(state, viewModel)
+        PrescriptionWarningCard(state)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Fulfilment.entries.forEach { option ->
+                val enabled = when (option) {
+                    Fulfilment.DELIVERY -> profile.deliveryEnabled
+                    Fulfilment.PICKUP -> profile.pickupEnabled
+                }
                 val selected = fulfilment == option
                 Surface(
                     color = if (selected) CityGreenSoft else Color.White,
@@ -895,19 +1373,22 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                             color = if (selected) CityGreen else MaterialTheme.colorScheme.outlineVariant,
                             shape = RoundedCornerShape(18.dp),
                         )
-                        .clickable { fulfilment = option },
+                        .clickable(enabled = enabled) { viewModel.setFulfilment(option) },
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(
                             if (option == Fulfilment.DELIVERY) Icons.Filled.LocalShipping
                             else Icons.Filled.Storefront,
                             contentDescription = null,
-                            tint = CityGreen,
+                            tint = if (enabled) CityGreen else CityInactive,
                         )
                         Text(option.label, fontWeight = FontWeight.Bold)
                         Text(
-                            if (option == Fulfilment.DELIVERY) "Pay cash on delivery"
-                            else "Pay at the counter",
+                            when {
+                                !enabled -> "Not available right now"
+                                option == Fulfilment.DELIVERY -> "Pay cash on delivery"
+                                else -> "Pay at the counter"
+                            },
                             color = CityMuted,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -915,6 +1396,7 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                 }
             }
         }
+        DeliveryProgressCard(state.copy(fulfilment = fulfilment), viewModel, showToggle = false)
 
         OutlinedTextField(name, { name = it }, label = { Text("Your name *") },
             modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
@@ -925,29 +1407,194 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
             supportingText = { Text("Orders are placed from your verified mobile number") },
             modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius), readOnly = true,
             keyboardOptions = KeyboardOptions(
-                imeAction = imeActionFor(
-                    isLastField = fulfilment == Fulfilment.PICKUP && !state.cartHasNarcotic
-                ),
+                imeAction = ImeAction.Next,
                 keyboardType = KeyboardType.Phone,
             ),
-            keyboardActions = if (fulfilment == Fulfilment.PICKUP && !state.cartHasNarcotic)
-                doneFieldActions { placeOrder() } else nextFieldActions(),
+            keyboardActions = nextFieldActions(),
         )
         if (fulfilment == Fulfilment.DELIVERY) {
-            OutlinedTextField(address, { address = it }, label = { Text("Delivery address *") },
-                modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
+            if (state.savedAddresses.isNotEmpty()) {
+                Text(
+                    "Deliver to",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.savedAddresses.forEach { saved ->
+                        FilterChip(
+                            selected = selectedAddressId == saved.id,
+                            onClick = { applyAddress(saved) },
+                            label = {
+                                Text(
+                                    saved.label +
+                                        if (saved.isDefault) " (default)" else ""
+                                )
+                            },
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { addingAddress = true },
+                        label = { Text("+ Add address") },
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    addressLabel,
+                    { addressLabel = it; selectedAddressId = null },
+                    label = { Text("Label") },
+                    placeholder = { Text("Home / Office") },
+                    modifier = Modifier.weight(1f).keepVisibleOnFocus(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(CityDimens.fieldRadius),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = nextFieldActions(),
+                )
+                OutlinedTextField(
+                    area,
+                    { area = it; selectedAddressId = null },
+                    label = { Text("Area / mohalla") },
+                    modifier = Modifier.weight(1f).keepVisibleOnFocus(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(CityDimens.fieldRadius),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = nextFieldActions(),
+                )
+            }
+            OutlinedTextField(
+                address,
+                { address = it; selectedAddressId = null },
+                label = { Text("Delivery address *") },
+                modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                shape = RoundedCornerShape(CityDimens.fieldRadius),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = nextFieldActions())
-            OutlinedTextField(area, { area = it }, label = { Text("Area / mohalla") },
-                modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
-                keyboardOptions = KeyboardOptions(
-                    imeAction = imeActionFor(isLastField = !state.cartHasNarcotic)
-                ),
-                keyboardActions = if (state.cartHasNarcotic) nextFieldActions()
-                    else doneFieldActions { placeOrder() })
+                keyboardActions = nextFieldActions(),
+            )
+            OutlinedButton(
+                onClick = { showMap = true },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Filled.Place, null, tint = CityGold)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (latitude != null && longitude != null) {
+                        "Pin set (${com.citypharmacy.customer.model.AddressBook.pinLabel(latitude, longitude)}) — tap to adjust"
+                    } else {
+                        "Drop a map pin (helps the rider)"
+                    },
+                    color = CityGreen,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) {
+                    SecondaryButton("Save this address", onClick = {
+                        if (address.isBlank()) {
+                            formError = "Enter the address first, then save it."
+                        } else {
+                            viewModel.saveAddress(
+                                com.citypharmacy.customer.model.SavedAddress(
+                                    id = selectedAddressId ?: "",
+                                    label = addressLabel.ifBlank { "Home" },
+                                    address = address.trim(),
+                                    area = area.trim(),
+                                    latitude = latitude,
+                                    longitude = longitude,
+                                    isDefault = state.savedAddresses.isEmpty() ||
+                                        state.defaultAddress?.id == selectedAddressId,
+                                )
+                            )
+                        }
+                    })
+                }
+                Box(Modifier.weight(1f)) {
+                    SecondaryButton("Manage addresses", onClick = {
+                        viewModel.go(Screen.ADDRESSES)
+                    })
+                }
+            }
+        } else if (profile.address.isNotBlank()) {
+            Surface(color = CityMint, shape = RoundedCornerShape(14.dp)) {
+                Text(
+                    "Pickup from: ${profile.address}" +
+                        if (profile.hoursLabel.isNotBlank()) {
+                            "\nShop hours: ${profile.hoursLabel}"
+                        } else {
+                            ""
+                        },
+                    modifier = Modifier.padding(14.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
         }
 
-        if (state.cartHasNarcotic) {
+        OutlinedTextField(
+            orderNote, { orderNote = it },
+            label = { Text("Order note (optional)") },
+            placeholder = { Text("e.g. Call before delivery, gate bell is broken") },
+            modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+            shape = RoundedCornerShape(CityDimens.fieldRadius),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = nextFieldActions(),
+        )
+
+        // Coupon: codes are not published, so no fake preview discount.
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CityBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.LocalOffer, null, tint = CityGold)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Coupon code",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                OutlinedTextField(
+                    couponCode,
+                    { couponCode = it.uppercase() },
+                    label = { Text("Coupon code (optional)") },
+                    placeholder = { Text("e.g. CITY10") },
+                    modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(CityDimens.fieldRadius),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = nextFieldActions(),
+                )
+                if (couponCode.isNotBlank()) {
+                    Text(
+                        if (cleanCoupon == null) {
+                            "That code has characters we cannot send — please check it."
+                        } else {
+                            "Code $cleanCoupon will be sent with your order. " +
+                                com.citypharmacy.customer.model.Coupon.HONEST_NOTE
+                        },
+                        color = if (cleanCoupon == null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            CityGold
+                        },
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        if (state.requiresPrescription) {
             Surface(color = CityGoldSoft, shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -957,13 +1604,38 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Your cart contains a controlled (narcotic) medicine. " +
-                            "It can only be supplied against a valid prescription. " +
+                        "Your order contains a controlled (narcotic) medicine" +
+                            if (!state.cartHasNarcotic) {
+                                " as a free deal item"
+                            } else {
+                                ""
+                            } +
+                            ". It can only be supplied against a valid prescription. " +
                             "Attach a clear photo or PDF of the prescription, write " +
                             "the prescription reference, and keep the original " +
                             "prescription ready — the pharmacy will verify it before supplying.",
                         fontSize = 13.sp,
                     )
+                    if (state.savedPrescriptionRefs.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Saved prescription references",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.savedPrescriptionRefs.forEach { ref ->
+                                FilterChip(
+                                    selected = prescriptionRef == ref,
+                                    onClick = { prescriptionRef = ref },
+                                    label = { Text(ref) },
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         prescriptionRef, { prescriptionRef = it },
@@ -1002,19 +1674,119 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Order summary", style = MaterialTheme.typography.titleMedium)
                 state.cart.forEach { line ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ProductImage(
+                            line.product,
+                            modifier = Modifier.size(40.dp),
+                            cornerRadius = 10.dp,
+                            initialFontSize = 16.sp,
+                        )
+                        Spacer(Modifier.width(10.dp))
                         Text("${line.product.name} (${line.option.label}) × ${line.qty}",
                             modifier = Modifier.weight(1f))
                         Text(formatRs(line.lineTotal))
                     }
                 }
+                state.pricing.freeLines.forEach { free ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (free.product != null) {
+                            ProductImage(
+                                free.product,
+                                modifier = Modifier.size(40.dp),
+                                cornerRadius = 10.dp,
+                                initialFontSize = 16.sp,
+                            )
+                        } else {
+                            ProductImage(
+                                name = free.name, imageUrl = free.imageUrl,
+                                modifier = Modifier.size(40.dp),
+                                cornerRadius = 10.dp,
+                                initialFontSize = 16.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "${free.name} × ${free.qty} — FREE (${free.deal.title})",
+                            modifier = Modifier.weight(1f),
+                            color = CityGreenDark,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text("Rs 0", fontWeight = FontWeight.Bold, color = CityGreen)
+                    }
+                }
+                state.pricing.bundleDiscounts.forEach { discount ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            "${discount.deal.title} bundle discount",
+                            modifier = Modifier.weight(1f),
+                            color = CityGold,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "- ${formatRs(discount.amount)}",
+                            color = CityGold, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                if (state.pricing.hasDeals) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Subtotal", color = CityMuted)
+                        Text(formatRs(state.pricing.subtotal), color = CityMuted)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Medicines total", color = CityMuted)
+                    Text(formatRs(state.cartTotal), color = CityMuted)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        if (fulfilment == Fulfilment.PICKUP) "Pickup" else "Delivery fee",
+                        color = CityMuted,
+                    )
+                    Text(
+                        when {
+                            quote.fee == null -> "Confirmed by pharmacy"
+                            quote.fee <= 0.0 -> "FREE"
+                            else -> formatRs(quote.fee)
+                        },
+                        fontWeight = FontWeight.Bold,
+                        color = if (quote.isFree) CityGreen else CityHeading,
+                    )
+                }
+                if (!cleanCoupon.isNullOrBlank()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Coupon $cleanCoupon", color = CityGold, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Checked at confirmation",
+                            color = CityGold,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total", fontWeight = FontWeight.Bold)
-                    Text(formatRs(state.cartTotal), fontWeight = FontWeight.Bold, color = CityGreen)
+                    Text(
+                        if (quote.fee != null) "Total to pay" else "Total before delivery fee",
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        formatRs(state.cartTotal + (quote.fee ?: 0.0)),
+                        fontWeight = FontWeight.Bold, color = CityGreen,
+                    )
                 }
-                Text("Final total and any delivery fee are confirmed by the pharmacy.",
-                    fontSize = 12.sp, color = CityMuted)
+                Text(
+                    "Final total" +
+                        (if (quote.fee == null) ", delivery fee" else "") +
+                        (if (!cleanCoupon.isNullOrBlank()) " and coupon discount" else "") +
+                        " are confirmed by the pharmacy.",
+                    fontSize = 12.sp, color = CityMuted,
+                )
             }
         }
 
@@ -1027,7 +1799,7 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
         Button(
             onClick = { placeOrder() },
             enabled = !state.submitting && state.cart.isNotEmpty()
-                && state.catalogue.profile.orderingEnabled,
+                && profile.orderingEnabled,
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
@@ -1038,13 +1810,45 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
                 Text("Sending order…")
             } else {
                 Text(
-                    if (state.catalogue.profile.orderingEnabled) "PLACE ORDER"
+                    if (profile.orderingEnabled) "PLACE ORDER"
                     else "ORDERING PAUSED"
                 )
             }
         }
-        // Scroll room so the last field can rise above the keyboard.
         Spacer(Modifier.height(48.dp))
+    }
+    if (showMap) {
+        MapPinPickerDialog(
+            initialLatitude = latitude,
+            initialLongitude = longitude,
+            onDismiss = { showMap = false },
+            onConfirm = { lat, lng ->
+                latitude = lat
+                longitude = lng
+                selectedAddressId = null
+                showMap = false
+            },
+        )
+    }
+    if (addingAddress) {
+        AddressEditorDialog(
+            initial = com.citypharmacy.customer.model.SavedAddress(
+                id = "", label = "Home", address = "",
+            ),
+            onDismiss = { addingAddress = false },
+            onSave = { saved ->
+                viewModel.saveAddress(saved)
+                // Fill the form from what was typed; the saved copy
+                // (with its new id) appears in the chips above.
+                addressLabel = saved.label
+                address = saved.address
+                area = saved.area
+                latitude = saved.latitude
+                longitude = saved.longitude
+                selectedAddressId = null
+                addingAddress = false
+            },
+        )
     }
 }
 
@@ -1053,6 +1857,7 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
+    var showRefill by remember { mutableStateOf(false) }
     val status = state.orderStatus
     if (state.lastOrderKey == null || status == null) {
         Centered {
@@ -1188,7 +1993,37 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                     Text("Confirmed total: ${formatRs(it)}", fontWeight = FontWeight.Bold, color = CityGreen)
                 }
                 status.deliveryFee?.let {
-                    Text("Delivery fee: ${formatRs(it)}")
+                    Text(
+                        if (it <= 0) "Delivery fee: FREE"
+                        else "Delivery fee: ${formatRs(it)}"
+                    )
+                }
+                val placed = state.selectedOrder
+                val coupon = status.couponCode.ifBlank { placed?.couponCode ?: "" }
+                if (coupon.isNotBlank()) {
+                    Text(
+                        "Coupon $coupon" + when {
+                            status.couponDiscount != null ->
+                                " — discount ${formatRs(status.couponDiscount)} applied"
+                            else -> " — checked by the pharmacy at confirmation"
+                        },
+                        color = CityGold,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (placed != null && placed.lines.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Your medicines", fontWeight = FontWeight.Bold)
+                    placed.lines.forEach { line ->
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(
+                                "${line.name} (${line.optionLabel}) × ${line.qty}",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(formatRs(line.lineTotal))
+                        }
+                    }
                 }
                 Text(
                     "Keep your phone reachable so the pharmacy can confirm.",
@@ -1197,12 +2032,37 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                 )
             }
         }
+        GoogleReviewPromptCard(state, viewModel, status)
+        state.selectedOrder?.let { placed ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f)) {
+                    PrimaryButton("Reorder", onClick = { viewModel.reorder(placed) })
+                }
+                Box(Modifier.weight(1f)) {
+                    SecondaryButton("Refill reminder", onClick = { showRefill = true })
+                }
+            }
+            if (showRefill) {
+                RefillReminderDialog(
+                    order = placed,
+                    onDismiss = { showRefill = false },
+                    onPick = { days ->
+                        viewModel.setRefillReminder(placed, days)
+                        showRefill = false
+                    },
+                )
+            }
+        }
+        NoticeCard(state, viewModel)
         Button(
-            onClick = { viewModel.go(Screen.PRODUCTS) },
+            onClick = { viewModel.go(Screen.ORDERS) },
             modifier = Modifier.fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
-        ) { Text("ORDER MORE MEDICINES", fontWeight = FontWeight.Bold) }
+        ) { Text("MY ORDERS", fontWeight = FontWeight.Bold) }
+        SecondaryButton("Order more medicines", onClick = {
+            viewModel.go(Screen.PRODUCTS)
+        })
     }
     }
 }
@@ -1363,8 +2223,8 @@ private fun AccountScreen(
         }
         // Profile tiles (DVAGO pattern): orders / deals / shop / feedback.
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AccountTile("My order", Icons.Filled.ReceiptLong, Modifier.weight(1f)) {
-                viewModel.go(Screen.STATUS)
+            AccountTile("My orders", Icons.Filled.ReceiptLong, Modifier.weight(1f)) {
+                viewModel.go(Screen.ORDERS)
             }
             AccountTile("Deals", Icons.Filled.LocalOffer, Modifier.weight(1f)) {
                 viewModel.go(Screen.DEALS)
@@ -1375,6 +2235,15 @@ private fun AccountScreen(
             AccountTile("Feedback", Icons.Filled.Chat, Modifier.weight(1f)) {
                 viewModel.openInfo(InfoPage.FEEDBACK)
             }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AccountTile("Addresses", Icons.Filled.Place, Modifier.weight(1f)) {
+                viewModel.go(Screen.ADDRESSES)
+            }
+            AccountTile("Prescription", Icons.Filled.Medication, Modifier.weight(1f)) {
+                viewModel.go(Screen.PRESCRIPTION)
+            }
+            Spacer(Modifier.weight(2f))
         }
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),

@@ -25,7 +25,7 @@ import {
   apiErrorMessages, flagLabel, allowedOrderActions, ACTION_LABELS,
   ACTION_ENDPOINTS, fulfilmentLabel, paymentLabel, linePriceWarning,
   channelMeta, isPrescriptionHold, orderTimeline, lineUnits,
-  PRE_INVOICE_STATUSES, statusLabel,
+  PRE_INVOICE_STATUSES, statusLabel, CUSTOMER_APP_GREEN,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { GlassCard } from "@/components/Glass.jsx";
@@ -292,9 +292,32 @@ export default function CustomerOrderDetail() {
                   {" · "}{fulfilmentLabel(order)} · {paymentLabel(order)}
                   {" · Received "}{formatDateTime(order.received_at || order.created_at)}
                 </p>
-                {(order.customer?.address || order.customer?.area) && (
+                {(order.customer?.address || order.customer?.area
+                  || order.customer?.address_label) && (
                   <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+                    {order.customer.address_label && (
+                      <span className="font-bold text-gray-800 dark:text-slate-200">
+                        {order.customer.address_label}:{" "}
+                      </span>
+                    )}
                     {[order.customer.address, order.customer.area].filter(Boolean).join(" — ")}
+                    {order.customer.maps_url && (
+                      <>
+                        {" "}
+                        <a
+                          href={order.customer.maps_url}
+                          target="_blank" rel="noreferrer"
+                          className="font-bold underline"
+                          style={{ color: CUSTOMER_APP_GREEN }}
+                        >
+                          Open map pin in Google Maps
+                        </a>
+                        <span className="text-xs">
+                          {" "}({Number(order.customer.address_lat).toFixed(5)},
+                          {" "}{Number(order.customer.address_lng).toFixed(5)})
+                        </span>
+                      </>
+                    )}
                   </p>
                 )}
                 {order.note && (
@@ -652,6 +675,11 @@ export default function CustomerOrderDetail() {
                         <td className="px-4 py-3 align-top">
                           <div className="font-semibold text-gray-900 dark:text-white">
                             {l.product_name || `Product #${l.product_id}`}
+                            {l.is_free ? (
+                              <span className="ml-2 inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                                FREE{l.deal_title ? ` — ${l.deal_title}` : " — deal"}
+                              </span>
+                            ) : null}
                             {l.narcotic ? (
                               <span className="ml-2 inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30">
                                 Narcotic — prescription required
@@ -780,6 +808,44 @@ export default function CustomerOrderDetail() {
                     </td>
                     <td />
                   </tr>
+                  {Number(order.deal_discount) > 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        Deal discount
+                        {(order.applied_deals || [])
+                          .filter((d) => Number(d.discount_amount) > 0)
+                          .map((d) => ` (${d.title})`).join("")}
+                      </td>
+                      <td className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        −{formatCurrency(order.deal_discount)}
+                      </td>
+                      <td />
+                    </tr>
+                  )}
+                  {Number(order.coupon_discount) > 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        Coupon discount
+                        {order.coupon_code ? ` (${order.coupon_code})` : ""}
+                      </td>
+                      <td className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        −{formatCurrency(order.coupon_discount)}
+                      </td>
+                      <td />
+                    </tr>
+                  )}
+                  {(Number(order.deal_discount) > 0
+                    || Number(order.coupon_discount) > 0) && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right font-semibold text-gray-600 dark:text-slate-400">
+                        Payable after discounts
+                      </td>
+                      <td className="px-4 py-2 text-right font-semibold text-gray-900 dark:text-white">
+                        {formatCurrency(order.payable_subtotal)}
+                      </td>
+                      <td />
+                    </tr>
+                  )}
                   <tr>
                     <td colSpan={3} className="px-4 py-2 text-right font-semibold text-gray-600 dark:text-slate-400">
                       Delivery fee

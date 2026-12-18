@@ -29,6 +29,8 @@ const crypto = require('crypto');
 const { pool } = require('../db');
 const { recordHistory } = require('./documentHistory');
 const customerAppSettings = require('./customerAppSettings');
+const customerAppDeals = require('./customerAppDeals');
+const customerAppCoupons = require('./customerAppCoupons');
 const rxFiles = require('./customerAppPrescriptions');
 const {
   ORDER_STATUSES, STAGE_AT_COLUMN, availableStockForProducts, loadSaleInvoiceLink,
@@ -80,6 +82,12 @@ function normalizePhone(raw) {
 // ---- payload hash (booker SQ5-BUG-01 pattern) ----------------------------
 // Binds the idempotency key to ONE submission: same key + same payload
 // replays the original order; same key + different payload is a 409.
+function pinCoord(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 1e7) / 1e7 : String(v);
+}
+
 function customerOrderPayloadHash(p) {
   const canonical = {
     v: Number(p.v) || 1,
@@ -88,7 +96,11 @@ function customerOrderPayloadHash(p) {
       phone: normalizePhone(p.customer?.phone) || String(p.customer?.phone || ''),
       address: String(p.customer?.address || '').trim(),
       area: String(p.customer?.area || '').trim(),
+      address_label: String(p.customer?.address_label ?? p.address_label ?? '').trim(),
+      address_lat: pinCoord(p.customer?.address_lat ?? p.customer?.latitude ?? p.customer?.lat ?? p.address_lat ?? p.latitude ?? p.lat),
+      address_lng: pinCoord(p.customer?.address_lng ?? p.customer?.longitude ?? p.customer?.lng ?? p.address_lng ?? p.longitude ?? p.lng),
     },
+    coupon_code: customerAppCoupons.normalizeCode(p.coupon_code),
     fulfilment: p.fulfilment || null,
     payment_method: p.payment_method || null,
     lines: (Array.isArray(p.lines) ? p.lines : []).map((l) => ({
@@ -236,6 +248,27 @@ async function importCustomerOrder(db, payload, actor = {}) {
   }
   const address = String(customer.address || '').trim().slice(0, 2000) || null;
   const area = String(customer.area || '').trim().slice(0, 255) || null;
+  // Saved-address label + map pin (Phase 3): the address book lives
+  // in the app; the order carries the chosen label/pin so the desk
+  // and rider see exactly where to go. Both coords or neither.
+  const addressLabel = String(customer.address_label ?? p.address_label ?? '')
+    .trim().slice(0, 100) || null;
+  const rawLat = customer.address_lat ?? customer.latitude ?? customer.lat ?? p.address_lat ?? p.latitude ?? p.lat;
+  const rawLng = customer.address_lng ?? customer.longitude ?? customer.lng ?? p.address_lng ?? p.longitude ?? p.lng;
+  let addressLat = null; let addressLng = null;
+  if ((rawLat !== undefined && rawLat !== null && rawLat !== '')
+    || (rawLng !== undefined && rawLng !== null && rawLng !== '')) {
+    addressLat = Number(rawLat); addressLng = Number(rawLng);
+    if (!Number.isFinite(addressLat) || !Number.isFinite(addressLng)
+      || addressLat < -90 || addressLat > 90
+      || addressLng < -180 || addressLng > 180) {
+      throw reject('address_pin_invalid',
+        'The map pin on this address is not valid. Pick the pin again in the app.',
+        'customer.address_lat');
+    }
+    addressLat = Math.round(addressLat * 1e7) / 1e7;
+    addressLng = Math.round(addressLng * 1e7) / 1e7;
+  }
 
   const fulfilment = String(p.fulfilment || '').trim().toLowerCase();
   if (!['delivery', 'pickup'].includes(fulfilment)) {
@@ -386,6 +419,85 @@ async function importCustomerOrder(db, payload, actor = {}) {
     });
   }
 
+  // Deals (2026-12-18): evaluated by the server from the repriced
+  // paid lines — any client-claimed deal/total is ignored. Free lines
+  // join the order at price 0 (explicit is_free/deal columns); bundle
+  // discount comes off the paid subtotal. Free products are loaded
+  // and classified like paid ones, so a free narcotic holds the order
+  // below exactly like a paid narcotic.
+  const { deals: activeDeals } = await customerAppDeals
+    .loadDeals(conn0, { activeOnly: true });
+  const dealResult = customerAppDeals.evaluateDeals(
+    lines.map((l) => ({
+      product_id: l.product_id, sell_kind: l.sell_kind, qty: l.qty,
+      price: l.price, line_total: l.line_total,
+    })), activeDeals);
+  const dealDiscount = dealResult.discount_total;
+  const appliedDeals = dealResult.applied;
+  const freeLines = [];
+  for (const free of dealResult.free_lines) {
+    let product = products.get(free.product_id);
+    if (!product) {
+      const [[row]] = await conn0.query(
+        'SELECT * FROM products WHERE id = ? LIMIT 1', [free.product_id]);
+      product = row || null;
+      if (product) products.set(free.product_id, product);
+    }
+    if (!product) continue; // deleted after publish: no free line, no crash
+    const cls = classifyProduct(product);
+    if (cls.narcotic) hasNarcotic = true;
+    const packSize = Math.max(1, Number(product.pack_size) || 1);
+    const totalUnits = free.sell_kind === 'pack' ? free.qty * packSize : free.qty;
+    const freeStock = await availableStockForProducts(conn0, [free.product_id]);
+    const avail = freeStock.get(free.product_id);
+    freeLines.push({
+      product_id: free.product_id,
+      product_name: product.name,
+      sell_kind: free.sell_kind,
+      qty: free.qty,
+      pack_size: packSize,
+      pack_quantity: free.sell_kind === 'pack' ? free.qty : 0,
+      unit_quantity: free.sell_kind === 'unit' ? free.qty : 0,
+      pack_price: 0,
+      unit_price: 0,
+      price: 0,
+      price_seen: null,
+      line_total: 0,
+      needs_stock_confirmation: avail ? totalUnits > avail.available_units : false,
+      narcotic: cls.narcotic,
+      controlled: cls.controlled,
+      rx: cls.rx,
+      requires_prescription: cls.requires_prescription,
+      is_free: true,
+      deal_id: free.deal_id,
+      deal_title: free.title,
+      line_note: `FREE — deal: ${free.title || ''}`.trim(),
+    });
+  }
+  const allLines = [...lines, ...freeLines];
+  // Goods total the customer actually pays: paid subtotal less deal
+  // discount. Min-order and the free-delivery threshold judge THIS
+  // amount (documented in customerAppDeals.js).
+  const payableAfterDeals = r2(Math.max(0, subtotal - dealDiscount));
+  // Coupon (Phase 3): stacked AFTER deals on the payable goods total.
+  // An invalid code rejects the import (customer retries without it)
+  // rather than silently charging full price. Prescription-only
+  // orders have no priced lines yet, so a coupon cannot apply — the
+  // code is rejected plainly instead of being swallowed.
+  let coupon = null; let couponDiscount = 0;
+  if (customerAppCoupons.normalizeCode(p.coupon_code)) {
+    if (lines.length === 0) {
+      throw reject('coupon_invalid',
+        'A voucher cannot be used on a prescription-photo order. Remove the voucher and place the order, or call the pharmacy.',
+        'coupon_code');
+    }
+    const evaluated = await customerAppCoupons.evaluateCoupon(
+      conn0, p.coupon_code, { payableAfterDeals, phone });
+    coupon = evaluated.coupon;
+    couponDiscount = evaluated.discount;
+  }
+  const payableSubtotal = r2(Math.max(0, payableAfterDeals - couponDiscount));
+
   // Narcotic without a prescription: HELD, not rejected. The desk sees
   // prescription_hold + the flag, and accept/pack/convert/dispatch are
   // all guarded until a prescription is recorded. Non-narcotic Rx and
@@ -400,18 +512,21 @@ async function importCustomerOrder(db, payload, actor = {}) {
   // Prescription-photo-only orders have no priced lines yet: the
   // pharmacist builds the order at the desk, so min-order does not apply.
   const prescriptionOnly = lines.length === 0;
-  if (!prescriptionOnly && subtotal < Number(settings.min_order)) {
+  // Shop minimum judged after deals, BEFORE coupon: a voucher must
+  // not push a qualifying order under the minimum. Free delivery
+  // below judges the final payable (after deal + coupon).
+  if (!prescriptionOnly && payableAfterDeals < Number(settings.min_order)) {
     throw reject('below_min_order',
-      `Minimum order is Rs. ${Number(settings.min_order).toFixed(0)} (your items total Rs. ${subtotal.toFixed(2)}).`,
+      `Minimum order is Rs. ${Number(settings.min_order).toFixed(0)} (your items total Rs. ${payableAfterDeals.toFixed(2)} after deals).`,
       'lines');
   }
 
   const deliveryFee = fulfilment === 'pickup' || prescriptionOnly
     ? (fulfilment === 'pickup' ? 0 : r2(settings.delivery_fee))
     : (Number(settings.free_delivery_above) > 0
-        && subtotal >= Number(settings.free_delivery_above)
+        && payableSubtotal >= Number(settings.free_delivery_above)
       ? 0 : r2(settings.delivery_fee));
-  const confirmedTotal = r2(subtotal + deliveryFee);
+  const confirmedTotal = r2(payableSubtotal + deliveryFee);
   const note = String(p.note || '').trim().slice(0, 1000) || null;
 
   // Desk flags (architecture §3.9): duplicate cart, first order, high
@@ -432,6 +547,8 @@ async function importCustomerOrder(db, payload, actor = {}) {
     flags.push('prescription_reference_only');
   }
   if (prescriptionOnly) flags.push('rx');
+  if (appliedDeals.length) flags.push('deal_applied');
+  if (coupon) flags.push('coupon_applied');
   if (confirmedTotal >= Number(settings.high_value_confirm_threshold)
     && Number(settings.high_value_confirm_threshold) > 0) flags.push('high_value');
   let duplicateFlag = 0;
@@ -476,9 +593,11 @@ async function importCustomerOrder(db, payload, actor = {}) {
           customer_name, customer_phone, customer_address, customer_area,
           fulfilment, payment_method, prescription_refs, source_catalogue_version,
           duplicate_flag, desk_flags, relay_uid, prescription_files,
-          prescription_status, received_at)
+          prescription_status, deal_discount, applied_deals_json,
+          coupon_id, coupon_code, coupon_discount,
+          customer_address_label, address_lat, address_lng, received_at)
        VALUES (?, 'customer_app', NULL, NULL, 'received', ?, ?, ?, ?, ?, ?,
-               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
       [reference, note, subtotal, confirmedTotal, deliveryFee, idemKey, payloadHash,
         name, phone, address, area, fulfilment, paymentMethod,
         JSON.stringify(prescriptionRefs),
@@ -486,17 +605,28 @@ async function importCustomerOrder(db, payload, actor = {}) {
         duplicateFlag, JSON.stringify(flags),
         actor.relayUid ? String(actor.relayUid).slice(0, 128) : null,
         prescriptionFiles.length ? JSON.stringify(prescriptionFiles) : null,
-        prescriptionStatus]);
+        prescriptionStatus, dealDiscount,
+        appliedDeals.length ? JSON.stringify(appliedDeals) : null,
+        coupon ? coupon.id : null, coupon ? coupon.code : null, couponDiscount,
+        addressLabel, addressLat, addressLng]);
+    if (coupon) {
+      // Usage counted on import, inside the same transaction.
+      await conn.query(
+        'UPDATE customer_app_coupons SET used_count = used_count + 1, updated_at = NOW() WHERE id = ?',
+        [coupon.id]);
+    }
     const orderId = ins.insertId;
-    for (const l of lines) {
+    for (const l of allLines) {
       await conn.query(
         `INSERT INTO order_request_items
            (order_request_id, product_id, pack_size, pack_quantity, unit_quantity,
             pack_price, needs_stock_confirmation, sell_kind, price_seen,
-            line_state, confirmed_qty)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
+            line_state, confirmed_qty, line_note, deal_id, deal_title, is_free)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?, ?, ?, ?)`,
         [orderId, l.product_id, l.pack_size, l.pack_quantity, l.unit_quantity,
-          l.pack_price, l.needs_stock_confirmation ? 1 : 0, l.sell_kind, l.price_seen]);
+          l.pack_price, l.needs_stock_confirmation ? 1 : 0, l.sell_kind, l.price_seen,
+          l.line_note || null, l.deal_id || null, l.deal_title || null,
+          l.is_free ? 1 : 0]);
     }
     return orderId;
   };
@@ -543,7 +673,11 @@ async function importCustomerOrder(db, payload, actor = {}) {
     null, {
       reference: loaded.order.reference, channel: 'customer_app',
       customer_phone: phone, fulfilment, payment_method: paymentMethod,
-      subtotal, delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
+      subtotal, deal_discount: dealDiscount, applied_deals: appliedDeals,
+      coupon_code: coupon ? coupon.code : null, coupon_discount: couponDiscount,
+      address_label: addressLabel, has_map_pin: addressLat !== null,
+      free_lines: freeLines.length,
+      delivery_fee: deliveryFee, confirmed_total: confirmedTotal,
       lines: lines.length, prescription_refs: prescriptionRefs.length,
       prescription_files: prescriptionFiles.length,
       prescription_status: prescriptionStatus,
@@ -600,10 +734,38 @@ function lineEffectiveQty(item) {
 
 // Confirmed subtotal from line states (substitute lines keep their
 // snapshot price until the desk re-prices via a new line; the note
-// records what was agreed with the customer).
+// records what was agreed with the customer). Free deal lines carry
+// pack_price 0, so they contribute 0 here by construction.
 function confirmedSubtotal(items) {
   return r2((items || []).reduce(
     (sum, it) => sum + r2(lineEffectiveQty(it) * lineSnapshotPrice(it)), 0));
+}
+
+// Stored bundle discount, capped at the (confirmed) paid subtotal so
+// desk line reductions can never push goods below Rs. 0. The discount
+// is NOT re-evaluated when lines change — it is what the customer was
+// promised at import; the cap is the only adjustment.
+function dealDiscountFor(order, subtotal) {
+  const stored = r2(Number(order?.deal_discount) || 0);
+  return Math.min(Math.max(0, stored), Math.max(0, r2(subtotal)));
+}
+
+// Stored coupon discount, capped at what is left after the deal
+// discount (same promise-at-import rule as deals: line reductions
+// cap it, never re-price it).
+function couponDiscountFor(order, subtotal, dealDiscount) {
+  const stored = r2(Number(order?.coupon_discount) || 0);
+  const room = Math.max(0, r2(subtotal) - Math.max(0, r2(dealDiscount)));
+  return Math.min(Math.max(0, stored), room);
+}
+
+function parseAppliedDeals(value) {
+  if (Array.isArray(value)) return value;
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
 }
 
 // The dispensing hold, computed from CURRENT product classification and
@@ -684,7 +846,9 @@ function serializeCustomerOrder(order, items, invoice) {
       price_seen: it.price_seen === null || it.price_seen === undefined
         ? null : Number(it.price_seen),
       current_price: current,
-      price_diff: current === null ? null : r2(current - snapshot),
+      // Free deal lines snapshot at 0 on purpose — no price warning.
+      price_diff: current === null || Number(it.is_free) === 1
+        ? null : r2(current - snapshot),
       price_seen_diff: it.price_seen === null || it.price_seen === undefined
         ? null : r2(snapshot - Number(it.price_seen)),
       line_total: r2(qty * snapshot),
@@ -693,6 +857,10 @@ function serializeCustomerOrder(order, items, invoice) {
         ? null : Number(it.confirmed_qty),
       confirmed_line_total: r2(lineEffectiveQty(it) * snapshot),
       line_note: it.line_note || null,
+      is_free: Number(it.is_free) === 1,
+      deal_id: it.deal_id === null || it.deal_id === undefined
+        ? null : Number(it.deal_id),
+      deal_title: it.deal_title || null,
       needs_stock_confirmation: Number(it.needs_stock_confirmation) === 1,
       narcotic: cls.narcotic,
       controlled: cls.controlled,
@@ -702,6 +870,10 @@ function serializeCustomerOrder(order, items, invoice) {
   });
   const subtotal = r2(lines.reduce((s, l) => s + l.line_total, 0));
   const confSubtotal = confirmedSubtotal(items);
+  const dealDiscount = dealDiscountFor(order, confSubtotal);
+  const couponDiscount = couponDiscountFor(order, confSubtotal, dealDiscount);
+  const payableSubtotal = r2(Math.max(
+    0, confSubtotal - dealDiscount - couponDiscount));
   const prescriptionHold = prescriptionHoldFor(order, items);
   const prescriptionStatus = prescriptionStatusFor(order);
   const prescriptionEvidence = prescriptionEvidenceFor(order);
@@ -726,6 +898,15 @@ function serializeCustomerOrder(order, items, invoice) {
       phone: order.customer_phone || null,
       address: order.customer_address || null,
       area: order.customer_area || null,
+      address_label: order.customer_address_label || null,
+      address_lat: order.address_lat === null || order.address_lat === undefined
+        ? null : Number(order.address_lat),
+      address_lng: order.address_lng === null || order.address_lng === undefined
+        ? null : Number(order.address_lng),
+      maps_url: order.address_lat !== null && order.address_lat !== undefined
+        && order.address_lng !== null && order.address_lng !== undefined
+        ? `https://www.google.com/maps/search/?api=1&query=${Number(order.address_lat)},${Number(order.address_lng)}`
+        : null,
     },
     fulfilment: order.fulfilment || null,
     payment_method: order.payment_method || null,
@@ -748,8 +929,18 @@ function serializeCustomerOrder(order, items, invoice) {
     estimated_total: Number(order.estimated_total),
     delivery_fee: Number(order.delivery_fee) || 0,
     confirmed_subtotal: confSubtotal,
+    // Deals (2026-12-18): bundle discount granted at import (capped at
+    // the confirmed subtotal), what applied, and the payable goods
+    // total. confirmed_total = payable_subtotal + delivery_fee.
+    deal_discount: dealDiscount,
+    applied_deals: parseAppliedDeals(order.applied_deals_json),
+    coupon_code: order.coupon_code || null,
+    coupon_discount: couponDiscount,
+    // deal + coupon: the invoice prefill discount_amount.
+    discount_total: r2(dealDiscount + couponDiscount),
+    payable_subtotal: payableSubtotal,
     confirmed_total: order.confirmed_total === null || order.confirmed_total === undefined
-      ? r2(confSubtotal + (Number(order.delivery_fee) || 0))
+      ? r2(payableSubtotal + (Number(order.delivery_fee) || 0))
       : Number(order.confirmed_total),
     duplicate_flag: Number(order.duplicate_flag) === 1,
     flags,
@@ -788,17 +979,30 @@ function serializeCustomerOrder(order, items, invoice) {
 async function recomputeConfirmedTotal(conn, order, items) {
   const settings = await loadSettings(conn);
   const confSubtotal = confirmedSubtotal(items);
+  // Stored deal discount (capped) comes off before the free-delivery
+  // threshold and the total — same after-discount rule as import.
+  const dealDiscount = dealDiscountFor(order, confSubtotal);
+  const couponDiscount = couponDiscountFor(order, confSubtotal, dealDiscount);
+  const payableSubtotal = r2(Math.max(
+    0, confSubtotal - dealDiscount - couponDiscount));
   let fee = 0;
   if (order.fulfilment === 'delivery') {
     fee = Number(settings.free_delivery_above) > 0
-      && confSubtotal >= Number(settings.free_delivery_above)
+      && payableSubtotal >= Number(settings.free_delivery_above)
       ? 0 : r2(settings.delivery_fee);
   }
-  const total = r2(confSubtotal + fee);
+  const total = r2(payableSubtotal + fee);
   await conn.query(
     'UPDATE order_requests SET delivery_fee = ?, confirmed_total = ?, updated_at = NOW() WHERE id = ?',
     [fee, total, order.id]);
-  return { delivery_fee: fee, confirmed_subtotal: confSubtotal, confirmed_total: total };
+  return {
+    delivery_fee: fee, confirmed_subtotal: confSubtotal,
+    deal_discount: dealDiscount, coupon_discount: couponDiscount,
+    coupon_code: order.coupon_code || null,
+    discount_total: r2(dealDiscount + couponDiscount),
+    payable_subtotal: payableSubtotal,
+    confirmed_total: total,
+  };
 }
 
 module.exports = {
@@ -819,6 +1023,9 @@ module.exports = {
   loadCustomerOrder,
   serializeCustomerOrder,
   confirmedSubtotal,
+  dealDiscountFor,
+  couponDiscountFor,
+  parseAppliedDeals,
   recomputeConfirmedTotal,
   auditOrder,
   parseRefs,

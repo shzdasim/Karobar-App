@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -133,7 +134,9 @@ fun CityHeader(
                             softWrap = false,
                         )
                         Text(
-                            "Select Address",
+                            state.defaultAddress?.let {
+                                it.label + if (it.area.isNotBlank()) ", ${it.area}" else ""
+                            } ?: "Select Address",
                             color = CityGreen,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp,
@@ -169,7 +172,9 @@ fun CityHeader(
                             softWrap = false,
                         )
                         Text(
-                            "Select Address",
+                            state.defaultAddress?.let {
+                                it.label + if (it.area.isNotBlank()) ", ${it.area}" else ""
+                            } ?: "Select Address",
                             color = CityGreen,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 14.sp,
@@ -348,6 +353,8 @@ fun CityDrawerContent(
     val profile = state.catalogue.profile
     val items = listOf(
         DrawerItem("Deals", Icons.Filled.LocalOffer) { viewModel.go(Screen.DEALS) },
+        DrawerItem("My Orders", Icons.Filled.ReceiptLong) { viewModel.go(Screen.ORDERS) },
+        DrawerItem("Saved Addresses", Icons.Filled.Place) { viewModel.go(Screen.ADDRESSES) },
         DrawerItem("Feedback", Icons.Filled.Chat) { viewModel.openInfo(InfoPage.FEEDBACK) },
         DrawerItem("Our Shop", Icons.Filled.Storefront) { viewModel.openInfo(InfoPage.OUR_SHOP) },
         DrawerItem("FAQs", Icons.Filled.QuestionAnswer) { viewModel.openInfo(InfoPage.FAQS) },
@@ -444,7 +451,7 @@ fun CityDrawerContent(
 @Composable
 fun InfoScreen(state: UiState, viewModel: AppViewModel) {
     when (state.infoPage) {
-        InfoPage.FEEDBACK -> FeedbackScreen(state)
+        InfoPage.FEEDBACK -> FeedbackScreen(state, viewModel)
         InfoPage.OUR_SHOP -> OurShopScreen(state, viewModel)
         InfoPage.FAQS -> FaqScreen(state)
         InfoPage.PRIVACY -> PolicyScreen(privacySections(state))
@@ -519,8 +526,9 @@ private fun deliverySections(state: UiState): List<Pair<String, String>> {
             "Please call the shop and we will help you directly."
     }
     sections += "Your address" to
-        "For now, your delivery address is entered at checkout for each " +
-        "order. Please keep your phone reachable so the pharmacy can confirm."
+        "Save your address once (with an optional map pin) and it fills " +
+        "checkout automatically. Saved addresses stay on your phone. " +
+        "Please keep your phone reachable so the pharmacy can confirm."
     return sections
 }
 
@@ -703,6 +711,13 @@ private fun OurShopScreen(state: UiState, viewModel: AppViewModel) {
                 if (p.hoursLabel.isNotBlank()) {
                     ShopDetailRow(Icons.Filled.Schedule, "Shop hours", p.hoursLabel)
                 }
+                if (p.pharmacistHours.isNotBlank()) {
+                    ShopDetailRow(
+                        Icons.Filled.Schedule,
+                        "Pharmacist hours",
+                        p.pharmacistHours,
+                    )
+                }
                 if (p.licenseNumber.isNotBlank()) {
                     ShopDetailRow(
                         Icons.Filled.Description,
@@ -744,6 +759,16 @@ private fun OurShopScreen(state: UiState, viewModel: AppViewModel) {
                 }
             }
         }
+        val mapsUrl = com.citypharmacy.customer.model.AddressBook.mapsUrl(
+            p.latitude, p.longitude, p.address,
+        )
+        if (mapsUrl != null) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            SecondaryButton("View on map", onClick = {
+                openExternalUrl(context, mapsUrl)
+            })
+        }
+        TalkToPharmacistCard(state)
         SecondaryButton("Browse medicines", onClick = { viewModel.openCategory("All") })
         Spacer(Modifier.height(16.dp))
     }
@@ -769,11 +794,12 @@ private fun ShopDetailRow(icon: ImageVector, label: String, value: String) {
 }
 
 @Composable
-private fun FeedbackScreen(state: UiState) {
+private fun FeedbackScreen(state: UiState, viewModel: AppViewModel) {
     val p = state.catalogue.profile
     val openWhatsApp = rememberWhatsAppOpener()
     var isComplaint by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(state.account?.name ?: "") }
+    var phone by remember { mutableStateOf(state.account?.phoneE164 ?: "") }
     var message by remember { mutableStateOf("") }
     var sentNote by remember { mutableStateOf<String?>(null) }
 
@@ -789,8 +815,8 @@ private fun FeedbackScreen(state: UiState) {
             fontWeight = FontWeight.ExtraBold,
         )
         Text(
-            "Feedback and complaints go straight to the shop on WhatsApp — " +
-                "no account needed.",
+            "Submit sends your message to the shop desk. If that is " +
+                "not available, WhatsApp opens with it ready to send.",
             color = CityInactive,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -807,6 +833,16 @@ private fun FeedbackScreen(state: UiState) {
             modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
             singleLine = true,
             shape = RoundedCornerShape(CityDimens.fieldRadius),
+        )
+        OutlinedTextField(
+            phone, { phone = it },
+            label = { Text("Mobile number") },
+            modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+            singleLine = true,
+            shape = RoundedCornerShape(CityDimens.fieldRadius),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+            ),
         )
         OutlinedTextField(
             message, { message = it },
@@ -826,16 +862,44 @@ private fun FeedbackScreen(state: UiState) {
                 )
             }
         }
+        // Submit: desk relay first (verified account); WhatsApp
+        // fallback with the message prefilled.
         PrimaryButton(
-            text = "Send on WhatsApp",
-            enabled = message.isNotBlank() && p.contactPhone.isNotBlank(),
+            text = "Submit",
+            enabled = message.isNotBlank(),
             onClick = {
-                val text = buildString {
-                    append(if (isComplaint) "Complaint" else "Feedback")
-                    append(" for ${p.name}")
-                    if (name.isNotBlank()) append(" from ${name.trim()}")
-                    append(":\n")
-                    append(message.trim())
+                sentNote = "Sending…"
+                viewModel.submitFeedback(isComplaint, name, phone, message) { ok ->
+                    sentNote = if (ok) {
+                        message = ""
+                        "Sent — the shop will see it on their desk. Thank you."
+                    } else if (p.contactPhone.isNotBlank()) {
+                        val text = com.citypharmacy.customer.model
+                            .FeedbackMessage.build(
+                                isComplaint, p.name, name, phone, message,
+                            )
+                        if (openWhatsApp(p.contactPhone, text)) {
+                            "Opening WhatsApp — press send there to deliver your message."
+                        } else {
+                            "Could not send. Please tell us at the counter."
+                        }
+                    } else {
+                        "Could not send. Please tell us at the counter."
+                    }
+                }
+            },
+        )
+        SecondaryButton(
+            text = "WhatsApp",
+            enabled = p.contactPhone.isNotBlank(),
+            onClick = {
+                val text = if (message.isNotBlank()) {
+                    com.citypharmacy.customer.model.FeedbackMessage.build(
+                        isComplaint, p.name, name, phone, message,
+                    )
+                } else {
+                    "Assalam-o-Alaikum, I have " +
+                        if (isComplaint) "a complaint." else "some feedback."
                 }
                 sentNote = if (openWhatsApp(p.contactPhone, text)) {
                     "Opening WhatsApp — press send there to deliver your message."
@@ -889,15 +953,19 @@ fun FavouritesScreen(viewModel: AppViewModel) {
 }
 
 /**
- * PRESCRIPTION tab, Phase 1 shell entry: explains that prescription
- * upload happens at checkout for controlled (narcotic) medicines only,
- * with the clear-image guide. Standalone Rx ordering is Phase 4 — this
- * screen never pretends to accept an upload.
+ * PRESCRIPTION tab, Phase 4: 3 steps Upload -> Notification ->
+ * Delivery, Gallery/Camera/PDF tiles reusing the exact checkout
+ * upload flow (attachments carry into checkout), the clear-image
+ * guide, saved prescription references (local), and Talk to
+ * Pharmacist. Policy unchanged: only controlled (narcotic)
+ * medicines need a prescription, and none are supplied without one;
+ * the order itself is placed at checkout with the medicine in cart.
  */
 @Composable
 fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
-    val p = state.catalogue.profile
-    val openWhatsApp = rememberWhatsAppOpener()
+    var refText by remember {
+        mutableStateOf(state.savedPrescriptionRefs.firstOrNull() ?: "")
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(CityDimens.screenPadding),
@@ -912,23 +980,146 @@ fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "Only controlled (narcotic) medicines need a prescription. " +
-                    "Add the medicine to your cart and upload a clear photo " +
-                    "or PDF of the prescription at checkout — the pharmacist " +
-                    "verifies it before supplying. Every other medicine can " +
-                    "be ordered without one.",
+                    "Upload it here or at checkout — the pharmacist " +
+                    "verifies it before supplying. Every other medicine " +
+                    "can be ordered without one.",
                 color = CityInactive,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        // 3 steps
+        // 3 steps: Upload -> Notification -> Delivery
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
         ) {
-            PrescriptionStep(Icons.Filled.UploadFile, "Upload at\ncheckout")
-            PrescriptionStep(Icons.Filled.CheckCircle, "Pharmacist\nverifies")
-            PrescriptionStep(Icons.Filled.LocalShipping, "Doorstep\ndelivery")
+            PrescriptionStep(Icons.Filled.UploadFile, "1. Upload")
+            PrescriptionStep(Icons.Filled.NotificationsActive, "2. Notification")
+            PrescriptionStep(Icons.Filled.LocalShipping, "3. Delivery")
         }
+        Text(
+            "Upload your prescription, the pharmacy confirms on WhatsApp " +
+                "and your order status updates in the app, then your " +
+                "medicines are delivered (or ready for pickup).",
+            color = CityInactive,
+            style = MaterialTheme.typography.bodySmall,
+        )
+
+        NoticeCard(state, viewModel)
+        PrescriptionWarningCard(state)
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, CityBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "Upload prescription",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CityGreen,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                if (!state.isRegistered) {
+                    Text(
+                        "Login with your WhatsApp-verified mobile number " +
+                            "to upload — the prescription is stored " +
+                            "privately for the pharmacist, with no public link.",
+                        color = CityInactive,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    PrimaryButton("Login to upload", onClick = {
+                        viewModel.requestAuth(Screen.PRESCRIPTION)
+                    })
+                }
+                PrescriptionUploadSection(
+                    attachments = state.prescriptionAttachments,
+                    error = state.prescriptionError,
+                    onAddFiles = { uris, localPath, fallbackContentType ->
+                        viewModel.addPrescriptionFiles(uris, localPath, fallbackContentType)
+                    },
+                    onReplaceFile = { attachmentId, uri, localPath, fallbackContentType ->
+                        viewModel.replacePrescriptionFile(
+                            attachmentId, uri, localPath, fallbackContentType
+                        )
+                    },
+                    onRemoveFile = viewModel::removePrescriptionFile,
+                    onRetryUpload = viewModel::retryPrescriptionUpload,
+                    onCancelUpload = viewModel::cancelPrescriptionUpload,
+                    onClearError = viewModel::clearPrescriptionError,
+                    showSourceTiles = true,
+                )
+                if (state.prescriptionAttachments.isNotEmpty()) {
+                    Text(
+                        "Attached here, it carries into checkout " +
+                            "automatically when your cart needs it.",
+                        color = CityGreenDark,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, CityBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Prescription reference",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CityGreen,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+                Text(
+                    "Save it on this phone so checkout fills it for you " +
+                        "(e.g. doctor name + date, or prescription no.).",
+                    color = CityInactive,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    refText, { refText = it },
+                    label = { Text("Prescription reference") },
+                    modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(CityDimens.fieldRadius),
+                )
+                SecondaryButton(
+                    "Save reference",
+                    enabled = refText.isNotBlank(),
+                    onClick = { viewModel.savePrescriptionRef(refText) },
+                )
+                state.savedPrescriptionRefs.forEach { ref ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Description, null, tint = CityGreen,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            ref,
+                            modifier = Modifier.weight(1f)
+                                .clickable { refText = ref },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = { viewModel.deletePrescriptionRef(ref) }) {
+                            Text("Remove")
+                        }
+                    }
+                }
+            }
+        }
+
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.White),
             shape = RoundedCornerShape(16.dp),
@@ -966,30 +1157,16 @@ fun PrescriptionTabScreen(state: UiState, viewModel: AppViewModel) {
                 }
             }
         }
-        if (state.cartHasNarcotic) {
-            Surface(color = CityGoldSoft, shape = RoundedCornerShape(14.dp)) {
-                Text(
-                    "Your cart contains a controlled medicine — upload the " +
-                        "prescription at checkout to place the order.",
-                    color = CityGold,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(14.dp),
-                )
-            }
+
+        TalkToPharmacistCard(state)
+
+        if (state.requiresPrescription) {
             PrimaryButton("Go to checkout", onClick = { viewModel.go(Screen.CHECKOUT) })
         }
         PrimaryButton(
             "Browse medicines",
             onClick = { viewModel.openCategory("All") },
         )
-        if (p.contactPhone.isNotBlank()) {
-            SecondaryButton("Ask on WhatsApp", onClick = {
-                openWhatsApp(
-                    p.contactPhone,
-                    "Assalam-o-Alaikum, I have a question about my prescription.",
-                )
-            })
-        }
         Spacer(Modifier.height(16.dp))
     }
 }

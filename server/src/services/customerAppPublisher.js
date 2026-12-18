@@ -36,9 +36,13 @@
 //   available iff sellable > settings.safety_buffer. Two states only —
 //   no "low stock", no counts, ever.
 //
-// Products schema notes (verified 2026-12-15): there is NO genuine MRP
-// column distinct from sale price, so `mrp` is omitted (never invent a
-// strike-through price). The image column is products.image; Image Finder
+// Products schema notes: there is NO genuine MRP column distinct from
+// sale price. Malik ruled 2026-12-18 that MRP in the customer app IS
+// our sale price, with pack and unit sale prices both listed — so the
+// row carries mrp_pack_price / mrp_unit_price copied from the sale
+// prices (null when unset, never invented, never a fake strike-through
+// above what we charge) plus pack_units so the app can label packs.
+// The image column is products.image; Image Finder
 // stores a relative storage path (products/<file>) there, which a
 // customer phone cannot reach, so image_url passes through ONLY absolute
 // http(s) URLs and is null otherwise (client shows a text placeholder).
@@ -48,6 +52,8 @@
 const { pool } = require('../db');
 const { recordHistory } = require('./documentHistory');
 const customerAppSettings = require('./customerAppSettings');
+const customerAppDeals = require('./customerAppDeals');
+const customerAppCoupons = require('./customerAppCoupons');
 
 const CHUNK_SIZE = 200;
 // Firestore doc limit is 1 MiB; stay well under it (booker mailbox cap
@@ -142,7 +148,14 @@ function customerCatalogueRow(product, settings) {
     image_url: imageUrl(product),
     price: unitPrice ?? packPrice,
     price_unit_label: unitPrice !== null ? 'per unit' : 'per pack',
-    // mrp omitted: no genuine MRP column exists in the products schema.
+    // MRP = our sale price (Malik 2026-12-18), pack and unit both
+    // listed; null when that sale price is not set. pack_units is the
+    // pack size as a count of units for labelling ("Pack of 10") — it
+    // is a product attribute, never stock (banned scan: 'packunits'
+    // contains no banned substring).
+    mrp_pack_price: packPrice,
+    mrp_unit_price: unitPrice,
+    pack_units: packSize,
     availability: sellableUnits(product) > buffer
       ? 'available' : 'not_available',
     requires_prescription: requiresPrescription(product),
@@ -202,7 +215,7 @@ function openNow(settings, now) {
     : cur >= open || cur < close;
 }
 
-function shopProfile(settings, { version, publishedAt, now, logoPath, merchandising }) {
+function shopProfile(settings, { version, publishedAt, now, logoPath, merchandising, deals, couponsEnabled }) {
   const eff = settings.effective || {};
   return {
     v: 1,
@@ -234,6 +247,19 @@ function shopProfile(settings, { version, publishedAt, now, logoPath, merchandis
     // percent_off advertises an offer, it never changes a price.
     // Older apps ignore the unknown key.
     merchandising,
+    // Active in-date deals (2026-12-18), whitelist-sanitized by
+    // customerAppDeals.publishDeal. Display + cart preview only: the
+    // server re-evaluates deals at order import and is the authority.
+    deals,
+    // Coupons (Phase 3): existence ONLY. Codes/values/limits never
+    // publish — anyone could use a published code. The app shows a
+    // voucher field; the server validates coupon_code at import and
+    // the granted discount returns in the order status doc.
+    coupons: { enabled: Boolean(couponsEnabled) },
+    // Phase 4: shop's own Google review link ('' -> null, no review
+    // prompt) + pharmacist hours text. Both ride merchandising too.
+    google_review_url: merchandising.google_review_url || null,
+    pharmacist_hours: merchandising.pharmacist_hours || null,
     catalogue_version: version,
     published_at: publishedAt,
   };
@@ -344,8 +370,14 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
   const brands = [...new Set(rows.map((r) => r.brand).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b));
   const chunks = chunkProducts(rows, version, publishedAt);
+  // Deals: only active, in-date, products-still-exist offers publish.
+  const { deals: activeDeals, products: dealProducts } = await customerAppDeals
+    .loadDeals(db, { activeOnly: true, now });
+  const deals = activeDeals.map((d) => customerAppDeals
+    .publishDeal(d, dealProducts, isNarcotic));
+  const couponsEnabled = await customerAppCoupons.couponsEnabled(db, now);
   const profile = shopProfile(settings, {
-    version, publishedAt, now, logoPath, merchandising,
+    version, publishedAt, now, logoPath, merchandising, deals, couponsEnabled,
   });
   const manifest = {
     v: 1,
@@ -358,8 +390,19 @@ async function buildSnapshot(db, settings, { now = new Date() } = {}) {
     // Same merchandising document as the profile, so the app can read
     // it from whichever doc it loads first. Older apps ignore it.
     merchandising,
+    // Same deals array as the profile (app reads either doc first).
+    deals,
+    coupons: { enabled: couponsEnabled },
   };
-  return { profile, manifest, chunks, categories, brands };
+  // Image audit (not published): how many listed products carry a
+  // phone-reachable http(s) image vs a placeholder. Surfaced in the
+  // publish response/history so missing images are visible work, not
+  // a silent blank in the app.
+  const imageAudit = {
+    with_image: rows.filter((r) => r.image_url).length,
+    without_image: rows.filter((r) => !r.image_url).length,
+  };
+  return { profile, manifest, chunks, categories, brands, deals, image_audit: imageAudit };
 }
 
 // ---- Publish ---------------------------------------------------------------
@@ -389,7 +432,7 @@ async function publishCatalogue(db, relay, {
 } = {}) {
   const effectiveSettings = settings || await customerAppSettings.getSettings();
   const snapshot = await buildSnapshot(db, effectiveSettings, { now });
-  const { manifest, chunks, profile } = snapshot;
+  const { manifest, chunks, profile, image_audit: imageAudit } = snapshot;
 
   const hits = scanSnapshot(snapshot);
   if (hits.length) {
@@ -442,9 +485,12 @@ async function publishCatalogue(db, relay, {
       published_at: manifest.published_at,
       product_count: manifest.product_count,
       chunk_count: manifest.chunk_count,
+      deal_count: (manifest.deals || []).length,
+      products_with_image: imageAudit?.with_image ?? null,
+      products_without_image: imageAudit?.without_image ?? null,
     },
   });
-  return { manifest, profile };
+  return { manifest, profile, image_audit: imageAudit };
 }
 
 async function getPublishStatus(db = pool) {

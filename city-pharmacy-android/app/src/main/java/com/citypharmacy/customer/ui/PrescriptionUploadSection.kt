@@ -86,6 +86,8 @@ fun PrescriptionUploadSection(
     onRetryUpload: (attachmentId: String) -> Unit,
     onCancelUpload: (attachmentId: String) -> Unit,
     onClearError: () -> Unit,
+    /** Phase 4 tab: big Gallery / Camera tiles instead of one button. */
+    showSourceTiles: Boolean = false,
 ) {
     val context = LocalContext.current
     var showSourcePicker by remember { mutableStateOf(false) }
@@ -188,6 +190,44 @@ fun PrescriptionUploadSection(
             )
         }
 
+        if (showSourceTiles) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SourceTile(
+                    icon = Icons.Filled.PhotoLibrary,
+                    label = "Gallery",
+                    enabled = attachments.size < PrescriptionFileRules.MAX_FILES,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    replaceTargetId = null
+                    galleryMultipleLauncher.launch(
+                        PickVisualMediaRequest(
+                            ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }
+                SourceTile(
+                    icon = Icons.Filled.PhotoCamera,
+                    label = "Camera",
+                    enabled = attachments.size < PrescriptionFileRules.MAX_FILES,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    replaceTargetId = null
+                    launchCamera()
+                }
+                SourceTile(
+                    icon = Icons.Filled.PictureAsPdf,
+                    label = "PDF",
+                    enabled = attachments.size < PrescriptionFileRules.MAX_FILES,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    replaceTargetId = null
+                    pdfMultipleLauncher.launch(arrayOf("application/pdf"))
+                }
+            }
+        }
         OutlinedButton(
             onClick = {
                 replaceTargetId = null
@@ -433,6 +473,34 @@ private fun PrescriptionAttachmentRow(
                     Text("Remove")
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun SourceTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = if (enabled) CityMint else CityGreenSoft.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .height(88.dp)
+            .clickable(enabled = enabled) { onClick() },
+    ) {
+        Column(
+            Modifier.fillMaxSize().padding(10.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(icon, contentDescription = label, tint = CityGreen, modifier = Modifier.size(30.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(label, fontWeight = FontWeight.ExtraBold, color = CityGreenDark)
         }
     }
 }

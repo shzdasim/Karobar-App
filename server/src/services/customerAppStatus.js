@@ -68,6 +68,15 @@ function buildStatusDoc(serialized, orderRow = {}) {
     fulfilment: s.fulfilment || null,
     payment_method: s.payment_method || null,
     subtotal: s.confirmed_subtotal ?? s.subtotal ?? null,
+    // History/reorder summary (Phase 5): what was discounted and the
+    // final payable goods total, so the app's order history shows
+    // the same money the desk sees. coupon_code is the customer's
+    // own code echoed back, never a list of codes.
+    deal_discount: s.deal_discount ?? 0,
+    coupon_code: s.coupon_code || null,
+    coupon_discount: s.coupon_discount ?? 0,
+    payable_subtotal: s.payable_subtotal ?? null,
+    address_label: s.customer?.address_label || null,
     delivery_fee: s.delivery_fee ?? null,
     confirmed_total: s.confirmed_total ?? null,
     rejected_reason: s.rejected_reason || null,
@@ -88,6 +97,8 @@ function buildStatusDoc(serialized, orderRow = {}) {
       price: l.price ?? null,
       line_total: l.confirmed_line_total ?? l.line_total ?? null,
       requires_prescription: Boolean(l.requires_prescription),
+      is_free: Boolean(l.is_free),
+      deal_title: l.deal_title || null,
     })),
     received_at: s.received_at || null,
     accepted_at: s.accepted_at || null,

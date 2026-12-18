@@ -56,6 +56,134 @@ function formatDateTime(v) {
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
 }
 
+
+// Customer feedback / complaints (Phase 4): app feedback arrives via
+// the customer_feedback relay collection and the watcher imports it;
+// this section lists it under the order queue. Marking read/resolved
+// is a desk-only state — nothing is sent back to the phone (reply on
+// WhatsApp/call using the number shown).
+function FeedbackSection({ canManage }) {
+  const [items, setItems] = useState([]);
+  const [newCount, setNewCount] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [busyId, setBusyId] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/customer-app/feedback");
+      setItems(Array.isArray(data?.data) ? data.data : []);
+      setNewCount(Number(data?.new_count) || 0);
+    } catch {
+      // Best-effort section: no toast spam on the order desk.
+      setItems([]);
+    } finally {
+      setLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, ONLINE_ORDERS_POLL_MS);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const mark = async (item, status) => {
+    setBusyId(item.id);
+    try {
+      await axios.patch(`/api/customer-app/feedback/${item.id}`, { status });
+      toast.success(status === "resolved"
+        ? "Feedback marked resolved." : "Feedback marked read.");
+      load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not update feedback.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (!loaded) return null;
+  return (
+    <GlassCard className="p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-base font-extrabold text-gray-900 dark:text-white">
+          Customer feedback &amp; complaints
+        </h2>
+        {newCount > 0 && (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+            {newCount} new
+          </span>
+        )}
+      </div>
+      <p className="text-sm text-gray-600 dark:text-slate-400">
+        Feedback sent from the customer app appears here. Reply to the
+        customer on WhatsApp or by phone — marking read/resolved only
+        tidies this list.
+      </p>
+      {items.length === 0 ? (
+        <p className="text-sm text-gray-600 dark:text-slate-400">
+          No feedback yet.
+        </p>
+      ) : (
+        <ul className="divide-y divide-gray-100 dark:divide-slate-800 rounded-xl border border-gray-200/80 dark:border-slate-700/80">
+          {items.map((f) => (
+            <li key={f.id} className="px-4 py-3 flex flex-wrap items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${f.category === "complaint"
+                    ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+                    : "bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/30"}`}>
+                    {f.category}
+                  </span>
+                  {f.rating && (
+                    <span className="text-sm font-bold text-amber-600 dark:text-amber-400"
+                      aria-label={`${f.rating} of 5 stars`}>
+                      {"★".repeat(f.rating)}{"☆".repeat(5 - f.rating)}
+                    </span>
+                  )}
+                  <span className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold border ${f.status === "new"
+                    ? "bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                    : f.status === "resolved"
+                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                      : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/30"}`}>
+                    {f.status}
+                  </span>
+                  <span className="text-xs text-gray-600 dark:text-slate-400">
+                    {formatDateTime(f.created_at)}
+                  </span>
+                </div>
+                <p className="text-sm text-gray-900 dark:text-slate-100 mt-1 whitespace-pre-wrap">
+                  {f.message}
+                </p>
+                <p className="text-xs text-gray-600 dark:text-slate-400 mt-1">
+                  {[f.customer_name, f.customer_phone,
+                    f.order_reference ? `Order ${f.order_reference}` : null,
+                    f.source === "desk" ? "entered at desk" : "from app"]
+                    .filter(Boolean).join(" · ")}
+                </p>
+              </div>
+              {canManage && f.status !== "resolved" && (
+                <div className="flex gap-1.5 shrink-0">
+                  {f.status === "new" && (
+                    <GlassBtn disabled={busyId === f.id}
+                      onClick={() => mark(f, "read")}>
+                      Mark read
+                    </GlassBtn>
+                  )}
+                  <GlassBtn disabled={busyId === f.id}
+                    onClick={() => mark(f, "resolved")}>
+                    Resolve
+                  </GlassBtn>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </GlassCard>
+  );
+}
+
 export default function OnlineOrders() {
   const { loading: permsLoading, has } = usePermissions();
   const { formatCurrency } = useCurrency();
@@ -507,6 +635,7 @@ export default function OnlineOrders() {
         </div>
       </GlassCard>
 
+      {canCustomer && <FeedbackSection canManage={canManage} />}
     </div>
   );
 }

@@ -16,6 +16,7 @@ package com.citypharmacy.customer.model
  * Catalogue row:
  *  { id, name, formulation, pack_label, brand, category,
  *    sell_options: [{ kind: "unit"|"pack", label, price }],
+ *    mrp_pack_price, mrp_unit_price, pack_units,
  *    availability: "available"|"not_available", image_url,
  *    requires_prescription: Boolean }   // narcotics only — every other
  *                                       // medicine is listed and orderable
@@ -55,6 +56,11 @@ data class Product(
     val sellOptions: List<SellOption> = emptyList(),
     val available: Boolean = true,
     val imageUrl: String = "",
+    /** MRP = our sale price (Malik); pack and unit both listed. */
+    val mrpPackPrice: Double? = null,
+    val mrpUnitPrice: Double? = null,
+    /** Units inside one pack, when published. */
+    val packUnits: Int? = null,
     val requiresPrescription: Boolean = false, // narcotic only
 ) {
     val displayPrice: Double? get() = sellOptions.minOfOrNull { it.price }
@@ -82,6 +88,13 @@ data class ShopProfile(
     // turns ordering OFF the app must say so instead of placing an
     // order the desktop silently holds (2026-12-18).
     val orderingEnabled: Boolean = true,
+    /** Phase 4: published pharmacist hours; "" = not published. */
+    val pharmacistHours: String = "",
+    /** Phase 5: published Google review link; "" = prompt stays hidden. */
+    val googleReviewUrl: String = "",
+    /** Published shop pin, when the desktop sends one. */
+    val latitude: Double? = null,
+    val longitude: Double? = null,
     val merchandising: Merchandising = Merchandising(),
 ) {
     /** Best number for WhatsApp (published WhatsApp number wins). */
@@ -99,7 +112,11 @@ data class Catalogue(
     val version: String = "",
     val profile: ShopProfile = ShopProfile(),
     val products: List<Product> = emptyList(),
-)
+    /** Real deals from profile/manifest `deals` (see Deals.kt). */
+    val deals: List<Deal> = emptyList(),
+) {
+    val productsById: Map<String, Product> get() = products.associateBy { it.id }
+}
 
 data class CartLine(
     val product: Product,
@@ -152,6 +169,10 @@ data class CustomerDetails(
     val phone: String,
     val address: String,
     val area: String,
+    /** Phase 3: saved-address label + map pin, when chosen. */
+    val addressLabel: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
 )
 
 /** Status written back by desktop Karobar into customer_order_status/<key>. */
@@ -165,8 +186,14 @@ data class OrderStatus(
     val fulfilment: String = "",         // delivery | pickup
     val invoiceNumber: String = "",      // sale invoice no. once packed
     val rejectedReason: String = "",
+    /** Phase 3 coupon outcome, once the pharmacy confirms it. */
+    val couponCode: String = "",
+    val couponDiscount: Double? = null,
 ) {
     val isPickup: Boolean get() = fulfilment.equals("pickup", ignoreCase = true)
+    /** Delivered (or Collected for pickup) — review/refill moment. */
+    val isDeliveredOrCollected: Boolean
+        get() = status.lowercase() == "delivered"
     val isCancelledOrRejected: Boolean
         get() = status.lowercase() in setOf("cancelled", "rejected", "failed")
 

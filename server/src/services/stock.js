@@ -125,7 +125,7 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
   const requested = new Map();
   const batchRequested = new Map();
   const unbatchedRequested = new Map();
-  const seenAllocations = new Map(); // productId -> Set(allocationKey)
+  const seenAllocations = new Map(); // productId -> Map(allocationKey -> {paid, free})
 
   const expiredBlock = (product, batch, index) => {
     if (!expiredOverride) {
@@ -158,14 +158,26 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
 
     const batchNo = String(row.batch_number ?? row.batch ?? '').trim();
     const allocationKey = (batchNo !== '' && batchNo !== '__unbatched__') ? `batch:${batchNo}` : 'unbatched';
-    if (!seenAllocations.has(pid)) seenAllocations.set(pid, new Set());
-    if (seenAllocations.get(pid).has(allocationKey)) {
+    // Customer-app deal free lines (2026-12-18) ride as their own
+    // 0-price line for a product the customer also paid for, from the
+    // same batch/unbatched stock. That ONE free duplicate is allowed:
+    // requested/unbatchedRequested accumulate across rows, so the
+    // availability maths above stays exact. Two paid lines (or two
+    // free lines) on one allocation still reject as before.
+    const rowIsFree = Number(row.price) === 0;
+    if (!seenAllocations.has(pid)) seenAllocations.set(pid, new Map());
+    const seenForProduct = seenAllocations.get(pid);
+    const prior = seenForProduct.get(allocationKey);
+    if (prior && !(rowIsFree && !prior.free)) {
       if (allocationKey === 'unbatched') {
         vfail({ [`items.${index}.quantity`]: [`Unassigned stock for ${product.name} can only be added once per invoice.`] });
       }
       vfail({ [`items.${index}.batch_number`]: [`Duplicate batch '${batchNo}' for ${product.name}. Each batch can only be selected once per invoice.`] });
     }
-    seenAllocations.get(pid).add(allocationKey);
+    seenForProduct.set(allocationKey, {
+      paid: Boolean(prior?.paid) || !rowIsFree,
+      free: Boolean(prior?.free) || rowIsFree,
+    });
 
     if (allocationKey.startsWith('batch:')) {
       const batch = matchBatch(batches, row);

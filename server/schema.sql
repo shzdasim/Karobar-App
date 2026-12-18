@@ -2884,3 +2884,61 @@ CREATE TABLE IF NOT EXISTS customer_app_blocklist (
   updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY customer_app_blocklist_phone_unique (phone)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- Deals (2026-12-18): desktop-built customer-app offers; config_json
+-- holds {buy,get,bundle}. Order deal columns live in
+-- migrations/2026-12-18-customer-app-deals.sql (order tables are
+-- migration-only, not in this base schema).
+CREATE TABLE IF NOT EXISTS customer_app_deals (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  title VARCHAR(255) NOT NULL,
+  type VARCHAR(32) NOT NULL,
+  config_json TEXT NOT NULL,
+  active TINYINT(1) NOT NULL DEFAULT 1,
+  starts_at DATETIME NULL,
+  ends_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY customer_app_deals_active_idx (active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+-- Coupons + feedback (2026-12-18 Phase 3-5): desk-built voucher codes
+-- (never published; server applies at import) and relay-imported
+-- feedback/complaints. Order coupon/pin columns live in
+-- migrations/2026-12-18-customer-app-phase345.sql.
+CREATE TABLE IF NOT EXISTS customer_app_coupons (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(32) NOT NULL,
+  title VARCHAR(255) NULL,
+  type VARCHAR(16) NOT NULL DEFAULT 'percent',
+  value DECIMAL(15,2) NOT NULL DEFAULT 0,
+  min_order DECIMAL(15,2) NOT NULL DEFAULT 0,
+  max_discount DECIMAL(15,2) NULL,
+  active TINYINT(1) NOT NULL DEFAULT 1,
+  starts_at DATETIME NULL,
+  ends_at DATETIME NULL,
+  usage_limit_total INT NULL,
+  usage_limit_per_phone INT NULL,
+  used_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY customer_app_coupons_code_unique (code),
+  KEY customer_app_coupons_active_idx (active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS customer_app_feedback (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  relay_doc_id VARCHAR(128) NULL,
+  uid VARCHAR(128) NULL,
+  customer_name VARCHAR(255) NULL,
+  customer_phone VARCHAR(32) NULL,
+  category VARCHAR(32) NOT NULL DEFAULT 'feedback',
+  rating INT NULL,
+  message TEXT NOT NULL,
+  order_reference VARCHAR(64) NULL,
+  status VARCHAR(16) NOT NULL DEFAULT 'new',
+  source VARCHAR(32) NOT NULL DEFAULT 'relay',
+  read_by BIGINT UNSIGNED NULL,
+  read_at DATETIME NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY customer_app_feedback_relay_unique (relay_doc_id),
+  KEY customer_app_feedback_status_idx (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

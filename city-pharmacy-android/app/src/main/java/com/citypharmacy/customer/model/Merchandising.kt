@@ -88,6 +88,9 @@ object MerchandisingParser {
         rows.mapNotNull { raw ->
             @Suppress("UNCHECKED_CAST")
             val row = raw as? Map<String, Any?> ?: return@mapNotNull null
+            // Structured deals (buy/get/bundle) are real deals, not
+            // banners — DealsParser owns them (see Deals.kt).
+            if (DealsParser.isStructuredDeal(row)) return@mapNotNull null
             val title = firstString(row, "title", "heading", "name")
             val subtitle = firstString(row, "subtitle", "sub_title", "description", "text")
             if (title.isBlank() && subtitle.isBlank()) return@mapNotNull null

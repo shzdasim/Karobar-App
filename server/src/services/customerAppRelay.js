@@ -27,6 +27,9 @@
 //   customer_order_status/<idempotency_key>
 //                                        PC writes, app reads its own
 //                                        (uid-scoped, see firestore.rules)
+//   customer_feedback/<doc>              app creates (relay_status
+//                                        'pending'), PC watcher imports
+//                                        to the desk + stamps it
 //
 // The Admin SDK bypasses security rules; the client-facing rules the
 // shop must paste into the Firebase console live in
@@ -55,6 +58,7 @@ const COLLECTIONS = {
   chunks: 'customer_catalogue_chunks',
   orders: 'customer_orders',
   status: 'customer_order_status',
+  feedback: 'customer_feedback',
 };
 const MANIFEST_DOC_ID = 'current';
 // Firestore caps a batch at 500 writes; stay under it.
@@ -117,6 +121,21 @@ class FileRelayAdapter {
       .filter((n) => n.endsWith('.json'))
       .sort()
       .map((n) => JSON.parse(fs.readFileSync(path.join(ordersDir, n), 'utf8')));
+  }
+
+  // Feedback docs dropped as feedback/<doc>.json (file-relay twin of
+  // the customer_feedback collection; tests + desk development).
+  async readFeedbackQueue() {
+    const dir = path.join(this.dir, 'feedback');
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir)
+      .filter((n) => n.endsWith('.json'))
+      .sort()
+      .map((n) => ({
+        doc_id: n.replace(/\.json$/, ''),
+        ...JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')),
+      }))
+      .filter((d) => d.relay_status === 'pending');
   }
 
   async writeOrderStatus(reference, statusDoc) {
@@ -271,6 +290,36 @@ class FirebaseRelayAdapter {
 
   // Live pending-order listener (bookerWatcher pattern). handler
   // receives each added doc snapshot; the caller serializes handling.
+  async readFeedbackQueue() {
+    const db = await this.resolveDb();
+    const snap = await db.collection(COLLECTIONS.feedback)
+      .where('relay_status', '==', 'pending').get();
+    const docs = [];
+    snap.forEach((doc) => docs.push({ doc_id: doc.id, ...(doc.data() || {}) }));
+    docs.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    return docs;
+  }
+
+  async updateFeedbackDoc(docId, patch) {
+    const db = await this.resolveDb();
+    await db.collection(COLLECTIONS.feedback).doc(safeName(docId)).set(
+      { ...patch, relay_updated_at: new Date().toISOString() }, { merge: true });
+  }
+
+  async watchPendingFeedback(handler, onError) {
+    const db = await this.resolveDb();
+    return db.collection(COLLECTIONS.feedback)
+      .where('relay_status', '==', 'pending')
+      .onSnapshot((snap) => {
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'added') handler(ch.doc);
+        });
+      }, (err) => {
+        if (onError) onError(err);
+        else console.error('[customer-app] feedback listener error:', err.message);
+      });
+  }
+
   async watchPendingOrders(handler, onError) {
     const db = await this.resolveDb();
     return db.collection(COLLECTIONS.orders)

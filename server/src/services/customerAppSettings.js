@@ -21,6 +21,10 @@
 // percent_off, category, active }], promise_text, category_order }` and
 // the publisher copies that shape into the profile + manifest with
 // only the active banners (inactive ones stay on the shop PC).
+// Phase 4 additions ride the same JSON: google_review_url (the shop's
+// own Google Business review link, https Google/Maps hosts only,
+// empty = no review prompt — never invented) and pharmacist_hours
+// (plain text, e.g. "Pharmacist available 9am-11pm").
 // Banners are display-only in Phase 1 — percent_off advertises an offer,
 // it does not change any price. Every string is plain text: HTML is
 // stripped on save and again on read/publish, lengths are capped, and
@@ -96,6 +100,8 @@ const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 // ---- Merchandising ---------------------------------------------------------
 
 const MERCHANDISING_LIMITS = {
+  google_review_url: 500,
+  pharmacist_hours: 120,
   max_banners: 5,
   banner_title: 60,
   banner_subtitle: 120,
@@ -107,7 +113,30 @@ const MERCHANDISING_LIMITS = {
 };
 
 function defaultMerchandising() {
-  return { banners: [], promise_text: '', category_order: [] };
+  return {
+    banners: [], promise_text: '', category_order: [],
+    google_review_url: '', pharmacist_hours: '',
+  };
+}
+
+// Google review link (Phase 4): the shop pastes its OWN Google
+// Business review link — never invented here. Empty = no review
+// prompt in the app. Only https Google/Maps hosts are accepted, so
+// the app can open it without trusting an arbitrary URL from the DB.
+const GOOGLE_REVIEW_HOSTS = new Set([
+  'maps.app.goo.gl', 'g.page', 'maps.google.com',
+]);
+function normalizeGoogleReviewUrl(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v) return '';
+  let url;
+  try { url = new URL(v); } catch { return null; }
+  if (url.protocol !== 'https:') return null;
+  const host = url.hostname.toLowerCase();
+  const googleHost = /(^|\.)google\.(com|com\.pk|pk)$/.test(host);
+  if (!googleHost && !GOOGLE_REVIEW_HOSTS.has(host)) return null;
+  if (v.length > MERCHANDISING_LIMITS.google_review_url) return null;
+  return v;
 }
 
 // Plain text only: drop tags/comments, stray angle brackets and control
@@ -189,6 +218,13 @@ function normalizeMerchandising(raw) {
         .slice(0, MERCHANDISING_LIMITS.promise_text)
       : '',
     category_order: categoryOrder,
+    // Re-validated on every read/publish: a hand-edited DB row with
+    // a non-Google or non-https URL publishes as '' (no prompt).
+    google_review_url: normalizeGoogleReviewUrl(value.google_review_url) || '',
+    pharmacist_hours: typeof value.pharmacist_hours === 'string'
+      ? stripHtmlText(value.pharmacist_hours)
+        .slice(0, MERCHANDISING_LIMITS.pharmacist_hours)
+      : '',
   };
 }
 
@@ -320,6 +356,36 @@ function validateMerchandising(input, fail) {
         order.push(name);
       }
       patch.category_order = order;
+    }
+  }
+  if (input.google_review_url !== undefined) {
+    if (input.google_review_url === null || input.google_review_url === '') {
+      patch.google_review_url = '';
+    } else if (typeof input.google_review_url !== 'string') {
+      fail('merchandising.google_review_url', 'The Google review link must be text.');
+    } else {
+      const v = normalizeGoogleReviewUrl(input.google_review_url);
+      if (v === null) {
+        fail('merchandising.google_review_url',
+          'Paste the shop\'s own Google review link (an https link from Google Maps / Google Business, e.g. https://g.page/... or https://maps.app.goo.gl/...), or leave it blank.');
+      } else {
+        patch.google_review_url = v;
+      }
+    }
+  }
+  if (input.pharmacist_hours !== undefined) {
+    if (input.pharmacist_hours === null) {
+      patch.pharmacist_hours = '';
+    } else if (typeof input.pharmacist_hours !== 'string') {
+      fail('merchandising.pharmacist_hours', 'Pharmacist hours must be text.');
+    } else {
+      const v = stripHtmlText(input.pharmacist_hours);
+      if (v.length > MERCHANDISING_LIMITS.pharmacist_hours) {
+        fail('merchandising.pharmacist_hours',
+          `Pharmacist hours must not exceed ${MERCHANDISING_LIMITS.pharmacist_hours} characters.`);
+      } else {
+        patch.pharmacist_hours = v;
+      }
     }
   }
   return patch;
@@ -505,6 +571,7 @@ module.exports = {
   stripHtmlText,
   normalizeMerchandising,
   validateMerchandising,
+  normalizeGoogleReviewUrl,
   normalizeSettings,
   validatePatch,
   getSettings,

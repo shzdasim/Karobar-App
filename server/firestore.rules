@@ -39,7 +39,15 @@
 //     customer: {name, phone, ...}, fulfilment, payment_method,
 //     lines, prescription_refs, prescription_files } }
 //   payload.customer.phone must equal the verified phone
-//   (wa_phone or phone_number).
+//   (wa_phone or phone_number). Payload may also carry coupon_code
+//   (string; server validates/applies — codes are never published)
+//   and customer.address_label/address_lat/address_lng (saved-address
+//   label + map pin); the shop PC validates both at import.
+// - customer_feedback: REGISTERED + phone-verified customers only.
+//   Doc: { relay_status: 'pending', uid, phone, name?, category,
+//   rating?, message, order_reference?, created_at } with phone ==
+//   verified phone. The shop PC imports it to the desk and stamps
+//   relay_status; clients read only their own docs.
 // - customer_otp_requests/{requestId}: the WhatsApp OTP mailbox.
 //   Client creates { uid, phone_e164, purpose: 'register'|'reset',
 //   status: 'pending', created_at } (exactly those fields), reads its
@@ -214,6 +222,39 @@ service cloud.firestore {
       allow read: if signedIn()
         && resource.data.uid == request.auth.uid;
       allow write: if false;
+    }
+
+    // ---- Feedback / complaints: verified, create-own --------------
+    match /customer_feedback/{feedbackId} {
+      allow create: if anyPhoneVerified()
+        && request.resource.data.keys().hasOnly(
+             ['relay_status', 'uid', 'phone', 'name', 'category',
+              'rating', 'message', 'order_reference', 'created_at'])
+        && request.resource.data.keys().hasAll(
+             ['relay_status', 'uid', 'phone', 'message', 'created_at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.relay_status == 'pending'
+        && verifiedPhoneIs(request.resource.data.phone)
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 1
+        && request.resource.data.message.size() <= 2000
+        && (!('category' in request.resource.data)
+            || request.resource.data.category
+               in ['feedback', 'complaint', 'suggestion', 'other'])
+        && (!('rating' in request.resource.data)
+            || (request.resource.data.rating is int
+                && request.resource.data.rating >= 1
+                && request.resource.data.rating <= 5))
+        && (!('name' in request.resource.data)
+            || (request.resource.data.name is string
+                && request.resource.data.name.size() <= 255))
+        && (!('order_reference' in request.resource.data)
+            || (request.resource.data.order_reference is string
+                && request.resource.data.order_reference.size() <= 64))
+        && request.resource.size() < 8192;
+      allow read: if signedIn()
+        && resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
     }
 
     // ---- Everything else denied ----------------------------------

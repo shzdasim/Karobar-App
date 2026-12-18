@@ -826,13 +826,15 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
       await ensureBatchesForItems(rows);
       setReceiveTouched(false);
       setForm((prev) => {
-        const next = recalcFooter({
+        let next = recalcFooter({
           ...prev,
           invoice_type: "credit",
           customer_id: prefill.customer?.id || prev.customer_id,
           customer_order_id: Number(prefill.customer_order_id),
           customer_order_reference: prefill.reference || "",
           delivery_fee: prefill.delivery_fee ?? "",
+          discount_percentage: "",
+          discount_amount: "",
           remarks: prefill.remarks || prev.remarks || "",
           patient_name: prefill.patient_name || prev.patient_name || "",
           patient_address: prefill.patient_address || "",
@@ -840,6 +842,17 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
           cash_given: "",
           items: rows.length ? rows : prev.items,
         }, "items");
+        // Bundle deal discount (2026-12-18): prefill as the bill
+        // discount_amount so the form total equals the order total.
+        // recalcFooter with "discount_amount" keeps the amount and
+        // derives the % (an "items" recalc would wipe it). Free deal
+        // lines already ride in items at price 0.
+        const dealDiscount = Number(prefill.discount_amount ?? prefill.deal_discount) || 0;
+        if (dealDiscount > 0) {
+          next = recalcFooter(
+            { ...next, discount_amount: String(dealDiscount) },
+            "discount_amount");
+        }
         next.total_receive = "";
         return next;
       });
@@ -1851,9 +1864,12 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
     }
 
     // Unique product batch & unassigned validation:
-    // Multiple rows with the same product are allowed only if batches are different and unassigned only once
+    // Multiple rows with the same product are allowed only if batches are different and unassigned only once.
+    // Exception (customer-app deals, 2026-12-18): ONE 0-price FREE line
+    // may share the paid line's batch/unassigned stock — mirrors the
+    // server guard in services/stock.js.
     {
-      const seenProductBatches = new Set();
+      const seenProductBatches = new Map();
       for (let i = 0; i < form.items.length; i++) {
         const it = form.items[i];
         if (!it.product_id) continue;
@@ -1861,15 +1877,20 @@ export default function SaleInvoiceRetailForm({ saleId, onSuccess }) {
         const pName = it.product_name || `Product #${pId}`;
         const batchKey = it.batch_number ? `batch:${it.batch_number.trim()}` : "unbatched";
         const uniqueKey = `${pId}::${batchKey}`;
+        const rowIsFree = Number(it.price) === 0;
+        const prior = seenProductBatches.get(uniqueKey);
 
-        if (seenProductBatches.has(uniqueKey)) {
+        if (prior && !(rowIsFree && !prior.free)) {
           if (batchKey === "unbatched") {
             return invoiceErrors.showMessage(`Row ${i + 1}: Unassigned stock for "${pName}" can only be added once per invoice.`);
           } else {
             return invoiceErrors.showMessage(`Row ${i + 1}: Duplicate batch "${it.batch_number}" for "${pName}". Each batch can only be selected once.`);
           }
         }
-        seenProductBatches.add(uniqueKey);
+        seenProductBatches.set(uniqueKey, {
+          paid: Boolean(prior?.paid) || !rowIsFree,
+          free: Boolean(prior?.free) || rowIsFree,
+        });
       }
     }
 

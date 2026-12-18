@@ -22,6 +22,10 @@ const bookerFirebase = require('../services/bookerFirebase');
 const customerAppWatcher = require('../services/customerAppWatcher');
 const customerAppOtp = require('../services/customerAppOtp');
 const { normalizePhone } = require('../services/customerAppOrders');
+const customerAppDeals = require('../services/customerAppDeals');
+const customerAppCoupons = require('../services/customerAppCoupons');
+const customerAppFeedback = require('../services/customerAppFeedback');
+const { isNarcotic } = require('../services/customerAppPublisher');
 const { recordHistory } = require('../services/documentHistory');
 
 const router = express.Router();
@@ -65,7 +69,7 @@ router.post('/customer-app/publish', requirePerm('customer_app.settings'),
   async (req, res, next) => {
     try {
       const relay = getRelayAdapter();
-      const { manifest } = await customerAppPublisher.publishCatalogue(
+      const { manifest, image_audit: imageAudit } = await customerAppPublisher.publishCatalogue(
         pool, relay, {
           userId: req.user?.id ?? null,
           terminalId: req.terminal?.id ?? null,
@@ -79,6 +83,8 @@ router.post('/customer-app/publish', requirePerm('customer_app.settings'),
         published_at: manifest.published_at,
         product_count: manifest.product_count,
         chunk_count: manifest.chunk_count,
+        deal_count: (manifest.deals || []).length,
+        image_audit: imageAudit || null,
         relay: relay.kind,
       });
     } catch (e) {
@@ -299,6 +305,387 @@ router.delete('/customer-app/blocklist/:id', requirePerm('customer_app.settings'
         after: null,
       });
       return res.json({ data: serializeBlocklistRow(row), deleted: true });
+    } catch (e) { return next(e); }
+  });
+
+
+// ---- deals (DVAGO Phase 2/3, Malik 2026-12-18) -----------------------------
+// Desktop-built offers for the customer app, same customer_app.settings
+// gate as the rest of this tab (deals are shop policy, built in
+// Settings). The server re-evaluates deals at order import — publishing
+// only advertises them. A deal whose free/bundle product is a narcotic
+// is allowed but flagged requires_prescription: the free line still
+// holds the order for a prescription, exactly like a paid narcotic.
+async function serializeDealRows(rows) {
+  const deals = rows.map((r) => customerAppDeals.dealFromRow(r));
+  const products = await customerAppDeals.loadProductsForDeals(pool, deals);
+  return deals.map((d) => customerAppDeals.serializeDeal(
+    customerAppDeals.dealFromRow(
+      { ...d, config: { buy: d.buy, get: d.get, bundle: d.bundle } }, products),
+    products, isNarcotic));
+}
+
+async function validateDealBody(body, res) {
+  const { errors, value } = customerAppDeals.normalizeDealInput(body || {});
+  const ids = customerAppDeals.dealProductIds(value.config);
+  if (ids.length) {
+    const [rows] = await pool.query(
+      `SELECT id FROM products WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    const found = new Set(rows.map((r) => Number(r.id)));
+    for (const id of ids) {
+      if (!found.has(id)) {
+        errors.products = [`Product #${id} does not exist. Pick products from the list.`];
+      }
+    }
+  }
+  if (Object.keys(errors).length) {
+    validationError(res, errors);
+    return null;
+  }
+  return value;
+}
+
+router.get('/customer-app/deals', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const [rows] = await pool.query(
+        'SELECT * FROM customer_app_deals ORDER BY id DESC');
+      return res.json({ data: await serializeDealRows(rows) });
+    } catch (e) { return next(e); }
+  });
+
+router.post('/customer-app/deals', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const value = await validateDealBody(req.body, res);
+      if (!value) return undefined;
+      const [ins] = await pool.query(
+        `INSERT INTO customer_app_deals
+           (title, type, config_json, active, starts_at, ends_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [value.title, value.type, JSON.stringify(value.config),
+          value.active ? 1 : 0, value.starts_at, value.ends_at]);
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_deals WHERE id = ? LIMIT 1', [ins.insertId]);
+      const [data] = await serializeDealRows([row]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_deal',
+        entityId: row.id,
+        action: 'created',
+        reason: `Customer app deal created: ${value.title} (${value.type})`,
+        before: null,
+        after: data,
+      });
+      return res.status(201).json({ data });
+    } catch (e) { return next(e); }
+  });
+
+router.put('/customer-app/deals/:id', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Deal not found.' });
+      }
+      const [[existing]] = await pool.query(
+        'SELECT * FROM customer_app_deals WHERE id = ? LIMIT 1', [id]);
+      if (!existing) {
+        return res.status(404).json({ message: 'Deal not found.' });
+      }
+      // Enable/disable is a partial update: { active } alone must not
+      // demand the whole deal be re-sent (and re-validated) — merge it
+      // over the stored deal, then validate the merged whole.
+      const stored = customerAppDeals.dealFromRow(existing);
+      const body = req.body || {};
+      const merged = {
+        title: stored.title,
+        type: stored.type,
+        buy: stored.buy,
+        get: stored.get,
+        bundle: stored.bundle,
+        active: stored.active,
+        starts_at: stored.starts_at,
+        ends_at: stored.ends_at,
+        ...body,
+      };
+      const value = await validateDealBody(merged, res);
+      if (!value) return undefined;
+      await pool.query(
+        `UPDATE customer_app_deals
+            SET title = ?, type = ?, config_json = ?, active = ?,
+                starts_at = ?, ends_at = ?, updated_at = NOW()
+          WHERE id = ?`,
+        [value.title, value.type, JSON.stringify(value.config),
+          value.active ? 1 : 0, value.starts_at, value.ends_at, id]);
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_deals WHERE id = ? LIMIT 1', [id]);
+      const [before] = await serializeDealRows([existing]);
+      const [data] = await serializeDealRows([row]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_deal',
+        entityId: id,
+        action: 'updated',
+        reason: `Customer app deal updated: ${value.title} (${value.type}, ${value.active ? 'on' : 'off'})`,
+        before,
+        after: data,
+      });
+      return res.json({ data });
+    } catch (e) { return next(e); }
+  });
+
+router.delete('/customer-app/deals/:id', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Deal not found.' });
+      }
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_deals WHERE id = ? LIMIT 1', [id]);
+      if (!row) {
+        return res.status(404).json({ message: 'Deal not found.' });
+      }
+      const [data] = await serializeDealRows([row]);
+      await pool.query('DELETE FROM customer_app_deals WHERE id = ?', [id]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_deal',
+        entityId: id,
+        action: 'deleted',
+        reason: `Customer app deal deleted: ${row.title}`,
+        before: data,
+        after: null,
+      });
+      return res.json({ data, deleted: true });
+    } catch (e) { return next(e); }
+  });
+
+
+// ---- coupons / vouchers (Phase 3, Malik 2026-12-18) ------------------------
+// Same customer_app.settings gate as deals (shop policy, built in
+// Settings). Codes are never published; only coupons.enabled reaches
+// the app (publisher). The server validates + applies coupon_code at
+// order import, stacked after deals (customerAppCoupons.js).
+async function findCouponByCode(code, exceptId = null) {
+  const [rows] = await pool.query(
+    'SELECT * FROM customer_app_coupons WHERE code = ? LIMIT 1', [code]);
+  const row = rows[0] || null;
+  if (row && exceptId !== null && Number(row.id) === Number(exceptId)) return null;
+  return row;
+}
+
+router.get('/customer-app/coupons', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const [rows] = await pool.query(
+        'SELECT * FROM customer_app_coupons ORDER BY id DESC');
+      return res.json({ data: rows.map(customerAppCoupons.serializeCoupon) });
+    } catch (e) { return next(e); }
+  });
+
+router.post('/customer-app/coupons', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const { errors, value } = customerAppCoupons.normalizeCouponInput(req.body || {});
+      if (Object.keys(errors).length) return validationError(res, errors);
+      if (await findCouponByCode(value.code)) {
+        return res.status(409).json({
+          message: `Coupon code ${value.code} already exists. Edit that coupon or pick another code.`,
+        });
+      }
+      const [ins] = await pool.query(
+        `INSERT INTO customer_app_coupons
+           (code, title, type, value, min_order, max_discount, active,
+            starts_at, ends_at, usage_limit_total, usage_limit_per_phone)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [value.code, value.title, value.type, value.value, value.min_order,
+          value.max_discount, value.active ? 1 : 0, value.starts_at,
+          value.ends_at, value.usage_limit_total, value.usage_limit_per_phone]);
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_coupons WHERE id = ? LIMIT 1', [ins.insertId]);
+      const data = customerAppCoupons.serializeCoupon(row);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_coupon',
+        entityId: row.id,
+        action: 'created',
+        reason: `Customer app coupon created: ${value.code} (${value.type} ${value.value})`,
+        before: null,
+        after: data,
+      });
+      return res.status(201).json({ data });
+    } catch (e) { return next(e); }
+  });
+
+router.put('/customer-app/coupons/:id', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Coupon not found.' });
+      }
+      const [[existing]] = await pool.query(
+        'SELECT * FROM customer_app_coupons WHERE id = ? LIMIT 1', [id]);
+      if (!existing) {
+        return res.status(404).json({ message: 'Coupon not found.' });
+      }
+      // Enable/disable partial update, deals pattern: merge over stored.
+      const stored = customerAppCoupons.serializeCoupon(existing);
+      const merged = { ...stored, ...(req.body || {}) };
+      const { errors, value } = customerAppCoupons.normalizeCouponInput(merged);
+      if (Object.keys(errors).length) return validationError(res, errors);
+      if (await findCouponByCode(value.code, id)) {
+        return res.status(409).json({
+          message: `Coupon code ${value.code} already exists. Edit that coupon or pick another code.`,
+        });
+      }
+      await pool.query(
+        `UPDATE customer_app_coupons
+            SET code = ?, title = ?, type = ?, value = ?, min_order = ?,
+                max_discount = ?, active = ?, starts_at = ?, ends_at = ?,
+                usage_limit_total = ?, usage_limit_per_phone = ?,
+                updated_at = NOW()
+          WHERE id = ?`,
+        [value.code, value.title, value.type, value.value, value.min_order,
+          value.max_discount, value.active ? 1 : 0, value.starts_at,
+          value.ends_at, value.usage_limit_total, value.usage_limit_per_phone, id]);
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_coupons WHERE id = ? LIMIT 1', [id]);
+      const data = customerAppCoupons.serializeCoupon(row);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_coupon',
+        entityId: id,
+        action: 'updated',
+        reason: `Customer app coupon updated: ${value.code} (${value.active ? 'on' : 'off'})`,
+        before: stored,
+        after: data,
+      });
+      return res.json({ data });
+    } catch (e) { return next(e); }
+  });
+
+router.delete('/customer-app/coupons/:id', requirePerm('customer_app.settings'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Coupon not found.' });
+      }
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_coupons WHERE id = ? LIMIT 1', [id]);
+      if (!row) {
+        return res.status(404).json({ message: 'Coupon not found.' });
+      }
+      const data = customerAppCoupons.serializeCoupon(row);
+      await pool.query('DELETE FROM customer_app_coupons WHERE id = ?', [id]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_coupon',
+        entityId: id,
+        action: 'deleted',
+        reason: `Customer app coupon deleted: ${row.code} (orders already placed keep their discount)`,
+        before: data,
+        after: null,
+      });
+      return res.json({ data, deleted: true });
+    } catch (e) { return next(e); }
+  });
+
+// ---- feedback / complaints (Phase 4) ---------------------------------------
+// Phone feedback arrives via the customer_feedback relay collection
+// (watcher imports it — the phone cannot reach this API). This list
+// feeds the Online Orders page section; the POST is desk-entered
+// feedback only (authenticated, orders.manage), never a public route.
+router.get('/customer-app/feedback', requirePerm('customer_app.orders.view'),
+  async (req, res, next) => {
+    try {
+      const status = String(req.query.status || '').trim().toLowerCase();
+      const where = customerAppFeedback.STATUSES.includes(status)
+        ? 'WHERE status = ?' : '';
+      const params = where ? [status] : [];
+      const [rows] = await pool.query(
+        `SELECT * FROM customer_app_feedback ${where}
+          ORDER BY id DESC LIMIT 200`, params);
+      const [[counts]] = await pool.query(
+        `SELECT SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) AS new_count
+           FROM customer_app_feedback`);
+      return res.json({
+        data: rows.map(customerAppFeedback.serializeFeedback),
+        new_count: Number(counts?.new_count) || 0,
+      });
+    } catch (e) { return next(e); }
+  });
+
+router.post('/customer-app/feedback', requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const value = customerAppFeedback.normalizeFeedback(
+        req.body || {}, { normalizePhone });
+      const [ins] = await pool.query(
+        `INSERT INTO customer_app_feedback
+           (customer_name, customer_phone, category, rating, message,
+            order_reference, status, source)
+         VALUES (?, ?, ?, ?, ?, ?, 'new', 'desk')`,
+        [value.customer_name, value.customer_phone, value.category,
+          value.rating, value.message, value.order_reference]);
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_feedback WHERE id = ? LIMIT 1',
+        [ins.insertId]);
+      return res.status(201).json({
+        data: customerAppFeedback.serializeFeedback(row),
+      });
+    } catch (e) {
+      if (e.status === 422 && e.errors) return validationError(res, e.errors);
+      return next(e);
+    }
+  });
+
+router.patch('/customer-app/feedback/:id',
+  requirePerm('customer_app.orders.manage'),
+  async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      const status = String(req.body?.status || '').trim().toLowerCase();
+      if (!Number.isInteger(id) || id <= 0) {
+        return res.status(404).json({ message: 'Feedback not found.' });
+      }
+      if (!customerAppFeedback.STATUSES.includes(status)) {
+        return validationError(res, {
+          status: [`status must be one of: ${customerAppFeedback.STATUSES.join(', ')}.`],
+        });
+      }
+      const [[row]] = await pool.query(
+        'SELECT * FROM customer_app_feedback WHERE id = ? LIMIT 1', [id]);
+      if (!row) {
+        return res.status(404).json({ message: 'Feedback not found.' });
+      }
+      await pool.query(
+        `UPDATE customer_app_feedback
+            SET status = ?, read_by = ?, read_at = NOW(), updated_at = NOW()
+          WHERE id = ?`,
+        [status, req.user?.id ?? null, id]);
+      const [[updated]] = await pool.query(
+        'SELECT * FROM customer_app_feedback WHERE id = ? LIMIT 1', [id]);
+      await recordHistory({
+        userId: req.user?.id ?? null,
+        terminalId: req.terminal?.id ?? null,
+        entityType: 'customer_app_feedback',
+        entityId: id,
+        action: 'updated',
+        reason: `Customer feedback #${id} marked ${status}`,
+        before: customerAppFeedback.serializeFeedback(row),
+        after: customerAppFeedback.serializeFeedback(updated),
+      });
+      return res.json({ data: customerAppFeedback.serializeFeedback(updated) });
     } catch (e) { return next(e); }
   });
 

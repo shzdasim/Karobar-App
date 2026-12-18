@@ -793,7 +793,11 @@ async function allocateRetailItems(orderItems) {
       });
       continue;
     }
-    const snapshot = svc.lineSnapshotPrice(item);
+    // Free deal lines snapshot at 0 and stay 0 on the invoice — the
+    // sale-invoice API accepts a 0-price line (price >= 0) and stock
+    // still moves for the free units.
+    const isFree = Number(item.is_free) === 1;
+    const snapshot = isFree ? 0 : svc.lineSnapshotPrice(item);
     const unitPrice = item.sell_kind === 'pack'
       ? svc.r4(snapshot / packSize) : snapshot;
     const packPrice = item.sell_kind === 'pack'
@@ -817,7 +821,11 @@ async function allocateRetailItems(orderItems) {
         pack_price: packPrice,
         price: unitPrice,
         sale_type: 'retail',
-        is_custom_price: false,
+        is_custom_price: isFree,
+        is_free: isFree,
+        deal_id: item.deal_id === null || item.deal_id === undefined
+          ? null : Number(item.deal_id),
+        deal_title: item.deal_title || null,
         batch_number: batchNumber || null,
         expiry: expiry || null,
       });
@@ -840,7 +848,30 @@ async function allocateRetailItems(orderItems) {
     }
   }
   if (shortfall.length) return { shortfall };
-  return { invoiceItems };
+  // Two deals can both give the same product free from the same
+  // batch: merge those 0-price items into one line (the sale invoice
+  // allows one free duplicate per allocation, not two). Titles join
+  // so no deal is silently dropped from the record.
+  const merged = [];
+  for (const item of invoiceItems) {
+    const twin = item.is_free
+      ? merged.find((m) => m.is_free
+        && m.product_id === item.product_id
+        && (m.batch_number || null) === (item.batch_number || null))
+      : null;
+    if (twin) {
+      twin.unit_quantity += item.unit_quantity;
+      twin.quantity += item.quantity;
+      twin.pack_quantity = svc.r2(twin.unit_quantity / twin.pack_size);
+      if (item.deal_title && twin.deal_title !== item.deal_title) {
+        twin.deal_title = [twin.deal_title, item.deal_title]
+          .filter(Boolean).join(' + ');
+      }
+    } else {
+      merged.push(item);
+    }
+  }
+  return { invoiceItems: merged };
 }
 
 // Match an existing customers row by normalized phone, else create one
@@ -954,9 +985,24 @@ router.post('/customer-app/orders/:id/invoice-prefill',
           phone: order.customer_phone || null,
           address: order.customer_address || null,
           area: order.customer_area || null,
+          address_label: order.customer_address_label || null,
+          address_lat: order.address_lat === null || order.address_lat === undefined
+            ? null : Number(order.address_lat),
+          address_lng: order.address_lng === null || order.address_lng === undefined
+            ? null : Number(order.address_lng),
         },
         delivery_fee: totals.delivery_fee,
         confirmed_subtotal: totals.confirmed_subtotal,
+        // Bundle deal discount prefills the invoice discount_amount so
+        // the form total equals the order total the customer was
+        // promised; free lines already ride at price 0 in items.
+        deal_discount: totals.deal_discount,
+        coupon_code: totals.coupon_code,
+        coupon_discount: totals.coupon_discount,
+        // Invoice bill discount = deal + coupon (Phase 3 stacking).
+        discount_amount: totals.discount_total,
+        applied_deals: svc.parseAppliedDeals(order.applied_deals_json),
+        payable_subtotal: totals.payable_subtotal,
         confirmed_total: totals.confirmed_total,
         remarks: `Order ${order.reference} (customer app, ${order.fulfilment})`.slice(0, 255),
         patient_name: (order.customer_name || '').slice(0, 255) || null,
@@ -1036,6 +1082,10 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
         prescription_no: body.prescription_no
           ? String(body.prescription_no).slice(0, 255) : null,
         delivery_fee: totals.delivery_fee,
+        // Deal + coupon discount as the invoice bill discount; free
+        // lines are 0-price items. Invoice total then equals the
+        // order's confirmed_total to the paisa.
+        discount_amount: totals.discount_total,
         idempotency_key: order.idempotency_key,
         items: allocated.invoiceItems,
       };

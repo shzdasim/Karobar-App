@@ -47,12 +47,15 @@ import androidx.compose.material.icons.filled.ShoppingBasket
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,7 +76,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.citypharmacy.customer.model.Deal
+import com.citypharmacy.customer.model.DealKind
+import com.citypharmacy.customer.model.DealText
+import com.citypharmacy.customer.model.DealsEngine
 import com.citypharmacy.customer.model.InfoPage
+import com.citypharmacy.customer.model.MrpText
 import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.PromoBanner
@@ -244,6 +252,12 @@ fun HomeScreen(state: UiState, viewModel: AppViewModel) {
                                             product,
                                             inCartQty = inCart?.qty ?: 0,
                                             inCartKind = inCart?.option?.kind,
+                                            dealBadge = state.activeDeals
+                                                .firstOrNull { product.id in it.productIds }
+                                                ?.let { DealText.badge(it) },
+                                            onOpen = {
+                                                viewModel.openProduct(product.id)
+                                            },
                                         ) {
                                             if (product.sellOptions.isNotEmpty()) {
                                                 quantityFor = product
@@ -656,14 +670,16 @@ private fun PharmacistCard(state: UiState) {
 }
 
 /**
- * Deals tab: full-width banner feed from published merchandising.
- * Offers are deferred (Phase 3), so with no published banners this is
- * an honest empty state — never an invented discount.
+ * Deals tab: real published deals (buy-X-get-Y-free and bundle % off)
+ * with plain-language terms and product images, then any published
+ * promo banners. Expired deals never show. With neither, this is an
+ * honest empty state — never an invented discount.
  */
 @Composable
 fun DealsScreen(state: UiState, viewModel: AppViewModel) {
+    val deals = state.activeDeals
     val banners = state.catalogue.profile.merchandising.banners
-    if (banners.isEmpty()) {
+    if (deals.isEmpty() && banners.isEmpty()) {
         Centered {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Surface(color = CityGoldSoft, shape = RoundedCornerShape(50)) {
@@ -687,6 +703,7 @@ fun DealsScreen(state: UiState, viewModel: AppViewModel) {
                     color = CityInactive,
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Spacer(Modifier.height(18.dp))
                 PrimaryButton(
@@ -702,7 +719,27 @@ fun DealsScreen(state: UiState, viewModel: AppViewModel) {
         contentPadding = PaddingValues(CityDimens.screenPadding),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        items(banners) { banner ->
+        if (deals.isNotEmpty()) {
+            item {
+                Column {
+                    Text(
+                        "Today's deals",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = CityHeading,
+                    )
+                    Text(
+                        "Free items and bundle discounts are applied " +
+                            "automatically in your cart.",
+                        color = CityInactive,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            items(deals, key = { it.id }) { deal ->
+                DealCard(state, viewModel, deal)
+            }
+        }
+        items(banners, key = { "banner:${it.title}:${it.category}" }) { banner ->
             BannerCard(banner) {
                 val match = state.realCategories.firstOrNull {
                     it.equals(banner.category, ignoreCase = true)
@@ -712,3 +749,177 @@ fun DealsScreen(state: UiState, viewModel: AppViewModel) {
         }
     }
 }
+
+/** One real deal: title, terms, product images/names, add qualifying. */
+@Composable
+private fun DealCard(state: UiState, viewModel: AppViewModel, deal: Deal) {
+    val byId = state.catalogue.productsById
+    val progress = DealsEngine.progress(deal, state.cart, System.currentTimeMillis())
+    val hint = DealText.progressHint(progress, byId)
+    val validity = DealText.validity(deal)
+    // Products shown on the card, in deal order, de-duplicated.
+    val shownIds = deal.productIds.distinct()
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(CityDimens.cardRadius),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(color = CityGold, shape = RoundedCornerShape(50)) {
+                    Text(
+                        DealText.badge(deal),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        fontSize = 12.sp, color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+                if (validity.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        validity, color = CityInactive,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            Text(
+                deal.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = CityHeading,
+            )
+            Text(
+                DealText.terms(deal, byId),
+                color = CityInactive,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            shownIds.forEach { productId ->
+                val product = byId[productId]
+                val isFreeSide = deal.kind == DealKind.BUY_GET &&
+                    deal.get?.productId == productId &&
+                    deal.buy?.productId != productId
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(
+                            if (product != null) {
+                                Modifier.clickable { viewModel.openProduct(productId) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (product != null) {
+                        ProductImage(
+                            product,
+                            modifier = Modifier.size(52.dp),
+                            cornerRadius = 14.dp,
+                            initialFontSize = 22.sp,
+                        )
+                    } else {
+                        ProductImage(
+                            name = dealSideName(deal, productId),
+                            imageUrl = dealSideImage(deal, productId),
+                            modifier = Modifier.size(52.dp),
+                            cornerRadius = 14.dp,
+                            initialFontSize = 22.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            product?.name ?: dealSideName(deal, productId),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val mrp = product?.let { MrpText.lines(it) }
+                            ?.joinToString(" · ")
+                        if (!mrp.isNullOrBlank()) {
+                            Text(
+                                mrp, color = CityInactive,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    if (isFreeSide) {
+                        Surface(color = CityGold, shape = RoundedCornerShape(50)) {
+                            Text(
+                                "FREE",
+                                modifier = Modifier.padding(
+                                    horizontal = 8.dp, vertical = 3.dp,
+                                ),
+                                fontSize = 12.sp, color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                        }
+                    } else if (product != null) {
+                        AvailabilityBadge(product.available)
+                    }
+                }
+            }
+            if (hint.isNotBlank()) {
+                Surface(color = CityGoldSoft, shape = RoundedCornerShape(12.dp)) {
+                    Text(
+                        hint,
+                        color = CityGold,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        if (viewModel.addDealToCart(deal)) {
+                            viewModel.go(Screen.CART)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.heightIn(min = CityDimens.touchTarget),
+                ) {
+                    Text(
+                        when {
+                            progress.earned -> "Add more"
+                            deal.kind == DealKind.BUNDLE -> "Add bundle to cart"
+                            else -> "Add to cart"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                val firstProduct = shownIds.firstOrNull { byId.containsKey(it) }
+                if (firstProduct != null) {
+                    TextButton(
+                        onClick = { viewModel.openProduct(firstProduct) },
+                        modifier = Modifier.heightIn(min = CityDimens.touchTarget),
+                    ) {
+                        Text("View medicine", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun dealSideName(deal: Deal, productId: String): String =
+    listOfNotNull(deal.buy, deal.get)
+        .firstOrNull { it.productId == productId }?.name
+        ?.ifBlank { null }
+        ?: deal.bundleNames.getOrNull(
+            deal.bundleProductIds.indexOf(productId)
+        )?.ifBlank { null }
+        ?: "Medicine"
+
+private fun dealSideImage(deal: Deal, productId: String): String =
+    listOfNotNull(deal.buy, deal.get)
+        .firstOrNull { it.productId == productId }?.imageUrl
+        ?.ifBlank { null }
+        ?: deal.bundleImageUrls.getOrNull(
+            deal.bundleProductIds.indexOf(productId)
+        ) ?: ""

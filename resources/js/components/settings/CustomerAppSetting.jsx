@@ -9,7 +9,7 @@
 // Blocklist (Slice E): the Anti-abuse section lists/adds/removes blocked
 // phones via /api/customer-app/blocklist (same customer_app.settings
 // gate); refuse-cod on an order can also add a phone to the same list.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { Link } from "react-router-dom";
@@ -95,6 +95,789 @@ function formatDateTime(v) {
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
 }
 
+
+// ---- Deals builder (DVAGO Phase 2/3, Malik 2026-12-18) ------------------
+// Desktop-built offers for the customer app. Deals save immediately via
+// /api/customer-app/deals (not with the settings Save button); press
+// "Publish catalogue now" afterwards so the app shows them. The server
+// applies deals itself when an order arrives — the app only advertises.
+
+function isNarcoticProduct(product) {
+  return ["yes", "1", "true"].includes(
+    String(product?.narcotic ?? "").trim().toLowerCase())
+    || String(product?.drug_schedule ?? "").trim().toLowerCase() === "narcotic";
+}
+
+function ProductPicker({ label, value, onPick, disabled }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState([]);
+  const timer = useRef(null);
+  const search = (term) => {
+    setQuery(term);
+    if (timer.current) clearTimeout(timer.current);
+    if (!term.trim()) { setResults([]); return; }
+    timer.current = setTimeout(async () => {
+      try {
+        const { data } = await axios.get("/api/products/search", {
+          params: { q: term.trim(), limit: 20 },
+        });
+        setResults(Array.isArray(data) ? data : []);
+      } catch { setResults([]); }
+    }, 220);
+  };
+  if (value?.product_id) {
+    return (
+      <div>
+        <span className={labelClass}>{label}</span>
+        <div className="flex items-center gap-2 h-10 rounded-lg border border-gray-300 dark:border-slate-600 px-2.5 bg-white dark:bg-slate-800">
+          <span className="flex-1 min-w-0 truncate text-sm font-semibold text-gray-900 dark:text-slate-100">
+            {value.name || `Product #${value.product_id}`}
+            {value.requires_prescription ? " · narcotic — prescription required" : ""}
+          </span>
+          <button
+            type="button" className={smallButtonClass} disabled={disabled}
+            onClick={() => { onPick(null); setQuery(""); setResults([]); }}
+          >
+            Change
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="relative">
+      <label className={labelClass}>{label}</label>
+      <input
+        type="text" value={query} disabled={disabled}
+        placeholder="Type the start of the product name…"
+        onChange={(e) => search(e.target.value)} className={inputClass}
+      />
+      {results.length > 0 && (
+        <ul className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-800 shadow-lg">
+          {results.map((product) => (
+            <li key={product.id}>
+              <button
+                type="button"
+                className="block w-full px-3 py-2 text-left text-sm font-semibold text-gray-900 dark:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-700"
+                onClick={() => {
+                  onPick({
+                    product_id: Number(product.id),
+                    name: product.name,
+                    requires_prescription: isNarcoticProduct(product),
+                  });
+                  setQuery("");
+                  setResults([]);
+                }}
+              >
+                {product.name}
+                {isNarcoticProduct(product)
+                  ? " · narcotic — prescription required" : ""}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function dealSummary(deal) {
+  if (!deal) return "";
+  if (deal.type === "buy_x_get_y" && deal.buy && deal.get) {
+    const kind = (k) => (k === "pack" ? "pack(s)" : "unit(s)");
+    return `Buy ${deal.buy.qty} ${kind(deal.buy.kind)} of ${deal.buy.name || "…"}`
+      + ` → get ${deal.get.qty} ${kind(deal.get.kind)} of ${deal.get.name || "…"} FREE`;
+  }
+  if (deal.type === "bundle_percent" && deal.bundle) {
+    const names = (deal.bundle.products || [])
+      .map((x) => x.name || `#${x.product_id}`).join(" + ");
+    return `Buy ${names || "the bundle"} together → extra ${deal.bundle.percent}% off those items`;
+  }
+  return deal.title || "";
+}
+
+const emptyDealDraft = () => ({
+  title: "",
+  type: "buy_x_get_y",
+  buy: null, buyQty: "2", buyKind: "unit",
+  get: null, getQty: "1", getKind: "unit",
+  bundleProducts: [], percent: "10",
+  starts_at: "", ends_at: "", active: true,
+});
+
+function draftFromDeal(deal) {
+  const side = (s) => (s ? {
+    product_id: s.product_id, name: s.name,
+    requires_prescription: Boolean(s.requires_prescription),
+  } : null);
+  return {
+    title: deal.title || "",
+    type: deal.type,
+    buy: side(deal.buy),
+    buyQty: String(deal.buy?.qty ?? 2),
+    buyKind: deal.buy?.kind || "unit",
+    get: side(deal.get),
+    getQty: String(deal.get?.qty ?? 1),
+    getKind: deal.get?.kind || "unit",
+    bundleProducts: (deal.bundle?.products || []).map((x) => ({
+      product_id: x.product_id, name: x.name,
+    })),
+    percent: String(deal.bundle?.percent ?? 10),
+    starts_at: deal.starts_at ? String(deal.starts_at).slice(0, 10) : "",
+    ends_at: deal.ends_at ? String(deal.ends_at).slice(0, 10) : "",
+    active: Boolean(deal.active),
+  };
+}
+
+function DealsSection() {
+  const [deals, setDeals] = useState([]);
+  const [loadError, setLoadError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState(null); // null | "new" | id
+  const [draft, setDraft] = useState(emptyDealDraft);
+  const [formErrors, setFormErrors] = useState([]);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/customer-app/deals");
+      setDeals(Array.isArray(data?.data) ? data.data : []);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(apiErrorMessages(err, "Could not load deals.")[0]);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const setD = (patch) => setDraft((d) => ({ ...d, ...patch }));
+
+  const saveDeal = async () => {
+    if (busy) return;
+    const body = {
+      title: draft.title.trim(),
+      type: draft.type,
+      active: draft.active,
+      starts_at: draft.starts_at || null,
+      ends_at: draft.ends_at || null,
+      buy: draft.type === "buy_x_get_y" ? {
+        product_id: draft.buy?.product_id || null,
+        qty: Number(draft.buyQty), kind: draft.buyKind,
+      } : null,
+      get: draft.type === "buy_x_get_y" ? {
+        product_id: draft.get?.product_id || null,
+        qty: Number(draft.getQty), kind: draft.getKind,
+      } : null,
+      bundle: draft.type === "bundle_percent" ? {
+        product_ids: draft.bundleProducts.map((x) => x.product_id),
+        percent: Number(draft.percent),
+      } : null,
+    };
+    setBusy(true);
+    setFormErrors([]);
+    try {
+      if (editingId === "new") {
+        await axios.post("/api/customer-app/deals", body);
+        toast.success("Deal created — publish the catalogue so the app shows it.");
+      } else {
+        await axios.put(`/api/customer-app/deals/${editingId}`, body);
+        toast.success("Deal saved — publish the catalogue so the app shows the change.");
+      }
+      setEditingId(null);
+      setDraft(emptyDealDraft());
+      load();
+    } catch (err) {
+      const messages = apiErrorMessages(err, "Could not save the deal.");
+      setFormErrors(messages);
+      messages.forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleDeal = async (deal) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await axios.put(`/api/customer-app/deals/${deal.id}`,
+        { active: !deal.active });
+      toast.success(deal.active
+        ? "Deal switched off — publish to remove it from the app."
+        : "Deal switched on — publish so the app shows it.");
+      load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not change the deal.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteDeal = async (deal) => {
+    if (busy) return;
+    if (!window.confirm(`Delete the deal "${deal.title}"? Orders already placed keep their deal.`)) return;
+    setBusy(true);
+    try {
+      await axios.delete(`/api/customer-app/deals/${deal.id}`);
+      toast.success("Deal deleted — publish to remove it from the app.");
+      if (editingId === deal.id) setEditingId(null);
+      load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not delete the deal.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const kindSelect = (value, onChange, label) => (
+    <div>
+      <label className={labelClass}>{label}</label>
+      <select value={value} disabled={busy} className={inputClass}
+        onChange={(e) => onChange(e.target.value)}>
+        <option value="unit">Unit (single strip/item)</option>
+        <option value="pack">Full pack</option>
+      </select>
+    </div>
+  );
+
+  return (
+    <Section
+      title="Deals — offers in the app"
+      note="Build an offer here and customers see it in the app after you publish. The shop computer applies the deal itself when the order arrives — free items and bundle discounts appear on the Online Orders desk, never typed by hand. Minimum order and free delivery are judged on what the customer pays after the deal."
+    >
+      {loadError && (
+        <p className="text-sm font-semibold text-rose-700 dark:text-rose-300" role="alert">
+          {loadError}
+        </p>
+      )}
+      {deals.length === 0 ? (
+        <p className="text-sm text-gray-600 dark:text-slate-400">
+          No deals yet — the app shows no offers. Add your first deal below,
+          for example “Buy 2 get 1 free”.
+        </p>
+      ) : (
+        <ul className="divide-y divide-gray-200 dark:divide-slate-700 rounded-lg border border-gray-200 dark:border-slate-700">
+          {deals.map((deal) => (
+            <li key={deal.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
+                  {deal.title}
+                </span>
+                <span className={`ml-2 inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${deal.active
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/30"}`}>
+                  {deal.active ? "On" : "Off"}
+                </span>
+                {deal.get?.requires_prescription && (
+                  <span className="ml-2 inline-block px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/30">
+                    Free item is narcotic — prescription still required
+                  </span>
+                )}
+                <span className="block text-[13px] text-gray-600 dark:text-slate-400">
+                  {dealSummary(deal)}
+                  {deal.starts_at || deal.ends_at
+                    ? ` · ${deal.starts_at ? String(deal.starts_at).slice(0, 10) : "now"} → ${deal.ends_at ? String(deal.ends_at).slice(0, 10) : "no end date"}`
+                    : " · always on while switched on"}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => toggleDeal(deal)}>
+                  {deal.active ? "Switch off" : "Switch on"}
+                </button>
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => { setEditingId(deal.id); setDraft(draftFromDeal(deal)); setFormErrors([]); }}>
+                  Edit
+                </button>
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => deleteDeal(deal)}>
+                  <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                  Delete
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {editingId === null ? (
+        <button
+          type="button" className="products-action products-action-primary"
+          style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+          onClick={() => { setEditingId("new"); setDraft(emptyDealDraft()); setFormErrors([]); }}
+        >
+          <PlusIcon className="w-4 h-4" aria-hidden="true" />
+          <span>Add a deal</span>
+        </button>
+      ) : (
+        <div className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 space-y-4">
+          <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
+            {editingId === "new" ? "New deal" : "Edit deal"}
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className={labelClass}>Deal type</label>
+              <select value={draft.type} disabled={busy} className={inputClass}
+                onChange={(e) => setD({ type: e.target.value })}>
+                <option value="buy_x_get_y">Buy some, get some FREE (e.g. Buy 2 get 1 free)</option>
+                <option value="bundle_percent">Buy these together, extra % off (e.g. 3 items, 10% off)</option>
+              </select>
+              <p className={hintClass}>
+                {draft.type === "buy_x_get_y"
+                  ? "Example: buy 2 units of Panadol, get 1 unit free. The free product can be the same or a different one."
+                  : "Example: buy these 3 products together and get an extra 10% off those 3 items."}
+              </p>
+            </div>
+            <TextField
+              label="Title customers see *"
+              placeholder={draft.type === "buy_x_get_y" ? "e.g. Buy 2 Get 1 Free" : "e.g. Winter Care Bundle — 10% Off"}
+              value={draft.title} disabled={busy}
+              onChange={(v) => setD({ title: v })}
+            />
+          </div>
+
+          {draft.type === "buy_x_get_y" ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <ProductPicker label="Customer buys *" value={draft.buy} disabled={busy}
+                  onPick={(p) => setD({ buy: p })} />
+                <NumberField label="Buy quantity *" value={draft.buyQty} min="1" max="50"
+                  disabled={busy} onChange={(v) => setD({ buyQty: v })} />
+                {kindSelect(draft.buyKind, (v) => setD({ buyKind: v }), "Buy as")}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <ProductPicker label="Customer gets FREE *" value={draft.get} disabled={busy}
+                  onPick={(p) => setD({ get: p })} />
+                <NumberField label="Free quantity *" value={draft.getQty} min="1" max="50"
+                  disabled={busy} onChange={(v) => setD({ getQty: v })} />
+                {kindSelect(draft.getKind, (v) => setD({ getKind: v }), "Free as")}
+              </div>
+              {draft.get?.requires_prescription && (
+                <p className="text-sm rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 px-3 py-2 text-rose-900 dark:text-rose-100" role="alert">
+                  The free item is a narcotic. The order will still be held
+                  until a prescription is accepted — free never means
+                  without a prescription.
+                </p>
+              )}
+              <p className={hintClass}>
+                Every full set counts: buy 4 when the deal is “buy 2 get 1”
+                and the customer gets 2 free.
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <span className={labelClass}>Bundle products (pick at least 2) *</span>
+                {draft.bundleProducts.map((product) => (
+                  <div key={product.product_id} className="flex items-center gap-2">
+                    <span className="flex-1 min-w-0 truncate text-sm font-semibold text-gray-900 dark:text-slate-100">
+                      {product.name || `Product #${product.product_id}`}
+                    </span>
+                    <button type="button" className={smallButtonClass} disabled={busy}
+                      onClick={() => setD({
+                        bundleProducts: draft.bundleProducts
+                          .filter((x) => x.product_id !== product.product_id),
+                      })}>
+                      Remove
+                    </button>
+                  </div>
+                ))}
+                <ProductPicker
+                  label="Add a product to the bundle"
+                  value={null} disabled={busy}
+                  onPick={(p) => {
+                    if (!p) return;
+                    if (draft.bundleProducts
+                      .some((x) => x.product_id === p.product_id)) {
+                      toast.error("That product is already in the bundle.");
+                      return;
+                    }
+                    setD({ bundleProducts: [...draft.bundleProducts, p] });
+                  }}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <NumberField
+                  label="Extra discount % *"
+                  hint="Taken off these bundle items only, when all of them are in the order."
+                  value={draft.percent} min="1" max="90" disabled={busy}
+                  onChange={(v) => setD({ percent: v })}
+                />
+              </div>
+            </>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <TextField label="Starts (optional)" type="date" value={draft.starts_at}
+              disabled={busy} onChange={(v) => setD({ starts_at: v })} />
+            <TextField label="Ends (optional)" type="date" value={draft.ends_at}
+              disabled={busy} onChange={(v) => setD({ ends_at: v })} />
+            <ToggleField label="Deal on" checked={draft.active} disabled={busy}
+              hint="Off deals never show in the app and never apply."
+              onChange={(v) => setD({ active: v })} />
+          </div>
+
+          {formErrors.length > 0 && (
+            <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-3" role="alert">
+              <ul className="list-disc pl-5 text-sm text-rose-800 dark:text-rose-200">
+                {formErrors.map((m, i) => <li key={i}>{m}</li>)}
+              </ul>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button" onClick={saveDeal} disabled={busy}
+              className="products-action products-action-primary"
+              style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+            >
+              <span>{busy ? "Saving…" : editingId === "new" ? "Create deal" : "Save deal"}</span>
+            </button>
+            <button
+              type="button" className={smallButtonClass} disabled={busy}
+              onClick={() => { setEditingId(null); setDraft(emptyDealDraft()); setFormErrors([]); }}
+            >
+              Cancel
+            </button>
+          </div>
+          <p className={hintClass}>
+            After saving, press “Publish catalogue now” at the top of this
+            tab so the app shows the deal.
+          </p>
+        </div>
+      )}
+    </Section>
+  );
+}
+
+
+// ---- Coupons / vouchers (Phase 3, Malik 2026-12-18) -----------------------
+// Desk-built codes, saved immediately via /api/customer-app/coupons.
+// Codes are NEVER shown in the app (anyone could use a published
+// code) — share a code yourself (WhatsApp, counter, flyer). The app
+// only shows a voucher field; the shop computer checks the code when
+// the order arrives and applies it after deals. Press "Publish
+// catalogue now" after adding/removing the last active coupon so the
+// app shows/hides the voucher field.
+
+function couponSummary(coupon) {
+  if (!coupon) return "";
+  const base = coupon.type === "flat"
+    ? `Rs. ${Number(coupon.value).toLocaleString()} off`
+    : `${Number(coupon.value)}% off${coupon.max_discount
+      ? ` (max Rs. ${Number(coupon.max_discount).toLocaleString()})` : ""}`;
+  const parts = [base];
+  if (Number(coupon.min_order) > 0) {
+    parts.push(`min order Rs. ${Number(coupon.min_order).toLocaleString()}`);
+  }
+  parts.push(`used ${Number(coupon.used_count) || 0}`
+    + (coupon.usage_limit_total ? ` of ${coupon.usage_limit_total}` : ""));
+  if (coupon.usage_limit_per_phone) {
+    parts.push(`max ${coupon.usage_limit_per_phone} per phone`);
+  }
+  if (coupon.starts_at || coupon.ends_at) {
+    parts.push(`${coupon.starts_at ? String(coupon.starts_at).slice(0, 10) : "now"}`
+      + ` → ${coupon.ends_at ? String(coupon.ends_at).slice(0, 10) : "no end date"}`);
+  }
+  return parts.join(" · ");
+}
+
+const emptyCouponDraft = () => ({
+  code: "", title: "", type: "percent", value: "", min_order: "",
+  max_discount: "", starts_at: "", ends_at: "",
+  usage_limit_total: "", usage_limit_per_phone: "", active: true,
+});
+
+function draftFromCoupon(coupon) {
+  return {
+    code: coupon.code || "",
+    title: coupon.title || "",
+    type: coupon.type || "percent",
+    value: String(coupon.value ?? ""),
+    min_order: Number(coupon.min_order) > 0 ? String(coupon.min_order) : "",
+    max_discount: coupon.max_discount ? String(coupon.max_discount) : "",
+    starts_at: coupon.starts_at ? String(coupon.starts_at).slice(0, 10) : "",
+    ends_at: coupon.ends_at ? String(coupon.ends_at).slice(0, 10) : "",
+    usage_limit_total: coupon.usage_limit_total
+      ? String(coupon.usage_limit_total) : "",
+    usage_limit_per_phone: coupon.usage_limit_per_phone
+      ? String(coupon.usage_limit_per_phone) : "",
+    active: Boolean(coupon.active),
+  };
+}
+
+function CouponsSection() {
+  const [coupons, setCoupons] = useState([]);
+  const [loadError, setLoadError] = useState(null);
+  const [editingId, setEditingId] = useState(null); // null | "new" | id
+  const [draft, setDraft] = useState(emptyCouponDraft);
+  const [formErrors, setFormErrors] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/customer-app/coupons");
+      setCoupons(Array.isArray(data?.data) ? data.data : []);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(apiErrorMessages(err, "Could not load coupons.")[0]);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const setD = (patch) => setDraft((d) => ({ ...d, ...patch }));
+
+  const saveCoupon = async () => {
+    setBusy(true);
+    setFormErrors([]);
+    const body = {
+      code: draft.code.trim().toUpperCase(),
+      title: draft.title.trim() || null,
+      type: draft.type,
+      value: draft.value === "" ? null : Number(draft.value),
+      min_order: draft.min_order === "" ? 0 : Number(draft.min_order),
+      max_discount: draft.type === "percent" && draft.max_discount !== ""
+        ? Number(draft.max_discount) : null,
+      starts_at: draft.starts_at || null,
+      ends_at: draft.ends_at || null,
+      usage_limit_total: draft.usage_limit_total === ""
+        ? null : Number(draft.usage_limit_total),
+      usage_limit_per_phone: draft.usage_limit_per_phone === ""
+        ? null : Number(draft.usage_limit_per_phone),
+      active: draft.active,
+    };
+    try {
+      if (editingId === "new") {
+        await axios.post("/api/customer-app/coupons", body);
+        toast.success(`Coupon ${body.code} created. Share the code yourself — it is never shown in the app.`);
+      } else {
+        await axios.put(`/api/customer-app/coupons/${editingId}`, body);
+        toast.success(`Coupon ${body.code} saved.`);
+      }
+      setEditingId(null);
+      load();
+    } catch (err) {
+      const messages = apiErrorMessages(err, "Could not save the coupon.");
+      setFormErrors(messages);
+      messages.forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleCoupon = async (coupon) => {
+    setBusy(true);
+    try {
+      await axios.put(`/api/customer-app/coupons/${coupon.id}`,
+        { active: !coupon.active });
+      toast.success(coupon.active
+        ? `Coupon ${coupon.code} switched off — new orders cannot use it.`
+        : `Coupon ${coupon.code} switched on.`);
+      load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not change the coupon.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteCoupon = async (coupon) => {
+    if (!window.confirm(`Delete coupon "${coupon.code}"? Orders already placed keep their discount.`)) return;
+    setBusy(true);
+    try {
+      await axios.delete(`/api/customer-app/coupons/${coupon.id}`);
+      toast.success(`Coupon ${coupon.code} deleted.`);
+      if (editingId === coupon.id) setEditingId(null);
+      load();
+    } catch (err) {
+      apiErrorMessages(err, "Could not delete the coupon.")
+        .forEach((m) => toast.error(m));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const numField = (label, key, hint, step = "1") => (
+    <div>
+      <label className={labelClass}>{label}</label>
+      <input
+        type="number" inputMode="decimal" min="0" step={step}
+        value={draft[key]} disabled={busy} className={inputClass}
+        onChange={(e) => setD({ [key]: e.target.value })}
+      />
+      {hint && <p className={hintClass}>{hint}</p>}
+    </div>
+  );
+
+  return (
+    <Section
+      title="Coupons — voucher codes"
+      note="Create a code here and share it yourself (WhatsApp, counter, flyer) — codes are never shown in the app, so only customers you tell can use one. The customer types the code at checkout; the shop computer checks it when the order arrives and applies it after any deal. An invalid or expired code stops the order with a clear message instead of silently charging full price."
+    >
+      {loadError && (
+        <p className="text-sm font-semibold text-rose-700 dark:text-rose-300" role="alert">
+          {loadError}
+        </p>
+      )}
+      {coupons.length === 0 ? (
+        <p className="text-sm text-gray-600 dark:text-slate-400">
+          No coupons yet — the app shows no voucher field. Add your first
+          coupon below, for example “EID10” for 10% off.
+        </p>
+      ) : (
+        <ul className="divide-y divide-gray-200 dark:divide-slate-700 rounded-lg border border-gray-200 dark:border-slate-700">
+          {coupons.map((coupon) => (
+            <li key={coupon.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <span className="text-sm font-bold tracking-wide text-gray-900 dark:text-slate-100">
+                  {coupon.code}
+                </span>
+                {coupon.title && (
+                  <span className="text-sm text-gray-600 dark:text-slate-400">
+                    {" — "}{coupon.title}
+                  </span>
+                )}
+                <span className={`ml-2 inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${coupon.active
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/30"}`}>
+                  {coupon.active ? "On" : "Off"}
+                </span>
+                <span className="block text-[13px] text-gray-600 dark:text-slate-400">
+                  {couponSummary(coupon)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => toggleCoupon(coupon)}>
+                  {coupon.active ? "Switch off" : "Switch on"}
+                </button>
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => { setEditingId(coupon.id); setDraft(draftFromCoupon(coupon)); setFormErrors([]); }}>
+                  Edit
+                </button>
+                <button type="button" className={smallButtonClass} disabled={busy}
+                  onClick={() => deleteCoupon(coupon)}>
+                  <TrashIcon className="w-4 h-4" aria-hidden="true" />
+                  Delete
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {editingId === null ? (
+        <button
+          type="button" className="products-action products-action-primary"
+          style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+          onClick={() => { setEditingId("new"); setDraft(emptyCouponDraft()); setFormErrors([]); }}
+        >
+          <PlusIcon className="w-4 h-4" aria-hidden="true" />
+          <span>Add a coupon</span>
+        </button>
+      ) : (
+        <div className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 space-y-4">
+          <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
+            {editingId === "new" ? "New coupon" : "Edit coupon"}
+          </span>
+          {formErrors.length > 0 && (
+            <div role="alert" className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+              {formErrors.map((m) => <p key={m}>{m}</p>)}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className={labelClass}>Coupon code</label>
+              <input
+                type="text" value={draft.code} disabled={busy}
+                placeholder="e.g. EID10" maxLength={32}
+                className={`${inputClass} uppercase tracking-wide`}
+                onChange={(e) => setD({ code: e.target.value.toUpperCase() })}
+              />
+              <p className={hintClass}>
+                What the customer types. Letters, numbers, dash or
+                underscore. Never shown in the app.
+              </p>
+            </div>
+            <div>
+              <label className={labelClass}>Title (for your desk only)</label>
+              <input
+                type="text" value={draft.title} disabled={busy}
+                placeholder="e.g. Eid offer for regulars" maxLength={255}
+                className={inputClass}
+                onChange={(e) => setD({ title: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>Discount type</label>
+              <select value={draft.type} disabled={busy} className={inputClass}
+                onChange={(e) => setD({ type: e.target.value })}>
+                <option value="percent">Percent off</option>
+                <option value="flat">Flat Rs. off</option>
+              </select>
+            </div>
+            {numField(
+              draft.type === "flat" ? "Amount off (Rs.)" : "Percent off (%)",
+              "value",
+              draft.type === "flat"
+                ? "Taken off the goods total after deals. Delivery fee is not discounted."
+                : "Percent of the goods total after deals.",
+              draft.type === "flat" ? "1" : "0.5")}
+            {draft.type === "percent" && numField(
+              "Maximum discount cap (Rs., optional)", "max_discount",
+              "Blank = no cap. Example: 10% off up to Rs. 500.")}
+            {numField("Minimum order (Rs., optional)", "min_order",
+              "Goods total after deals must reach this. Blank = no minimum.")}
+            <div>
+              <label className={labelClass}>Starts (optional)</label>
+              <input type="date" value={draft.starts_at} disabled={busy}
+                className={inputClass}
+                onChange={(e) => setD({ starts_at: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelClass}>Ends (optional)</label>
+              <input type="date" value={draft.ends_at} disabled={busy}
+                className={inputClass}
+                onChange={(e) => setD({ ends_at: e.target.value })} />
+              <p className={hintClass}>The coupon still works on the end date.</p>
+            </div>
+            {numField("Total usage limit (optional)", "usage_limit_total",
+              "Blank = unlimited. Rejected/cancelled orders do not count.")}
+            {numField("Max uses per phone (optional)", "usage_limit_per_phone",
+              "Blank = unlimited. Example: 1 = once per customer.")}
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <ToggleField
+              label="Coupon on" checked={draft.active} disabled={busy}
+              onChange={(v) => setD({ active: v })}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button" disabled={busy}
+              className="products-action products-action-primary"
+              style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+              onClick={saveCoupon}
+            >
+              {editingId === "new" ? "Create coupon" : "Save coupon"}
+            </button>
+            <button type="button" className={smallButtonClass} disabled={busy}
+              onClick={() => { setEditingId(null); setFormErrors([]); }}>
+              Cancel
+            </button>
+          </div>
+          <p className={hintClass}>
+            After adding your first coupon (or switching the last one
+            off), press “Publish catalogue now” at the top of this tab
+            so the app shows or hides the voucher field. The code
+            itself is never published.
+          </p>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export default function CustomerAppSetting() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -117,7 +900,7 @@ export default function CustomerAppSetting() {
 
   // Merchandising (app home screen): banners / promise / category order.
   const merchandising = form.merchandising
-    || { banners: [], promise_text: "", category_order: [] };
+    || { banners: [], promise_text: "", category_order: [], google_review_url: "", pharmacist_hours: "" };
   const setMerchandising = (patch) => setForm((s) => ({
     ...s,
     merchandising: { ...(s.merchandising || merchandising), ...patch },
@@ -711,6 +1494,41 @@ export default function CustomerAppSetting() {
                     Only promise what the shop really does — blank shows nothing.
                   </p>
                 </div>
+                <div>
+                  <label className={labelClass} htmlFor="customer-app-pharmacist-hours">
+                    Pharmacist hours (optional)
+                  </label>
+                  <input
+                    id="customer-app-pharmacist-hours" type="text" maxLength={120}
+                    value={merchandising.pharmacist_hours || ""}
+                    placeholder="e.g. Pharmacist available 9am – 11pm"
+                    onChange={(e) => setMerchandising({ pharmacist_hours: e.target.value })}
+                    className={inputClass}
+                  />
+                  <p className={hintClass}>
+                    Shown in the app so customers know when a pharmacist
+                    can review prescriptions. Blank shows nothing.
+                  </p>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className={labelClass} htmlFor="customer-app-google-review-url">
+                    Google review link (optional)
+                  </label>
+                  <input
+                    id="customer-app-google-review-url" type="url" maxLength={500}
+                    value={merchandising.google_review_url || ""}
+                    placeholder="Paste your shop's Google review link, e.g. https://g.page/…"
+                    onChange={(e) => setMerchandising({ google_review_url: e.target.value })}
+                    className={inputClass}
+                  />
+                  <p className={hintClass}>
+                    Your own Google Business / Google Maps review link.
+                    After an order is delivered or collected, the app
+                    invites the customer to review City Pharmacy on
+                    Google. Leave blank and the app never asks. Only
+                    Google links are accepted.
+                  </p>
+                </div>
               </div>
 
               <div>
@@ -972,6 +1790,12 @@ export default function CustomerAppSetting() {
                 </div>
               </div>
             </Section>
+
+            {/* Deals builder */}
+            <DealsSection />
+
+            {/* Coupons / vouchers */}
+            <CouponsSection />
 
             {/* Anti-abuse */}
             <Section title="Anti-abuse">

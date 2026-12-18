@@ -72,10 +72,13 @@ fun doneFieldActions(onSubmit: (() -> Unit)? = null): KeyboardActions {
 
 /** Search field: keyboard Search key dismisses (search is live). */
 @Composable
-fun searchFieldActions(): KeyboardActions {
+fun searchFieldActions(onSearch: () -> Unit = {}): KeyboardActions {
     val focusManager = LocalFocusManager.current
     return KeyboardActions(
-        onSearch = { focusManager.clearFocus() },
+        onSearch = {
+            onSearch()
+            focusManager.clearFocus()
+        },
     )
 }
 

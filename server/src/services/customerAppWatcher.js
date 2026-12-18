@@ -36,12 +36,14 @@ const { FirebaseRelayAdapter, resolveRelayMode } = require('./customerAppRelay')
 const { buildStatusDoc } = require('./customerAppStatus');
 const rxFiles = require('./customerAppPrescriptions');
 const otpService = require('./customerAppOtp');
+const feedbackService = require('./customerAppFeedback');
 
 const RETRY_BASE_MS = 30 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
 
 let started = false;
 let unsubscribe = null;
+let unsubscribeFeedback = null;
 let activeRelay = null;
 // Health surfaced to Settings + Online Orders desk (2026-12-18: an
 // order sat pending in Firestore while the desk showed 0 and nothing
@@ -291,6 +293,67 @@ async function handleOrderData(data, relay, deps = {}) {
   };
 }
 
+// Import one pending feedback doc (Phase 4). Same failure policy as
+// orders: validation rejection stamps failed (it can never import
+// as-is); transient failure leaves it pending for the next drain /
+// listener replay. Feedback never blocks or fails order handling.
+async function handleFeedbackData(data, relay, deps = {}) {
+  const docId = data?.doc_id;
+  if (!docId || data.relay_status !== 'pending') {
+    return { outcome: 'skipped' };
+  }
+  const importFeedback = deps.importFeedback
+    || ((doc) => feedbackService.importFeedback(pool, doc, {
+      normalizePhone: svc.normalizePhone,
+    }));
+  let result;
+  try {
+    result = await importFeedback(data);
+  } catch (e) {
+    if (e instanceof feedbackService.FeedbackError || e.status === 422) {
+      try {
+        if (typeof relay.updateFeedbackDoc === 'function') {
+          await relay.updateFeedbackDoc(docId, {
+            relay_status: 'failed',
+            relay_error: e.message,
+            failed_at: new Date().toISOString(),
+          });
+        }
+      } catch (stampErr) {
+        console.error('[customer-app] could not stamp failed feedback:',
+          stampErr.message);
+        return { outcome: 'held', reason: 'stamp-failed' };
+      }
+      stampError(`feedback rejected at import: ${e.message}`);
+      return { outcome: 'failed', code: e.code || 'feedback_invalid' };
+    }
+    console.error('[customer-app] feedback import failed (held pending):',
+      e.message);
+    stampError(`feedback import failed: ${e.message}`);
+    return { outcome: 'held', reason: 'transient' };
+  }
+  try {
+    if (typeof relay.updateFeedbackDoc === 'function') {
+      await relay.updateFeedbackDoc(docId, {
+        relay_status: 'imported',
+        feedback_id: result.feedback.id,
+        already_submitted: Boolean(result.already_submitted),
+        imported_at: new Date().toISOString(),
+      });
+    }
+  } catch (e) {
+    console.error('[customer-app] feedback imported but relay stamp failed '
+      + '(will replay):', e.message);
+    return { outcome: 'imported-unstamped', feedback_id: result.feedback.id };
+  }
+  console.log(`[customer-app] feedback #${result.feedback.id} imported from relay`
+    + (result.already_submitted ? ' (idempotent replay)' : ''));
+  return {
+    outcome: 'imported', feedback_id: result.feedback.id,
+    already_submitted: Boolean(result.already_submitted),
+  };
+}
+
 async function startCustomerAppWatcher(args = {}) {
   if (started) return true;
   if (startingPromise) return startingPromise;
@@ -392,6 +455,42 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
         console.error('[customer-app] pending order drain failed:', e.message);
       });
   }
+  // Feedback listener + drain (Phase 4): best-effort beside orders —
+  // a feedback listener failure must never take order import down.
+  if (typeof adapter.watchPendingFeedback === 'function') {
+    try {
+      unsubscribeFeedback = await adapter.watchPendingFeedback((docSnap) => {
+        const doc = { doc_id: docSnap.id, ...(docSnap.data() || {}) };
+        chain = chain
+          .then(() => handleFeedbackData(doc, adapter, deps))
+          .catch((e) => console.error(
+            '[customer-app] feedback handler error:', e.message));
+      }, (err) => {
+        console.error('[customer-app] feedback listener error:', err.message);
+        stampError(`feedback listener error: ${err.message}`);
+      });
+    } catch (e) {
+      console.error('[customer-app] feedback watcher failed to start:',
+        e.message);
+      stampError(`feedback watcher failed to start: ${e.message}`);
+    }
+  }
+  if (typeof adapter.readFeedbackQueue === 'function') {
+    adapter.readFeedbackQueue()
+      .then((docs) => {
+        docs.forEach((doc) => {
+          chain = chain
+            .then(() => handleFeedbackData(doc, adapter, deps))
+            .catch((e) => console.error(
+              '[customer-app] feedback handler error:', e.message));
+        });
+      })
+      .catch((e) => {
+        stampError(`pending feedback drain failed: ${e.message}`);
+        console.error('[customer-app] pending feedback drain failed:',
+          e.message);
+      });
+  }
   if (!relay || deps.otp) {
     try {
       const otpDeps = { ...(deps.otp || {}) };
@@ -414,6 +513,10 @@ function scheduleWatcherRestart() {
     const args = startArgs || {};
     // Tear down the dead listener without wiping held-order retries.
     if (unsubscribe) { try { unsubscribe(); } catch { /* gone */ } unsubscribe = null; }
+    if (unsubscribeFeedback) {
+      try { unsubscribeFeedback(); } catch { /* gone */ }
+      unsubscribeFeedback = null;
+    }
     started = false;
     activeRelay = null;
     startCustomerAppWatcher(args).catch((e) => {
@@ -433,6 +536,10 @@ function stopCustomerAppWatcher({ keepSupervisor = false } = {}) {
     try { unsubscribe(); } catch { /* already gone */ }
     unsubscribe = null;
   }
+  if (unsubscribeFeedback) {
+    try { unsubscribeFeedback(); } catch { /* already gone */ }
+    unsubscribeFeedback = null;
+  }
   for (const timer of retryTimers.values()) clearTimeout(timer);
   retryTimers.clear();
   retryAttempts.clear();
@@ -450,4 +557,5 @@ module.exports = {
   isWatcherStarted,
   getWatcherHealth,
   handleOrderData,
+  handleFeedbackData,
 };

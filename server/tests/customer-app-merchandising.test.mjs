@@ -118,10 +118,12 @@ test('defaults: empty merchandising, NULL column, natural category order', async
   const r = await api(adminToken, '/api/customer-app/settings');
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(r.json.merchandising,
-    { banners: [], promise_text: '', category_order: [] });
+    { banners: [], promise_text: '', category_order: [],
+      google_review_url: '', pharmacist_hours: '' });
   const snapshot = await publisher.buildSnapshot(pool, await settingsSvc.getSettings());
   assert.deepEqual(snapshot.profile.merchandising,
-    { banners: [], promise_text: '', category_order: [] });
+    { banners: [], promise_text: '', category_order: [],
+      google_review_url: '', pharmacist_hours: '' });
   assert.deepEqual(snapshot.manifest.merchandising, snapshot.profile.merchandising);
   assert.deepEqual(snapshot.manifest.categories,
     ['Baby Care', 'General', 'Vitamins'], 'empty order = plain A-Z');
@@ -175,6 +177,8 @@ test('save: HTML stripped, unknown/stock keys dropped, shape exact', async () =>
     ],
     promise_text: 'Delivery in 60-90 minutes nearby',
     category_order: ['Vitamins', 'baby care'],
+    google_review_url: '',
+    pharmacist_hours: '',
   });
   const stored = dbq('SELECT merchandising_json FROM customer_app_settings WHERE id = 1;');
   assert.ok(!/quantity|available_units|wholesale|<b>|<script>/.test(stored),
@@ -258,6 +262,8 @@ test('publish: profile + manifest carry merchandising, categories reordered, sca
     ],
     promise_text: 'Pickup ready in 30 minutes',
     category_order: ['Vitamins', 'baby care'],
+    google_review_url: '',
+    pharmacist_hours: '',
   };
   assert.deepEqual(snapshot.profile.merchandising, expected);
   assert.deepEqual(snapshot.manifest.merchandising, expected);
@@ -306,7 +312,8 @@ test('tolerant read: poisoned stored JSON is sanitized, never published raw', as
 
   dbq("UPDATE customer_app_settings SET merchandising_json = 'not json{' WHERE id = 1;");
   assert.deepEqual((await settingsSvc.getSettings()).merchandising,
-    { banners: [], promise_text: '', category_order: [] },
+    { banners: [], promise_text: '', category_order: [],
+      google_review_url: '', pharmacist_hours: '' },
     'garbage JSON degrades to safe defaults');
 });
 
@@ -316,5 +323,6 @@ test('reset + permission gate', async () => {
   const r = await putSettings({ merchandising: null });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(r.json.merchandising,
-    { banners: [], promise_text: '', category_order: [] });
+    { banners: [], promise_text: '', category_order: [],
+      google_review_url: '', pharmacist_hours: '' });
 });

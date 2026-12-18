@@ -460,7 +460,8 @@ test('watcher ensure: config-after-boot starts watcher and drains stuck pending 
     watcher.ensureCustomerAppWatcher({ relay }, 'supervisor'),
   ]);
   assert.deepEqual(results, [true, true, true]);
-  assert.equal(mock.listeners.length, 1, 'no double listeners');
+  assert.equal(mock.listeners.length, 2,
+    'one orders listener + one feedback listener, no doubles');
   await waitFor(
     () => mock.docData('customer_orders', 'doc-stuck')?.relay_status === 'imported',
     'stuck order drained on ensure');
@@ -521,6 +522,7 @@ test('connect-info: permission-gated, public config only, no secrets', async () 
     chunks: 'customer_catalogue_chunks',
     orders: 'customer_orders',
     status: 'customer_order_status',
+    feedback: 'customer_feedback',
   });
   assert.equal(r.json.manifest_doc_id, 'current');
   assert.equal(r.json.auth, 'anonymous');
