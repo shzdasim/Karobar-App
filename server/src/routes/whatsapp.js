@@ -631,6 +631,16 @@ router.post('/agent/events', async (req, res, next) => {
     } catch (err) {
       if (err?.errno === 1062) {
         // UNIQUE provider_message_id — duplicate delivery, not an error.
+        // But the redelivery may carry downloaded media the stored row
+        // lacks (our outbound echo, phone-sent status): backfill it so
+        // the image shows instead of a text placeholder.
+        if (data.mediaPath) {
+          await pool.query(
+            'UPDATE whatsapp_messages SET media_path = ?, media_mime = ?, media_size = ?, media_name = ?, message_type = CASE WHEN message_type = ? OR message_type = ? THEN ? ELSE message_type END, updated_at = CURRENT_TIMESTAMP WHERE provider_message_id = ? AND media_path IS NULL',
+            [data.mediaPath, data.mediaMime, data.mediaSize, data.mediaName,
+             'text', 'other', data.messageType, data.providerMessageId],
+          ).catch(() => {});
+        }
         return res.json({ ok: true, stored: false, duplicate: true });
       }
       throw err;
@@ -1294,10 +1304,10 @@ async function lookupMessageRow(ref) {
   try {
     const [rows] = ref.provider
       ? await pool.query(
-        'SELECT id, provider_message_id, remote_jid, phone, body, message_type FROM whatsapp_messages WHERE provider_message_id = ? LIMIT 1',
+        'SELECT id, provider_message_id, remote_jid, phone, body, message_type, media_path, media_mime, media_size, media_name FROM whatsapp_messages WHERE provider_message_id = ? LIMIT 1',
         [ref.provider])
       : await pool.query(
-        'SELECT id, provider_message_id, remote_jid, phone, body, message_type FROM whatsapp_messages WHERE id = ? LIMIT 1',
+        'SELECT id, provider_message_id, remote_jid, phone, body, message_type, media_path, media_mime, media_size, media_name FROM whatsapp_messages WHERE id = ? LIMIT 1',
         [ref.localId]);
     return rows?.[0] || null;
   } catch { return null; }
@@ -1356,6 +1366,65 @@ async function upsertActionContact(phone, { displayName = null, jid = null } = {
     const [rows] = await pool.query('SELECT id FROM whatsapp_contacts WHERE phone = ? LIMIT 1', [phone]);
     return rows?.[0]?.id ? Number(rows[0].id) : null;
   } catch { return null; }
+}
+
+// Persist media the UI sent as base64 (send-media / status-post /
+// broadcast / forward) into the agent storage dir, in the exact layout
+// the sidecar uses for inbound media (media/YYYY-MM-DD/<id>.<ext>), so
+// the outbound row carries a real media_path and the thread / status
+// viewer can render it. Without this the row stored message_type text
+// (the UI sends kind+mime, not media_mime) with no file at all — Malik
+// 2026-12-18: an image status showed only "Status update", no image.
+// Returns null when there is no usable base64/mime (caller keeps the
+// text row; the WhatsApp-side send already succeeded).
+const MEDIA_MIME_EXT = {
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
+  'video/mp4': 'mp4', 'video/3gpp': '3gp',
+  'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a',
+  'audio/aac': 'aac', 'audio/amr': 'amr',
+  'application/pdf': 'pdf', 'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.ms-excel': 'xls',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'text/plain': 'txt', 'text/csv': 'csv', 'application/zip': 'zip',
+};
+function normalizeActionMime(raw) {
+  // UI sends file.type verbatim: may carry parameters
+  // ("audio/webm;codecs=opus") or be empty. Strip params, lowercase.
+  return String(raw || '').split(';')[0].trim().toLowerCase();
+}
+function saveOutboundActionMedia(b, providerMessageId) {
+  const base64 = typeof b.media_base64 === 'string' && b.media_base64
+    ? b.media_base64
+    : (typeof b.base64 === 'string' && b.base64 ? b.base64 : null);
+  if (!base64) return null;
+  let mime = normalizeActionMime(firstString(b.media_mime, b.mime_type, b.mimetype, b.mime));
+  // Voice notes arrive as audio/webm (MediaRecorder) which is not in the
+  // servable allow-list; the bytes are Opus-in-WebM and browsers play
+  // them as audio/ogg fine. Store under ogg so the thread can play it.
+  if (mime === 'audio/webm') mime = 'audio/ogg';
+  if (!ALLOWED_MEDIA_MIME.has(mime)) return null;
+  let buffer;
+  try { buffer = Buffer.from(base64, 'base64'); } catch { return null; }
+  if (!buffer.length || buffer.length > MAX_MEDIA_BYTES) return null;
+  const day = new Date().toISOString().slice(0, 10);
+  const safeId = String(providerMessageId || `out-${Date.now()}`)
+    .replace(/[^A-Za-z0-9._-]/g, '').slice(0, 80) || `out-${Date.now()}`;
+  const fileName = `${safeId}.${MEDIA_MIME_EXT[mime]}`;
+  const storageDir = whatsappAgent.getAgentStorageDir();
+  const dir = path.join(storageDir, 'media', day);
+  fs.mkdirSync(dir, { recursive: true });
+  const fullPath = path.join(dir, fileName);
+  fs.writeFileSync(fullPath, buffer, { mode: 0o600 });
+  try { fs.chmodSync(fullPath, 0o600); } catch { /* best-effort */ }
+  return {
+    media_path: `media/${day}/${fileName}`,
+    media_mime: mime,
+    media_size: buffer.length,
+    media_name: firstString(b.media_name, b.filename, b.file_name),
+  };
 }
 
 // Insert the outbound row for a successful send-* action. INSERT IGNORE
@@ -1535,10 +1604,12 @@ async function applyActionLocalEffects({ action, b, jid, phone, providerMessageI
       const viewOnce = actionBool(b.view_once ?? b.viewOnce, false) ? 1 : 0;
       let messageType = 'text';
       let body = firstString(b.text, b.message, b.body, b.caption);
-      if (action === 'send-media' || (action === 'status-post' && (b.media_type || b.media_mime || b.mime_type))) {
-        const mime = firstString(b.media_mime, b.mime_type, b.mimetype) || '';
-        const kind = firstString(b.media_type, b.kind, b.type);
-        messageType = MESSAGE_TYPES.has(kind) && kind !== 'text' ? kind
+      const hasActionMedia = Boolean(b.media_base64 || b.base64 || b.media_path);
+      if (action === 'send-media' || ((action === 'status-post' || action === 'broadcast-send') && hasActionMedia)) {
+        const mime = normalizeActionMime(firstString(b.media_mime, b.mime_type, b.mimetype, b.mime));
+        const kind = firstString(b.media_type, b.kind, b.media_kind, b.type);
+        messageType = kind === 'ptt' ? 'audio'
+          : MESSAGE_TYPES.has(kind) && kind !== 'text' ? kind
           : mime.startsWith('image/') ? (mime === 'image/gif' ? 'gif' : 'image')
           : mime.startsWith('video/') ? 'video'
           : mime.startsWith('audio/') ? 'audio'
@@ -1559,12 +1630,27 @@ async function applyActionLocalEffects({ action, b, jid, phone, providerMessageI
         messageType = targetMessage?.message_type || 'text';
         body = body || targetMessage?.body || null;
       }
-      const media = {
-        media_path: b.media_path || null,
-        media_mime: firstString(b.media_mime, b.mime_type, b.mimetype),
-        media_size: b.media_size,
-        media_name: firstString(b.media_name, b.filename, b.file_name),
-      };
+      // Save the actual bytes (status image / sent photo / voice note)
+      // so our own row renders the media, not a text placeholder.
+      // Forward of stored media reuses the original file instead.
+      let media = null;
+      try { media = saveOutboundActionMedia(b, agentResult?.message_id); } catch { media = null; }
+      if (!media && action === 'forward' && targetMessage?.media_path) {
+        media = {
+          media_path: targetMessage.media_path,
+          media_mime: targetMessage.media_mime,
+          media_size: targetMessage.media_size,
+          media_name: targetMessage.media_name,
+        };
+      }
+      if (!media) {
+        media = {
+          media_path: b.media_path || null,
+          media_mime: normalizeActionMime(firstString(b.media_mime, b.mime_type, b.mimetype, b.mime)) || null,
+          media_size: b.media_size,
+          media_name: firstString(b.media_name, b.filename, b.file_name),
+        };
+      }
       const insertOne = (toPhone, toJid) => insertOutboundActionRow({
         phone: toPhone, jid: toJid, body, messageType,
         providerMessageId: agentResult?.message_id || null,

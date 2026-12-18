@@ -1804,7 +1804,7 @@ export const PRIVACY_ACTIONS = Object.freeze({
   last_seen: { fn: "updateLastSeenPrivacy", category: "last", values: ["all", "contacts", "contact_blacklist", "none"] },
   online: { fn: "updateOnlinePrivacy", category: "online", values: ["all", "match_last_seen"] },
   profile_photo: { fn: "updateProfilePicturePrivacy", category: "profile", values: ["all", "contacts", "contact_blacklist", "none"] },
-  status: { fn: "updateStatusPrivacy", category: "status", values: ["all", "contacts", "contact_blacklist", "none"] },
+  status: { fn: "updateStatusPrivacy", category: "status", values: ["all", "contacts", "contact_blacklist", "contact_whitelist", "none"] },
   read_receipts: { fn: "updateReadReceiptsPrivacy", category: "readreceipts", values: ["all", "none"] },
   groups_add: { fn: "updateGroupsAddPrivacy", category: "groupadd", values: ["all", "contacts", "contact_blacklist"] },
   // Beyond the contract list but present in 7.1.1 — same shape, free to use.
@@ -1818,6 +1818,8 @@ const PRIVACY_VALUE_SYNONYMS = Object.freeze({
   my_contacts: "contacts",
   contacts_except: "contact_blacklist",
   except: "contact_blacklist",
+  only_share_with: "contact_whitelist",
+  only: "contact_whitelist",
   same_as_last_seen: "match_last_seen",
 });
 
@@ -2217,6 +2219,67 @@ function requireLabelId(body) {
   return id;
 }
 
+
+// Status audience (Malik 2026-12-18: status posted from Karobar did not
+// show on the shop phone). Baileys distributes the status sender key
+// ONLY to the devices of the JIDs in statusJidList — there is no
+// server-side "all contacts" expansion. Two consequences the old code
+// missed: (1) our OWN JID must be in the list or the primary phone /
+// other linked devices never receive the key and My Status is invisible
+// on mobile; (2) every recipient must be a real, resolvable WhatsApp
+// JID — a local-format number (03xx…), a bare LID digit string turned
+// into <digits>@s.whatsapp.net, or a number not on WhatsApp silently
+// receives nothing while sendMessage still resolves. So: explicit
+// PN/LID JIDs are kept as-is (LID-addressed contacts must stay @lid),
+// bare phones go through the onWhatsApp-backed resolver and are
+// skipped (reported) when they do not resolve, and the own PN + LID
+// identities always lead the list.
+export async function buildStatusJidList({ recipients, ownJid = null, ownLid = null, resolveTarget = defaultResolveTarget } = {}) {
+  if (!Array.isArray(recipients)) actionFail("recipients must be a list of phone numbers.");
+  if (recipients.length > MAX_STATUS_RECIPIENTS) {
+    actionFail(`recipients has too many entries (max ${MAX_STATUS_RECIPIENTS}).`);
+  }
+  const own = [normalizeActionJid(ownJid), normalizeActionJid(ownLid)]
+    .filter((j) => j && (j.endsWith("@s.whatsapp.net") || j.endsWith("@lid")));
+  if (!own.length) {
+    actionFail("WhatsApp account identity is not known yet — wait for the connection to finish, then post the status again.");
+  }
+  const jids = [...new Set(own)];
+  const seen = new Set(jids);
+  const skipped = [];
+  let external = 0;
+  for (const entry of recipients) {
+    const rawJid = typeof entry === "string" ? entry
+      : (entry?.jid || entry?.remote_jid || entry?.phone || "");
+    const explicit = normalizeActionJid(rawJid);
+    let jid = null;
+    if (explicit && (explicit.endsWith("@s.whatsapp.net") || explicit.endsWith("@lid"))) {
+      jid = explicit;
+    } else {
+      const digits = String(rawJid || "").replace(/\D+/g, "");
+      // Local format (leading 0) has no country code: <digits>@s.whatsapp.net
+      // is a JID that does not exist. Never guess a country code here.
+      if (!/^[1-9]\d{6,14}$/.test(digits)) { skipped.push(String(rawJid).slice(0, 32)); continue; }
+      const resolved = await resolveTarget({ phone: digits });
+      const rj = normalizeActionJid(resolved?.jid);
+      if (!rj || !(rj.endsWith("@s.whatsapp.net") || rj.endsWith("@lid"))) {
+        skipped.push(digits); continue;
+      }
+      jid = rj;
+    }
+    if (seen.has(jid)) continue;
+    seen.add(jid);
+    jids.push(jid);
+    external += 1;
+  }
+  if (!external) {
+    actionFail(skipped.length
+      ? "None of the selected contacts could be reached on WhatsApp (check the numbers include the country code) — status was not posted."
+      : "Select at least one contact to show the status to.");
+  }
+  return { jids, external, skipped };
+}
+
 // ---------------------------------------------------------------------------
 // Action executor. `sock` is the Baileys socket (fake in tests).
 // `resolveTarget({phone, jid})` -> { jid } | { error } is injected by the
@@ -2252,6 +2315,7 @@ export async function executeWhatsAppAction({
   body = {},
   resolveTarget = defaultResolveTarget,
   ownJid = null,
+  ownLid = null,
   ownName = null,
   accountType = "unknown",
   coverPhotoId = null,
@@ -2456,11 +2520,15 @@ export async function executeWhatsAppAction({
         return { data: { sent, failed } };
       }
       case "status-post": {
-        const { jids } = requirePhoneList(body.recipients, {
-          field: "recipients", max: MAX_STATUS_RECIPIENTS,
+        // Audience first: own JID(s) + verified recipient JIDs (see
+        // buildStatusJidList) — without the own JID the status never
+        // appears on the shop phone, and unverified numbers silently
+        // receive nothing.
+        const { jids, external, skipped } = await buildStatusJidList({
+          recipients: body.recipients, ownJid, ownLid, resolveTarget,
         });
         const { content } = buildActionContent(action, body, { jid: "status@broadcast" });
-        const options = { statusJidList: jids };
+        const options = { statusJidList: jids, broadcast: true };
         const bg = optString(body.background_color, "background_color", 32).trim();
         if (bg) options.backgroundColor = bg;
         if (body.font != null) {
@@ -2468,8 +2536,30 @@ export async function executeWhatsAppAction({
           if (!Number.isInteger(font) || font < 0 || font > 10) actionFail("font must be a whole number between 0 and 10.");
           options.font = font;
         }
+        // Status privacy can still hide the post from some/all of the
+        // audience (e.g. "Nobody" / "Only share with…"). Never change it
+        // silently — report it so the UI can warn honestly. A failed
+        // privacy read must not block the post.
+        let privacy = null;
+        try {
+          if (typeof sock.fetchPrivacySettings === "function") {
+            const raw = await sock.fetchPrivacySettings(false);
+            privacy = normalizePrivacySettings(raw).status || null;
+          }
+        } catch { privacy = null; }
         const sent = await send("status@broadcast", content, options);
-        return { ...sent, data: { recipients: jids.length } };
+        return {
+          ...sent,
+          data: {
+            recipients: external,
+            status_jid_list: jids.length,
+            skipped: skipped.length,
+            ...(privacy ? { privacy } : {}),
+            ...(privacy === "none"
+              ? { warning: "Status privacy is set to Nobody, so contacts will not see this status. Change it in WhatsApp Settings > Privacy > Status." }
+              : {}),
+          },
+        };
       }
       case "profile-name": {
         const name = reqString(body.name, "name", 25).trim();

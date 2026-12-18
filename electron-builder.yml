@@ -15,6 +15,13 @@ asar: true
 asarUnpack:
   - scripts/whatsapp-agent.mjs
   - scripts/whatsapp-agent-lib.mjs
+  # sharp: Baileys profile-picture processing (updateProfilePicture
+  # throws "No image processing library available" without it).
+  # Native @img binaries must be unpacked for the plain-node sidecar.
+  - "node_modules/sharp/**/*"
+  - "node_modules/@img/**/*"
+  - "node_modules/detect-libc/**/*"
+  - "node_modules/semver/**/*"
   - "node_modules/@borewit/text-codec/**/*"
   - "node_modules/@cacheable/memory/**/*"
   - "node_modules/@cacheable/node-cache/**/*"
@@ -131,6 +138,13 @@ files:
   # types-only). Nothing else from the root node_modules is packaged.
   - scripts/whatsapp-agent.mjs
   - scripts/whatsapp-agent-lib.mjs
+  # sharp: Baileys profile-picture processing (updateProfilePicture
+  # throws "No image processing library available" without it).
+  # Native @img binaries must be unpacked for the plain-node sidecar.
+  - "node_modules/sharp/**/*"
+  - "node_modules/@img/**/*"
+  - "node_modules/detect-libc/**/*"
+  - "node_modules/semver/**/*"
   - "node_modules/@borewit/text-codec/**/*"
   - "node_modules/@cacheable/memory/**/*"
   - "node_modules/@cacheable/node-cache/**/*"
