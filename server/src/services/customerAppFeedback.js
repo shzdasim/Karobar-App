@@ -1,4 +1,5 @@
-// City Pharmacy customer app — feedback / complaints (Phase 4,
+// City Pharmacy customer app — feedback / complaints (Phase 4;
+// Android Submit tries this relay first, WhatsApp is the fallback,
 // Malik 2026-12-18).
 //
 // Reachability decision (honest architecture): the customer phone

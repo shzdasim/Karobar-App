@@ -1,5 +1,6 @@
 package com.citypharmacy.customer.data
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -60,6 +61,10 @@ object RefillScheduler {
         )
     }
 
+    // POST_NOTIFICATIONS is asked when the reminder is set; if the
+    // customer declined, notify() is a no-op and My Orders still
+    // shows the reminder as due.
+    @SuppressLint("MissingPermission")
     fun notifyDue(context: Context, summary: String) {
         val manager = context.getSystemService(NotificationManager::class.java)
             ?: return

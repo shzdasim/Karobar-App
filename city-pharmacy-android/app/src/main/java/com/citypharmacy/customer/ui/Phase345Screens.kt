@@ -642,7 +642,9 @@ fun AddressEditorDialog(
  * with +/-, or tap "Use my location". Manual latitude/longitude
  * entry is the always-available fallback.
  */
-@SuppressLint("SetJavaScriptEnabled")
+// MissingPermission: location is only read after the runtime
+// permission check in the "Use my location" button below.
+@SuppressLint("SetJavaScriptEnabled", "MissingPermission")
 @Composable
 fun MapPinPickerDialog(
     initialLatitude: Double?,
