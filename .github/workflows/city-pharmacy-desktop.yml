@@ -23,6 +23,7 @@ on:
       - 'electron/**'
       - 'public/**'
       - 'scripts/**'
+      - 'watcher/**'
       - 'DATA/**'
       - 'package.json'
       - 'package-lock.json'
@@ -88,6 +89,16 @@ jobs:
       - name: Build React frontend
         run: npm run build
 
+      - name: Fetch WinSW watcher wrapper (Windows)
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          if (Test-Path .\scripts\fetch-winsw.ps1) {
+            .\scripts\fetch-winsw.ps1
+              } else {
+            Write-Host "skipping: scripts/fetch-winsw.ps1 not found"
+          }
+          
       - name: Build Electron package (${{ matrix.platform }}, City channel)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
