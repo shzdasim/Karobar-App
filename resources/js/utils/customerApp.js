@@ -161,10 +161,14 @@ export function parseCustomerAppSettings(data) {
   return out;
 }
 
-// Form state -> PUT /api/customer-app/settings body. Numbers stay numbers
-// (empty string passes through so the API 422 is shown plainly instead of
-// silently coercing to 0); blank branding strings become null = fall back
-// to the Business Profile values.
+// Form state -> PUT /api/customer-app/settings body for the Settings tab
+// (true settings only). Numbers stay numbers (empty string passes
+// through so the API 422 is shown plainly instead of silently coercing
+// to 0); blank branding strings become null = fall back to the Business
+// Profile values. Merchandising is deliberately EXCLUDED: App Content
+// lives on the Online Orders page and saves { merchandising } alone
+// (server partial-patch), so a stale Settings form can never overwrite
+// banners/promise/category order edited there.
 export function buildCustomerAppSettingsPayload(form) {
   const f = form || {};
   const out = {};
@@ -182,7 +186,6 @@ export function buildCustomerAppSettingsPayload(form) {
       out[field] = v ? v : null;
     }
   }
-  out.merchandising = buildMerchandisingPayload(f.merchandising);
   return out;
 }
 

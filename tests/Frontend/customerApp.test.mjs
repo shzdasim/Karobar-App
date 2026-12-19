@@ -204,12 +204,12 @@ test("order detail is a full page route, not a popup", () => {
 });
 
 test("merchandising parse: safe defaults, tolerant, unknown keys dropped", () => {
-  assert.deepEqual(parseCustomerAppSettings({}).merchandising,
-    { banners: [], promise_text: "", category_order: [] });
-  assert.deepEqual(parseMerchandising(null),
-    { banners: [], promise_text: "", category_order: [] });
-  assert.deepEqual(parseMerchandising("junk"),
-    { banners: [], promise_text: "", category_order: [] });
+  assert.deepEqual(parseCustomerAppSettings({}).merchandising, { banners: [], promise_text: "", category_order: [],
+      google_review_url: "", pharmacist_hours: "" });
+  assert.deepEqual(parseMerchandising(null), { banners: [], promise_text: "", category_order: [],
+      google_review_url: "", pharmacist_hours: "" });
+  assert.deepEqual(parseMerchandising("junk"), { banners: [], promise_text: "", category_order: [],
+      google_review_url: "", pharmacist_hours: "" });
   const parsed = parseMerchandising({
     banners: [
       { title: "Sale", subtitle: "Sub", percent_off: 10, category: "Vitamins", active: false, quantity: 5 },
@@ -232,7 +232,7 @@ test("merchandising parse: safe defaults, tolerant, unknown keys dropped", () =>
   assert.deepEqual(parsed.category_order, ["Vitamins", "Baby Care"]);
 });
 
-test("merchandising payload: blanks become null, trims, rides settings payload", () => {
+test("merchandising payload: blanks become null, trims; settings payload EXCLUDES it", () => {
   const form = parseCustomerAppSettings({
     merchandising: {
       banners: [{ title: "  Sale ", subtitle: " Sub ", percent_off: "15", category: " Vitamins ", active: true }],
@@ -242,17 +242,23 @@ test("merchandising payload: blanks become null, trims, rides settings payload",
   });
   form.merchandising.banners.push(emptyMerchandisingBanner());
   form.merchandising.banners[1].title = "Plain banner";
-  const payload = buildCustomerAppSettingsPayload(form);
-  assert.deepEqual(payload.merchandising, {
+  // App Content saves { merchandising } alone from the Online Orders
+  // page; the Settings payload must never carry it (stale Settings
+  // form overwriting banners edited on the desk).
+  assert.equal("merchandising" in buildCustomerAppSettingsPayload(form), false);
+  assert.deepEqual(buildMerchandisingPayload(form.merchandising), {
     banners: [
       { title: "Sale", subtitle: "Sub", percent_off: 15, category: "Vitamins", active: true },
       { title: "Plain banner", subtitle: "", percent_off: null, category: null, active: true },
     ],
     promise_text: "Fast",
     category_order: ["Vitamins"],
+    google_review_url: "",
+    pharmacist_hours: "",
   });
   assert.deepEqual(buildMerchandisingPayload(undefined),
-    { banners: [], promise_text: "", category_order: [] });
+    { banners: [], promise_text: "", category_order: [],
+      google_review_url: "", pharmacist_hours: "" });
 });
 
 test("moveListItem reorders banners/categories, edges are no-ops", () => {
@@ -263,16 +269,38 @@ test("moveListItem reorders banners/categories, edges are no-ops", () => {
   assert.deepEqual(moveListItem(null, 0, 1), []);
 });
 
-test("settings tab has merchandising editor wired to the payload", () => {
+test("deals/coupons/app content live on Online Orders tabs, not Settings", () => {
+  // Management sections exist once, in AppManagement.jsx.
+  const mgmt = read("resources/js/pages/CustomerApp/AppManagement.jsx");
+  assert.match(mgmt, /export function DealsSection/);
+  assert.match(mgmt, /export function CouponsSection/);
+  assert.match(mgmt, /export function AppContentSection/);
+  assert.match(mgmt, /App Content — home screen banners & categories/);
+  assert.match(mgmt, /Promise line \(optional\)/);
+  assert.match(mgmt, /Add banner/);
+  assert.match(mgmt, /Show this banner in the app/);
+  assert.match(mgmt, /Category tile order/);
+  assert.match(mgmt, /customer-app-category-names/);
+  assert.match(mgmt, /aria-label=\{`Move banner/);
+  assert.match(mgmt, /Publish catalogue now/);
+  // App Content saves ONLY merchandising (server partial-patch).
+  assert.match(mgmt, /merchandising: buildMerchandisingPayload\(merchandising\)/);
+  assert.match(mgmt, /Save app content/);
+  // Settings keeps true settings only + a pointer, no duplicate home.
   const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
-  assert.match(card, /App home screen — banners & categories/);
-  assert.match(card, /Promise line \(optional\)/);
-  assert.match(card, /Add banner/);
-  assert.match(card, /Show this banner in the app/);
-  assert.match(card, /Category tile order/);
-  assert.match(card, /customer-app-category-names/);
-  assert.match(card, /aria-label=\{`Move banner/);
+  assert.doesNotMatch(card, /DealsSection|CouponsSection|App home screen/);
+  assert.doesNotMatch(card, /Add banner|Add a deal|Add a coupon/);
+  assert.match(card, /Deals, coupons and app home content now live on the/);
   assert.match(card, /Publish catalogue now/);
+  // Online Orders tabs: same gate as Settings had, roving tablist.
+  const desk = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
+  assert.match(desk, /label: "Orders"/);
+  assert.match(desk, /label: "Deals"/);
+  assert.match(desk, /label: "Coupons"/);
+  assert.match(desk, /label: "App Content"/);
+  assert.match(desk, /canManageApp = !permsLoading && has\("customer_app\.settings"\)/);
+  assert.match(desk, /aria-label="Online Orders sections"/);
+  assert.match(desk, /activeTab === "orders"/);
   const setting = read("resources/js/pages/Setting.jsx");
   assert.match(setting, /banner banners offer offers deals home screen merchandising/);
 });
