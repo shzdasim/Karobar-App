@@ -23,6 +23,7 @@ import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { invoiceBaseline, invoiceFormDirty } from "@/utils/dirtyFormGuardCore.js";
 import { mergeProducts, productIndex, createProductSearchCache } from "@/utils/productSearchCore.js";
+import { applyOriginalAddBack, refreshRowsCurrentQuantity } from "@/utils/batchStockFresh.js";
 
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import InvoiceDraftIndicator from "@/components/InvoiceDraftIndicator.jsx";
@@ -276,6 +277,13 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
   const [productDataCache, setProductDataCache] = useState({});
   const [products, setProducts] = useState([]);
   const [batchesByProduct, setBatchesByProduct] = useState({});
+  const batchesByProductRef = useRef({});
+  batchesByProductRef.current = batchesByProduct;
+  const batchesInFlightRef = useRef({});
+  // Edit mode: units sold on this invoice, restored on top of warehouse
+  // stock after every fresh batch fetch (see batchStockFresh.js).
+  const originalBatchAddBackRef = useRef({});
+  const lastStockRefreshRef = useRef(0);
   const byIdsSupportedRef = useRef(true);
   const [invalidPriceRows, setInvalidPriceRows] = useState({});
   const [receiveTouched, setReceiveTouched] = useState(false);
@@ -889,10 +897,26 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
     } catch {}
   };
 
+  // Always fetch live stock (Malik 2026-12-19): the old forever-cache
+  // meant a purchase invoice adding units never reached an open sale
+  // form, even on re-select. In-flight calls for the same product are
+  // deduped; the state copy only feeds the batch dropdown rendering.
   const fetchBatches = async (productId) => {
     if (!productId) return [];
     const key = String(productId);
-    if (batchesByProduct[key]) return batchesByProduct[key];
+    if (batchesInFlightRef.current[key]) return batchesInFlightRef.current[key];
+    const request = fetchBatchesLive(productId, key);
+    batchesInFlightRef.current[key] = request;
+    try {
+      return await request;
+    } finally {
+      if (batchesInFlightRef.current[key] === request) {
+        delete batchesInFlightRef.current[key];
+      }
+    }
+  };
+
+  const fetchBatchesLive = async (productId, key) => {
     const normalizeBatch = (b) => ({
       id: b?.id,
       batch_number: String(b?.batch_number ?? b?.batch ?? b?.number ?? "").trim(),
@@ -941,15 +965,61 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         });
       }
 
+      list = applyOriginalAddBack(
+        list,
+        originalBatchAddBackRef.current[key],
+        batchesByProductRef.current[key] || []
+      );
       setBatchesByProduct((m) => ({ ...m, [key]: list }));
       return list;
     } catch {
-      setBatchesByProduct((m) => ({ ...m, [key]: [] }));
-      return [];
+      // Keep the last known stock on a network hiccup instead of
+      // wiping Avail to zero mid-invoice.
+      return batchesByProductRef.current[key] || [];
     }
   };
 
+  // Live Avail refresh (Malik 2026-12-19): stock bought on a purchase
+  // invoice while this sale form stays open must show up here without
+  // re-selecting. Returning to the window/tab refetches batches for the
+  // products on the form and updates only each row's Avail field.
+  const refreshAvailableQuantities = async () => {
+    const now = Date.now();
+    if (now - lastStockRefreshRef.current < 1500) return;
+    lastStockRefreshRef.current = now;
+    const ids = Array.from(
+      new Set((formItemsRef.current || []).map((it) => it?.product_id).filter(Boolean))
+    );
+    if (!ids.length) return;
+    const batchMap = {};
+    await Promise.all(
+      ids.map(async (pid) => {
+        batchMap[String(pid)] = await fetchBatches(pid);
+      })
+    );
+    setForm((prev) => {
+      const items = refreshRowsCurrentQuantity(prev.items, batchMap);
+      return items === prev.items ? prev : { ...prev, items };
+    });
+  };
+
+  useEffect(() => {
+    const onReturn = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      refreshAvailableQuantities();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+
   const fetchSale = async () => {
+    originalBatchAddBackRef.current = {};
     const res = await axios.get(`/api/sale-invoices/${saleId}`);
     originalInvoiceMetaRef.current = {
       created_at: res.data.created_at,
@@ -985,6 +1055,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
 
     if (saleId && Array.isArray(loaded?.items)) {
       const originalQtys = {};
+      const addBackMap = {};
       loaded.items = loaded.items.map((item, idx) => {
         if (!item.product_id) return item;
         const origUnits = Number(item.quantity || 0) + Number(item.bonus || 0);
@@ -997,6 +1068,12 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
         };
 
         const pKey = String(item.product_id);
+        (addBackMap[pKey] = addBackMap[pKey] || []).push({
+          quantity: origUnits,
+          batch_number: item.batch_number || "",
+          is_unbatched: Boolean(item.is_unbatched),
+          expiry: item.expiry || "",
+        });
         const batchList = batchMap[pKey] || batchesByProduct[pKey] || [];
 
         let matchingBatch = null;
@@ -1056,6 +1133,7 @@ export default function SaleInvoiceWholesaleForm({ saleId, onSuccess }) {
           current_quantity: String(effectiveAvailableUnits),
         };
       });
+      originalBatchAddBackRef.current = addBackMap;
       setOriginalInvoiceQuantities(originalQtys);
     }
 
