@@ -12,7 +12,8 @@ export const CUSTOMER_APP_GOLD = "#B45309";
 // excluded_category_ids no longer exist as settings.
 const BOOL_FIELDS = [
   "ordering_enabled", "pickup_enabled", "delivery_enabled",
-  "accept_orders_24_7",
+  "accept_orders_24_7", "keep_shop_pc_on_24_7",
+  "order_alert_whatsapp_enabled",
   "include_not_available", "hide_no_price", "show_license_number",
 ];
 const NUMBER_FIELDS = [
@@ -31,7 +32,7 @@ export const DELIVERY_SETTING_FIELDS = [
 const STRING_FIELDS = [
   "shop_open_time", "shop_close_time", "delivery_areas_note",
   "display_name", "tagline", "display_phone", "display_whatsapp",
-  "display_address",
+  "display_address", "order_alert_whatsapp_phone",
 ];
 
 // Home-screen merchandising (DVAGO Phase 1): mirrors
@@ -131,6 +132,9 @@ export const CUSTOMER_APP_DEFAULTS = {
   shop_open_time: "08:00",
   shop_close_time: "23:00",
   accept_orders_24_7: true,
+  keep_shop_pc_on_24_7: true,
+  order_alert_whatsapp_enabled: true,
+  order_alert_whatsapp_phone: "",
   safety_buffer: 0,
   include_not_available: true,
   hide_no_price: true,

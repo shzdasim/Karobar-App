@@ -355,3 +355,22 @@ test("orderTotals: invoiced shows invoice_total + discount, else confirmed", () 
     orderTimeline({ status: "delivered", customer_received_at: "2026-12-19T10:00:00Z" }).at(-1).at,
     "2026-12-19T10:00:00Z");
 });
+
+test("shop PC 24/7: defaults ON, payload carries toggles + alert phone, checklist shown", () => {
+  const form = parseCustomerAppSettings({});
+  assert.equal(form.keep_shop_pc_on_24_7, true);
+  assert.equal(form.order_alert_whatsapp_enabled, true);
+  assert.equal(form.order_alert_whatsapp_phone, "");
+  const payload = buildCustomerAppSettingsPayload({
+    ...form, keep_shop_pc_on_24_7: false,
+    order_alert_whatsapp_phone: "0300 1112223",
+  });
+  assert.equal(payload.keep_shop_pc_on_24_7, 0);
+  assert.equal(payload.order_alert_whatsapp_enabled, 1);
+  assert.equal(payload.order_alert_whatsapp_phone, "0300 1112223");
+  const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
+  assert.match(card, /Shop PC on 24\/7/);
+  assert.match(card, /Sleep: Never/);
+  assert.match(card, /Restore on AC power loss/);
+  assert.match(card, /WhatsApp alert on new order/);
+});

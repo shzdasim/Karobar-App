@@ -27,6 +27,7 @@ const customerAppCoupons = require('../services/customerAppCoupons');
 const customerAppFeedback = require('../services/customerAppFeedback');
 const { isNarcotic } = require('../services/customerAppPublisher');
 const { recordHistory } = require('../services/documentHistory');
+const { isWatcherServiceEnv } = require('./appUpdate');
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -148,7 +149,24 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         firebase_health: bookerFirebase.getFirebaseHealth(),
         otp_watcher_running: customerAppOtp.isCustomerOtpWatcherStarted(),
         otp_watcher_health: customerAppOtp.getCustomerOtpWatcherHealth(),
+        // Shop PC 24/7 health: WhatsApp sidecar state (OTP + order
+        // alerts depend on it) — safe subset only, no agent URL/key.
+        whatsapp_status: await require('../services/whatsappAgent')
+          .getStatus()
+          .then((s) => ({
+            running: Boolean(s.running), connected: Boolean(s.connected),
+            linked: Boolean(s.linked), status: s.status || null,
+          }))
+          .catch(() => ({ running: false, connected: false, linked: false, status: 'unknown' })),
+        keep_shop_pc_on_24_7: settings.keep_shop_pc_on_24_7,
         ordering_enabled: settings.ordering_enabled,
+        // Headless watcher service: attached=true means THIS backend
+        // is the always-on service process (KAROBAR_WATCHER_SERVICE),
+        // so Karobar's window can close without pausing OTP/orders.
+        // attached=false = fallback mode (window-spawned backend).
+        watcher_service: {
+          attached: isWatcherServiceEnv(),
+        },
         project_id: firebaseStatus?.project_id
           || firebaseStatus?.web_config?.projectId || null,
         web_config: firebaseStatus?.web_config || null,

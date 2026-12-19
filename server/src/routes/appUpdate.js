@@ -23,6 +23,7 @@
 // ~/workspace/Karobar-App.muse-github-snapshot-sync.json (latest_head).
 // No SHA is hard-coded here.
 const express = require('express');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -185,6 +186,45 @@ async function readRemoteHead({ force = false } = {}) {
   }
 }
 
+// --- Backend identity (watcher service, 2026-12-19) ---------------------
+// The headless watcher service runs this same backend with
+// KAROBAR_WATCHER_SERVICE=1 so the desktop shell can tell "attached to
+// the always-on service" apart from "fallback backend spawned by the
+// window" (closing Karobar must not kill OTP/order watching when the
+// service owns the backend). db_fingerprint identifies WHICH database
+// file this process serves without leaking its path: first 16 hex
+// chars of sha256(resolved absolute SQLITE_PATH) — the shell computes
+// the same value from the path it configured and refuses to attach to
+// a service serving a different shop database. Null under MySQL
+// (no SQLite file to fingerprint). pid/started_at let the shell and
+// Settings prove a restart really happened.
+const PROCESS_STARTED_AT = new Date(
+  Date.now() - Math.round(process.uptime() * 1000)).toISOString();
+
+function isWatcherServiceEnv(env = process.env) {
+  return /^(1|true|yes|on)$/i.test(
+    String(env.KAROBAR_WATCHER_SERVICE || '').trim());
+}
+
+function dbFingerprint(env = process.env) {
+  if ((env.DB_DRIVER || 'sqlite').toLowerCase() === 'mysql') return null;
+  // Default mirrors server/src/db-sqlite.js (server/karobar.sqlite);
+  // routes/ is server/src/routes, so two levels up is server/.
+  const sqlitePath = env.SQLITE_PATH
+    || path.join(__dirname, '..', '..', 'karobar.sqlite');
+  return crypto.createHash('sha256')
+    .update(path.resolve(sqlitePath)).digest('hex').slice(0, 16);
+}
+
+function watcherIdentity(env = process.env) {
+  return {
+    watcher_service: isWatcherServiceEnv(env),
+    db_fingerprint: dbFingerprint(env),
+    pid: process.pid,
+    started_at: PROCESS_STARTED_AT,
+  };
+}
+
 function wantsForce(req) {
   const f = req.query.force;
   return f === '1' || f === 'true' || f === 'yes';
@@ -208,6 +248,10 @@ router.get('/system/version', async (req, res, next) => {
       committed_at: local.committed_at,
       message: local.message,
       commit_source: local.source,
+      // watcher_service / db_fingerprint / pid / started_at — see
+      // watcherIdentity() above. Public like the rest of this route:
+      // a truncated path hash, no path, no secrets.
+      ...watcherIdentity(),
       checked_at: new Date().toISOString(),
     });
   } catch (e) { next(e); }
@@ -275,3 +319,8 @@ router.get('/system/check-update', authMiddleware, requirePerm('system.view'), a
 });
 
 module.exports = router;
+// Exported for connect-info (customerApp.js) and unit tests — one
+// definition of the env flag / fingerprint, never re-derived.
+module.exports.watcherIdentity = watcherIdentity;
+module.exports.isWatcherServiceEnv = isWatcherServiceEnv;
+module.exports.dbFingerprint = dbFingerprint;

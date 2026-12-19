@@ -55,6 +55,15 @@ const DEFAULTS = {
   shop_open_time: '08:00',
   shop_close_time: '23:00',
   accept_orders_24_7: 1,
+  // Shop PC stays live 24/7 (Malik 2026-12-19, instead of Oracle):
+  // Electron reads these from the DB — auto-start on Windows login +
+  // prevent-app-suspension while ordering is ON. Default ON; the
+  // Settings toggle is the off switch. Order alert: WhatsApp message
+  // to Malik on every new app order; blank phone = shop WhatsApp
+  // self-chat (effective whatsapp number).
+  keep_shop_pc_on_24_7: 1,
+  order_alert_whatsapp_enabled: 1,
+  order_alert_whatsapp_phone: null,
   safety_buffer: 0,
   include_not_available: 1,
   hide_no_price: 1,
@@ -76,7 +85,8 @@ const DEFAULTS = {
 
 const BOOL_FIELDS = [
   'ordering_enabled', 'pickup_enabled', 'delivery_enabled',
-  'accept_orders_24_7',
+  'accept_orders_24_7', 'keep_shop_pc_on_24_7',
+  'order_alert_whatsapp_enabled',
   'include_not_available', 'hide_no_price', 'show_license_number',
 ];
 const MONEY_FIELDS = [
@@ -98,6 +108,7 @@ const STRING_FIELDS = {
   display_phone: 32,
   display_whatsapp: 32,
   display_address: 1000,
+  order_alert_whatsapp_phone: 32,
   delivery_areas_note: 1000,
 };
 const WRITABLE_FIELDS = [

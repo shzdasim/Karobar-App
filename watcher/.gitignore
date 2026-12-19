@@ -1,0 +1,8 @@
+# WinSW binary: fetched + SHA-256-verified in CI by
+# scripts/fetch-winsw.ps1. Never commit it.
+CityPharmacyWatcher.exe
+WinSW-x64.exe
+
+# Rendered at install time from CityPharmacyWatcher.xml.template
+# by install-watcher.ps1 (contains machine-specific absolute paths).
+CityPharmacyWatcher.xml

@@ -10,14 +10,35 @@ const {
   shell,
   session,
   safeStorage,
+  powerSaveBlocker,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const http = require('http');
-const { fork } = require('child_process');
+const { fork, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
+const { resolveKeepAlive, nextBackendRestart } = require('./keepAlive.cjs');
+const {
+  SERVICE_NAME,
+  DEFAULT_WATCHER_PORT,
+  isWatcherServiceMode,
+  dbFingerprint,
+  buildWatcherConfig,
+  parseWatcherConfig,
+  programDataPaths,
+  watcherResourcePaths,
+  buildWinSwXml,
+  buildElevatedScript,
+  buildElevationCommand,
+  parseScQuery,
+  evaluateProbe,
+  planWatcherAction,
+  sanitizeLogText,
+  tailLines,
+  buildWatcherStatus,
+} = require('./watcherService.cjs');
 const {
   createPrinterChoiceStore,
   resolvePrinterRouting,
@@ -50,8 +71,29 @@ const { saveLicenseToSqlite, createAdminUserInSqlite } = require(path.join(
   'setupService'
 ));
 
+// Headless watcher-service mode (CityPharmacyWatcher Windows
+// service): no window, no single-instance lock (the UI must still
+// open while the service runs), userData under ProgramData so the
+// LocalSystem service never depends on a user profile.
+const watcherServiceMode = isWatcherServiceMode(process.argv);
+if (watcherServiceMode) {
+  try { app.disableHardwareAcceleration(); } catch (_) {}
+  if (process.platform === 'win32') {
+    try {
+      app.setPath('userData',
+        programDataPaths(process.env, 'win32').electronUserDataDir);
+    } catch (_) {}
+  }
+}
+
 function reportFatalError(title, err) {
   const msg = err && err.stack ? err.stack : String(err);
+  if (watcherServiceMode) {
+    // Headless: a dialog would hang the service forever. Log and
+    // exit non-zero so WinSW / sc.exe failure actions restart it.
+    try { watcherLog('fatal', `${title}: ${msg}`); } catch (_) {}
+    process.exit(1);
+  }
   try {
     const logDir = app.getPath('userData');
     fs.mkdirSync(logDir, { recursive: true });
@@ -65,7 +107,7 @@ function reportFatalError(title, err) {
 process.on('uncaughtException', (err) => reportFatalError('Karobar App Error', err));
 process.on('unhandledRejection', (err) => reportFatalError('Karobar App Unhandled Error', err));
 
-const gotLock = app.requestSingleInstanceLock();
+const gotLock = watcherServiceMode || app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
   process.exit(0);
@@ -79,6 +121,20 @@ let setupWindow = null;
 let counterTerminalWindow = null;
 let serverChild = null;
 let activePort = null;
+// Shop PC 24/7 (2026-12-19): keep-alive poll + backend crash restart.
+let keepAliveTimer = null;
+let powerBlockerId = null;
+let backendConfig = null;
+let backendStopping = false;
+let backendRestartAttempt = 0;
+let backendRestartTimer = null;
+// Attached to the CityPharmacyWatcher service backend (UI mode):
+// no serverChild of our own; health poll re-probes after a crash.
+let attachedToWatcher = false;
+let watcherHealthTimer = null;
+let watcherDegraded = false;
+let watcherProbeAttempt = 0;
+let watcherProbeInFlight = false;
 
 // ---- Tab State ----
 let tabs = []; // [{ id, title, url, loading, view }]
@@ -221,13 +277,96 @@ function waitForServer(port, timeoutMs = 20000) {
   });
 }
 
-async function startBackend(config) {
+// ---- Shop PC live 24/7 (Malik 2026-12-19) ----
+// The shop PC is the always-on watcher (no Oracle cloud): Karobar
+// auto-starts on Windows login and Windows sleep must never pause
+// the order/OTP watcher while ordering is ON. Authority is
+// customer_app_settings.keep_shop_pc_on_24_7 (default ON, Settings
+// toggle); Electron polls the local SQLite row so toggling in
+// Settings applies within 30s without a restart.
+function readKeepAliveSettings() {
+  try {
+    const sqlitePath = backendConfig?.sqlitePath || readConfig()?.sqlitePath;
+    if (!sqlitePath || !fs.existsSync(sqlitePath)) return resolveKeepAlive(null);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      const cols = db.prepare(
+        "SELECT name FROM pragma_table_info('customer_app_settings')").all()
+        .map((r) => r.name);
+      if (!cols.includes('ordering_enabled')) return resolveKeepAlive(null);
+      const keepCol = cols.includes('keep_shop_pc_on_24_7')
+        ? 'keep_shop_pc_on_24_7' : '1 AS keep_shop_pc_on_24_7';
+      const row = db.prepare(
+        `SELECT ordering_enabled, ${keepCol} FROM customer_app_settings WHERE id = 1 LIMIT 1`).get();
+      return resolveKeepAlive(row || null);
+    } finally { db.close(); }
+  } catch (_) {
+    return resolveKeepAlive(null);
+  }
+}
+
+function applyKeepAlive() {
+  if (!app.isPackaged) return resolveKeepAlive(null);
+  const state = readKeepAliveSettings();
+  try {
+    // Windows + macOS login item. openAsHidden stays false: staff
+    // must SEE Karobar came back after a reboot/update, not wonder.
+    app.setLoginItemSettings({
+      openAtLogin: state.openAtLogin,
+      openAsHidden: false,
+    });
+  } catch (err) {
+    console.warn('[keep-alive] login item failed:', err?.message || err);
+  }
+  try {
+    const blocking = powerBlockerId !== null
+      && powerSaveBlocker.isStarted(powerBlockerId);
+    if (state.preventSleep && !blocking) {
+      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+      console.log('[keep-alive] sleep prevention ON (ordering live 24/7)');
+    } else if (!state.preventSleep && blocking) {
+      powerSaveBlocker.stop(powerBlockerId);
+      powerBlockerId = null;
+      console.log('[keep-alive] sleep prevention OFF');
+    }
+  } catch (err) {
+    console.warn('[keep-alive] powerSaveBlocker failed:', err?.message || err);
+  }
+  return state;
+}
+
+function startKeepAlivePoll() {
+  applyKeepAlive();
+  if (keepAliveTimer) return;
+  keepAliveTimer = setInterval(applyKeepAlive, 30 * 1000);
+  keepAliveTimer.unref?.();
+}
+
+function assertPortFree(port) {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', (err) => reject(new Error(
+      `Port ${port} is already in use (${err.code || err.message}) — `
+      + 'another Karobar backend is running.')));
+    srv.listen(port, '127.0.0.1', () => srv.close(() => resolve()));
+  });
+}
+
+async function startBackend(config, opts = {}) {
   if (serverChild) {
     return activePort;
   }
   const paths = getRuntimePaths();
   const serverEntry = path.join(paths.serverDir, 'src', 'index.js');
-  const port = await findFreePort(3001);
+  // Watcher service mode binds the EXACT config port: silently
+  // drifting to a free port would leave the UI probe (3001) talking
+  // to nothing while the service looks healthy. Fail loudly instead
+  // so WinSW restarts and the log says why.
+  const port = opts.exactPort
+    ? (Number(opts.port) || DEFAULT_WATCHER_PORT)
+    : await findFreePort(DEFAULT_WATCHER_PORT);
+  if (opts.exactPort) await assertPortFree(port);
   // WhatsApp sidecar (Phase 1): in the packaged app the sidecar is unpacked
   // from the asar (see electron-builder.yml `asarUnpack`) — pass its real
   // path so the server can spawn it. In dev the unpacked file does not
@@ -253,6 +392,15 @@ async function startBackend(config) {
     KAROBAR_UPLOAD_DIR: path.join(config.storageDir, 'uploads'),
     KAROBAR_STAGING_DIR: path.join(config.storageDir, 'imports', 'sqlite'),
     KAROBAR_MACHINE_ID: getMachineId(),
+    // Backend contract: with KAROBAR_WATCHER_SERVICE=1 the public
+    // /api/system/version payload carries watcher_service:true and
+    // db_fingerprint = sha256(SQLITE_PATH) so the UI can attach.
+    ...(watcherServiceMode
+      ? {
+        KAROBAR_WATCHER_SERVICE: '1',
+        KAROBAR_DB_FINGERPRINT: dbFingerprint(config.sqlitePath),
+      }
+      : {}),
     ...(fs.existsSync(unpackedSidecar)
       ? { WHATSAPP_AGENT_SCRIPT: unpackedSidecar }
       : {}),
@@ -268,18 +416,81 @@ async function startBackend(config) {
   });
   serverChild.stdout?.on('data', (d) => console.log('[server]', d.toString().trim()));
   serverChild.stderr?.on('data', (d) => console.error('[server:err]', d.toString().trim()));
+  backendConfig = config;
+  backendStopping = false;
+  let backendReady = false;
+  let rejectBackendReady = null;
+  const backendExitPromise = new Promise((_, reject) => {
+    rejectBackendReady = reject;
+  });
   serverChild.on('exit', (code) => {
     console.log('[server] exited with code', code);
     serverChild = null;
     activePort = null;
+    if (!backendReady && rejectBackendReady) {
+      rejectBackendReady(new Error(
+        `Backend exited during startup (code ${code}).`));
+    }
+    if (watcherServiceMode) {
+      // The service IS the backend: any child exit (even clean) is
+      // a service failure — exit non-zero for WinSW/sc restart.
+      if (!backendStopping) {
+        console.error('[watcher] backend child exited — '
+          + 'exiting for service restart');
+        setTimeout(() => app.exit(code || 1), 250).unref?.();
+      }
+      return;
+    }
+    // Crash auto-restart (24/7): a dead backend at 2am means no OTP
+    // and no order import until morning. Restart with backoff +
+    // circuit breaker, then reload tabs onto the new port. A clean
+    // stopBackend() (quit/update) never restarts.
+    if (backendStopping || code === 0) return;
+    const policy = nextBackendRestart(backendRestartAttempt);
+    if (!policy.restart) {
+      reportFatalError('Karobar App Backend Stopped',
+        new Error('The Karobar backend crashed repeatedly and could not '
+          + 'be restarted automatically. Please reopen Karobar App.'));
+      return;
+    }
+    backendRestartAttempt += 1;
+    console.warn(`[server] crash restart ${backendRestartAttempt} `
+      + `in ${policy.delayMs}ms`);
+    backendRestartTimer = setTimeout(async () => {
+      try {
+        const port = await startBackend(backendConfig);
+        backendRestartAttempt = 0;
+        for (const tab of tabs) {
+          if (!tab.view.webContents.isDestroyed()) {
+            tab.view.webContents.loadURL(`http://127.0.0.1:${port}/`);
+          }
+        }
+      } catch (err) {
+        console.error('[server] crash restart failed:', err?.message || err);
+      }
+    }, policy.delayMs);
+    backendRestartTimer.unref?.();
   });
 
-  await waitForServer(port);
+  await Promise.race([waitForServer(port), backendExitPromise]);
+  backendReady = true;
   activePort = port;
   return port;
 }
 
 function stopBackend() {
+  if (attachedToWatcher) {
+    // The backend belongs to the Windows service, not to this UI:
+    // closing/updating Karobar must never stop 24/7 ordering.
+    detachWatcher();
+    backendStopping = true;
+    return;
+  }
+  backendStopping = true;
+  if (backendRestartTimer) {
+    clearTimeout(backendRestartTimer);
+    backendRestartTimer = null;
+  }
   if (serverChild && !serverChild.killed) {
     try {
       serverChild.kill('SIGTERM');
@@ -287,6 +498,498 @@ function stopBackend() {
     serverChild = null;
     activePort = null;
   }
+}
+
+// ---- City Pharmacy watcher Windows service (24/7) ----
+// Headless service mode (--city-watcher-service, launched by the
+// CityPharmacyWatcher WinSW service as LocalSystem): read
+// %ProgramData%\CityPharmacy\watcher-config.json, migrate, start the
+// backend on the exact config port, no window, sleep blocked, logs
+// to %ProgramData%\CityPharmacy\logs\watcher.log. Any fatal exit is
+// non-zero so WinSW / sc.exe failure actions restart the service.
+//
+// Normal UI mode: probe 127.0.0.1:3001 and ATTACH to the service
+// backend when it proves watcher_service + this DB's fingerprint —
+// no spawn, no migrate, stopBackend() is a no-op for it, and a
+// service crash is handled by re-probing until it answers again,
+// then reloading tabs. Anything else spawns our own backend exactly
+// as before the service existed. Pure decisions live in
+// watcherService.cjs (unit-tested).
+
+function watcherProgramData() {
+  return programDataPaths(process.env, process.platform);
+}
+
+function watcherResources() {
+  return watcherResourcePaths({
+    resourcesPath: process.resourcesPath,
+    appRoot: APP_ROOT,
+    isPackaged: app.isPackaged,
+    platform: process.platform,
+  });
+}
+
+function watcherLog(level, message) {
+  try {
+    const { logDir, logPath } = watcherProgramData();
+    fs.mkdirSync(logDir, { recursive: true });
+    try {
+      if (fs.statSync(logPath).size > 5 * 1024 * 1024) {
+        fs.renameSync(logPath, `${logPath}.1`);
+      }
+    } catch (_) {}
+    fs.appendFileSync(logPath,
+      `${new Date().toISOString()} [${level}] `
+      + `${sanitizeLogText(message)}\n`, 'utf8');
+  } catch (_) {}
+}
+
+let watcherConsoleInstalled = false;
+function installWatcherConsoleLogging() {
+  if (watcherConsoleInstalled) return;
+  watcherConsoleInstalled = true;
+  for (const level of ['log', 'warn', 'error']) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      const text = args.map((a) => {
+        if (a instanceof Error) return a.stack || a.message;
+        if (typeof a === 'string') return a;
+        try { return JSON.stringify(a); } catch (_) { return String(a); }
+      }).join(' ');
+      watcherLog(level, text);
+      try { original(...args); } catch (_) {}
+    };
+  }
+}
+
+function probeWatcherBackend(sqlitePath, port = DEFAULT_WATCHER_PORT, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      `http://127.0.0.1:${port}/api/system/version`, (res) => {
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          if (body.length < 65536) body += chunk;
+        });
+        res.on('end', () => {
+          let payload = null;
+          try { payload = JSON.parse(body); } catch (_) {}
+          resolve({
+            reachable: res.statusCode === 200 && Boolean(payload),
+            payload,
+            evaluation: evaluateProbe(payload, sqlitePath),
+            version: payload?.current_version || null,
+          });
+        });
+      });
+    req.on('error', () => resolve({
+      reachable: false, payload: null,
+      evaluation: evaluateProbe(null, sqlitePath), version: null,
+    }));
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('probe timeout')));
+  });
+}
+
+function reloadTabsToBackend(port) {
+  for (const tab of tabs) {
+    const wc = tab.view.webContents;
+    if (wc.isDestroyed()) continue;
+    const url = wc.getURL();
+    if (url.startsWith(`http://127.0.0.1:${port}/`)) wc.reload();
+    else wc.loadURL(`http://127.0.0.1:${port}/`);
+  }
+}
+
+function detachWatcher() {
+  if (watcherHealthTimer) {
+    clearTimeout(watcherHealthTimer);
+    watcherHealthTimer = null;
+  }
+  attachedToWatcher = false;
+  watcherDegraded = false;
+  watcherProbeAttempt = 0;
+  if (!serverChild) activePort = null;
+}
+
+function scheduleWatcherHealth(delayMs) {
+  if (watcherHealthTimer) clearTimeout(watcherHealthTimer);
+  watcherHealthTimer = setTimeout(watcherHealthTick, delayMs);
+  watcherHealthTimer.unref?.();
+}
+
+async function watcherHealthTick() {
+  if (!attachedToWatcher || watcherProbeInFlight) return;
+  watcherProbeInFlight = true;
+  try {
+    const probe = await probeWatcherBackend(
+      backendConfig?.sqlitePath, DEFAULT_WATCHER_PORT);
+    if (!attachedToWatcher) return; // detached while probing
+    if (probe.evaluation.attach) {
+      if (watcherDegraded) {
+        console.log('[watcher] service backend is back — reloading tabs');
+        watcherDegraded = false;
+        watcherProbeAttempt = 0;
+        reloadTabsToBackend(DEFAULT_WATCHER_PORT);
+      }
+      scheduleWatcherHealth(10000);
+    } else {
+      // Service crashed/stopped: WinSW restarts it; we only
+      // re-probe (never spawn a rival backend on another port —
+      // when the service returns there must be exactly one writer).
+      if (!watcherDegraded) {
+        console.warn('[watcher] service backend unreachable '
+          + `(${probe.evaluation.reason}) — re-probing until it returns`);
+      }
+      watcherDegraded = true;
+      watcherProbeAttempt += 1;
+      const policy = nextBackendRestart(
+        Math.min(watcherProbeAttempt - 1, 10));
+      scheduleWatcherHealth(policy.restart ? policy.delayMs : 60000);
+    }
+  } finally {
+    watcherProbeInFlight = false;
+  }
+}
+
+function attachToWatcher(config) {
+  attachedToWatcher = true;
+  watcherDegraded = false;
+  watcherProbeAttempt = 0;
+  backendConfig = config;
+  backendStopping = false;
+  activePort = DEFAULT_WATCHER_PORT;
+  scheduleWatcherHealth(10000);
+  console.log('[watcher] attached to CityPharmacyWatcher service '
+    + `backend on 127.0.0.1:${DEFAULT_WATCHER_PORT} (no spawn/migrate)`);
+  return activePort;
+}
+
+// UI launch: attach to the watcher service when it is serving THIS
+// database; otherwise migrate + spawn exactly as before.
+async function ensureBackend(config) {
+  if (process.platform === 'win32' && !serverChild && !attachedToWatcher) {
+    const probe = await probeWatcherBackend(config.sqlitePath);
+    if (probe.evaluation.attach) return attachToWatcher(config);
+    if (probe.reachable) {
+      console.warn('[watcher] port 3001 answered but not attachable '
+        + `(${probe.evaluation.reason}) — spawning our own backend`);
+    }
+  }
+  if (attachedToWatcher) return activePort;
+  await migrateDatabase(config);
+  return startBackend(config);
+}
+
+async function waitForWatcherAttach(config, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const probe = await probeWatcherBackend(config.sqlitePath);
+    if (probe.evaluation.attach) return probe;
+    if (Date.now() >= deadline) return probe;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+async function runWatcherService() {
+  installWatcherConsoleLogging();
+  const paths = watcherProgramData();
+  console.log(`[watcher] service mode starting (pid ${process.pid})`);
+  let raw;
+  try {
+    raw = fs.readFileSync(paths.configPath, 'utf8');
+  } catch (err) {
+    throw new Error(`cannot read ${paths.configPath}: ${err.message} `
+      + '— install the watcher service from Karobar Settings first');
+  }
+  const parsed = parseWatcherConfig(raw);
+  if (!parsed.ok) throw new Error(parsed.error);
+  const config = parsed.config;
+  if (!fs.existsSync(config.sqlitePath)) {
+    // Never create a fresh empty DB in service mode: a missing file
+    // means the config points at the wrong place.
+    throw new Error(`database not found at ${config.sqlitePath} `
+      + '— reinstall the watcher service from Karobar Settings');
+  }
+  fs.mkdirSync(config.storageDir, { recursive: true });
+  try {
+    powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    console.log('[watcher] sleep prevention ON');
+  } catch (err) {
+    console.warn('[watcher] powerSaveBlocker failed:', err?.message || err);
+  }
+  const shutdown = (signal) => {
+    console.log(`[watcher] ${signal} — stopping backend`);
+    stopBackend();
+    setTimeout(() => app.exit(0), 500).unref?.();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  await migrateDatabase(config);
+  const port = await startBackend(config, {
+    exactPort: true, port: config.port,
+  });
+  console.log(`[watcher] backend ready on 127.0.0.1:${port} `
+    + `db_fingerprint=${dbFingerprint(config.sqlitePath)}`);
+}
+
+function execFilePromise(file, args, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    execFile(file, args, { timeout: timeoutMs, windowsHide: true },
+      (err, stdout, stderr) => {
+        resolve({
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          error: err || null,
+        });
+      });
+  });
+}
+
+async function queryWatcherService() {
+  if (process.platform !== 'win32') {
+    return { installed: false, state: null, stateCode: null, running: false };
+  }
+  const res = await execFilePromise(
+    'sc.exe', ['query', SERVICE_NAME], 10000);
+  return parseScQuery(`${res.stdout}\n${res.stderr}`, res.code);
+}
+
+async function getWatcherStatus() {
+  const supported = process.platform === 'win32';
+  const pd = watcherProgramData();
+  const res = watcherResources();
+  const cfg = readConfig();
+  const [sc, probe] = await Promise.all([
+    queryWatcherService(),
+    supported && cfg?.sqlitePath
+      ? probeWatcherBackend(cfg.sqlitePath)
+      : Promise.resolve({
+        reachable: false, payload: null,
+        evaluation: { attach: false, reason: 'unreachable' }, version: null,
+      }),
+  ]);
+  return buildWatcherStatus({
+    supported,
+    platform: process.platform,
+    sc,
+    attached: attachedToWatcher,
+    pid: probe.payload?.pid ?? null,
+    started_at: probe.payload?.started_at || null,
+    version: probe.version,
+    ownBackendRunning: Boolean(serverChild),
+    port: DEFAULT_WATCHER_PORT,
+    exePath: res.exePath,
+    exePresent: fs.existsSync(res.exePath),
+    configPath: pd.configPath,
+    configPresent: fs.existsSync(pd.configPath),
+    logPath: pd.logPath,
+    probe: {
+      reachable: probe.reachable,
+      watcherService: probe.payload?.watcher_service === true
+        || probe.payload?.watcher_service === 'true',
+      fingerprintMatch: Boolean(cfg?.sqlitePath)
+        && String(probe.payload?.db_fingerprint || '').toLowerCase()
+          === dbFingerprint(cfg.sqlitePath),
+      reason: probe.evaluation.reason,
+      version: probe.version,
+    },
+  });
+}
+
+// One elevated PowerShell run = one UAC prompt. The script writes a
+// result JSON because an elevated child's stdout is not capturable.
+async function runElevatedWatcherAction(action, config) {
+  const pd = watcherProgramData();
+  const res = watcherResources();
+  const needsFiles = action !== 'stop';
+  let configContent = '';
+  let xmlContent = '';
+  if (needsFiles) {
+    configContent = `${JSON.stringify(buildWatcherConfig({
+      sqlitePath: config.sqlitePath,
+      storageDir: config.storageDir
+        || path.join(path.dirname(config.sqlitePath), 'storage'),
+      port: DEFAULT_WATCHER_PORT,
+    }), null, 2)}\n`;
+    xmlContent = buildWinSwXml({
+      executable: process.execPath,
+      workingDirectory: path.dirname(process.execPath),
+      logDir: pd.logDir,
+    });
+  }
+  const userData = app.getPath('userData');
+  fs.mkdirSync(userData, { recursive: true });
+  const scriptPath = path.join(userData, `watcher-admin-${action}.ps1`);
+  const resultPath = path.join(userData, 'watcher-admin-result.json');
+  try { fs.unlinkSync(resultPath); } catch (_) {}
+  fs.writeFileSync(scriptPath, buildElevatedScript({
+    action,
+    exePath: res.exePath,
+    xmlPath: res.xmlPath,
+    xmlContent,
+    configPath: pd.configPath,
+    configContent,
+    logDir: pd.logDir,
+    resultPath,
+    adminLogPath: pd.adminLogPath,
+  }), 'utf8');
+  const launch = buildElevationCommand(scriptPath);
+  const run = await execFilePromise(launch.file, launch.args, 240000);
+  let result = null;
+  try { result = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (_) {}
+  if (run.code === 0 && result?.ok !== false) return { ok: true, error: null };
+  const stderrTail = tailLines(run.stderr, { maxLines: 5, maxChars: 500 });
+  const declined = /cancel|1223|declined/i.test(`${run.stderr} ${result?.error || ''}`);
+  return {
+    ok: false,
+    error: result?.error
+      || (declined
+        ? 'Administrator approval was declined — the watcher service '
+          + 'was not changed.'
+        : stderrTail
+          || `Elevated watcher ${action} failed (exit ${run.code}). `
+            + 'See watcher logs.'),
+  };
+}
+
+let watcherActionInFlight = false;
+async function handleWatcherAction(action) {
+  if (process.platform !== 'win32') {
+    return {
+      ...(await getWatcherStatus()),
+      ok: false, action,
+      error: 'The watcher service is only available on Windows.',
+      };
+  }
+  if (watcherActionInFlight) {
+    return {
+      ...(await getWatcherStatus()),
+      ok: false, action,
+      error: 'Another watcher service action is already running.',
+      };
+  }
+  const config = readConfig();
+  if (!config?.sqlitePath || !fs.existsSync(config.sqlitePath)) {
+    return {
+      ...(await getWatcherStatus()),
+      ok: false, action,
+      error: 'Complete Karobar setup first — no database is configured.',
+      };
+  }
+  if (!app.isPackaged && action !== 'stop') {
+    return {
+      ...(await getWatcherStatus()),
+      ok: false, action,
+      error: 'Watcher service install/start/restart needs the packaged '
+        + 'Karobar App (the service launches the installed exe).',
+      };
+  }
+  watcherActionInFlight = true;
+  try {
+    const plan = planWatcherAction(action, {
+      attached: attachedToWatcher,
+      ownBackendRunning: Boolean(serverChild),
+    });
+    if (plan.detachFirst) detachWatcher();
+    if (plan.stopOwnBackendFirst) stopBackend();
+    const result = await runElevatedWatcherAction(action, config);
+    let error = result.error;
+    if (result.ok && plan.afterSuccess === 'attach') {
+      const probe = await waitForWatcherAttach(config, 60000);
+      if (probe.evaluation.attach) {
+        attachToWatcher(config);
+        reloadTabsToBackend(DEFAULT_WATCHER_PORT);
+      } else {
+        error = 'The watcher service was started but its backend did '
+          + `not answer on port ${DEFAULT_WATCHER_PORT} `
+          + `(${probe.evaluation.reason}). Karobar is running its own `
+          + 'backend meanwhile — check the watcher logs.';
+        const port = await startBackend(config);
+        reloadTabsToBackend(port);
+        return {
+          ...(await getWatcherStatus()), ok: false, action, error,
+        };
+      }
+    } else if (result.ok && plan.afterSuccess === 'spawn-own') {
+      const port = await startBackend(config);
+      reloadTabsToBackend(port);
+    } else if (!result.ok) {
+      // Restore a working backend whatever went wrong (incl. UAC
+      // declined): re-attach if the service still serves us, else
+      // spawn our own. The UI must never sit on a dead port.
+      if (plan.reattachOnFailure) {
+        const probe = await waitForWatcherAttach(config, 15000);
+        if (probe.evaluation.attach) {
+          attachToWatcher(config);
+          reloadTabsToBackend(DEFAULT_WATCHER_PORT);
+        } else {
+          const port = await startBackend(config);
+          reloadTabsToBackend(port);
+        }
+      } else if (plan.restoreOwnBackendOnFailure) {
+        const port = await startBackend(config);
+        reloadTabsToBackend(port);
+      }
+    }
+    return {
+      ...(await getWatcherStatus()),
+      ok: result.ok, action, error,
+    };
+  } catch (err) {
+    console.error(`[watcher] action ${action} failed:`, err?.message || err);
+    // Last-resort: if nothing is serving the UI, spawn our own.
+    try {
+      if (!serverChild && !attachedToWatcher) {
+        const port = await startBackend(config);
+        reloadTabsToBackend(port);
+      }
+    } catch (_) {}
+    return {
+      ...(await getWatcherStatus()),
+      ok: false, action, error: err?.message || String(err),
+    };
+  } finally {
+    watcherActionInFlight = false;
+  }
+}
+
+function watcherLogs(options = {}) {
+  const pd = watcherProgramData();
+  const maxLines = Math.min(1000, Math.max(10,
+    Number(options?.lines) || 200));
+  const candidates = [
+    { name: 'watcher.log', filePath: pd.logPath },
+    { name: 'watcher-admin.log', filePath: pd.adminLogPath },
+    {
+      name: `${SERVICE_NAME}.out.log`,
+      filePath: path.join(pd.logDir, `${SERVICE_NAME}.out.log`),
+    },
+    {
+      name: `${SERVICE_NAME}.err.log`,
+      filePath: path.join(pd.logDir, `${SERVICE_NAME}.err.log`),
+    },
+  ];
+  const files = candidates.map((c) => {
+    let text = '';
+    try {
+      const stat = fs.statSync(c.filePath);
+      const fd = fs.openSync(c.filePath, 'r');
+      try {
+        const length = Math.min(stat.size, 262144);
+        const buf = Buffer.alloc(length);
+        fs.readSync(fd, buf, 0, length, stat.size - length);
+        text = tailLines(buf.toString('utf8'), { maxLines });
+      } finally { fs.closeSync(fd); }
+    } catch (_) {}
+    return { name: c.name, path: c.filePath, text };
+  });
+  return {
+    ok: true,
+    logPath: pd.logPath,
+    text: files[0].text,
+    files,
+  };
 }
 
 // ---- Chrome-Style Multi-Tab Manager ----
@@ -524,6 +1227,11 @@ function createTab(urlPathOrFull = '/') {
     broadcastTabs();
   });
 
+  wc.on('render-process-gone', (_e, details) => {
+    // Renderer crash must not strand the 24/7 desk on a dead tab.
+    console.warn('[tab] renderer gone:', details?.reason);
+    if (details?.reason !== 'clean-exit' && !wc.isDestroyed()) wc.reload();
+  });
   attachShortcuts(wc);
   // Backstop: an unguarded unload path (OS quit, role-quit) where the
   // renderer's beforeunload prevented leaving because a form is dirty.
@@ -1007,8 +1715,7 @@ function createSetupWindow() {
 }
 
 async function openMainWindow(config) {
-  await migrateDatabase(config);
-  await startBackend(config);
+  await ensureBackend(config);
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 880,
@@ -1064,6 +1771,7 @@ async function openMainWindow(config) {
 
   buildApplicationMenu();
   createTab('/');
+  startKeepAlivePoll();
 
   setTimeout(() => triggerUpdateCheck(false), 8000);
 }
@@ -1420,6 +2128,32 @@ ipcMain.handle('tab:dialogPrint', (event, payload) => {
   return { status: 'error', error: 'No print document was provided.' };
 });
 
+// Watcher service control (Settings -> Customer App). Counter
+// terminals never control the shop PC service.
+function watcherSenderAllowed(event) {
+  return !watcherServiceMode && !isCounterTerminalSender(event.sender);
+}
+ipcMain.handle('watcher:getStatus', async (event) => {
+  if (!watcherSenderAllowed(event)) {
+    return { ok: false, supported: false, error: 'Not available here.' };
+  }
+  return getWatcherStatus();
+});
+for (const action of ['install', 'start', 'stop', 'restart']) {
+  ipcMain.handle(`watcher:${action}`, async (event) => {
+    if (!watcherSenderAllowed(event)) {
+      return { ok: false, action, error: 'Not available here.' };
+    }
+    return handleWatcherAction(action);
+  });
+}
+ipcMain.handle('watcher:logs', (event, options) => {
+  if (!watcherSenderAllowed(event)) {
+    return { ok: false, text: '', files: [], error: 'Not available here.' };
+  }
+  return watcherLogs(options || {});
+});
+
 ipcMain.handle('tabs:getState', () => serializeTabState());
 ipcMain.handle('tabs:new', (_e, urlPath) => {
   const t = createTab(urlPath || '/');
@@ -1449,7 +2183,9 @@ ipcMain.handle('updater:action', (_e, action) => {
       app.relaunch();
       app.exit(0);
     } else {
-      autoUpdater.quitAndInstall();
+      // Force-run after install: an update must never leave the
+      // 24/7 shop PC without Karobar running.
+      autoUpdater.quitAndInstall(false, true);
     }
   } else if (action === 'dismiss') {
     showUpdatePopup(false);
@@ -2010,6 +2746,15 @@ ipcMain.handle('terminal:choosePrinter', async (event, requested) => {
 // ---- App Lifecycle ----
 
 app.whenReady().then(async () => {
+  if (watcherServiceMode) {
+    try {
+      await runWatcherService();
+    } catch (err) {
+      console.error('[watcher] fatal:', err?.stack || err);
+      app.exit(1);
+    }
+    return;
+  }
   setupAutoUpdater();
   const cfg = readConfig();
   const termStore = terminalStore();
@@ -2040,6 +2785,7 @@ app.on('second-instance', () => {
 });
 
 app.on('window-all-closed', () => {
+  if (watcherServiceMode) return; // headless: no window lifecycle
   stopBackend();
   app.quit();
 });

@@ -1,5 +1,6 @@
 # City Pharmacy desktop channel config. Extends the public config so
-# files/asarUnpack/targets stay identical; only channel identity differs.
+# files/asarUnpack/targets stay identical; only channel identity and
+# the City-only shop-PC watcher service (below) differ.
 # Using a config file instead of -c.* CLI overrides removes all shell
 # quoting from the workflow (PowerShell run #1 mangled the overrides;
 # Git Bash + npx.cmd shim re-parsing is the remaining Windows risk).
@@ -19,6 +20,47 @@ publish: null
 win:
   icon: DATA/karobar-app.png
   artifactName: "CityPharmacyKarobar-Setup-${version}.${ext}"
+  # Shop-PC watcher service (City only, Windows only): WinSW wrapper +
+  # XML template + install/uninstall scripts land in
+  # <InstallDir>\resources\watcher\. CityPharmacyWatcher.exe is the
+  # pinned WinSW v2.14.2 binary fetched + SHA-256-verified in CI by
+  # scripts/fetch-winsw.ps1 - it is never committed, so a Windows
+  # build without that fetch step fails closed here instead of
+  # shipping an installer that cannot register the service.
+  # macOS/Linux builds do not reference these files.
+  extraResources:
+    - from: watcher/CityPharmacyWatcher.exe
+      to: watcher/CityPharmacyWatcher.exe
+    - from: watcher/CityPharmacyWatcher.xml.template
+      to: watcher/CityPharmacyWatcher.xml.template
+    - from: watcher/install-watcher.ps1
+      to: watcher/install-watcher.ps1
+    - from: watcher/uninstall-watcher.ps1
+      to: watcher/uninstall-watcher.ps1
+    - from: watcher/README.md
+      to: watcher/README.md
+
+# City installer is PER-MACHINE (public stays per-user; that config is
+# untouched). Reason: the CityPharmacyWatcher service runs as
+# LocalSystem, so its executable must live where a standard user
+# cannot replace it (Program Files), and registering a service needs
+# elevation. Consequences Malik must accept before this ships:
+# one UAC/admin prompt on every install, update and uninstall; a
+# standard user without admin credentials cannot update the City
+# build; the previous per-user City install is replaced (app data in
+# %APPDATA% / Documents is preserved - deleteAppDataOnUninstall stays
+# false and the watcher config in %ProgramData%\CityPharmacy is never
+# deleted). See docs/shop-pc-watcher-service.md.
+nsis:
+  # Stop watcher before file replace / re-register+start after /
+  # unregister only on true uninstall. City-only include; the public
+  # builder has no include at all.
+  include: watcher/installer.nsh
+  oneClick: true
+  perMachine: true
+  allowElevation: true
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
 
 mac:
   icon: DATA/karobar-app.png
@@ -41,4 +83,3 @@ linux:
 
 deb:
   packageName: city-pharmacy-karobar
-

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CityPharmacyWatcher service definition (WinSW 2.x XML format).
+
+  This is a TEMPLATE. watcher/install-watcher.ps1 renders it to
+  CityPharmacyWatcher.xml beside CityPharmacyWatcher.exe (the renamed
+  WinSW binary) at install/update time, replacing:
+    __INSTALL_DIR__       e.g. C:\Program Files\City Pharmacy Karobar
+    __EXECUTABLE_PATH__   e.g. C:\Program Files\City Pharmacy Karobar\City Pharmacy Karobar.exe
+    __PROGRAM_DATA_DIR__  e.g. C:\ProgramData\CityPharmacy
+    __CONFIG_PATH__       e.g. C:\ProgramData\CityPharmacy\watcher-config.json
+    __LOG_DIR__           e.g. C:\ProgramData\CityPharmacy\logs
+  Values are XML-escaped by the install script. Do not edit the rendered
+  .xml by hand: the next install/update re-renders it from this template.
+  Operator settings belong in watcher-config.json, which is preserved.
+
+  Pinned wrapper: WinSW v2.14.2, WinSW-x64.exe, SHA-256
+  77bc980a0ad882ada588d7682ad4281fcdf4a540e6dd599e35d3a28d1f622448
+  (fetched in CI by scripts/fetch-winsw.ps1; binary is never committed).
+  NOTE: <serviceaccount><user> is the WinSW 2.x syntax. WinSW 3.x uses
+  <username> instead - do not bump the pin without changing this file.
+-->
+<service>
+  <id>CityPharmacyWatcher</id>
+  <name>City Pharmacy Watcher</name>
+  <description>City Pharmacy Karobar shop-PC watcher: keeps online-order / OTP watching alive 24/7, before login and while the desktop app is closed. Config: %ProgramData%\CityPharmacy\watcher-config.json. Logs: %ProgramData%\CityPharmacy\logs.</description>
+
+  <!-- The desktop executable in headless watcher mode. Runtime contract:
+       must honour CITY_PHARMACY_WATCHER=1 / the arguments below, open no
+       window, take no single-instance lock that blocks the desktop UI
+       (and vice versa), and exit non-zero on fatal error so the failure
+       actions below restart it. See docs/shop-pc-watcher-service.md. -->
+  <executable>__EXECUTABLE_PATH__</executable>
+  <arguments>--city-watcher-service</arguments>
+  <workingdirectory>__PROGRAM_DATA_DIR__</workingdirectory>
+
+  <env name="CITY_PHARMACY_WATCHER" value="1" />
+  <env name="CITY_PHARMACY_WATCHER_CONFIG" value="__CONFIG_PATH__" />
+  <env name="CITY_PHARMACY_INSTALL_DIR" value="__INSTALL_DIR__" />
+  <env name="CITY_PHARMACY_LOG_DIR" value="__LOG_DIR__" />
+
+  <!-- Delayed automatic start: comes up with Windows (no login needed),
+       after the core automatic services, so network/DNS are ready. -->
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <!-- LocalSystem: must run before/without a user login and read the
+       shop database wherever the desktop config points. This is why the
+       City installer is per-machine: a SYSTEM service must never point
+       at an executable a standard user can replace. -->
+  <serviceaccount>
+    <user>LocalSystem</user>
+  </serviceaccount>
+
+  <!-- Restart on failure with growing delay; the last action repeats.
+       Failure count resets after 1 hour of healthy running. No reboot
+       action: a broken watcher must never reboot the shop PC. -->
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <onfailure action="restart" delay="60 sec" />
+  <resetfailure>1 hour</resetfailure>
+
+  <!-- Graceful stop budget (flush OTP/order state). The NSIS installer
+       waits 45s for the stop, so this must stay below that. -->
+  <stoptimeout>30sec</stoptimeout>
+
+  <!-- Logs live in ProgramData, never in the install dir (Program Files
+       is not writable by the service's working directory and is wiped
+       on uninstall). Roll by size: 10 MB x 8 files. -->
+  <logpath>__LOG_DIR__</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

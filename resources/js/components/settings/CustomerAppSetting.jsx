@@ -35,6 +35,235 @@ function formatDateTime(v) {
   return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
 }
 
+// --- Watcher service (headless) panel -----------------------------------
+// Desktop-shell IPC contract (preload exposes window.karobarWatcher):
+//   getStatus() -> { installed, running, state?, pid?, started_at?,
+//                    version?, message?, error? }
+//   install() / start() / stop() / restart() -> status-like result
+//   getLogs()   -> string | string[] | { lines|logs|text }
+// Older shells / plain browser have no bridge: the panel then says so
+// plainly (desktop shell update needed / fallback mode) and every
+// button stays disabled — no dummy controls. `attached` comes from
+// connect-info (watcher_service.attached): true = this backend IS the
+// service process, so closing the Karobar window is safe.
+function watcherBridge() {
+  if (typeof window === "undefined") return null;
+  const bridge = window.karobarWatcher;
+  return bridge && typeof bridge.getStatus === "function" ? bridge : null;
+}
+
+function normalizeWatcherStatus(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const state = String(raw.state || raw.status || "").toLowerCase();
+  const installed = typeof raw.installed === "boolean" ? raw.installed
+    : typeof raw.is_installed === "boolean" ? raw.is_installed
+      : state ? state !== "not_installed" && state !== "not-installed" : null;
+  const running = typeof raw.running === "boolean" ? raw.running
+    : typeof raw.is_running === "boolean" ? raw.is_running
+      : state ? ["running", "started", "active"].includes(state) : null;
+  return {
+    installed, running, state: state || null,
+    pid: raw.pid ?? null,
+    started_at: raw.started_at || raw.startedAt || null,
+    version: raw.version || null,
+    message: raw.message || null,
+    error: raw.error || null,
+  };
+}
+
+function normalizeWatcherLogs(raw) {
+  const value = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw.lines ?? raw.logs ?? raw.text ?? "") : raw;
+  const lines = Array.isArray(value) ? value.map(String)
+    : String(value || "").split(/\r?\n/);
+  return lines.filter((l) => l.trim() !== "").slice(-100);
+}
+
+function WatcherServicePanel({ attached }) {
+  const [status, setStatus] = useState(null);
+  const [statusError, setStatusError] = useState(null);
+  const [busy, setBusy] = useState(null); // install|start|stop|restart|logs
+  const [logs, setLogs] = useState(null); // null = not loaded yet
+  const bridge = watcherBridge();
+
+  const refresh = useCallback(async () => {
+    const b = watcherBridge();
+    if (!b) { setStatus(null); return; }
+    try {
+      setStatus(normalizeWatcherStatus(await b.getStatus()));
+      setStatusError(null);
+    } catch (err) {
+      setStatusError(err?.message || "Could not read the watcher service status.");
+    }
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const runAction = async (action) => {
+    const b = watcherBridge();
+    if (!b || busy) return;
+    if (typeof b[action] !== "function") {
+      toast.error("Desktop shell update needed — this Karobar build cannot control the watcher service yet.");
+      return;
+    }
+    if (action === "install" && !window.confirm(
+      "Install the watcher service?\n\nWindows will ask for permission once (one UAC prompt). After that, Karobar can close and OTP codes, app orders and alerts keep working while this PC stays on.",
+    )) return;
+    if (action === "stop" && !window.confirm(
+      "Stop the watcher service?\n\nWhile it is stopped and Karobar is closed, OTP codes, app orders and order alerts pause until it is started again.",
+    )) return;
+    setBusy(action);
+    try {
+      const result = await b[action]();
+      const next = normalizeWatcherStatus(result);
+      if (next) setStatus(next);
+      if (result && result.ok === false) {
+        toast.error(result.message || result.error || `Watcher service ${action} failed.`);
+      } else {
+        toast.success({
+          install: "Watcher service installed — Karobar can now close; keep this PC on.",
+          start: "Watcher service started.",
+          stop: "Watcher service stopped.",
+          restart: "Watcher service restarted.",
+        }[action]);
+      }
+    } catch (err) {
+      toast.error(err?.message || `Watcher service ${action} failed.`);
+    } finally {
+      setBusy(null);
+      refresh();
+    }
+  };
+
+  const loadLogs = async () => {
+    const b = watcherBridge();
+    if (!b || busy) return;
+    const getLogs = typeof b.getLogs === "function" ? b.getLogs
+      : typeof b.tailLogs === "function" ? b.tailLogs : null;
+    if (!getLogs) {
+      toast.error("Desktop shell update needed — this Karobar build cannot show watcher logs yet.");
+      return;
+    }
+    setBusy("logs");
+    try {
+      setLogs(normalizeWatcherLogs(await getLogs.call(b)));
+    } catch (err) {
+      toast.error(err?.message || "Could not read the watcher service logs.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installed = status?.installed;
+  const running = status?.running;
+  const statusLine = !bridge
+    ? "Desktop shell update needed / fallback mode"
+    : statusError
+      ? `Status unavailable — ${statusError}`
+      : !status
+        ? "Checking watcher service…"
+        : installed === false
+          ? "Not installed yet"
+          : running
+            ? `Running${status.pid ? ` (pid ${status.pid})` : ""}${status.started_at ? ` since ${formatDateTime(status.started_at)}` : ""}`
+            : installed
+              ? "Installed but stopped"
+              : "Status unknown — press Refresh";
+
+  const actionButton = (action, label, disabled) => (
+    <button
+      type="button"
+      className="products-action shrink-0"
+      disabled={!bridge || Boolean(busy) || disabled}
+      onClick={() => runAction(action)}
+    >
+      <span>{busy === action ? "Working…" : label}</span>
+    </button>
+  );
+
+  return (
+    <div
+      className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 text-sm text-gray-700 dark:text-slate-300 space-y-2"
+      data-watcher-service-panel
+    >
+      <p className="text-base font-bold text-gray-900 dark:text-slate-100">
+        Watcher service (headless)
+      </p>
+      <p>
+        The watcher service runs quietly in the background on this PC —
+        it sends WhatsApp OTP codes, imports app orders and sends order
+        alerts <b>even when Karobar is closed</b>. You can close Karobar
+        freely; <b>this PC must stay on</b> (not shut down, not asleep).
+        Installing asks Windows for permission <b>once</b> (one UAC
+        prompt) — after that it starts itself with Windows.
+      </p>
+      <p>
+        <span className="font-bold text-gray-900 dark:text-slate-100">Service:</span>{" "}
+        <span className={running ? "font-semibold text-emerald-700 dark:text-emerald-300"
+          : "font-semibold text-amber-700 dark:text-amber-300"}>
+          {statusLine}
+        </span>
+        {status?.version ? ` · version ${status.version}` : ""}
+      </p>
+      <p>
+        <span className="font-bold text-gray-900 dark:text-slate-100">This window:</span>{" "}
+        {attached
+          ? "attached to the watcher service — closing Karobar will not pause OTP or orders."
+          : "fallback mode — Karobar itself is doing the watching, so closing Karobar pauses OTP and orders until the service is installed and running."}
+      </p>
+      {!bridge && (
+        <p className="font-semibold text-amber-700 dark:text-amber-300" role="alert">
+          Desktop shell update needed / fallback mode: this Karobar build
+          cannot install or control the watcher service yet. Update the
+          desktop app, then install it here. Until then, leave Karobar
+          open (minimise is fine).
+        </p>
+      )}
+      {status?.error && (
+        <p className="font-semibold text-rose-700 dark:text-rose-300" role="alert">
+          {status.error}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2 pt-1">
+        {actionButton("install", installed ? "Installed" : "Install", installed === true)}
+        {actionButton("start", "Start", running === true || installed === false)}
+        {actionButton("stop", "Stop", running === false || installed === false)}
+        {actionButton("restart", "Restart", installed === false)}
+        <button
+          type="button"
+          className="products-action shrink-0"
+          disabled={!bridge || Boolean(busy)}
+          onClick={refresh}
+        >
+          <span>Refresh status</span>
+        </button>
+        <button
+          type="button"
+          className="products-action shrink-0"
+          disabled={!bridge || Boolean(busy)}
+          onClick={loadLogs}
+        >
+          <span>{busy === "logs" ? "Loading logs…" : logs ? "Refresh logs" : "Show logs"}</span>
+        </button>
+      </div>
+      {logs && (
+        <div>
+          <p className="font-bold text-gray-900 dark:text-slate-100">
+            Watcher logs (latest {logs.length} line{logs.length === 1 ? "" : "s"})
+          </p>
+          {logs.length === 0 ? (
+            <p>No log lines yet.</p>
+          ) : (
+            <pre className="mt-1 max-h-64 overflow-auto rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-gray-100 whitespace-pre-wrap break-words">
+              {logs.join("\n")}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CustomerAppSetting() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -483,6 +712,69 @@ export default function CustomerAppSetting() {
                 )}
                 </div>
               </div>
+            </Section>
+
+            {/* Shop PC live 24/7 (Malik 2026-12-19, no Oracle) */}
+            <Section
+              title="Shop PC on 24/7"
+              note="This computer is the always-on watcher: it sends WhatsApp OTP codes, imports app orders and alerts you. Keep the PC on — with the watcher service below installed, Karobar itself can close and everything keeps working."
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <ToggleField
+                  label="Keep shop PC on 24/7"
+                  hint="On (recommended): Karobar auto-starts when Windows logs in and prevents sleep while ordering is on. Off: no auto-start, PC may sleep and OTP/orders pause."
+                  checked={form.keep_shop_pc_on_24_7}
+                  onChange={(v) => set("keep_shop_pc_on_24_7", v)}
+                />
+                <ToggleField
+                  label="WhatsApp alert on new order"
+                  hint="Every new app order sends a WhatsApp alert from the shop number. If WhatsApp is down it retries automatically — the order is never lost."
+                  checked={form.order_alert_whatsapp_enabled}
+                  onChange={(v) => set("order_alert_whatsapp_enabled", v)}
+                />
+                <TextField
+                  label="Alert WhatsApp number"
+                  placeholder="Blank = shop WhatsApp (self-chat on your iPhone)"
+                  hint={form.order_alert_whatsapp_phone
+                    ? `Alerts go to ${form.order_alert_whatsapp_phone}`
+                    : "Blank = alerts appear in the shop WhatsApp self-chat on your iPhone. Or enter your personal number."}
+                  value={form.order_alert_whatsapp_phone}
+                  onChange={(v) => set("order_alert_whatsapp_phone", v)}
+                />
+              </div>
+              <div className="rounded-2xl border border-gray-200 dark:border-slate-700 p-4 text-sm text-gray-700 dark:text-slate-300 space-y-1.5">
+                <p>
+                  <span className="font-bold text-gray-900 dark:text-slate-100">WhatsApp:</span>{" "}
+                  {connectInfo?.whatsapp_status
+                    ? connectInfo.whatsapp_status.connected
+                      ? "connected — OTP and order alerts can send"
+                      : connectInfo.whatsapp_status.running
+                        ? "running but NOT connected — check WhatsApp page / re-link"
+                        : "NOT running — OTP and order alerts are paused until it reconnects"
+                    : "Loading…"}
+                  {connectInfo?.watcher_health?.order_alert?.last_alert_at
+                    ? ` · last order alert ${connectInfo.watcher_health.order_alert.last_alert_reference || ""} ${new Date(connectInfo.watcher_health.order_alert.last_alert_at).toLocaleString()}`
+                    : ""}
+                </p>
+                {connectInfo?.watcher_health?.order_alert?.last_alert_error && (
+                  <p className="font-semibold text-rose-700 dark:text-rose-300" role="alert">
+                    {connectInfo.watcher_health.order_alert.last_alert_error} Retrying automatically.
+                  </p>
+                )}
+                <p className="font-bold text-gray-900 dark:text-slate-100 pt-1">
+                  Windows checklist (one time, on the shop PC):
+                </p>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  <li>Settings → System → Power: Screen and sleep → <b>Sleep: Never</b> (plugged in). Screen may turn off.</li>
+                  <li>Sign-in options: auto-login your Windows user after restart (netplwiz), so Karobar auto-start can run.</li>
+                  <li>Windows Update → Active hours: set shop hours; updates restart at night and Karobar comes back itself.</li>
+                  <li>Keep PC on UPS; BIOS/UEFI: “Restore on AC power loss / Power on after power fail” = <b>Power On</b>.</li>
+                  <li>With the watcher service running, Karobar can close — the PC must stay on. Without it (fallback mode), leave Karobar open (minimise is fine). Do not log out of Windows either way.</li>
+                </ul>
+              </div>
+              <WatcherServicePanel
+                attached={Boolean(connectInfo?.watcher_service?.attached)}
+              />
             </Section>
 
             {/* Fulfilment & money */}

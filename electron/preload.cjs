@@ -20,3 +20,15 @@ contextBridge.exposeInMainWorld('karobarSetup', {
   completeAndLaunch: () => ipcRenderer.invoke('setup:completeAndLaunch'),
   windowControl: (action) => ipcRenderer.invoke('setup:windowControl', action),
 });
+
+// City Pharmacy watcher Windows service control. Main owns all
+// service/elevation logic; only status/actions/log text cross here.
+contextBridge.exposeInMainWorld('karobarWatcher', {
+  getStatus: () => ipcRenderer.invoke('watcher:getStatus'),
+  install: () => ipcRenderer.invoke('watcher:install'),
+  start: () => ipcRenderer.invoke('watcher:start'),
+  stop: () => ipcRenderer.invoke('watcher:stop'),
+  restart: () => ipcRenderer.invoke('watcher:restart'),
+  logs: (options) => ipcRenderer.invoke('watcher:logs', options || {}),
+  getLogs: (options) => ipcRenderer.invoke('watcher:logs', options || {}),
+});

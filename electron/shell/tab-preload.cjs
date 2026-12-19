@@ -44,3 +44,17 @@ contextBridge.exposeInMainWorld('karobarTerminalPending', {
   unresolved: () => ipcRenderer.invoke('terminal:pendingUnresolved'),
 });
 
+
+// City Pharmacy watcher Windows service control (Settings ->
+// Customer App panel). Main owns all service/elevation logic and
+// refuses counter-terminal senders; only status/actions/log text
+// cross here — no paths beyond log location, no secrets.
+contextBridge.exposeInMainWorld('karobarWatcher', {
+  getStatus: () => ipcRenderer.invoke('watcher:getStatus'),
+  install: () => ipcRenderer.invoke('watcher:install'),
+  start: () => ipcRenderer.invoke('watcher:start'),
+  stop: () => ipcRenderer.invoke('watcher:stop'),
+  restart: () => ipcRenderer.invoke('watcher:restart'),
+  logs: (options) => ipcRenderer.invoke('watcher:logs', options || {}),
+  getLogs: (options) => ipcRenderer.invoke('watcher:logs', options || {}),
+});

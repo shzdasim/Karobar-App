@@ -37,6 +37,7 @@ const { buildStatusDoc } = require('./customerAppStatus');
 const rxFiles = require('./customerAppPrescriptions');
 const otpService = require('./customerAppOtp');
 const feedbackService = require('./customerAppFeedback');
+const orderAlert = require('./customerAppOrderAlert');
 
 const RETRY_BASE_MS = 30 * 1000;
 const RETRY_MAX_MS = 5 * 60 * 1000;
@@ -127,6 +128,7 @@ function getWatcherHealth() {
     last_auto_publish_at: health.last_auto_publish_at,
     last_auto_publish_error: health.last_auto_publish_error,
     otp: otpService.getCustomerOtpWatcherHealth(),
+    order_alert: orderAlert.getOrderAlertHealth(),
     held_count: Object.keys(health.held).length,
     held_reasons: { ...health.held },
     restart_attempts: health.restart_attempts,
@@ -171,6 +173,26 @@ function clearRetry(docId) {
   if (timer) clearTimeout(timer);
   retryTimers.delete(docId);
   retryAttempts.delete(docId);
+}
+
+// WhatsApp alert to Malik on a newly imported order (shop PC 24/7).
+// Fire-and-forget beside import: claim/dedupe/retry live in
+// customerAppOrderAlert; a failure stamps health, never the order.
+async function alertNewOrder(result, deps) {
+  if (!result?.id) return null;
+  try {
+    const send = deps.sendOrderAlert
+      || ((id) => orderAlert.sendOrderAlert(pool, id, deps.orderAlert || {}));
+    const outcome = await send(result.id);
+    if (outcome?.outcome === 'failed' || outcome?.outcome === 'no-phone') {
+      stampError(orderAlert.getOrderAlertHealth().last_alert_error
+        || 'Order WhatsApp alert failed — will retry automatically.');
+    }
+    return outcome;
+  } catch (e) {
+    stampError(`Order WhatsApp alert failed: ${e.message}`);
+    return { outcome: 'failed', error: e.message };
+  }
 }
 
 // Import one pending order doc. `data` is the Firestore doc body plus
@@ -300,6 +322,7 @@ async function handleOrderData(data, relay, deps = {}) {
         console.error('[customer-app] status write failed:', e.message);
       }
       scheduleRetry(docId, relay, deps);
+      await alertNewOrder(result, deps);
       return {
         outcome: 'imported-prescription-pending',
         reference: result.reference,
@@ -342,6 +365,7 @@ async function handleOrderData(data, relay, deps = {}) {
   health.last_import_reference = result.reference;
   console.log(`[customer-app] order ${result.reference} imported from relay`
     + (result.already_submitted ? ' (idempotent replay)' : ''));
+  await alertNewOrder(result, deps);
   return {
     outcome: 'imported', reference: result.reference,
     already_submitted: Boolean(result.already_submitted),
@@ -806,6 +830,15 @@ async function supervisorTick(deps = {}) {
         for (const doc of docs) {
           await handlePrescriptionReuploadData(doc, adapter, deps);
         }
+      }
+      // Retry failed WhatsApp order alerts (WhatsApp was down at
+      // import): throttled + claim-deduped in the alert service.
+      try {
+        const retry = deps.retryOrderAlerts
+          || (() => orderAlert.retryPendingOrderAlerts(pool, deps.orderAlert || {}));
+        await retry();
+      } catch (e) {
+        console.error('[customer-app] order alert retry failed:', e.message);
       }
       await checkCatalogueFreshness(deps);
       // Hourly: sweep stale prescription relay uploads (abandoned
