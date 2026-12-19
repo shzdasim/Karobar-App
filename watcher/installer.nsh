@@ -31,6 +31,9 @@
 ; Stop the service if it exists and wait until it is fully stopped.
 ; No-op (exit 0) when the service is not registered (fresh install).
 ; $$ is NSIS escaping for a literal $ in the PowerShell command.
+; Usage MUST be backtick-quoted (ExecWait `${CITY_WATCHER_STOP_CMD}`):
+; the command contains single quotes ('Stopped'), so single-quoting
+; the expansion breaks makensis (run #48: ExecWait got 14 params).
 !define CITY_WATCHER_STOP_CMD `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$s = Get-Service -Name CityPharmacyWatcher -ErrorAction SilentlyContinue; if ($$null -ne $$s) { $$s.Refresh(); if ($$s.Status -ne 'Stopped') { Stop-Service -Name CityPharmacyWatcher -Force -ErrorAction Stop; $$s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(45)) } }"`
 
 !macro customInit
@@ -38,7 +41,7 @@
   ; release the lock the running watcher holds on the app exe and on
   ; resources\watcher\CityPharmacyWatcher.exe.
   DetailPrint "Stopping City Pharmacy Watcher service (if running)..."
-  ExecWait '${CITY_WATCHER_STOP_CMD}' $0
+  ExecWait `${CITY_WATCHER_STOP_CMD}` $0
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONSTOP "The City Pharmacy Watcher service could not be stopped, so setup cannot safely replace the app files.$\r$\n$\r$\nNothing has been changed. Wait a minute and run setup again. If it keeps failing, restart the PC and run setup before opening Karobar." /SD IDOK
     Abort
@@ -69,7 +72,7 @@
 !macro customUnInit
   ; Stop before the app-running check and before any file removal,
   ; on both true uninstall and update (old uninstaller).
-  ExecWait '${CITY_WATCHER_STOP_CMD}' $0
+  ExecWait `${CITY_WATCHER_STOP_CMD}` $0
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONSTOP "The City Pharmacy Watcher service could not be stopped, so uninstall cannot safely continue.$\r$\n$\r$\nNothing has been removed. Wait a minute and try again, or restart the PC and uninstall before opening Karobar." /SD IDOK
     Abort
