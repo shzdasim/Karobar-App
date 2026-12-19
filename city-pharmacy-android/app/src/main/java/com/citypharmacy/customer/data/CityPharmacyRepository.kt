@@ -234,6 +234,37 @@ class CityPharmacyRepository(
         return id
     }
 
+    /** Re-upload after rejection: metadata doc the shop watcher drains
+     * into the SAME order (bytes already in the chunk relay). */
+    suspend fun submitPrescriptionReupload(
+        idempotencyKey: String,
+        prescriptionFiles: List<PrescriptionFileMetadata>,
+    ): String {
+        val uid = ensureSignedIn()
+        val id = UUID.randomUUID().toString()
+        val doc = mapOf(
+            "relay_status" to "pending",
+            "uid" to uid,
+            "idempotency_key" to idempotencyKey,
+            "prescription_files" to prescriptionFiles.map { file ->
+                mapOf(
+                    "storage_path" to file.storagePath,
+                    "file_name" to file.fileName,
+                    "content_type" to file.contentType,
+                    "size_bytes" to file.sizeBytes,
+                    "uploaded_at" to file.uploadedAt,
+                    "relay" to file.relay,
+                    "upload_id" to file.uploadId,
+                    "sha256" to file.sha256,
+                    "chunk_count" to file.chunkCount,
+                )
+            },
+            "created_at" to Instant.now().toString(),
+        )
+        db.collection(COL_PRESCRIPTION_REUPLOADS).document(id).set(doc).await()
+        return id
+    }
+
     /**
      * Uploads one prescription file through the Firestore chunked
      * relay (no Firebase Storage / Blaze plan needed):
@@ -612,5 +643,6 @@ class CityPharmacyRepository(
         const val COL_STATUS = "customer_order_status"
         const val COL_FEEDBACK = "customer_feedback"
         const val COL_PRESCRIPTION_UPLOADS = "customer_prescription_uploads"
+        const val COL_PRESCRIPTION_REUPLOADS = "customer_prescription_reuploads"
     }
 }

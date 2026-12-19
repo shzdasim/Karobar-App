@@ -2081,6 +2081,7 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                     marking = status.idempotencyKey in state.receivedMarkingKeys,
                     onMarkReceived = { viewModel.markOrderReceived(status) },
                 )
+                PrescriptionRejectedCard(state, viewModel, status)
                 Text(
                     "Keep your phone reachable so the pharmacy can confirm.",
                     color = CityMuted,

@@ -77,19 +77,41 @@ object OrderNotifications {
      */
     fun decide(previousStageKey: String?, status: OrderStatus): OrderNotificationDecision {
         val stage = OrderStages.of(status)
+        // Prescription rejection (Malik 2026-12-19): notify once per
+        // review stamp, even though the order stage itself is unchanged.
+        val rxKey = if (status.isPrescriptionRejected) {
+            "rx-rejected:" + status.prescriptionReviewedAt.ifBlank {
+                status.prescriptionRejectReason
+            }
+        } else ""
+        val persistKey = stage.key + if (rxKey.isNotBlank()) "|$rxKey" else ""
+        if (rxKey.isNotBlank() && previousStageKey != null &&
+            previousStageKey != persistKey &&
+            !previousStageKey.endsWith(rxKey)
+        ) {
+            val reason = status.prescriptionRejectReason
+            return OrderNotificationDecision(
+                shouldNotify = true,
+                persistStageKey = persistKey,
+                title = "Prescription rejected",
+                body = "Please upload a genuine / new prescription" +
+                    (if (reason.isNotBlank()) " — $reason" else "") +
+                    (if (status.reference.isNotBlank()) " · Order no: ${status.reference}" else ""),
+            )
+        }
         if (stage == OrderStage.UNKNOWN) {
             // Never overwrite a known stage with an unrecognised one.
             return OrderNotificationDecision(
                 shouldNotify = false,
-                persistStageKey = previousStageKey ?: stage.key,
+                persistStageKey = previousStageKey ?: persistKey,
             )
         }
         val shouldNotify = previousStageKey != null &&
-            previousStageKey != stage.key
+            previousStageKey.substringBefore("|") != stage.key
         if (!shouldNotify) {
             return OrderNotificationDecision(
                 shouldNotify = false,
-                persistStageKey = stage.key,
+                persistStageKey = persistKey,
             )
         }
         val title = when (stage) {
@@ -114,7 +136,7 @@ object OrderNotifications {
         status.invoiceTotal?.let { details += "Invoice total: ${formatRs(it)}" }
         return OrderNotificationDecision(
             shouldNotify = true,
-            persistStageKey = stage.key,
+            persistStageKey = persistKey,
             title = title,
             body = details.joinToString(" · "),
         )
@@ -170,6 +192,9 @@ object OrderStatusParser {
         discountAmount = money(map["discount_amount"])?.takeIf { it > 0 },
         invoiceItems = parseInvoiceItems(map["invoice_items"]),
         customerReceivedAt = instantString(map["customer_received_at"]) ?: "",
+        prescriptionStatus = cleanString(map["prescription_status"]) ?: "",
+        prescriptionRejectReason = cleanString(map["prescription_reject_reason"]) ?: "",
+        prescriptionReviewedAt = instantString(map["prescription_reviewed_at"]) ?: "",
     )
 
     fun parseInvoiceItems(raw: Any?): List<InvoiceItem> {

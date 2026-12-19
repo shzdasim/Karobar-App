@@ -296,10 +296,12 @@ router.get('/customer-app/orders/:id/prescription-files/:index',
       const localPath = rxFiles.localFilePath(file);
       if (!localPath) {
         return res.status(502).json({
-          message: 'Prescription file could not be downloaded from storage yet. '
-            + 'It stays held — try again, or ask the customer to re-upload.',
+          message: 'Prescription file could not be downloaded yet. '
+            + 'It stays held — try again, or ask the customer to re-upload.'
+            + (file.download_error ? ` (${file.download_error})` : ''),
           code: 'prescription_download_failed',
           download_status: file.download_status || 'pending',
+          download_error: file.download_error || null,
         });
       }
       const download = ['1', 'true'].includes(String(req.query.download || '').toLowerCase());

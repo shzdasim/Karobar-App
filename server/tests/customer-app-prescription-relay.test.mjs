@@ -315,3 +315,107 @@ test('firestore.rules: relay collection is verified-owner-only, no list', () => 
   assert.match(rules, /data\.size\(\) <= 819200/);
   assert.match(rules, /request\.resource\.size\(\) < 900000/);
 });
+
+test('race: concurrent ensure (watcher + View) never downgrades downloaded', async () => {
+  const uid = 'uid-race'; const draft = `draft-race-${++keySeq}`;
+  const uploadId = 'upload-race-1';
+  seedUpload({ uploadId, uid, draftId: draft, bytes: BIG_JPEG });
+  const relay = mockOrderRelay();
+  // Import with download deferred: simulate pending row, then race.
+  const data = orderDoc(uid, draft, [relayFile(uid, draft, uploadId, BIG_JPEG)]);
+  const slowAdapter = {
+    ...mockRelayAdapter,
+    async fetchRelayUpload(file, order) {
+      await new Promise((r) => setTimeout(r, 60));
+      return mockRelayAdapter.fetchRelayUpload(file, order);
+    },
+  };
+  const outcome = await watcher.handleOrderData(data, relay, {
+    prescriptionRelay: slowAdapter,
+    downloadPrescriptions: async () => ({ downloaded: 0, failed: 0 }),
+  });
+  assert.equal(outcome.outcome, 'imported');
+  const id = Number(dbq(
+    `SELECT id FROM order_requests WHERE idempotency_key='${draft}';`));
+  const rowJson = dbq(
+    `SELECT prescription_files FROM order_requests WHERE id=${id};`);
+  const mkOrder = () => ({ id, relay_uid: uid, idempotency_key: draft,
+    prescription_files: rowJson });
+  const [a, b] = await Promise.all([
+    rxSvc.ensureLocalPrescriptionFiles(mkOrder(), { prescriptionRelay: slowAdapter }),
+    rxSvc.ensureLocalPrescriptionFiles(mkOrder(), { prescriptionRelay: slowAdapter }),
+  ]);
+  assert.equal(a.failed + b.failed, 0);
+  const row = JSON.parse(dbq(
+    `SELECT prescription_files FROM order_requests WHERE id=${id};`));
+  assert.equal(row[0].download_status, 'downloaded');
+  assert.ok(row[0].local_path);
+  const local = fs.readFileSync(
+    path.join(process.env.KAROBAR_STORAGE_DIR, row[0].local_path));
+  assert.deepEqual(local, BIG_JPEG);
+  assert.equal(uploads.has(uploadId), false, 'chunks deleted once, after persist');
+});
+
+test('recovery: orphaned local file re-linked by sha256 (CP-2026-0003 shape)', async () => {
+  const uid = 'uid-rec'; const draft = `draft-rec-${++keySeq}`;
+  const uploadId = 'upload-rec-1';
+  seedUpload({ uploadId, uid, draftId: draft, bytes: BIG_JPEG });
+  const relay = mockOrderRelay();
+  const data = orderDoc(uid, draft, [relayFile(uid, draft, uploadId, BIG_JPEG)]);
+  await watcher.handleOrderData(data, relay, { prescriptionRelay: mockRelayAdapter });
+  const id = Number(dbq(
+    `SELECT id FROM order_requests WHERE idempotency_key='${draft}';`));
+  // Simulate the race overwrite: row failed/local_path null, chunks gone,
+  // bytes still on disk at deterministic path.
+  const row = JSON.parse(dbq(
+    `SELECT prescription_files FROM order_requests WHERE id=${id};`));
+  row[0].download_status = 'failed'; row[0].local_path = null;
+  row[0].download_error = 'manifest is missing';
+  dbq(`UPDATE order_requests SET prescription_files='${JSON.stringify(row).replace(/'/g, "''")}' WHERE id=${id};`);
+  assert.equal(uploads.has(uploadId), false);
+  const res = await rxSvc.ensureLocalPrescriptionFiles(
+    { id, relay_uid: uid, idempotency_key: draft,
+      prescription_files: JSON.stringify(row) },
+    { prescriptionRelay: mockRelayAdapter });
+  assert.equal(res.failed, 0);
+  assert.equal(res.files[0].download_status, 'downloaded');
+  assert.ok(res.files[0].local_path);
+});
+
+test('re-upload after rejection: pending_review again, hold remains', async () => {
+  const uid = 'uid-reup'; const draft = `draft-reup-${++keySeq}`;
+  const up1 = 'upload-reup-1'; const up2 = 'upload-reup-2';
+  seedUpload({ uploadId: up1, uid, draftId: draft, bytes: BIG_JPEG });
+  const relay = mockOrderRelay();
+  await watcher.handleOrderData(
+    orderDoc(uid, draft, [relayFile(uid, draft, up1, BIG_JPEG)]), relay,
+    { prescriptionRelay: mockRelayAdapter });
+  const id = Number(dbq(
+    `SELECT id FROM order_requests WHERE idempotency_key='${draft}';`));
+  dbq(`UPDATE order_requests SET prescription_status='rejected',
+       prescription_reject_reason='blurry' WHERE id=${id};`);
+  const NEW_JPEG = Buffer.concat([BIG_JPEG, Buffer.from([0xff, 0xd9])]);
+  seedUpload({ uploadId: up2, uid, draftId: draft, bytes: NEW_JPEG });
+  const stamps = new Map();
+  const reRelay = {
+    ...relay,
+    async updatePrescriptionReuploadDoc(docId, patch) { stamps.set(docId, patch); },
+  };
+  const out = await watcher.handlePrescriptionReuploadData({
+    doc_id: 'reup-1', relay_status: 'pending', uid,
+    idempotency_key: draft,
+    prescription_files: [relayFile(uid, draft, up2, NEW_JPEG)],
+  }, reRelay, { prescriptionRelay: mockRelayAdapter });
+  assert.equal(out.outcome, 'imported', JSON.stringify(out));
+  assert.equal(out.files_added, 1);
+  assert.equal(dbq(`SELECT prescription_status FROM order_requests WHERE id=${id};`),
+    'pending_review');
+  const row = JSON.parse(dbq(
+    `SELECT prescription_files FROM order_requests WHERE id=${id};`));
+  assert.equal(row.length, 1, 'replaced, old rejected file not viewable');
+  assert.equal(row[0].download_status, 'downloaded');
+  assert.equal(stamps.get('reup-1').relay_status, 'imported');
+  const status = relay.statusDocs.get(draft);
+  assert.equal(status.prescription_status, 'pending_review');
+  assert.equal(status.prescription_hold, true);
+});

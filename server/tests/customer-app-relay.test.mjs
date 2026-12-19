@@ -113,9 +113,10 @@ class MockFirestore {
         return snapOf([...self.col(name).entries()]);
       },
       where(field, op, value) {
-        assert.equal(op, '==');
+        assert.ok(op === '==' || op === '!=');
         const matching = () => [...self.col(name).entries()]
-          .filter(([, d]) => d[field] === value);
+          .filter(([, d]) => (op === '!=' ? d[field] != null && d[field] !== value
+            : d[field] === value));
         return {
           async get() { return snapOf(matching()); },
           onSnapshot(onNext, onError) {
@@ -460,8 +461,8 @@ test('watcher ensure: config-after-boot starts watcher and drains stuck pending 
     watcher.ensureCustomerAppWatcher({ relay }, 'supervisor'),
   ]);
   assert.deepEqual(results, [true, true, true]);
-  assert.equal(mock.listeners.length, 2,
-    'one orders listener + one feedback listener, no doubles');
+  assert.equal(mock.listeners.length, 4,
+    'orders + feedback + received + prescription-reupload listeners, no doubles');
   await waitFor(
     () => mock.docData('customer_orders', 'doc-stuck')?.relay_status === 'imported',
     'stuck order drained on ensure');
@@ -523,6 +524,7 @@ test('connect-info: permission-gated, public config only, no secrets', async () 
     orders: 'customer_orders',
     status: 'customer_order_status',
     feedback: 'customer_feedback',
+    prescriptionReuploads: 'customer_prescription_reuploads',
   });
   assert.equal(r.json.manifest_doc_id, 'current');
   assert.equal(r.json.auth, 'anonymous');

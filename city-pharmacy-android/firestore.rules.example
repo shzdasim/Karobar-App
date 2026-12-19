@@ -256,6 +256,30 @@ service cloud.firestore {
       allow create, delete: if false;
     }
 
+    // ---- Prescription re-upload after rejection: verified, create-own --
+    // Metadata only; bytes live in customer_prescription_uploads chunks.
+    // Shop PC validates uid/order/files and drains (Admin SDK).
+    match /customer_prescription_reuploads/{reuploadId} {
+      allow create: if anyPhoneVerified()
+        && request.resource.data.keys().hasOnly(
+             ['relay_status', 'uid', 'idempotency_key',
+              'prescription_files', 'created_at'])
+        && request.resource.data.keys().hasAll(
+             ['relay_status', 'uid', 'idempotency_key',
+              'prescription_files', 'created_at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.relay_status == 'pending'
+        && request.resource.data.idempotency_key is string
+        && request.resource.data.idempotency_key.size() >= 8
+        && request.resource.data.idempotency_key.size() <= 128
+        && request.resource.data.prescription_files is list
+        && request.resource.data.prescription_files.size() >= 1
+        && request.resource.data.prescription_files.size() <= 5
+        && request.resource.data.created_at is string;
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     // ---- Feedback / complaints: verified, create-own --------------
     match /customer_feedback/{feedbackId} {
       allow create: if anyPhoneVerified()

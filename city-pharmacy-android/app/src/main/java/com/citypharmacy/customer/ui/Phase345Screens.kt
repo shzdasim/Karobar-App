@@ -549,6 +549,60 @@ fun ReceivedConfirmation(
 }
 
 
+/** Prescription rejected: reason + upload genuine/new for same order. */
+@Composable
+fun PrescriptionRejectedCard(state: UiState, viewModel: AppViewModel, status: OrderStatus) {
+    if (!status.isPrescriptionRejected) return
+    val active = state.reuploadOrderKey == status.idempotencyKey
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Prescription rejected",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onErrorContainer)
+            Text(
+                "Please upload a genuine / new prescription. Your order " +
+                    "stays on hold until the pharmacist accepts it." +
+                    if (status.prescriptionRejectReason.isNotBlank()) {
+                        "\nReason: ${status.prescriptionRejectReason}"
+                    } else "",
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodyMedium)
+            if (!active) {
+                PrimaryButton("Upload new prescription", onClick = {
+                    viewModel.startPrescriptionReupload(status.idempotencyKey)
+                })
+            } else {
+                PrescriptionUploadSection(
+                    attachments = state.prescriptionAttachments,
+                    error = state.prescriptionError,
+                    onAddFiles = { uris, localPath, fallback ->
+                        viewModel.addPrescriptionFiles(uris, localPath, fallback) },
+                    onReplaceFile = { id, uri, localPath, fallback ->
+                        viewModel.replacePrescriptionFile(id, uri, localPath, fallback) },
+                    onRemoveFile = { viewModel.removePrescriptionFile(it) },
+                    onRetryUpload = { viewModel.retryPrescriptionUpload(it) },
+                    onCancelUpload = { viewModel.cancelPrescriptionUpload(it) },
+                    onClearError = { viewModel.clearPrescriptionError() },
+                )
+                PrimaryButton(
+                    "Send new prescription to pharmacy",
+                    onClick = { viewModel.submitPrescriptionReupload() },
+                    busy = state.reuploadSubmitting,
+                    enabled = state.uploadedPrescriptionFiles.isNotEmpty() &&
+                        !state.hasUnfinishedPrescriptionUploads,
+                )
+            }
+        }
+    }
+}
+
+
 /**
  * Asks for POST_NOTIFICATIONS once when order tracking opens (Android
  * 13+), so listener-driven stage notifications can actually post.
@@ -1462,6 +1516,7 @@ private fun OrderHistoryCard(
                     marking = status.idempotencyKey in state.receivedMarkingKeys,
                     onMarkReceived = { viewModel.markOrderReceived(status) },
                 )
+                PrescriptionRejectedCard(state, viewModel, status)
             }
             if (reminder != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

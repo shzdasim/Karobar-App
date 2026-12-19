@@ -191,8 +191,19 @@ export default function CustomerOrderDetail() {
       // Accept enables for the pharmacist who just viewed.
       await load();
     } catch (err) {
-      apiErrorMessages(err, "Could not load prescription file")
-        .forEach((m) => toast.error(m));
+      // Blob responseType hides the JSON error body — parse it so the
+      // toast shows the real reason (e.g. manifest missing/re-upload).
+      let shown = false;
+      try {
+        const text = await err?.response?.data?.text?.();
+        const body = text ? JSON.parse(text) : null;
+        if (body?.message) { toast.error(body.message); shown = true; }
+      } catch { /* fall through */ }
+      if (!shown) {
+        apiErrorMessages(err, "Could not load prescription file")
+          .forEach((m) => toast.error(m));
+      }
+      await load().catch(() => {});
     } finally {
       setBusy(null);
     }
@@ -554,7 +565,7 @@ export default function CustomerOrderDetail() {
                         {file.is_pdf ? "PDF" : "Image"}
                         {file.size_bytes ? ` · ${Math.max(1, Math.round(file.size_bytes / 1024))} KB` : ""}
                         {file.uploaded_at ? ` · uploaded ${formatDateTime(file.uploaded_at)}` : ""}
-                        {!file.available ? " · downloading from storage…" : ""}
+                        {!file.available ? (file.download_error ? ` · ${file.download_error}` : " · downloading…") : ""}
                       </span>
                       <GlassBtn
                         disabled={busy !== null}

@@ -45,6 +45,7 @@ let started = false;
 let unsubscribe = null;
 let unsubscribeFeedback = null;
 let unsubscribeReceived = null;
+let unsubscribeRxReupload = null;
 let activeRelay = null;
 // Health surfaced to Settings + Online Orders desk (2026-12-18: an
 // order sat pending in Firestore while the desk showed 0 and nothing
@@ -506,6 +507,98 @@ async function handleCustomerReceivedData(data, relay, deps = {}) {
     customer_received_at: receivedAt };
 }
 
+// ---- Prescription re-upload after rejection (Malik 2026-12-19) -------
+// Customer uploads a genuine/new prescription for the SAME order into
+// customer_prescription_reuploads (relay_status pending). Drain:
+// validate files against the order's uid, append (dedupe upload_id),
+// prescription back to pending_review, viewed stamp cleared, hold
+// stays until pharmacist accepts the new file. Idempotent by upload_id.
+async function handlePrescriptionReuploadData(data, relay, deps = {}) {
+  const docId = data?.doc_id;
+  if (!docId || data.relay_status !== 'pending') return { outcome: 'skipped' };
+  const stamp = async (patch) => {
+    if (relay && typeof relay.updatePrescriptionReuploadDoc === 'function') {
+      await relay.updatePrescriptionReuploadDoc(docId, patch).catch(() => {});
+    }
+  };
+  const key = String(data.idempotency_key || '').trim();
+  const [rows] = await pool.query(
+    `SELECT * FROM order_requests
+      WHERE idempotency_key = ? AND channel = 'customer_app' LIMIT 1`, [key]);
+  if (!rows.length) {
+    await stamp({ relay_status: 'failed', relay_error: 'order-not-found' });
+    return { outcome: 'failed', code: 'order-not-found' };
+  }
+  const order = rows[0];
+  if (data.uid && order.relay_uid && String(data.uid) !== String(order.relay_uid)) {
+    await stamp({ relay_status: 'failed', relay_error: 'uid-mismatch' });
+    return { outcome: 'failed', code: 'uid-mismatch' };
+  }
+  let newFiles;
+  try {
+    newFiles = rxFiles.validatePrescriptionFiles(data.prescription_files,
+      { uid: order.relay_uid || data.uid });
+  } catch (e) {
+    await stamp({ relay_status: 'failed', relay_error: e.message });
+    return { outcome: 'failed', code: e.code || 'invalid' };
+  }
+  if (!newFiles.length) {
+    await stamp({ relay_status: 'failed', relay_error: 'no-files' });
+    return { outcome: 'failed', code: 'no-files' };
+  }
+  if (order.prescription_status !== 'rejected'
+    || ['delivered', 'rejected', 'cancelled', 'invoiced'].includes(order.status)) {
+    await stamp({ relay_status: 'failed',
+      relay_error: 'prescription-not-rejected' });
+    return { outcome: 'failed', code: 'prescription-not-rejected' };
+  }
+  const existing = rxFiles.parsePrescriptionFiles(order.prescription_files);
+  // Genuine/new: same bytes as the rejected file are refused.
+  const oldShas = new Set(existing.map((f) => f.sha256).filter(Boolean));
+  if (newFiles.some((f) => f.sha256 && oldShas.has(f.sha256))) {
+    await stamp({ relay_status: 'failed', relay_error: 'same-prescription' });
+    return { outcome: 'failed', code: 'same-prescription' };
+  }
+  // Replace (old files stay on disk + audit): pharmacist can never
+  // view/accept against the old rejected photo by mistake.
+  const added = newFiles;
+  const files = newFiles;
+  const flags = svc.parseFlags(order.desk_flags)
+    .filter((f) => f !== 'prescription_rejected');
+  if (!flags.includes('prescription_pending_review')) {
+    flags.push('prescription_pending_review');
+  }
+  await pool.query(
+    `UPDATE order_requests SET prescription_files = ?,
+       prescription_status = 'pending_review',
+       prescription_viewed_by = NULL, prescription_viewed_at = NULL,
+       prescription_reviewed_by = NULL, prescription_reviewed_at = NULL,
+       prescription_reject_reason = NULL, desk_flags = ?, updated_at = NOW()
+     WHERE id = ?`,
+    [JSON.stringify(files), JSON.stringify(flags), order.id]);
+  const loaded = await svc.loadCustomerOrder(pool, order.id);
+  const download = deps.downloadPrescriptions
+    || ((o) => rxFiles.ensureLocalPrescriptionFiles(o,
+      { storage: deps.storage, prescriptionRelay: deps.prescriptionRelay }));
+  const dl = await download(loaded.order).catch(
+    () => ({ downloaded: 0, failed: added.length }));
+  await svc.auditOrder(
+    { userId: null, terminalId: null, source: 'firebase-relay' },
+    order, 'prescription_reuploaded',
+    `Customer uploaded a new prescription for order ${order.reference} `
+    + 'after rejection — awaiting pharmacist review, hold remains',
+    { prescription_status: order.prescription_status },
+    { prescription_status: 'pending_review', files_added: added.length })
+    .catch(() => {});
+  const { syncOrderStatus } = require('./customerAppStatus');
+  await syncOrderStatus(order.id, deps.relay ? { relay } : {}).catch(() => {});
+  await stamp({ relay_status: 'imported', reference: order.reference,
+    imported_at: new Date().toISOString() });
+  return { outcome: 'imported', reference: order.reference,
+    files_added: added.length, prescription_download: dl };
+}
+
+
 async function startCustomerAppWatcher(args = {}) {
   if (started) return true;
   if (startingPromise) return startingPromise;
@@ -613,6 +706,10 @@ function stopListenersOnly() {
     try { unsubscribeReceived(); } catch { /* gone */ }
     unsubscribeReceived = null;
   }
+  if (unsubscribeRxReupload) {
+    try { unsubscribeRxReupload(); } catch { /* gone */ }
+    unsubscribeRxReupload = null;
+  }
   started = false;
   activeRelay = null;
 }
@@ -702,6 +799,12 @@ async function supervisorTick(deps = {}) {
         const docs = await adapter.readCustomerReceivedQueue();
         for (const doc of docs) {
           await handleCustomerReceivedData(doc, adapter, deps);
+        }
+      }
+      if (adapter && typeof adapter.readPrescriptionReuploadQueue === 'function') {
+        const docs = await adapter.readPrescriptionReuploadQueue();
+        for (const doc of docs) {
+          await handlePrescriptionReuploadData(doc, adapter, deps);
         }
       }
       await checkCatalogueFreshness(deps);
@@ -891,6 +994,35 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
           e.message);
       });
   }
+  if (typeof adapter.watchPrescriptionReuploads === 'function') {
+    try {
+      unsubscribeRxReupload = await adapter.watchPrescriptionReuploads((docSnap) => {
+        const doc = { doc_id: docSnap.id, ...(docSnap.data() || {}) };
+        chain = chain
+          .then(() => handlePrescriptionReuploadData(doc, adapter, deps))
+          .catch((e) => console.error(
+            '[customer-app] prescription reupload handler error:', e.message));
+      }, (err) => {
+        console.error('[customer-app] prescription reupload listener error:', err.message);
+        if (markContactFailure(err, 'prescription reupload listener error')) {
+          scheduleAuthRecovery();
+        }
+      });
+    } catch (e) {
+      console.error('[customer-app] prescription reupload watcher failed:', e.message);
+    }
+  }
+  if (typeof adapter.readPrescriptionReuploadQueue === 'function') {
+    adapter.readPrescriptionReuploadQueue()
+      .then((docs) => docs.forEach((doc) => {
+        chain = chain
+          .then(() => handlePrescriptionReuploadData(doc, adapter, deps))
+          .catch((e) => console.error(
+            '[customer-app] prescription reupload drain error:', e.message));
+      }))
+      .catch((e) => console.error(
+        '[customer-app] prescription reupload drain failed:', e.message));
+  }
   if (!relay || deps.otp) {
     try {
       const otpDeps = {
@@ -958,6 +1090,7 @@ module.exports = {
   handleOrderData,
   handleFeedbackData,
   handleCustomerReceivedData,
+  handlePrescriptionReuploadData,
   receivedStampMs,
   probeFirebase,
   checkCatalogueFreshness,

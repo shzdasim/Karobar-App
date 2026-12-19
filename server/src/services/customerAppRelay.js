@@ -59,6 +59,7 @@ const COLLECTIONS = {
   orders: 'customer_orders',
   status: 'customer_order_status',
   feedback: 'customer_feedback',
+  prescriptionReuploads: 'customer_prescription_reuploads',
 };
 const MANIFEST_DOC_ID = 'current';
 // Firestore caps a batch at 500 writes; stay under it.
@@ -158,6 +159,23 @@ class FileRelayAdapter {
         ...JSON.parse(fs.readFileSync(path.join(statusDir, n), 'utf8')),
       }))
       .filter((d) => d.customer_received_at);
+  }
+
+  async readPrescriptionReuploadQueue() {
+    const dir = path.join(this.dir, 'prescription-reuploads');
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((n) => n.endsWith('.json')).sort()
+      .map((n) => ({ doc_id: n.replace(/\.json$/, ''),
+        ...JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')) }))
+      .filter((d) => d.relay_status === 'pending');
+  }
+
+  async updatePrescriptionReuploadDoc(docId, patch) {
+    const dir = path.join(this.dir, 'prescription-reuploads');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${safeName(docId)}.json`);
+    const cur = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    writeJsonAtomic(file, { ...cur, ...patch });
   }
 }
 
@@ -375,6 +393,35 @@ class FirebaseRelayAdapter {
         if (onError) onError(err);
         else console.error('[customer-app] received listener error:', err.message);
       });
+  }
+
+  async readPrescriptionReuploadQueue() {
+    const db = await this.resolveDb();
+    const snap = await db.collection(COLLECTIONS.prescriptionReuploads)
+      .where('relay_status', '==', 'pending').get();
+    const docs = [];
+    snap.forEach((doc) => docs.push({ doc_id: doc.id, ...(doc.data() || {}) }));
+    return docs;
+  }
+
+  async watchPrescriptionReuploads(handler, onError) {
+    const db = await this.resolveDb();
+    return db.collection(COLLECTIONS.prescriptionReuploads)
+      .where('relay_status', '==', 'pending')
+      .onSnapshot((snap) => {
+        snap.docChanges().forEach((ch) => {
+          if (ch.type === 'added') handler(ch.doc);
+        });
+      }, (err) => {
+        if (onError) onError(err);
+        else console.error('[customer-app] prescription reupload listener error:', err.message);
+      });
+  }
+
+  async updatePrescriptionReuploadDoc(docId, patch) {
+    const db = await this.resolveDb();
+    await db.collection(COLLECTIONS.prescriptionReuploads).doc(safeName(docId)).set(
+      { ...patch, relay_updated_at: new Date().toISOString() }, { merge: true });
   }
 
   async watchPendingOrders(handler, onError) {

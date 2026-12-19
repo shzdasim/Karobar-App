@@ -126,6 +126,9 @@ data class UiState(
     val receivedMarkingKeys: Set<String> = emptySet(),
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
+    /** Order key whose rejected prescription is being re-uploaded. */
+    val reuploadOrderKey: String? = null,
+    val reuploadSubmitting: Boolean = false,
     // ---- account (register first, then login; WhatsApp-OTP-verified) ----
     val authReady: Boolean = false,
     val account: CustomerAccount? = null,
@@ -1469,6 +1472,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearPrescriptionError() = _state.update { it.copy(prescriptionError = null) }
 
+    /** Begin re-upload for a rejected-prescription order (same order). */
+    fun startPrescriptionReupload(orderKey: String) {
+        if (_state.value.reuploadOrderKey == orderKey) return
+        _state.update {
+            it.copy(reuploadOrderKey = orderKey,
+                prescriptionAttachments = emptyList(), prescriptionError = null)
+        }
+    }
+
+    fun submitPrescriptionReupload() {
+        val key = _state.value.reuploadOrderKey ?: return
+        val files = _state.value.uploadedPrescriptionFiles
+        if (files.isEmpty() || _state.value.hasUnfinishedPrescriptionUploads) {
+            _state.update { it.copy(prescriptionError =
+                "Attach the new prescription and wait for the upload to finish first.") }
+            return
+        }
+        val repository = repo ?: return
+        _state.update { it.copy(reuploadSubmitting = true, prescriptionError = null) }
+        viewModelScope.launch {
+            runCatching { repository.submitPrescriptionReupload(key, files) }
+                .onSuccess {
+                    _state.update { it.copy(
+                        reuploadSubmitting = false, reuploadOrderKey = null,
+                        prescriptionAttachments = emptyList(),
+                        notice = "New prescription sent — the pharmacy will review it. " +
+                            "Your order stays on hold until it is accepted.",
+                    ) }
+                }
+                .onFailure { e ->
+                    _state.update { it.copy(reuploadSubmitting = false,
+                        prescriptionError = prescriptionUploadErrorText(e)) }
+                }
+        }
+    }
+
     private suspend fun inspect(
         uri: Uri,
         fallbackContentType: String?,
@@ -1507,7 +1546,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val job = viewModelScope.launch {
             try {
                 val task = repository.uploadPrescriptionFile(
-                    orderDraftId = orderDraftId(),
+                    orderDraftId = _state.value.reuploadOrderKey ?: orderDraftId(),
                     attachment = attachment,
                     onProgress = { percent ->
                         if (!isCurrentAttempt()) return@uploadPrescriptionFile

@@ -112,6 +112,7 @@ function buildStatusDoc(serialized, orderRow = {}) {
     // file paths or refs.
     prescription_status: s.prescription_status || 'none',
     prescription_reject_reason: s.prescription_reject_reason || null,
+    prescription_reviewed_at: isoInstant(s.prescription_reviewed_at),
     lines: (s.lines || []).map((l) => ({
       product_id: l.product_id,
       product_name: l.product_name || null,

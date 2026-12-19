@@ -296,4 +296,29 @@ class OrderUpdatesTest {
         assertNull(invalid.freeAbove)
         assertNull(invalid.minimumOrder)
     }
+
+    @Test
+    fun prescriptionRejectionNotifiesOnceWithReason() {
+        val rejected = status("received").copy(
+            prescriptionStatus = "rejected",
+            prescriptionRejectReason = "blurry photo",
+            prescriptionReviewedAt = "2026-12-19T09:50:00Z",
+        )
+        val d = OrderNotifications.decide("received", rejected)
+        assertTrue(d.shouldNotify)
+        assertEquals("Prescription rejected", d.title)
+        assertTrue(d.body.contains("genuine / new prescription"))
+        assertTrue(d.body.contains("blurry photo"))
+        // Same review stamp again: no re-notify.
+        assertFalse(OrderNotifications.decide(d.persistStageKey, rejected).shouldNotify)
+        // Parser carries the fields.
+        val parsed = OrderStatusParser.parse("k", mapOf(
+            "status" to "received",
+            "prescription_status" to "rejected",
+            "prescription_reject_reason" to "blurry photo",
+            "prescription_reviewed_at" to "2026-12-19T09:50:00Z",
+        ))
+        assertTrue(parsed.isPrescriptionRejected)
+        assertEquals("blurry photo", parsed.prescriptionRejectReason)
+    }
 }

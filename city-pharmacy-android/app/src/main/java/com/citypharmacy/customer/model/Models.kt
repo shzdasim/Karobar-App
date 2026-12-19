@@ -217,6 +217,9 @@ data class OrderStatus(
     val invoiceItems: List<InvoiceItem> = emptyList(),
     /** ISO instant the customer confirmed receipt; "" = not confirmed. */
     val customerReceivedAt: String = "",
+    val prescriptionStatus: String = "",
+    val prescriptionRejectReason: String = "",
+    val prescriptionReviewedAt: String = "",
 ) {
     /** Invoice total wins over the earlier confirmed/order total. */
     fun displayTotal(fallback: Double): Double =
@@ -231,6 +234,8 @@ data class OrderStatus(
             invoiceNumber.isNotBlank()
 
     val isReceivedConfirmed: Boolean get() = customerReceivedAt.isNotBlank()
+    val isPrescriptionRejected: Boolean
+        get() = prescriptionStatus.equals("rejected", ignoreCase = true)
 
     val isPickup: Boolean get() = fulfilment.equals("pickup", ignoreCase = true)
     /** Delivered (or Collected for pickup) — review/refill moment. */

@@ -300,6 +300,7 @@ function serializePrescriptionFile(file, index) {
     size_bytes: Number(file.size_bytes) || 0,
     uploaded_at: file.uploaded_at || null,
     download_status: file.download_status || 'pending',
+    download_error: file.download_error || null,
     available: file.download_status === 'downloaded' && Boolean(file.local_path),
     is_image: String(file.content_type || '').startsWith('image/'),
     is_pdf: file.content_type === 'application/pdf',
@@ -534,8 +535,46 @@ function localStoredName(orderId, file) {
 // individual failures are recorded, not thrown, so one bad file does
 // not strand the rest — the caller decides (watcher retries, desk
 // view reports). `order` is the raw order_requests row.
-async function ensureLocalPrescriptionFiles(order, deps = {}) {
+// Per-order mutex (2026-12-19 live bug CP-2026-0003): watcher import,
+// watcher retry and desk View/Download could run ensure* concurrently
+// on the same pending row. The winner wrote the local file and deleted
+// the Firestore chunks BEFORE persisting download_status/local_path;
+// the loser then fetched a deleted manifest (or collided on the shared
+// tmp name), marked the file failed, and its unconditional UPDATE
+// overwrote the winner's downloaded row — permanently unviewable.
+// Fix: serialize per order, re-read the row inside the lock, recover
+// an orphaned deterministic local file by sha256, persist BEFORE any
+// chunk deletion, unique tmp names, never downgrade downloaded.
+const ensureLocks = new Map();
+function ensureLocalPrescriptionFiles(order, deps = {}) {
+  const key = String(order?.id ?? 'unknown');
+  const prior = ensureLocks.get(key) || Promise.resolve();
+  const run = prior.catch(() => {}).then(
+    () => ensureLocalPrescriptionFilesLocked(order, deps));
+  ensureLocks.set(key, run);
+  run.catch(() => {}).finally(() => {
+    if (ensureLocks.get(key) === run) ensureLocks.delete(key);
+  });
+  return run;
+}
+
+async function ensureLocalPrescriptionFilesLocked(order, deps = {}) {
   const db = deps.db || pool;
+  // Re-read inside the lock: a queued caller holds a stale snapshot.
+  if (order?.id) {
+    try {
+      const [rows] = await db.query(
+        'SELECT prescription_files, relay_uid, idempotency_key FROM order_requests WHERE id = ? LIMIT 1',
+        [order.id]);
+      if (rows?.length) {
+        order.prescription_files = rows[0].prescription_files;
+        if (!order.relay_uid && rows[0].relay_uid) order.relay_uid = rows[0].relay_uid;
+        if (!order.idempotency_key && rows[0].idempotency_key) {
+          order.idempotency_key = rows[0].idempotency_key;
+        }
+      }
+    } catch { /* fall back to caller's snapshot */ }
+  }
   const files = parsePrescriptionFiles(order?.prescription_files)
     .map((f) => ({ ...f }));
   if (!files.length) return { files, downloaded: 0, failed: 0 };
@@ -544,23 +583,40 @@ async function ensureLocalPrescriptionFiles(order, deps = {}) {
   let downloaded = 0;
   let failed = 0;
   let changed = false;
+  const pendingCleanups = [];
   for (const file of files) {
     const isRelay = file.relay === 'firestore' && file.upload_id;
-    if (file.download_status === 'downloaded' && file.local_path
-      && fs.existsSync(path.join(storageRoot(), ...String(file.local_path).split('/')))) {
-      // Local copy safe: retry cloud cleanup if it failed last time.
-      if (isRelay && !file.relay_cleaned_at) {
-        try {
-          await cleanupRelayUpload(file.upload_id, deps);
-          file.relay_cleaned_at = new Date().toISOString();
-          changed = true;
-        } catch { /* stale sweep retries; never fail the order */ }
-      }
+    const localExists = file.local_path
+      && fs.existsSync(path.join(storageRoot(), ...String(file.local_path).split('/')));
+    if (file.download_status === 'downloaded' && localExists) {
+      if (isRelay && !file.relay_cleaned_at) pendingCleanups.push(file);
       continue;
     }
+    // Recovery: deterministic local file from a crashed/raced import
+    // whose DB row was overwritten. Re-link only on exact sha256
+    // (relay) or size+sniff (legacy) proof — never guess.
     try {
-      // New uploads: Firestore relay (hash/size verified in reassembly).
-      // Legacy orders: Firebase Storage object, exactly as before.
+      const storedName = localStoredName(order.id, file);
+      const dest = path.join(dir, storedName);
+      if (fs.existsSync(dest)) {
+        const buf = fs.readFileSync(dest);
+        const shaOk = !isRelay || !file.sha256
+          || crypto.createHash('sha256').update(buf).digest('hex') === file.sha256;
+        if (buf.length && shaOk
+          && sniffMime(buf.subarray(0, 16)) === file.content_type) {
+          file.local_path = `prescriptions/${storedName}`;
+          file.size_bytes = buf.length;
+          file.download_status = 'downloaded';
+          file.downloaded_at = file.downloaded_at || new Date().toISOString();
+          file.download_error = null;
+          downloaded += 1;
+          changed = true;
+          if (isRelay && !file.relay_cleaned_at) pendingCleanups.push(file);
+          continue;
+        }
+      }
+    } catch { /* recovery is best-effort; normal fetch below */ }
+    try {
       const result = isRelay
         ? await resolveRelayAdapter(deps).fetchRelayUpload(file, order)
         : await adapter.download(file.storage_path);
@@ -584,30 +640,31 @@ async function ensureLocalPrescriptionFiles(order, deps = {}) {
       fs.mkdirSync(dir, { recursive: true });
       const storedName = localStoredName(order.id, file);
       const dest = path.join(dir, storedName);
-      const tmp = `${dest}.tmp-${process.pid}`;
+      const tmp = `${dest}.tmp-${process.pid}-${crypto.randomUUID()}`;
       fs.writeFileSync(tmp, buffer, { mode: 0o600 });
       fs.renameSync(tmp, dest);
+      // Verify the saved file is viewable before it counts.
+      const saved = fs.readFileSync(dest);
+      if (saved.length !== buffer.length
+        || (isRelay && file.sha256
+          && crypto.createHash('sha256').update(saved).digest('hex') !== file.sha256)) {
+        throw new Error('Saved prescription file failed verification.');
+      }
       file.local_path = `prescriptions/${storedName}`;
-      file.size_bytes = buffer.length; // actual bytes are the truth
+      file.size_bytes = buffer.length;
       file.download_status = 'downloaded';
       file.downloaded_at = new Date().toISOString();
       file.download_error = null;
       downloaded += 1;
-      // Cloud copy no longer needed once the local file is written.
-      if (isRelay && !file.relay_cleaned_at) {
-        try {
-          await cleanupRelayUpload(file.upload_id, deps);
-          file.relay_cleaned_at = new Date().toISOString();
-        } catch (cleanupErr) {
-          console.error('[customer-app] prescription relay cleanup failed '
-            + `(stale sweep will retry): ${cleanupErr.message}`);
-        }
-      }
+      if (isRelay && !file.relay_cleaned_at) pendingCleanups.push(file);
     } catch (e) {
-      file.download_status = 'failed';
-      file.local_path = null;
-      file.download_error = String(e.message || e).slice(0, 500);
-      failed += 1;
+      // Never downgrade a downloaded entry.
+      if (file.download_status !== 'downloaded' || !localExists) {
+        file.download_status = 'failed';
+        file.local_path = null;
+        file.download_error = String(e.message || e).slice(0, 500);
+        failed += 1;
+      }
     }
     changed = true;
   }
@@ -615,6 +672,25 @@ async function ensureLocalPrescriptionFiles(order, deps = {}) {
     await db.query(
       'UPDATE order_requests SET prescription_files = ?, updated_at = NOW() WHERE id = ?',
       [JSON.stringify(files), order.id]);
+    order.prescription_files = JSON.stringify(files);
+  }
+  // Chunks are deleted ONLY after downloaded+local_path is persisted.
+  let cleaned = false;
+  for (const file of pendingCleanups) {
+    if (file.download_status !== 'downloaded' || !file.local_path) continue;
+    try {
+      await cleanupRelayUpload(file.upload_id, deps);
+      file.relay_cleaned_at = new Date().toISOString();
+      cleaned = true;
+    } catch (cleanupErr) {
+      console.error('[customer-app] prescription relay cleanup failed '
+        + `(stale sweep will retry): ${cleanupErr.message}`);
+    }
+  }
+  if (cleaned) {
+    await db.query(
+      'UPDATE order_requests SET prescription_files = ?, updated_at = NOW() WHERE id = ?',
+      [JSON.stringify(files), order.id]).catch(() => {});
     order.prescription_files = JSON.stringify(files);
   }
   return { files, downloaded, failed };
