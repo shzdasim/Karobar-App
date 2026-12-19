@@ -1,5 +1,11 @@
 // City Pharmacy customer app — Firebase Storage security rules
-// (2026-12-16). Paste into Firebase console → Storage → Rules, in the
+// (2026-12-16). LEGACY ONLY since 2026-12-19: new app builds upload
+// prescriptions through the Firestore chunked relay
+// (customer_prescription_uploads in firestore.rules) because Storage
+// needs a Blaze plan / provisioned bucket. These rules are kept only
+// so orders from older app builds can still be fetched; do NOT enable
+// Storage or upgrade to Blaze for prescriptions. If Storage is
+// already enabled, paste into Firebase console → Storage → Rules, in the
 // SAME Firebase project the shop configured on the Karobar Bookers
 // page (the customer relay shares that project). Enable Storage in
 // the console first if the shop has not yet.

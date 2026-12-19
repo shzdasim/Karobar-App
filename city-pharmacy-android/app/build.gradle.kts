@@ -92,7 +92,8 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth.ktx)
     implementation(libs.firebase.firestore.ktx)
-    implementation(libs.firebase.storage) // prescription photo/PDF upload
+    // No firebase-storage: prescription uploads use the Firestore
+    // chunked relay (Storage needs a Blaze plan / provisioned bucket).
 
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)

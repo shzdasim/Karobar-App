@@ -24,9 +24,8 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-auth-ktx = { group = "com.google.firebase", name = "firebase-auth-ktx" }
 firebase-firestore-ktx = { group = "com.google.firebase", name = "firebase-firestore-ktx" }
-# Main module, not firebase-storage-ktx: KTX APIs live in the main Firebase
-# modules since BoM 32.5 and the -ktx artifacts were dropped from BoM 34.
-firebase-storage = { group = "com.google.firebase", name = "firebase-storage" }
+# No firebase-storage: prescription uploads use the Firestore chunked
+# relay (customer_prescription_uploads), so no Blaze plan is needed.
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutines" }

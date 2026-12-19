@@ -262,8 +262,9 @@ async function handleOrderData(data, relay, deps = {}) {
     return { outcome: 'held', reason: 'transient' };
   }
 
-  // Prescription files: pull the bytes from Firebase Storage (Admin
-  // SDK, deps.storage mockable in tests) into local storage now, so
+  // Prescription files: pull the bytes from the Firestore relay
+  // (legacy orders: Firebase Storage; Admin SDK, mockable in tests)
+  // into local storage now, so
   // the desk can view them without waiting on Firebase later. The
   // order is already imported and HELD until a pharmacist accepts,
   // so a download failure never loses or dispenses anything: the
@@ -275,7 +276,7 @@ async function handleOrderData(data, relay, deps = {}) {
       const loadedForRx = await svc.loadCustomerOrder(pool, result.id);
       const download = deps.downloadPrescriptions
         || ((order) => rxFiles.ensureLocalPrescriptionFiles(
-          order, { storage: deps.storage }));
+          order, { storage: deps.storage, prescriptionRelay: deps.prescriptionRelay }));
       prescriptionDownload = await download(loadedForRx.order);
     } catch (e) {
       prescriptionDownload = { downloaded: 0, failed: result.prescription_files.length };
@@ -541,6 +542,7 @@ async function restartCustomerAppWatcher(args = {}) {
 let supervisorTickInFlight = false;
 let lastProbeMs = 0;
 let lastAutoPublishAttemptMs = 0;
+let lastRxCleanupAttemptMs = 0;
 let autoPublishInFlight = false;
 
 async function probeFirebase(deps = {}) {
@@ -703,6 +705,26 @@ async function supervisorTick(deps = {}) {
         }
       }
       await checkCatalogueFreshness(deps);
+      // Hourly: sweep stale prescription relay uploads (abandoned
+      // checkouts / failed post-import cleanup). Best-effort: a
+      // failure here must never disturb order import.
+      const nowMs = deps.now ? deps.now() : Date.now();
+      if (nowMs - lastRxCleanupAttemptMs >= 60 * 60 * 1000) {
+        lastRxCleanupAttemptMs = nowMs;
+        try {
+          const cleanup = deps.cleanupStalePrescriptions
+            || (() => rxFiles.cleanupStalePrescriptionUploads(
+              { prescriptionRelay: deps.prescriptionRelay }));
+          const swept = await cleanup();
+          if (swept?.deleted) {
+            console.log('[customer-app] swept '
+              + `${swept.deleted} stale prescription relay upload(s)`);
+          }
+        } catch (e) {
+          console.error('[customer-app] stale prescription relay '
+            + 'cleanup failed:', e.message);
+        }
+      }
     }
   } catch (e) {
     stampError(`relay watcher supervisor failed: ${e.message}`);

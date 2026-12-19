@@ -67,7 +67,6 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -109,6 +108,7 @@ import com.citypharmacy.customer.model.MrpText
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.Product
+import com.citypharmacy.customer.model.PullRefreshLogic
 import com.citypharmacy.customer.model.QuantitySelection
 import com.citypharmacy.customer.model.SellOption
 import com.citypharmacy.customer.model.InfoPage
@@ -250,21 +250,53 @@ private fun CityPharmacyContent(
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
                 ResponsiveContent {
-                    when (state.screen) {
-                        Screen.HOME -> HomeScreen(state, viewModel)
-                        Screen.DEALS -> DealsScreen(state, viewModel)
-                        Screen.PRODUCTS -> ProductsScreen(state, viewModel)
-                        Screen.PRODUCT_DETAIL -> ProductDetailScreen(state, viewModel)
-                        Screen.CART -> CartScreen(state, viewModel)
-                        Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
-                        Screen.PRESCRIPTION -> PrescriptionTabScreen(state, viewModel)
-                        Screen.STATUS -> StatusScreen(state, viewModel)
-                        Screen.ORDERS -> OrdersScreen(state, viewModel)
-                        Screen.ADDRESSES -> AddressesScreen(state, viewModel)
-                        Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
-                        Screen.INFO -> InfoScreen(state, viewModel)
-                        Screen.FAVOURITES -> FavouritesScreen(viewModel)
-                        Screen.AUTH -> AuthGate(state, viewModel)
+                    // Pull-to-refresh on every main screen (Malik,
+                    // 2026-12-19): pulling down reloads the screen's
+                    // live data from the server — catalogue, deals,
+                    // shop settings, order status, account — like a
+                    // normal app, no close/restart needed. The plan
+                    // per screen lives in PullRefreshLogic; AUTH is
+                    // excluded (login/OTP form, nothing to reload).
+                    // The screen is never recreated by a refresh, so
+                    // scroll, search query, cart and form fields
+                    // survive it.
+                    val screenContent: @Composable () -> Unit = {
+                        when (state.screen) {
+                            Screen.HOME -> HomeScreen(state, viewModel)
+                            Screen.DEALS -> DealsScreen(state, viewModel)
+                            Screen.PRODUCTS -> ProductsScreen(state, viewModel)
+                            Screen.PRODUCT_DETAIL -> ProductDetailScreen(state, viewModel)
+                            Screen.CART -> CartScreen(state, viewModel)
+                            Screen.CHECKOUT -> CheckoutScreen(state, viewModel)
+                            Screen.PRESCRIPTION -> PrescriptionTabScreen(state, viewModel)
+                            Screen.STATUS -> StatusScreen(state, viewModel)
+                            Screen.ORDERS -> OrdersScreen(state, viewModel)
+                            Screen.ADDRESSES -> AddressesScreen(state, viewModel)
+                            Screen.ACCOUNT -> AccountScreen(state, viewModel, updateController)
+                            Screen.INFO -> InfoScreen(state, viewModel)
+                            Screen.FAVOURITES -> FavouritesScreen(viewModel)
+                            Screen.AUTH -> AuthGate(state, viewModel)
+                        }
+                    }
+                    if (PullRefreshLogic.isRefreshable(state.screen.name)) {
+                        CityPullToRefresh(
+                            isRefreshing = state.refreshing,
+                            onRefresh = viewModel::refreshCurrentScreen,
+                        ) {
+                            Box(Modifier.fillMaxSize()) {
+                                screenContent()
+                                state.refreshError?.let { error ->
+                                    Box(Modifier.align(Alignment.TopCenter)) {
+                                        RefreshErrorBanner(
+                                            error,
+                                            viewModel::clearRefreshError,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        screenContent()
                     }
                 }
             }
@@ -1871,13 +1903,10 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
         }
         return
     }
-    // Pull down to refresh; the live listener also updates this
+    // Pull-to-refresh is provided by the shell wrapper (App.kt
+    // routing): a pull re-reads this order from the server and
+    // re-attaches the live listener; the listener also updates this
     // screen automatically when the pharmacy changes the stage.
-    PullToRefreshBox(
-        isRefreshing = state.orderRefreshing,
-        onRefresh = { viewModel.refreshOrderStatus() },
-        modifier = Modifier.fillMaxSize(),
-    ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(CityDimens.screenPadding),
@@ -1889,10 +1918,6 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
             color = CityMuted,
             style = MaterialTheme.typography.bodySmall,
         )
-        state.orderRefreshError?.let { error ->
-            Text(error, color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium)
-        }
         // In-app stage-change banner (the local notification's twin).
         NoticeCard(state, viewModel)
         Card(
@@ -2093,7 +2118,6 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
         SecondaryButton("Order more medicines", onClick = {
             viewModel.go(Screen.PRODUCTS)
         })
-    }
     }
 }
 
@@ -2363,7 +2387,23 @@ private fun AccountDetailRow(label: String, value: String) {
     }
 }
 
+/**
+ * Centred empty/loading/error content. Scrollable on purpose: an
+ * empty state ("No orders yet", "No deals right now") must still
+ * accept the pull-to-refresh gesture, which needs a scrollable
+ * child — the minimum height keeps the nested-scroll gesture
+ * registering even when the card itself is short.
+ */
 @Composable
 fun Centered(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().padding(CityDimens.gapXl), contentAlignment = Alignment.Center) { content() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 480.dp)
+                .padding(CityDimens.gapXl),
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    }
 }

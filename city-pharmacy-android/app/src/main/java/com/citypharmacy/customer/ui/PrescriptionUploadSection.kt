@@ -173,8 +173,9 @@ fun PrescriptionUploadSection(
         }
         Text(
             "Attach up to ${PrescriptionFileRules.MAX_FILES} clear files " +
-                "(JPG, PNG, WebP or PDF, max 10 MB each). They upload privately " +
-                "for the pharmacy — no public link is created.",
+                "(JPG, PNG or WebP photo, or PDF up to 3 MB). Photos are " +
+                "compressed on your phone, then upload privately for the " +
+                "pharmacy — no public link is created.",
             fontSize = 12.sp, color = CityMuted,
         )
 

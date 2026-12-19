@@ -65,11 +65,9 @@ import com.citypharmacy.customer.model.formatRs
 fun ProductDetailScreen(state: UiState, viewModel: AppViewModel) {
     val product = state.selectedProduct
     if (product == null) {
-        Column(
-            Modifier.fillMaxSize().padding(CityDimens.screenPadding),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        // Scrollable Centered: pull-to-refresh can bring the
+        // medicine back if it was only missing from a stale load.
+        Centered {
             EmptyStateCard(
                 title = "Medicine not found",
                 body = "It may have been removed from the catalogue. Please browse again.",
@@ -87,6 +85,11 @@ fun ProductDetailScreen(state: UiState, viewModel: AppViewModel) {
     var qty by remember(product.id) { mutableStateOf(initial?.second ?: 1) }
     val existing = QuantitySelection.existingLine(state.cart, product)
     val options = product.sellOptions.sortedBy { if (it.kind == "unit") 0 else 1 }
+    // After a pull-to-refresh the product is a fresh object: keep the
+    // customer's chosen kind/quantity, but price it from the fresh
+    // sell options, never the stale option captured before the pull.
+    val effectiveOption = options.firstOrNull { it.kind == option?.kind }
+        ?: option
     val related = SearchLogic.related(product, state.catalogue.products)
 
     Column(
@@ -291,7 +294,7 @@ fun ProductDetailScreen(state: UiState, viewModel: AppViewModel) {
             ) {
                 Column {
                     Text("Quantity", style = MaterialTheme.typography.titleSmall)
-                    option?.let {
+                    effectiveOption?.let {
                         Text(
                             "${formatRs(it.price)} × $qty",
                             color = CityMuted,
@@ -336,13 +339,13 @@ fun ProductDetailScreen(state: UiState, viewModel: AppViewModel) {
 
             Button(
                 onClick = {
-                    option?.let {
+                    effectiveOption?.let {
                         viewModel.setCartQuantity(
                             product, it, qty, existing?.option?.kind,
                         )
                     }
                 },
-                enabled = product.available && option != null,
+                enabled = product.available && effectiveOption != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
                 shape = RoundedCornerShape(16.dp),
@@ -351,11 +354,11 @@ fun ProductDetailScreen(state: UiState, viewModel: AppViewModel) {
                     when {
                         !product.available -> "NOT AVAILABLE"
                         existing != null -> "UPDATE CART" +
-                            (option?.let {
+                            (effectiveOption?.let {
                                 " · ${formatRs(QuantitySelection.lineTotal(it, qty))}"
                             } ?: "")
                         else -> "ADD TO CART" +
-                            (option?.let {
+                            (effectiveOption?.let {
                                 " · ${formatRs(QuantitySelection.lineTotal(it, qty))}"
                             } ?: "")
                     },

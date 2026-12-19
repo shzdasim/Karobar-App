@@ -10,6 +10,8 @@ import com.citypharmacy.customer.data.AuthRepository
 import com.citypharmacy.customer.data.CityPharmacyRepository
 import com.citypharmacy.customer.data.PickedPrescriptionFile
 import com.citypharmacy.customer.data.PrescriptionFileRules
+import com.citypharmacy.customer.data.PrescriptionUploadException
+import com.citypharmacy.customer.data.PrescriptionUploadHandle
 import com.citypharmacy.customer.data.OrderNotifier
 import com.citypharmacy.customer.data.RefillScheduler
 import com.citypharmacy.customer.data.inspectPrescriptionFile
@@ -33,7 +35,9 @@ import com.citypharmacy.customer.model.OtpStatus
 import com.citypharmacy.customer.model.Product
 import com.citypharmacy.customer.model.InfoPage
 import com.citypharmacy.customer.model.MerchandisingParser
+import com.citypharmacy.customer.model.PullRefreshLogic
 import com.citypharmacy.customer.model.QuantitySelection
+import com.citypharmacy.customer.model.RefreshTarget
 import com.citypharmacy.customer.model.SearchLogic
 import com.citypharmacy.customer.model.SortOption
 import com.citypharmacy.customer.model.ShellLogic
@@ -58,7 +62,6 @@ import com.citypharmacy.customer.model.RefillReminders
 import com.citypharmacy.customer.model.SavedAddress
 import com.citypharmacy.customer.model.SellOption
 import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.storage.UploadTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,10 +118,12 @@ data class UiState(
     val submitError: String? = null,
     val lastOrderKey: String? = null,
     val orderStatus: OrderStatus? = null,
-    val orderRefreshing: Boolean = false,
+    /** Pull-to-refresh in flight on the current screen (spinner). */
+    val refreshing: Boolean = false,
+    /** Last pull-to-refresh failure; old data stays on screen. */
+    val refreshError: String? = null,
     /** Orders whose Mark as Received write is in flight. */
     val receivedMarkingKeys: Set<String> = emptySet(),
-    val orderRefreshError: String? = null,
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
     // ---- account (register first, then login; WhatsApp-OTP-verified) ----
@@ -222,7 +227,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val stage = fields.getOrNull(1)?.takeIf { it.isNotBlank() }
                 if (key != null && stage != null) key to stage else null
             }.toMap().toMutableMap()
-    private val uploadTasks = mutableMapOf<String, UploadTask>()
+    private val uploadTasks = mutableMapOf<String, PrescriptionUploadHandle>()
     private val uploadJobs = mutableMapOf<String, Job>()
 
     private val _state = MutableStateFlow(
@@ -256,7 +261,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Called once Firebase is confirmed configured (see MainActivity). */
     fun start() {
         if (repo != null) return
-        repo = CityPharmacyRepository()
+        repo = CityPharmacyRepository(context = appContext)
         authRepo = AuthRepository()
         viewModelScope.launch {
             // Anonymous bootstrap first: registration links credentials
@@ -883,24 +888,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun hydrateProfile() {
-        val auth = authRepo ?: return
-        viewModelScope.launch {
-            val profile = auth.loadProfile() ?: return@launch
-            _state.update { s ->
-                val account = s.account ?: return@update s
-                s.copy(
-                    account = account.copy(
-                        name = (profile["name"] as? String)?.takeIf { it.isNotBlank() }
-                            ?: account.name,
-                        email = (profile["email"] as? String)?.takeIf { it.isNotBlank() }
-                            ?: account.email,
-                        phoneE164 = account.phoneE164.ifBlank {
-                            (profile["phone_e164"] as? String) ?: ""
-                        },
-                    )
+        viewModelScope.launch { hydrateProfileNow(fromServer = false) }
+    }
+
+    /**
+     * Reads the saved profile doc into the account on screen.
+     * Returns true when a profile was actually read (pull-to-refresh
+     * uses this to tell a live read from an offline cache miss).
+     */
+    private suspend fun hydrateProfileNow(fromServer: Boolean): Boolean {
+        val auth = authRepo ?: return false
+        val profile = auth.loadProfile(fromServer) ?: return false
+        _state.update { s ->
+            val account = s.account ?: return@update s
+            s.copy(
+                account = account.copy(
+                    name = (profile["name"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: account.name,
+                    email = (profile["email"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: account.email,
+                    phoneE164 = account.phoneE164.ifBlank {
+                        (profile["phone_e164"] as? String) ?: ""
+                    },
                 )
-            }
+            )
         }
+        return true
     }
 
     private fun authFailed(e: Throwable) {
@@ -918,25 +931,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             runCatching { repository.loadCatalogue() }
-                .onSuccess { catalogue ->
-                    _state.update { state ->
-                        // Phase 3: cart survives restart. Restored once
-                        // from local storage at today's published
-                        // prices; unavailable/vanished lines drop.
-                        val restored = if (state.cart.isEmpty()) {
-                            CartPersistence.restore(
-                                prefs.getString(KEY_CART, null),
-                                catalogue.productsById,
-                            )
-                        } else {
-                            state.cart
-                        }
-                        if (restored != state.cart) persistCart(restored)
-                        state.copy(
-                            loading = false, catalogue = catalogue, cart = restored,
-                        )
-                    }
-                }
+                .onSuccess { catalogue -> applyCatalogue(catalogue) }
                 .onFailure { e ->
                     _state.update {
                         it.copy(
@@ -946,6 +941,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }
+        }
+    }
+
+    /**
+     * Swaps a freshly loaded catalogue under the current screen
+     * without losing the customer's place or work: query, sort and
+     * screen are untouched, category/brand survive unless the
+     * pharmacy stopped publishing them, and the cart keeps every
+     * line and quantity at the fresh prices (see
+     * [PullRefreshLogic.reconcileCart]). On the very first load an
+     * empty cart is restored from local storage instead (Phase 3:
+     * cart survives restart; unavailable/vanished lines drop there,
+     * because that cart was never reviewed this session).
+     */
+    private fun applyCatalogue(catalogue: Catalogue) {
+        _state.update { state ->
+            val cart = if (state.cart.isEmpty()) {
+                CartPersistence.restore(
+                    prefs.getString(KEY_CART, null),
+                    catalogue.productsById,
+                )
+            } else {
+                PullRefreshLogic.reconcileCart(state.cart, catalogue)
+            }
+            if (cart != state.cart) persistCart(cart)
+            val categories = listOf("All") + MerchandisingParser.orderedCategories(
+                catalogue.products.map { it.category }
+                    .filter { it.isNotBlank() },
+                catalogue.profile.merchandising.categoryOrder,
+            )
+            val category = PullRefreshLogic.reconcileCategory(
+                state.category, categories,
+            )
+            val brand = PullRefreshLogic.reconcileBrand(
+                state.brand,
+                SearchLogic.brands(catalogue.products, category),
+            )
+            state.copy(
+                loading = false,
+                error = null,
+                catalogue = catalogue,
+                cart = cart,
+                category = category,
+                brand = brand,
+            )
         }
     }
 
@@ -1387,7 +1427,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Removes an attachment: cancels its upload, deletes its storage object. */
+    /** Removes an attachment: cancels its upload, deletes its relay upload. */
     fun removePrescriptionFile(attachmentId: String) {
         val attachment = _state.value.prescriptionAttachments.find { it.id == attachmentId }
             ?: return
@@ -1410,7 +1450,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cancelUploadInternal(attachmentId)
     }
 
-    /** Re-uploads a failed/cancelled attachment to the same storage path. */
+    /** Re-uploads a failed/cancelled attachment (same relay upload id). */
     fun retryPrescriptionUpload(attachmentId: String) {
         val attachment = _state.value.prescriptionAttachments.find { it.id == attachmentId }
             ?: return
@@ -1459,7 +1499,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Identity of THIS attempt's task, filled in once the repository
         // returns it. Callbacks from a superseded attempt (cancel -> retry)
         // must not mutate the new attempt's state.
-        val taskRef = arrayOfNulls<UploadTask>(1)
+        val taskRef = arrayOfNulls<PrescriptionUploadHandle>(1)
         fun isCurrentAttempt(): Boolean {
             val registered = uploadTasks[attachment.id]
             return registered == null || registered === taskRef[0]
@@ -1485,7 +1525,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             current.state == PrescriptionUploadState.CANCELLED
                         ) {
                             // Removed/cancelled while finishing: do not keep
-                            // an object the customer no longer wants sent.
+                            // an upload the customer no longer wants sent.
                             deleteStorageObject(metadata.storagePath)
                         } else {
                             updateAttachment(attachment.id) {
@@ -1511,8 +1551,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             updateAttachment(attachment.id) {
                                 it.copy(
                                     state = PrescriptionUploadState.FAILED,
-                                    error = "Upload failed. Check your internet and tap Retry." +
-                                        (error.message?.let { m -> "\n($m)" } ?: ""),
+                                    error = prescriptionUploadErrorText(error),
                                 )
                             }
                         }
@@ -1536,8 +1575,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (it.state == PrescriptionUploadState.UPLOADING) {
                         it.copy(
                             state = PrescriptionUploadState.FAILED,
-                            error = "Upload failed. Check your internet and tap Retry." +
-                                (e.message?.let { m -> "\n($m)" } ?: ""),
+                            error = prescriptionUploadErrorText(e),
                         )
                     } else it
                 }
@@ -1562,6 +1600,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Specific upload error text: the repository maps every failure
+     * (too large, unreadable, upload not switched on, no connection,
+     * quota) to a customer-readable [PrescriptionUploadException];
+     * show that as-is. Anything unexpected keeps the raw detail.
+     */
+    private fun prescriptionUploadErrorText(error: Exception): String =
+        if (error is PrescriptionUploadException) {
+            error.message ?: "Prescription upload failed. Tap Retry."
+        } else {
+            "Prescription upload failed. Tap Retry, or send the " +
+                "prescription on WhatsApp." +
+                (error.message?.let { m -> "\n($m)" } ?: "")
+        }
+
     private fun deleteUploadedObject(attachment: PrescriptionAttachment) {
         attachment.metadata?.storagePath?.let { deleteStorageObject(it) }
     }
@@ -1570,8 +1623,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val repository = repo ?: return
         viewModelScope.launch {
             runCatching { repository.deletePrescriptionFile(storagePath) }
-            // Best effort: an orphaned object is unreferenced by any order
-            // and unreadable by the app; server lifecycle cleanup covers it.
+            // Best effort: an orphaned relay upload is unreferenced by any
+            // order and unreadable by other customers; the desktop stale
+            // sweep deletes it after 7 days.
         }
     }
 
@@ -1735,33 +1789,124 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------- pull-to-refresh
+
     /**
-     * Pull-to-refresh on order tracking: fetch the latest stage from
-     * the server now and re-attach the live listener, so the screen
-     * never needs an app restart to show Packed/Dispatched/Delivered.
+     * Pull-to-refresh on the current screen (Malik, 2026-12-19):
+     * reloads live data from the server — catalogue/deals/shop
+     * settings, order statuses, account — so the customer never has
+     * to close and restart the app to see fresh information. The
+     * spinner runs until every fetch in the screen's plan settles;
+     * the screen itself is never recreated, so scroll position,
+     * search query, cart, checkout form fields and prescription
+     * attachments all survive (see PullRefreshLogic). On total
+     * failure the old data stays and an honest message shows.
      */
-    fun refreshOrderStatus() {
-        val key = _state.value.selectedOrderKey
-            ?: _state.value.lastOrderKey ?: return
-        val repository = repo ?: return
-        if (_state.value.orderRefreshing) return
-        _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
+    fun refreshCurrentScreen() {
+        refresh(PullRefreshLogic.planFor(_state.value.screen.name))
+    }
+
+    fun clearRefreshError() =
+        _state.update { it.copy(refreshError = null) }
+
+    private fun refresh(plan: Set<RefreshTarget>) {
+        if (plan.isEmpty() || repo == null) return
+        if (_state.value.refreshing) return
+        _state.update { it.copy(refreshing = true, refreshError = null) }
         viewModelScope.launch {
-            try {
-                val status = repository.fetchOrderStatusOnce(key)
-                applyOrderStatus(status)
-                _state.update { it.copy(orderRefreshing = false) }
-                listenAllPlacedOrders()
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        orderRefreshing = false,
-                        orderRefreshError =
-                            "Could not refresh just now — check your internet and pull down again.",
-                    )
-                }
+            val succeeded = mutableSetOf<RefreshTarget>()
+            // Sequential on purpose: catalogue first (prices/profile),
+            // then orders, then account — each step's result is
+            // applied as soon as it lands, and one failure does not
+            // cancel the rest.
+            if (RefreshTarget.CATALOGUE in plan && refreshCatalogueNow()) {
+                succeeded += RefreshTarget.CATALOGUE
+            }
+            if (RefreshTarget.ORDERS in plan && refreshOrdersNow()) {
+                succeeded += RefreshTarget.ORDERS
+            }
+            if (RefreshTarget.ACCOUNT in plan && refreshAccountNow()) {
+                succeeded += RefreshTarget.ACCOUNT
+            }
+            _state.update {
+                it.copy(
+                    refreshing = false,
+                    refreshError = PullRefreshLogic.failureMessage(
+                        plan, succeeded,
+                    ),
+                )
             }
         }
+    }
+
+    /**
+     * Live catalogue re-read, bypassing Firestore's cache
+     * (Source.SERVER in the repository). A failed or empty read
+     * keeps the catalogue already on screen — refresh must never
+     * blank a working shop.
+     */
+    private suspend fun refreshCatalogueNow(): Boolean {
+        val repository = repo ?: return false
+        val catalogue = runCatching {
+            repository.loadCatalogue(fromServer = true)
+        }.getOrNull() ?: return false
+        if (catalogue.products.isEmpty() &&
+            _state.value.catalogue.products.isNotEmpty()
+        ) {
+            return false
+        }
+        applyCatalogue(catalogue)
+        return true
+    }
+
+    /**
+     * Re-reads every placed order's status from the server, then
+     * re-attaches the live listeners from scratch, so a listener
+     * that silently died (network change, long background) cannot
+     * strand the screen on a stale stage. With no orders placed
+     * there is nothing to fetch and the pull still completes.
+     */
+    private suspend fun refreshOrdersNow(): Boolean {
+        val repository = repo ?: return false
+        val keys = PullRefreshLogic.orderKeysToRefresh(
+            placedOrderKeys = _state.value.placedOrders.map { it.key },
+            selectedOrderKey = _state.value.selectedOrderKey,
+            lastOrderKey = _state.value.lastOrderKey,
+        )
+        var fetched = 0
+        for (key in keys) {
+            runCatching { repository.fetchOrderStatusOnce(key) }
+                .onSuccess { status ->
+                    fetched++
+                    applyOrderStatus(status)
+                }
+        }
+        restartOrderListeners()
+        return keys.isEmpty() || fetched > 0
+    }
+
+    /**
+     * Force-refreshes the account claims and re-reads the saved
+     * profile from the server. Guests have nothing to fetch; for a
+     * signed-in customer the profile read is the live check (the
+     * claims read alone can fall back to a cached token offline).
+     */
+    private suspend fun refreshAccountNow(): Boolean {
+        val auth = authRepo ?: return false
+        val fresh = runCatching {
+            auth.currentAccount(refreshClaims = true)
+        }.getOrNull()
+        if (fresh != null) {
+            _state.update {
+                it.copy(
+                    account = PullRefreshLogic.mergeAccount(
+                        it.account, fresh,
+                    ),
+                )
+            }
+        }
+        if (_state.value.account == null) return true // guest
+        return hydrateProfileNow(fromServer = true)
     }
 
     private fun listenStatus(key: String) {
@@ -1782,37 +1927,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         keys.forEach { listenStatus(it) }
     }
 
-    /** Pull-to-refresh on My Orders: refetch every placed order. */
-    fun refreshAllOrderStatuses() {
-        val repository = repo ?: return
-        if (_state.value.orderRefreshing) return
-        val keys = _state.value.placedOrders.map { it.key }
-        if (keys.isEmpty()) return
-        _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
-        viewModelScope.launch {
-            var failed = false
-            var fetched = 0
-            for (key in keys) {
-                runCatching { repository.fetchOrderStatusOnce(key) }
-                    .onSuccess { status ->
-                        fetched++
-                        applyOrderStatus(status)
-                    }
-                    .onFailure { failed = true }
-            }
-            _state.update { state ->
-                state.copy(
-                    orderRefreshing = false,
-                    orderRefreshError = if (failed && fetched == 0) {
-                        "Could not refresh just now — check your internet " +
-                            "and pull down again."
-                    } else {
-                        null
-                    },
-                )
-            }
-            listenAllPlacedOrders()
-        }
+    /**
+     * Drops every order-status listener and re-attaches fresh ones.
+     * listenStatus() alone no-ops for keys already registered, so
+     * without this a dead listener would survive every refresh.
+     */
+    private fun restartOrderListeners() {
+        statusListeners.values.forEach { it.remove() }
+        statusListeners.clear()
+        statusListener = null
+        listenAllPlacedOrders()
     }
 
     private fun persistOrderStages() {

@@ -28,7 +28,7 @@ Firestore contract:
 | `customer_order_status` | id = `idempotency_key` | desktop → app, plus one app write | `{ uid, status, reference, message, confirmed_total, invoice_no, invoice_total, discount_amount, delivery_fee, invoice_items: [{name, qty, unit_price, line_total, is_free}], customer_received_at }` (app reads its own; the only app write is `customer_received_at`) |
 | `customer_profiles` | id = uid | app → app | `{ uid, name, phone_e164, email, updated_at }` (own doc only) |
 | `customer_otp_requests` | id = requestId | app ⇄ desktop | app creates `{ uid, phone_e164, purpose: "register"\|"reset", status: "pending", created_at }`, listens to its own doc, submits `{ attempt_hash, attempt_at }`; desktop stamps `status` (`sent`/`wrong`/`failed`/`verified`/`expired`/`locked`), `customer_message`, `attempts_left`, and `reset_token` (reset only) |
-| Cloud Storage `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` | object | app → desktop | prescription JPG/PNG/WebP/PDF; `orderDraftId` **is** the `idempotency_key` |
+| `customer_prescription_uploads` | id = uploadId, `chunks/{index}` subcollection | app → desktop | prescription JPG/PNG/WebP/PDF as chunked base64 (600 KiB raw/chunk) — **no Firebase Storage / Blaze needed**; manifest carries uid/order_draft_id (= `idempotency_key`)/sha256/chunk_count/status |
 
 Catalogue row:
 `{ id, name, formulation, pack_label, brand, category, sell_options: [{kind: "unit"|"pack", label, price}], mrp_pack_price, mrp_unit_price, pack_units, availability: "available"|"not_available", image_url, requires_prescription }`
@@ -65,25 +65,37 @@ attaches prescription files by **camera** (`TakePicture` + `FileProvider`,
 no CAMERA permission), **gallery** (`PickMultipleVisualMedia` /
 `PickVisualMedia`), or **PDF picker** (`OpenMultipleDocuments` /
 `OpenDocument`, `application/pdf`). Rules, enforced on-device and mirrored
-in `storage.rules.example`:
+in `firestore.rules.example` + the desktop validator:
 
-- **Max 5 files**, each **JPG/PNG/WebP/PDF** (`image/jpeg`, `image/png`,
-  `image/webp`, `application/pdf`) and **max 10 MB** (`10 * 1024 * 1024`
-  bytes), non-empty. Invalid/extra files are reported, never silently dropped.
-- Each file uploads immediately to
-  `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` where `uid` is
-  the anonymous Firebase uid, `orderDraftId` is the order's
-  `idempotency_key` (created on first attach, persisted, reused on retry),
-  `fileId` is a per-file UUID, and `file_name` is sanitised
-  (`[A-Za-z0-9._-]`, canonical `.jpg`/`.png`/`.webp`/`.pdf` extension).
-  Storage object content-type is set, plus custom metadata
-  `order_draft_id` / `file_id` (no customer details).
+- **Max 5 files**, each **JPG/PNG/WebP/PDF**, non-empty. Invalid/extra
+  files are reported, never silently dropped.
+- **No Firebase Storage** (2026-12-19): Storage needs a Blaze plan /
+  provisioned bucket the shop does not have (uploads failed "Object does
+  not exist at location"). Bytes go through a **Firestore chunked-base64
+  relay** instead — same free plan as the order relay:
+  `customer_prescription_uploads/{uploadId}` (manifest: uid,
+  order_draft_id, file_name, content_type, size_bytes, sha256,
+  chunk_count, chunk_raw_bytes=614400, status uploading→complete,
+  created_at, expires_at) plus `chunks/{index}` docs
+  `{uid, index, data}` with 600 KiB raw bytes each (base64 doc ~800 KB,
+  under Firestore's 1 MiB limit).
+- **Images are compressed on-device**: kept as-is only when already
+  ≤2048px and ≤~1.2 MB; otherwise EXIF-rotated, scaled to 2048px and
+  JPEG-compressed (quality 82→72→62→52) toward ~1.2 MB. Picked photos up
+  to 10 MB are accepted pre-compression. **PDFs upload as-is, max 3 MB**
+  (clear error over that — attach a smaller PDF or a photo). Hard relay
+  cap **3 MB/file, max 6 chunks**.
+- `uploadId` is the per-file UUID; retry overwrites the same docs.
+  `orderDraftId` is the order's `idempotency_key` (created on first
+  attach, persisted, reused on retry); `file_name` is sanitised
+  (`[A-Za-z0-9._-]`, canonical extension — `.jpg` when recompressed).
 - UI shows a thumbnail (PDF icon for PDFs), size/type, **upload progress %**,
   and per-file **Cancel upload** (while uploading), **Retry** (failed/
-  cancelled — re-uploads to the same path), **Replace** (new fileId, old
-  object deleted best-effort) and **Remove** (cancels + deletes object
-  best-effort). Camera captures are private files, deleted on remove/replace
-  and after a successful order.
+  cancelled), **Replace** and **Remove** (relay docs deleted best-effort).
+  Failures show a specific message (too large / unreadable / upload not
+  switched on / no connection / quota), never a generic internet error
+  for a configuration problem. Camera captures are private files, deleted
+  on remove/replace and after a successful order.
 - The order cannot be placed for a narcotic cart until the reference text
   is filled, **≥1 file is `Uploaded`, and no attached file is still
   uploading/failed/cancelled**. Non-narcotic orders send
@@ -95,23 +107,29 @@ in `storage.rules.example`:
   "prescription_refs": ["Dr. Khan — 14 Dec 2026"],
   "prescription_files": [
     {
-      "storage_path": "prescriptions/<uid>/<idempotency_key>/<fileId>-prescription_20261216_075128.jpg",
-      "file_name": "prescription_20261216_075128.jpg",
+      "storage_path": "prescriptions/<uid>/<idempotency_key>/<uploadId>-prescription_20261219_075128.jpg",
+      "file_name": "prescription_20261219_075128.jpg",
       "content_type": "image/jpeg",
-      "size_bytes": 2516582,
-      "uploaded_at": "2026-12-16T07:51:28Z"
+      "size_bytes": 812345,
+      "uploaded_at": "2026-12-19T07:51:28Z",
+      "relay": "firestore",
+      "upload_id": "<uploadId>",
+      "sha256": "<hex sha256 of relayed bytes>",
+      "chunk_count": 2
     }
   ]
   ```
 
-  `size_bytes` is a number, `uploaded_at` an ISO-8601 UTC string. Desktop
-  Karobar must validate each `storage_path` is under
-  `prescriptions/{payload uid}/{idempotency_key}/` and fetch the object by
-  path with the Admin SDK; the app itself cannot read/list Storage
-  (`storage.rules.example`: own-uid create/update/delete only, read denied).
-  Orphaned objects (app killed after upload, failed deletes) are
-  unreferenced and unreadable by customers — cover them with a server-side
-  lifecycle/cleanup rule.
+  `storage_path` is now a logical identifier binding the upload to this
+  uid+draft. Desktop Karobar validates it, reassembles the chunks with
+  the Admin SDK, verifies size + sha256 + sniffed type against the
+  metadata, stores the file locally, then **deletes the cloud copy**.
+  Uploads never attached to an order are swept by the desktop after
+  7 days (`expires_at` also allows an optional Firestore TTL policy).
+  Legacy orders from older app builds (no `relay` fields) are still
+  fetched from Firebase Storage by `storage_path` when a bucket exists.
+  Firestore rules: registered + phone-verified, own uid only,
+  create/update/delete own manifest+chunks, read own doc, **no list**.
 
 Idempotency: the order doc id **is** the UUID key, and the app persists the
 key across a failed submit, so a retry can never duplicate the order on the
@@ -186,11 +204,10 @@ for the read-own rule.
      exists. Without it the app shows a "Firebase is not configured" screen
      instead of crashing.
 4. Deploy/merge the Firestore rules (above).
-5. Enable **Cloud Storage** in the same project (check the project's
-   plan/billing requirements for Storage in the Firebase console) and
-   deploy/merge `storage.rules.example`. Without Storage enabled/rules,
-   prescription uploads fail with a Retry option and narcotic orders
-   cannot be placed; non-narcotic ordering is unaffected.
+5. **No Cloud Storage / Blaze plan needed** (2026-12-19): prescription
+   uploads use the Firestore chunked relay in the rules from step 4.
+   Do not enable Storage for prescriptions. (`storage.rules.example`
+   is legacy-only, for orders placed by older app builds.)
 
 ## CI builds (Malik's rule: Android push -> Android app)
 

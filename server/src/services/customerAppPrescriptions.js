@@ -1,11 +1,29 @@
 // City Pharmacy customer app — prescription file uploads (2026-12-16).
 //
-// The Android app uploads prescription photos/PDFs to Firebase Storage
-// under prescriptions/{uid}/... (uid = its anonymous-auth uid, scoped
-// by server/storage.rules) and puts ONLY metadata on the order doc:
+// The Android app uploads prescription photos/PDFs through a Firestore
+// chunked-base64 relay (2026-12-19: Firebase Storage needs a Blaze
+// plan / provisioned bucket, which the shop does not have — uploads
+// failed "Object does not exist at location"). No paid plan needed:
+// Firestore is already the order relay.
+//
+//   customer_prescription_uploads/{uploadId}          manifest doc
+//   customer_prescription_uploads/{uploadId}/chunks/{index}
+//        { uid, index, data: base64 of <=600 KiB raw bytes }
+//   (base64 doc ~800 KB, safely under Firestore's 1 MiB doc limit)
+//
+// Images are compressed on-device (max 2048px, JPEG quality steps,
+// target <=1.2 MiB); PDFs are accepted up to 3 MiB raw. Hard relay cap
+// 3 MiB/file, max 6 chunks. The order doc carries ONLY metadata:
 //
 //   prescription_files: [{ storage_path, file_name, content_type,
-//                          size_bytes, uploaded_at }]
+//     size_bytes, uploaded_at, relay: 'firestore', upload_id,
+//     sha256, chunk_count }]
+//
+// storage_path stays the logical prescriptions/{uid}/{draft}/<file>
+// identifier (binding + local naming); relay/upload_id/sha256/
+// chunk_count say where the bytes actually are. LEGACY files without
+// relay fields are fetched from Firebase Storage exactly as before
+// (backward compat for orders placed by older app builds).
 //
 // No URLs ever: a download URL is a bearer credential for a medical
 // document, so the order payload carries a storage path and the shop
@@ -31,11 +49,21 @@
 // mechanism. Until convert, the order row's prescription_files JSON
 // is the record: metadata + download_status + local_path per file.
 //
-// The storage adapter is mockable: anything with
-// download(storagePath) -> Buffer | { buffer } works. Production
-// default is Firebase Admin Storage on the shop's Booker project
-// (bookerFirebase.ensureStorageBucket). Tests inject a mock via
-// deps.storage or __setStorageAdapterForTests().
+// Adapters are mockable. Legacy: anything with
+// download(storagePath) -> Buffer | { buffer }. Relay: anything with
+// fetchRelayUpload(file, order) -> Buffer, deleteRelayUpload(uploadId),
+// listStaleRelayUploads(cutoffIso, limit) -> [{id, created_at}].
+// Production defaults use the Admin SDK on the shop's Booker project
+// (Firestore for the relay; Storage only for legacy files). Tests
+// inject mocks via deps.storage / deps.prescriptionRelay or
+// __setStorageAdapterForTests() / __setRelayAdapterForTests().
+//
+// After a relay file is safely on local disk its Firestore chunks are
+// deleted (medical document: no reason to keep a cloud copy). Uploads
+// never attached to an order (abandoned checkout) are swept by
+// cleanupStalePrescriptionUploads() after 7 days (watcher supervisor,
+// hourly); the manifest also carries expires_at for an optional
+// Firestore TTL policy.
 'use strict';
 
 const crypto = require('crypto');
@@ -46,7 +74,18 @@ const { sniffMime, ensurePrescriptionsTable } = require('./prescriptions');
 const { storageRoot } = require('../routes/storageFiles');
 
 const MAX_PRESCRIPTION_FILES = 5;
-const MAX_PRESCRIPTION_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_PRESCRIPTION_BYTES = 10 * 1024 * 1024; // 10 MB (legacy Storage files)
+// Firestore relay limits — MUST match Android PrescriptionFileRules
+// and firestore.rules.
+const RELAY_COLLECTION = 'customer_prescription_uploads';
+const MAX_RELAY_BYTES = 3 * 1024 * 1024; // 3 MiB raw (PDF cap; images compress far below)
+const RELAY_CHUNK_RAW_BYTES = 600 * 1024; // 600 KiB raw -> ~800 KB base64 doc
+const MAX_RELAY_CHUNKS = Math.ceil(MAX_RELAY_BYTES / RELAY_CHUNK_RAW_BYTES); // 6
+const RELAY_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function relayChunkCount(sizeBytes) {
+  return Math.ceil(Number(sizeBytes) / RELAY_CHUNK_RAW_BYTES);
+}
 
 // extension -> the only content_type accepted for it.
 const ALLOWED_TYPES = {
@@ -105,6 +144,7 @@ function validatePrescriptionFiles(input, { uid } = {}) {
       field);
   }
   const seenPaths = new Set();
+  const seenUploadIds = new Set();
   return input.map((raw, idx) => {
     const at = `${field}.${idx}`;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -175,16 +215,67 @@ function validatePrescriptionFiles(input, { uid } = {}) {
         `Each prescription file must be between 1 byte and ${MAX_PRESCRIPTION_BYTES / (1024 * 1024)} MB.`,
         `${at}.size_bytes`);
     }
+    // Relay (new) vs legacy Storage (no relay fields). Anything else
+    // claiming a relay is refused — never guess where bytes live.
+    const relay = raw.relay === undefined || raw.relay === null
+      ? null : String(raw.relay).trim().toLowerCase();
+    let relayFields = { relay: null, upload_id: null, sha256: null, chunk_count: null };
+    if (relay !== null) {
+      if (relay !== 'firestore') {
+        throw reject('prescription_file_relay_invalid',
+          'prescription_files[].relay must be "firestore" when present.',
+          `${at}.relay`);
+      }
+      const uploadId = String(raw.upload_id || '').trim();
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(uploadId)) {
+        throw reject('prescription_file_upload_id_invalid',
+          'prescription_files[].upload_id is missing or malformed.',
+          `${at}.upload_id`);
+      }
+      if (seenUploadIds.has(uploadId)) {
+        throw reject('prescription_file_duplicate',
+          'The same prescription upload is attached twice.', `${at}.upload_id`);
+      }
+      seenUploadIds.add(uploadId);
+      // The logical storage_path binds the upload to this order draft:
+      // prescriptions/{uid}/{draft}/{upload_id}-{file_name}.
+      if (!segments[segments.length - 1].startsWith(`${uploadId}-`)) {
+        throw reject('prescription_file_path_invalid',
+          'storage_path must name the relay upload_id for this order draft.',
+          `${at}.storage_path`);
+      }
+      const sha256 = String(raw.sha256 || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(sha256)) {
+        throw reject('prescription_file_hash_invalid',
+          'prescription_files[].sha256 must be the hex SHA-256 of the file.',
+          `${at}.sha256`);
+      }
+      if (sizeBytes > MAX_RELAY_BYTES) {
+        throw reject('prescription_file_size_invalid',
+          `Each relayed prescription file must be ${MAX_RELAY_BYTES / (1024 * 1024)} MB or smaller `
+          + '(photos are compressed on the phone; PDFs over 3 MB must be split or re-scanned smaller).',
+          `${at}.size_bytes`);
+      }
+      const chunkCount = Number(raw.chunk_count);
+      if (!Number.isInteger(chunkCount) || chunkCount !== relayChunkCount(sizeBytes)) {
+        throw reject('prescription_file_chunk_count_invalid',
+          'prescription_files[].chunk_count does not match size_bytes.',
+          `${at}.chunk_count`);
+      }
+      relayFields = { relay, upload_id: uploadId, sha256, chunk_count: chunkCount };
+    }
     return {
       storage_path: storagePath,
       file_name: fileName,
       content_type: contentType,
       size_bytes: sizeBytes,
       uploaded_at: normalizeUploadedAt(raw.uploaded_at, `${at}.uploaded_at`),
+      ...relayFields,
       download_status: 'pending',
       local_path: null,
       downloaded_at: null,
       download_error: null,
+      relay_cleaned_at: null,
     };
   });
 }
@@ -215,10 +306,196 @@ function serializePrescriptionFile(file, index) {
   };
 }
 
-// ---- storage adapter (mockable) -----------------------------------------
+// ---- adapters (mockable) -------------------------------------------------
 let adapterOverride = null;
 function __setStorageAdapterForTests(adapter) {
   adapterOverride = adapter || null;
+}
+let relayAdapterOverride = null;
+function __setRelayAdapterForTests(adapter) {
+  relayAdapterOverride = adapter || null;
+}
+
+// Pure reassembly + verification of one relay upload. `manifest` is the
+// customer_prescription_uploads doc, `chunkDocs` its chunks subcollection
+// docs ({index, data}), `expected` the order-file metadata (+ uid /
+// orderDraftId when known). Every mismatch throws a distinct, honest
+// error — a corrupt or swapped upload must never reach the pharmacist
+// as if it were the customer's prescription. Returns the file Buffer.
+function reassembleRelayUpload(manifest, chunkDocs, expected = {}) {
+  const fail = (msg) => { throw new Error(`Prescription relay upload ${msg}`); };
+  if (!manifest || typeof manifest !== 'object') fail('manifest is missing (upload not found).');
+  if (manifest.status !== 'complete') {
+    fail(`is not complete (status: ${manifest.status || 'unknown'}).`);
+  }
+  if (expected.uid && String(manifest.uid || '') !== String(expected.uid)) {
+    fail('belongs to a different customer account.');
+  }
+  if (expected.orderDraftId
+    && String(manifest.order_draft_id || '') !== String(expected.orderDraftId)) {
+    fail('belongs to a different order draft.');
+  }
+  const sizeBytes = Number(manifest.size_bytes);
+  const chunkCount = Number(manifest.chunk_count);
+  const sha256 = String(manifest.sha256 || '').toLowerCase();
+  if (!Number.isInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > MAX_RELAY_BYTES) {
+    fail(`declares an invalid size (${manifest.size_bytes}).`);
+  }
+  if (!Number.isInteger(chunkCount) || chunkCount !== relayChunkCount(sizeBytes)
+    || chunkCount > MAX_RELAY_CHUNKS) {
+    fail(`declares an invalid chunk_count (${manifest.chunk_count}).`);
+  }
+  if (!/^[0-9a-f]{64}$/.test(sha256)) fail('declares an invalid sha256.');
+  if (expected.size_bytes != null && Number(expected.size_bytes) !== sizeBytes) {
+    fail('size does not match the order metadata.');
+  }
+  if (expected.sha256 && String(expected.sha256).toLowerCase() !== sha256) {
+    fail('hash does not match the order metadata.');
+  }
+  if (expected.chunk_count != null && Number(expected.chunk_count) !== chunkCount) {
+    fail('chunk_count does not match the order metadata.');
+  }
+  if (expected.content_type
+    && String(manifest.content_type || '') !== String(expected.content_type)) {
+    fail('content_type does not match the order metadata.');
+  }
+  if (!Array.isArray(chunkDocs) || chunkDocs.length !== chunkCount) {
+    fail(`has ${Array.isArray(chunkDocs) ? chunkDocs.length : 0} of ${chunkCount} chunks.`);
+  }
+  const byIndex = new Map();
+  for (const doc of chunkDocs) {
+    const index = Number(doc?.index);
+    if (!Number.isInteger(index) || index < 0 || index >= chunkCount) {
+      fail(`has a chunk with invalid index (${doc?.index}).`);
+    }
+    if (byIndex.has(index)) fail(`has chunk ${index} twice.`);
+    if (expected.uid && doc.uid != null && String(doc.uid) !== String(expected.uid)) {
+      fail('has a chunk belonging to a different customer account.');
+    }
+    const data = String(doc?.data || '');
+    if (!data || data.length % 4 !== 0
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+      fail(`chunk ${index} is not valid base64.`);
+    }
+    const buf = Buffer.from(data, 'base64');
+    // Strict round-trip: Buffer.from silently ignores some junk.
+    if (buf.toString('base64') !== data) fail(`chunk ${index} is not valid base64.`);
+    const expectedRaw = index === chunkCount - 1
+      ? sizeBytes - RELAY_CHUNK_RAW_BYTES * (chunkCount - 1)
+      : RELAY_CHUNK_RAW_BYTES;
+    if (buf.length !== expectedRaw) {
+      fail(`chunk ${index} is ${buf.length} bytes, expected ${expectedRaw}.`);
+    }
+    byIndex.set(index, buf);
+  }
+  const buffer = Buffer.concat(
+    Array.from({ length: chunkCount }, (_, i) => byIndex.get(i)));
+  if (buffer.length !== sizeBytes) {
+    fail(`reassembled to ${buffer.length} bytes, expected ${sizeBytes}.`);
+  }
+  const actualSha = crypto.createHash('sha256').update(buffer).digest('hex');
+  if (actualSha !== sha256) {
+    fail('failed its SHA-256 check (corrupt or tampered) — ask the customer to re-upload.');
+  }
+  return buffer;
+}
+
+// Production relay adapter: Firestore via Admin SDK (bypasses rules).
+function firestoreRelayAdapter() {
+  async function db() {
+    const bookerFirebase = require('./bookerFirebase');
+    const live = await bookerFirebase.ensureDb();
+    if (!live) {
+      const err = new Error(
+        'Firebase is not configured: configure the shop Firebase project '
+        + 'on the Bookers page first.'
+        + (bookerFirebase.getInitError()
+          ? ` (${bookerFirebase.getInitError()})` : ''));
+      err.code = 'CUSTOMER_APP_FIREBASE_NOT_CONFIGURED';
+      err.status = 503;
+      throw err;
+    }
+    return live;
+  }
+  return {
+    kind: 'firestore-relay',
+    async fetchRelayUpload(file, order) {
+      const firestore = await db();
+      const ref = firestore.collection(RELAY_COLLECTION).doc(file.upload_id);
+      const snap = await ref.get();
+      if (!snap.exists) {
+        throw new Error('Prescription relay upload manifest is missing '
+          + '(upload not found — it may have expired; ask the customer to re-upload).');
+      }
+      const chunksSnap = await ref.collection('chunks').get();
+      return reassembleRelayUpload(snap.data(),
+        chunksSnap.docs.map((d) => d.data()), {
+          uid: order?.relay_uid || null,
+          orderDraftId: order?.idempotency_key || null,
+          size_bytes: file.size_bytes,
+          sha256: file.sha256,
+          chunk_count: file.chunk_count,
+          content_type: file.content_type,
+        });
+    },
+    async deleteRelayUpload(uploadId) {
+      const firestore = await db();
+      const ref = firestore.collection(RELAY_COLLECTION).doc(uploadId);
+      const chunksSnap = await ref.collection('chunks').get();
+      const batch = firestore.batch();
+      chunksSnap.docs.forEach((d) => batch.delete(d.ref));
+      batch.delete(ref);
+      await batch.commit();
+    },
+    async listStaleRelayUploads(cutoffIso, limit) {
+      const firestore = await db();
+      const snap = await firestore.collection(RELAY_COLLECTION)
+        .where('created_at', '<', cutoffIso)
+        .limit(limit)
+        .get();
+      return snap.docs.map((d) => ({ id: d.id, created_at: d.data()?.created_at || null }));
+    },
+  };
+}
+function resolveRelayAdapter(deps = {}) {
+  return deps.prescriptionRelay || relayAdapterOverride || firestoreRelayAdapter();
+}
+
+// Delete one relay upload's cloud copy (after local import, or stale
+// sweep). Best-effort by contract of the callers that ignore failure:
+// the local file is already safe, and the stale sweep retries.
+async function cleanupRelayUpload(uploadId, deps = {}) {
+  if (!uploadId) return false;
+  await resolveRelayAdapter(deps).deleteRelayUpload(uploadId);
+  return true;
+}
+
+// Sweep relay uploads older than RELAY_STALE_MS (abandoned checkouts,
+// cancelled uploads, imported files whose cleanup failed). Bounded
+// per run; returns { scanned, deleted, failed }.
+async function cleanupStalePrescriptionUploads(deps = {}) {
+  const adapter = resolveRelayAdapter(deps);
+  if (typeof adapter.listStaleRelayUploads !== 'function') {
+    return { scanned: 0, deleted: 0, failed: 0, skipped: 'adapter-unsupported' };
+  }
+  const nowMs = deps.now ? deps.now() : Date.now();
+  const maxAgeMs = Number(deps.maxAgeMs) > 0 ? Number(deps.maxAgeMs) : RELAY_STALE_MS;
+  const cutoffIso = new Date(nowMs - maxAgeMs).toISOString();
+  const limit = Math.min(Math.max(Number(deps.limit) || 50, 1), 200);
+  const stale = await adapter.listStaleRelayUploads(cutoffIso, limit);
+  let deleted = 0;
+  let failed = 0;
+  for (const item of stale || []) {
+    try {
+      await adapter.deleteRelayUpload(item.id);
+      deleted += 1;
+    } catch (e) {
+      failed += 1;
+      console.error('[customer-app] stale prescription relay cleanup failed '
+        + `for ${item.id}:`, e.message);
+    }
+  }
+  return { scanned: (stale || []).length, deleted, failed, cutoff: cutoffIso };
 }
 
 // Production adapter: Firebase Admin Storage bucket of the shop's
@@ -241,14 +518,15 @@ function resolveAdapter(deps = {}) {
 
 function localStoredName(orderId, file) {
   const hash = crypto.createHash('sha256')
-    .update(file.storage_path).digest('hex').slice(0, 16);
+    .update(file.upload_id || file.storage_path).digest('hex').slice(0, 16);
   const ext = path.extname(String(file.file_name || '')).toLowerCase();
   const safeBase = path.basename(String(file.file_name || 'prescription'), ext)
     .replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60) || 'prescription';
   return `customer-app-${orderId}-${hash}-${safeBase}${ext}`;
 }
 
-// Download every not-yet-local file of an order into local storage,
+// Fetch every not-yet-local file of an order into local storage
+// (Firestore relay for new uploads, Firebase Storage for legacy),
 // verifying actual size + sniffed type against the claimed metadata
 // (a lying client cannot smuggle a different payload past the desk).
 // Persists per-file download_status on the order row. Returns
@@ -267,18 +545,38 @@ async function ensureLocalPrescriptionFiles(order, deps = {}) {
   let failed = 0;
   let changed = false;
   for (const file of files) {
+    const isRelay = file.relay === 'firestore' && file.upload_id;
     if (file.download_status === 'downloaded' && file.local_path
       && fs.existsSync(path.join(storageRoot(), ...String(file.local_path).split('/')))) {
+      // Local copy safe: retry cloud cleanup if it failed last time.
+      if (isRelay && !file.relay_cleaned_at) {
+        try {
+          await cleanupRelayUpload(file.upload_id, deps);
+          file.relay_cleaned_at = new Date().toISOString();
+          changed = true;
+        } catch { /* stale sweep retries; never fail the order */ }
+      }
       continue;
     }
     try {
-      const result = await adapter.download(file.storage_path);
+      // New uploads: Firestore relay (hash/size verified in reassembly).
+      // Legacy orders: Firebase Storage object, exactly as before.
+      const result = isRelay
+        ? await resolveRelayAdapter(deps).fetchRelayUpload(file, order)
+        : await adapter.download(file.storage_path);
       const buffer = Buffer.isBuffer(result) ? result : result?.buffer;
       if (!buffer || !buffer.length) {
         throw new Error('Downloaded prescription file is empty.');
       }
-      if (buffer.length > MAX_PRESCRIPTION_BYTES) {
-        throw new Error('Downloaded prescription file exceeds the 10 MB limit.');
+      if (buffer.length > (isRelay ? MAX_RELAY_BYTES : MAX_PRESCRIPTION_BYTES)) {
+        throw new Error(isRelay
+          ? 'Relayed prescription file exceeds the 3 MB limit.'
+          : 'Downloaded prescription file exceeds the 10 MB limit.');
+      }
+      if (isRelay && file.sha256
+        && crypto.createHash('sha256').update(buffer).digest('hex') !== file.sha256) {
+        throw new Error('Prescription relay upload failed its SHA-256 check '
+          + '(corrupt or tampered) — ask the customer to re-upload.');
       }
       if (sniffMime(buffer.subarray(0, 16)) !== file.content_type) {
         throw new Error('Downloaded prescription contents do not match its declared type.');
@@ -295,6 +593,16 @@ async function ensureLocalPrescriptionFiles(order, deps = {}) {
       file.downloaded_at = new Date().toISOString();
       file.download_error = null;
       downloaded += 1;
+      // Cloud copy no longer needed once the local file is written.
+      if (isRelay && !file.relay_cleaned_at) {
+        try {
+          await cleanupRelayUpload(file.upload_id, deps);
+          file.relay_cleaned_at = new Date().toISOString();
+        } catch (cleanupErr) {
+          console.error('[customer-app] prescription relay cleanup failed '
+            + `(stale sweep will retry): ${cleanupErr.message}`);
+        }
+      }
     } catch (e) {
       file.download_status = 'failed';
       file.local_path = null;
@@ -362,6 +670,15 @@ async function attachPrescriptionFilesToInvoice(order, invoiceId, deps = {}) {
 module.exports = {
   MAX_PRESCRIPTION_FILES,
   MAX_PRESCRIPTION_BYTES,
+  RELAY_COLLECTION,
+  MAX_RELAY_BYTES,
+  RELAY_CHUNK_RAW_BYTES,
+  MAX_RELAY_CHUNKS,
+  RELAY_STALE_MS,
+  relayChunkCount,
+  reassembleRelayUpload,
+  cleanupRelayUpload,
+  cleanupStalePrescriptionUploads,
   ALLOWED_TYPES,
   PrescriptionError,
   validatePrescriptionFiles,
@@ -371,4 +688,5 @@ module.exports = {
   localFilePath,
   attachPrescriptionFilesToInvoice,
   __setStorageAdapterForTests,
+  __setRelayAdapterForTests,
 };

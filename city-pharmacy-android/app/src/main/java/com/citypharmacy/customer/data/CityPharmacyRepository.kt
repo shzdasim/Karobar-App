@@ -1,5 +1,6 @@
 package com.citypharmacy.customer.data
 
+import android.content.Context
 import android.net.Uri
 import com.citypharmacy.customer.model.CartLine
 import com.citypharmacy.customer.model.Catalogue
@@ -18,12 +19,14 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
-import com.google.firebase.storage.UploadTask
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 
@@ -35,7 +38,10 @@ import java.util.UUID
 class CityPharmacyRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
-    private val storage: FirebaseStorage = FirebaseStorage.getInstance(),
+    // Application context, for reading/compressing prescription files.
+    // No Firebase Storage anywhere: prescription bytes go through the
+    // Firestore chunked relay (Storage needs a Blaze plan/bucket).
+    private val context: Context? = null,
 ) {
 
     /** Signs in anonymously (reuses the existing anonymous user if present). */
@@ -52,9 +58,17 @@ class CityPharmacyRepository(
      * ("chunk-000", "chunk-001", ...) is tried, and as a last resort the whole
      * chunks collection is read.
      */
-    suspend fun loadCatalogue(): Catalogue {
+    suspend fun loadCatalogue(fromServer: Boolean = false): Catalogue {
         ensureSignedIn()
-        val manifestSnap = db.collection(COL_MANIFEST).document(DOC_MANIFEST).get().await()
+        // Pull-to-refresh passes fromServer = true: Firestore's
+        // default get() may answer from its on-device cache, which
+        // would make a pull show the same stale catalogue (the exact
+        // "must close and restart" complaint). Source.SERVER forces
+        // a live read of the manifest and every chunk; the fresh
+        // documents also update the cache for the next cold start.
+        val source = if (fromServer) Source.SERVER else Source.DEFAULT
+        val manifestSnap = db.collection(COL_MANIFEST).document(DOC_MANIFEST)
+            .get(source).await()
         val root = manifestSnap.data ?: emptyMap()
         @Suppress("UNCHECKED_CAST")
         val manifest = (root["manifest"] as? Map<String, Any?>) ?: root
@@ -72,10 +86,11 @@ class CityPharmacyRepository(
 
         val chunkDocs = if (chunkIds != null) {
             chunkIds.mapNotNull { id ->
-                db.collection(COL_CHUNKS).document(id).get().await().data
+                db.collection(COL_CHUNKS).document(id).get(source).await().data
             }
         } else {
-            db.collection(COL_CHUNKS).get().await().documents.mapNotNull { it.data }
+            db.collection(COL_CHUNKS).get(source).await().documents
+                .mapNotNull { it.data }
         }
 
         val products = chunkDocs.flatMap { parseChunk(it) }
@@ -108,10 +123,11 @@ class CityPharmacyRepository(
         couponCode: String = "",
     ): String {
         val uid = ensureSignedIn()
-        // Defence in depth (UI + storage rules already enforce this): the
-        // order may only reference this customer's own uploads for THIS
-        // draft, at most 5, allowed types, 10 MB each. No download URL
-        // is ever written — desktop fetches by storage_path via Admin SDK.
+        // Defence in depth (UI + firestore.rules already enforce this):
+        // the order may only reference this customer's own relay uploads
+        // for THIS draft, at most 5, allowed types, 3 MB each after
+        // compression. No download URL is ever written — desktop
+        // reassembles the chunks and verifies sha256 via Admin SDK.
         require(prescriptionFiles.size <= PrescriptionFileRules.MAX_FILES) {
             "At most ${PrescriptionFileRules.MAX_FILES} prescription files per order."
         }
@@ -122,8 +138,13 @@ class CityPharmacyRepository(
             require(file.contentType in PrescriptionFileRules.ALLOWED_CONTENT_TYPES) {
                 "Unsupported prescription file type: ${file.contentType}"
             }
-            require(file.sizeBytes in 1..PrescriptionFileRules.MAX_SIZE_BYTES) {
-                "Prescription file \"${file.fileName}\" must be 10 MB or smaller."
+            require(file.sizeBytes in 1..PrescriptionFileRules.MAX_RELAY_BYTES) {
+                "Prescription file \"${file.fileName}\" must be 3 MB or smaller after compression."
+            }
+            require(file.relay == "firestore" && file.uploadId.isNotBlank() &&
+                file.sha256.matches(Regex("^[0-9a-f]{64}$")) &&
+                file.chunkCount == PrescriptionFileRules.chunkCount(file.sizeBytes)) {
+                "Prescription file \"${file.fileName}\" upload is incomplete. Please attach it again."
             }
         }
         val payload = mapOf(
@@ -170,6 +191,10 @@ class CityPharmacyRepository(
                     "content_type" to file.contentType,
                     "size_bytes" to file.sizeBytes,
                     "uploaded_at" to file.uploadedAt,
+                    "relay" to file.relay,
+                    "upload_id" to file.uploadId,
+                    "sha256" to file.sha256,
+                    "chunk_count" to file.chunkCount,
                 )
             },
         )
@@ -210,16 +235,26 @@ class CityPharmacyRepository(
     }
 
     /**
-     * Uploads one prescription file to
-     * prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}, where
-     * orderDraftId is the order's idempotency key. Progress is reported
-     * as 0..100; success yields the metadata that goes into the order
-     * document. No download URL is requested or returned. The caller
-     * owns the returned task and may cancel() it; a cancelled upload
-     * also arrives at [onFailure] (StorageException, cancelled), so the
-     * caller should ignore failures for attachments it already marked
-     * cancelled/removed. Retrying the same attachment overwrites the
-     * same storage path.
+     * Uploads one prescription file through the Firestore chunked
+     * relay (no Firebase Storage / Blaze plan needed):
+     *
+     *   customer_prescription_uploads/{uploadId}            manifest
+     *   customer_prescription_uploads/{uploadId}/chunks/{i} base64
+     *
+     * uploadId is the attachment id, so retrying the same attachment
+     * overwrites the same docs. The photo is compressed on-device
+     * first (see [preparePrescriptionBytes]); PDFs go as-is up to
+     * 3 MB. Progress is reported as 0..100; success yields the
+     * metadata that goes into the order document (logical
+     * storage_path prescriptions/{uid}/{orderDraftId}/{uploadId}-…,
+     * plus relay/upload_id/sha256/chunk_count). No download URL is
+     * requested or returned. Failures arrive at [onFailure] as
+     * [PrescriptionUploadException] with a specific customer message
+     * (too large / unreadable / rules not set up / no connection /
+     * quota) — never a generic "check your internet" for a
+     * configuration problem. Cancelling the calling coroutine (or
+     * the returned handle) stops between chunks and best-effort
+     * deletes the partial upload.
      */
     suspend fun uploadPrescriptionFile(
         orderDraftId: String,
@@ -227,49 +262,156 @@ class CityPharmacyRepository(
         onProgress: (Int) -> Unit,
         onSuccess: (PrescriptionFileMetadata) -> Unit,
         onFailure: (Exception) -> Unit,
-    ): UploadTask {
-        val uid = ensureSignedIn()
-        val storagePath =
-            "prescriptions/$uid/$orderDraftId/${attachment.id}-${attachment.fileName}"
-        val metadata = StorageMetadata.Builder()
-            .setContentType(attachment.contentType)
-            .setCustomMetadata("order_draft_id", orderDraftId)
-            .setCustomMetadata("file_id", attachment.id)
-            .build()
-        val task = storage.reference.child(storagePath)
-            .putFile(Uri.parse(attachment.uri), metadata)
-        task.addOnProgressListener { snapshot ->
-            if (snapshot.totalByteCount > 0) {
-                onProgress(
-                    (100L * snapshot.bytesTransferred / snapshot.totalByteCount)
-                        .toInt().coerceIn(0, 100)
+    ): PrescriptionUploadHandle {
+        val handle = PrescriptionUploadHandle()
+        try {
+            val uid = ensureSignedIn()
+            val appContext = context ?: throw PrescriptionUploadException(
+                "Prescription upload is not available in this build. " +
+                    "Please update the app, or send the prescription on WhatsApp."
+            )
+            onProgress(2)
+            val prepared = withContext(Dispatchers.IO) {
+                preparePrescriptionBytes(
+                    appContext, Uri.parse(attachment.uri),
+                    attachment.fileName, attachment.contentType,
                 )
             }
-        }
-        task.addOnSuccessListener { snapshot ->
+            val bytes = prepared.bytes
+            val chunks = PrescriptionFileRules.base64Chunks(bytes)
+            val sha256 = PrescriptionFileRules.sha256Hex(bytes)
+            val uploadId = attachment.id
+            val now = Instant.now()
+            val manifest = mapOf(
+                "uid" to uid,
+                "order_draft_id" to orderDraftId,
+                "file_name" to prepared.fileName,
+                "content_type" to prepared.contentType,
+                "size_bytes" to bytes.size.toLong(),
+                "sha256" to sha256,
+                "chunk_count" to chunks.size.toLong(),
+                "chunk_raw_bytes" to PrescriptionFileRules.CHUNK_RAW_BYTES.toLong(),
+                "status" to "uploading",
+                "created_at" to now.toString(),
+                "completed_at" to null,
+                // Optional Firestore TTL policy target; the desktop
+                // also sweeps stale uploads itself after 7 days.
+                "expires_at" to Timestamp(java.util.Date.from(now.plusSeconds(7L * 24 * 3600))),
+            )
+            val manifestRef = db.collection(COL_PRESCRIPTION_UPLOADS)
+                .document(uploadId)
+            manifestRef.set(manifest).await()
+            onProgress(10)
+            chunks.forEachIndexed { index, data ->
+                if (handle.cancelled) throw CancellationException("Upload cancelled")
+                manifestRef.collection("chunks").document(index.toString())
+                    .set(
+                        mapOf(
+                            "uid" to uid,
+                            "index" to index.toLong(),
+                            "data" to data,
+                            "created_at" to Instant.now().toString(),
+                        )
+                    ).await()
+                onProgress(10 + (80 * (index + 1) / chunks.size))
+            }
+            if (handle.cancelled) throw CancellationException("Upload cancelled")
+            manifestRef.update(
+                mapOf(
+                    "status" to "complete",
+                    "completed_at" to Instant.now().toString(),
+                )
+            ).await()
+            onProgress(100)
             onSuccess(
                 PrescriptionFileMetadata(
-                    storagePath = storagePath,
-                    fileName = attachment.fileName,
-                    contentType = attachment.contentType,
-                    sizeBytes = snapshot.metadata?.sizeBytes
-                        ?.takeIf { it > 0 } ?: attachment.sizeBytes,
+                    storagePath = "prescriptions/$uid/$orderDraftId/" +
+                        "$uploadId-${prepared.fileName}",
+                    fileName = prepared.fileName,
+                    contentType = prepared.contentType,
+                    sizeBytes = bytes.size.toLong(),
                     uploadedAt = Instant.now().toString(),
+                    relay = "firestore",
+                    uploadId = uploadId,
+                    sha256 = sha256,
+                    chunkCount = chunks.size,
                 )
             )
+        } catch (e: CancellationException) {
+            // Partial upload: remove the cloud copy best-effort, then
+            // let cancellation propagate (UI already shows CANCELLED).
+            withContext(NonCancellable) {
+                runCatching { deletePrescriptionUpload(attachment.id) }
+            }
+            throw e
+        } catch (e: PrescriptionUploadException) {
+            onFailure(e)
+        } catch (e: Exception) {
+            onFailure(prescriptionUploadError(e))
         }
-        task.addOnFailureListener { error -> onFailure(error) }
-        return task
+        return handle
+    }
+
+    /** Maps a Firestore failure to a specific, honest customer message. */
+    private fun prescriptionUploadError(e: Exception): PrescriptionUploadException {
+        val code = (e as? FirebaseFirestoreException)?.code
+        val message = when (code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                "The pharmacy's prescription upload is not switched on yet " +
+                    "(upload permission refused). Please tell the pharmacy, " +
+                    "or send the prescription photo on WhatsApp instead."
+            FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                "Your login session expired, so the prescription could not " +
+                    "upload. Please log in again and tap Retry."
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                "No connection to the pharmacy server. Check your internet " +
+                    "and tap Retry — the photo stays attached."
+            FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
+                "The pharmacy's upload service is over its daily limit. " +
+                    "Please try again later, or send the prescription on WhatsApp."
+            FirebaseFirestoreException.Code.INVALID_ARGUMENT ->
+                "The prescription file was refused as invalid. Please attach " +
+                    "a clear JPG/PNG/WebP photo or a PDF under 3 MB."
+            else ->
+                "Prescription upload failed" +
+                    (code?.let { " ($it)" } ?: "") +
+                    ". Tap Retry, or send the prescription on WhatsApp."
+        }
+        return PrescriptionUploadException(message, e)
     }
 
     /**
-     * Best-effort delete of an uploaded prescription object (remove /
-     * replace before the order is placed). Storage rules only allow
-     * deleting under the customer's own uid.
+     * Best-effort delete of a relay upload (remove / replace / cancel
+     * before the order is placed): manifest + every chunk doc.
+     * firestore.rules only allow deleting the customer's own upload.
+     */
+    suspend fun deletePrescriptionUpload(uploadId: String) {
+        ensureSignedIn()
+        val manifestRef = db.collection(COL_PRESCRIPTION_UPLOADS)
+            .document(uploadId)
+        val batch = db.batch()
+        for (index in 0 until PrescriptionFileRules.MAX_CHUNKS) {
+            batch.delete(manifestRef.collection("chunks").document(index.toString()))
+        }
+        batch.delete(manifestRef)
+        batch.commit().await()
+    }
+
+    /**
+     * Legacy entry point (the UI passes the metadata storage_path):
+     * the uploadId is the first segment of the file name in
+     * prescriptions/{uid}/{draft}/{uploadId}-{file_name}. Deletes the
+     * relay docs; a legacy Storage object (older app build) has no
+     * relay docs, so this is a harmless no-op for it.
      */
     suspend fun deletePrescriptionFile(storagePath: String) {
-        ensureSignedIn()
-        storage.reference.child(storagePath).delete().await()
+        val fileSegment = storagePath.substringAfterLast('/')
+        // uploadId is a UUID (contains hyphens): take the 36-char
+        // UUID prefix, not the text before the first '-'.
+        val uploadId = Regex("^([0-9a-fA-F-]{36})-")
+            .find(fileSegment)?.groupValues?.get(1) ?: return
+        deletePrescriptionUpload(uploadId)
     }
 
     /**
@@ -469,5 +611,6 @@ class CityPharmacyRepository(
         const val COL_ORDERS = "customer_orders"
         const val COL_STATUS = "customer_order_status"
         const val COL_FEEDBACK = "customer_feedback"
+        const val COL_PRESCRIPTION_UPLOADS = "customer_prescription_uploads"
     }
 }

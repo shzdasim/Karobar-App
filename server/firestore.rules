@@ -65,6 +65,21 @@
 //   already set. Every other field is shop-PC (Admin SDK) only,
 //   including the invoice snapshot (invoice_no/invoice_total/
 //   discount_amount/delivery_fee/invoice_items).
+// - customer_prescription_uploads/{uploadId} (+ /chunks/{index}):
+//   prescription photo/PDF relay WITHOUT Firebase Storage (no Blaze
+//   plan / bucket needed). REGISTERED + phone-verified only, own uid
+//   only: create/update/delete own manifest + chunks, read own doc,
+//   NO list at all. Manifest: { uid, order_draft_id, file_name,
+//   content_type (jpg/png/webp/pdf), size_bytes (1..3 MiB), sha256,
+//   chunk_count (1..6, must cover size_bytes at 600 KiB raw/chunk),
+//   chunk_raw_bytes == 614400, status uploading|complete,
+//   created_at, completed_at?, expires_at }. Chunk: { uid, index
+//   (0..5, doc id == index, < manifest chunk_count), data (base64,
+//   <=819200 chars => doc <900 KB), created_at }. The shop PC (Admin
+//   SDK) reassembles, verifies size+sha256 against the order doc,
+//   stores locally, then deletes the cloud copy; stale uploads are
+//   swept after 7 days (expires_at also allows a Firestore TTL
+//   policy on the collection if the shop enables one).
 // - Everything else: denied.
 rules_version = '2';
 service cloud.firestore {
@@ -272,6 +287,88 @@ service cloud.firestore {
       allow read: if signedIn()
         && resource.data.uid == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    // ---- Prescription relay: verified, own uid only, no list -----
+    // Chunked base64 in Firestore instead of Firebase Storage, so
+    // prescription upload works on the free (Spark) plan. The shop
+    // PC reads/deletes via Admin SDK (bypasses these rules).
+    function validPrescriptionManifest() {
+      return request.resource.data.keys().hasOnly(
+               ['uid', 'order_draft_id', 'file_name', 'content_type',
+                'size_bytes', 'sha256', 'chunk_count', 'chunk_raw_bytes',
+                'status', 'created_at', 'completed_at', 'expires_at'])
+        && request.resource.data.keys().hasAll(
+               ['uid', 'order_draft_id', 'file_name', 'content_type',
+                'size_bytes', 'sha256', 'chunk_count', 'chunk_raw_bytes',
+                'status', 'created_at', 'expires_at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.order_draft_id is string
+        && request.resource.data.order_draft_id.size() >= 8
+        && request.resource.data.order_draft_id.size() <= 128
+        && request.resource.data.order_draft_id.matches('^[A-Za-z0-9_-]+$')
+        && request.resource.data.file_name is string
+        && request.resource.data.file_name.size() >= 1
+        && request.resource.data.file_name.size() <= 255
+        && request.resource.data.content_type in
+             ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && request.resource.data.size_bytes is int
+        && request.resource.data.size_bytes >= 1
+        && request.resource.data.size_bytes <= 3145728
+        && request.resource.data.sha256 is string
+        && request.resource.data.sha256.matches('^[0-9a-f]{64}$')
+        && request.resource.data.chunk_raw_bytes == 614400
+        && request.resource.data.chunk_count is int
+        && request.resource.data.chunk_count >= 1
+        && request.resource.data.chunk_count <= 6
+        && request.resource.data.chunk_count * 614400
+             >= request.resource.data.size_bytes
+        && (request.resource.data.chunk_count - 1) * 614400
+             < request.resource.data.size_bytes
+        && request.resource.data.status in ['uploading', 'complete']
+        && request.resource.data.created_at is string
+        && request.resource.data.created_at.size() <= 40
+        && (!('completed_at' in request.resource.data)
+            || request.resource.data.completed_at == null
+            || (request.resource.data.completed_at is string
+                && request.resource.data.completed_at.size() <= 40))
+        && request.resource.data.expires_at is timestamp
+        && request.resource.size() < 8192;
+    }
+    match /customer_prescription_uploads/{uploadId} {
+      allow get: if signedIn() && resource.data.uid == request.auth.uid;
+      allow list: if false;
+      allow create: if anyPhoneVerified() && validPrescriptionManifest();
+      // Retry overwrites the same uploadId; uid can never change hands.
+      allow update: if anyPhoneVerified()
+        && resource.data.uid == request.auth.uid
+        && validPrescriptionManifest();
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    match /customer_prescription_uploads/{uploadId}/chunks/{chunkId} {
+      allow get: if signedIn() && resource.data.uid == request.auth.uid;
+      allow list: if false;
+      allow create, update: if anyPhoneVerified()
+        && (resource == null || resource.data.uid == request.auth.uid)
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'index', 'data', 'created_at'])
+        && request.resource.data.keys().hasAll(
+             ['uid', 'index', 'data', 'created_at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.index is int
+        && request.resource.data.index >= 0
+        && request.resource.data.index <= 5
+        && chunkId == string(request.resource.data.index)
+        && request.resource.data.data is string
+        && request.resource.data.data.size() >= 4
+        && request.resource.data.data.size() <= 819200
+        && request.resource.data.created_at is string
+        && request.resource.data.created_at.size() <= 40
+        && request.resource.size() < 900000
+        && get(/databases/$(database)/documents/customer_prescription_uploads/$(uploadId)).data.uid == request.auth.uid
+        && request.resource.data.index
+             < get(/databases/$(database)/documents/customer_prescription_uploads/$(uploadId)).data.chunk_count;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
     // ---- Everything else denied ----------------------------------

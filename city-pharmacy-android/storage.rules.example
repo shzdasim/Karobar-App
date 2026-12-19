@@ -1,3 +1,8 @@
+// LEGACY ONLY since 2026-12-19: new app builds upload prescriptions
+// through the Firestore chunked relay (customer_prescription_uploads
+// in firestore.rules.example) because Firebase Storage needs a Blaze
+// plan / provisioned bucket. Do NOT enable Storage or upgrade to
+// Blaze for prescriptions; these rules only serve older app builds.
 rules_version = '2';
 // SUGGESTED Cloud Storage rules for prescription uploads — review/merge
 // with any existing rules in the same Firebase project before deploying.

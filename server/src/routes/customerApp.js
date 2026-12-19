@@ -167,15 +167,22 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         firestore_rules: firestoreRules,
         storage_rules: storageRules,
         // Prescription upload contract for the Android app: files go
-        // to Firebase Storage under prescriptions/{uid}/, the order
-        // doc carries metadata only (never a URL).
+        // through the Firestore chunked relay (no Firebase Storage /
+        // Blaze needed); the order doc carries metadata only (never
+        // a URL). Legacy Storage uploads are still imported.
         prescription_upload: {
+          relay: 'firestore',
+          relay_collection: 'customer_prescription_uploads',
           storage_path_prefix: 'prescriptions/{uid}/',
           max_files: 5,
-          max_bytes_per_file: 10 * 1024 * 1024,
+          max_bytes_per_file: 3 * 1024 * 1024,
+          max_pdf_bytes: 3 * 1024 * 1024,
+          image_max_dimension_px: 2048,
+          chunk_raw_bytes: 600 * 1024,
           content_types: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
           metadata_fields: ['storage_path', 'file_name', 'content_type',
-            'size_bytes', 'uploaded_at'],
+            'size_bytes', 'uploaded_at', 'relay', 'upload_id', 'sha256',
+            'chunk_count'],
         },
       });
     } catch (e) { return next(e); }

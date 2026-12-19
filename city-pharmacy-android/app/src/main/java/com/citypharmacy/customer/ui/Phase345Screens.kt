@@ -66,7 +66,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1260,9 +1259,6 @@ fun OrdersScreen(state: UiState, viewModel: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             NoticeCard(state, viewModel)
-            state.orderRefreshError?.let {
-                Text(it, color = MaterialTheme.colorScheme.error)
-            }
             dueReminders.forEach { reminder ->
                 Surface(color = CityGoldSoft, shape = RoundedCornerShape(14.dp)) {
                     Row(
@@ -1293,11 +1289,11 @@ fun OrdersScreen(state: UiState, viewModel: AppViewModel) {
                 }
             }
         }
-        PullToRefreshBox(
-            isRefreshing = state.orderRefreshing,
-            onRefresh = { viewModel.refreshAllOrderStatuses() },
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
+        // Pull-to-refresh comes from the shell wrapper (App.kt
+        // routing): a pull re-reads every order from the server and
+        // re-attaches the live listeners. The empty state is
+        // scrollable (Centered) so it can be pulled too.
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.placedOrders.isEmpty()) {
                 Centered {
                     EmptyStateCard(

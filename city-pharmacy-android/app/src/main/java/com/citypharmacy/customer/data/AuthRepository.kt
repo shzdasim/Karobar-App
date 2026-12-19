@@ -14,6 +14,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
 
@@ -289,11 +290,17 @@ class AuthRepository(
         ).await()
     }
 
-    /** Loads the profile doc to prefill name/email; null when absent. */
-    suspend fun loadProfile(): Map<String, Any?>? {
+    /**
+     * Loads the profile doc to prefill name/email; null when absent.
+     * Pull-to-refresh passes [fromServer] so the read cannot be
+     * answered from Firestore's on-device cache.
+     */
+    suspend fun loadProfile(fromServer: Boolean = false): Map<String, Any?>? {
         val uid = auth.currentUser?.uid ?: return null
         return runCatching {
-            db.collection(COL_PROFILES).document(uid).get().await().data
+            db.collection(COL_PROFILES).document(uid)
+                .get(if (fromServer) Source.SERVER else Source.DEFAULT)
+                .await().data
         }.getOrNull()
     }
 

@@ -29,13 +29,21 @@ package com.citypharmacy.customer.model
  *    lines: [{ product_id, sell_kind: "unit"|"pack", qty }],
  *    prescription_refs: [String],
  *    prescription_files: [{ storage_path, file_name, content_type,
- *                           size_bytes, uploaded_at }] }
+ *                           size_bytes, uploaded_at, relay, upload_id,
+ *                           sha256, chunk_count }] }
  *
- * Prescription files (controlled/narcotic lines only) are uploaded to
- * Cloud Storage at prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}
- * where orderDraftId IS the idempotency_key. The order doc carries the
- * metadata above only — never a public/download URL. Desktop Karobar
- * fetches the object by storage_path with the Admin SDK.
+ * Prescription files (controlled/narcotic lines only) are uploaded
+ * through a Firestore chunked-base64 relay
+ * (customer_prescription_uploads/{uploadId} + chunks subcollection —
+ * no Firebase Storage / Blaze plan needed; images compressed
+ * on-device, PDFs up to 3 MB). storage_path is the logical
+ * prescriptions/{uid}/{orderDraftId}/{uploadId}-{file_name} identifier
+ * binding the upload to this draft (orderDraftId IS the
+ * idempotency_key); relay/upload_id/sha256/chunk_count say where the
+ * bytes are and how the desktop verifies them. The order doc carries
+ * the metadata above only — never a public/download URL. Desktop
+ * Karobar reassembles the chunks with the Admin SDK, verifies
+ * size+sha256, stores the file locally and deletes the cloud copy.
  *
  * Stock quantity is NEVER sent or shown — availability only.
  */
@@ -134,11 +142,15 @@ enum class Fulfilment(val wire: String, val paymentMethod: String, val label: St
 
 /** One uploaded prescription file, as carried in the order payload. */
 data class PrescriptionFileMetadata(
-    val storagePath: String,   // prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}
-    val fileName: String,      // sanitised name, canonical extension (.jpg/.png/.webp/.pdf)
+    val storagePath: String,   // logical: prescriptions/{uid}/{orderDraftId}/{uploadId}-{file_name}
+    val fileName: String,      // sanitised name, canonical extension (.jpg if recompressed)
     val contentType: String,   // image/jpeg | image/png | image/webp | application/pdf
-    val sizeBytes: Long,
+    val sizeBytes: Long,       // relayed bytes (after compression)
     val uploadedAt: String,    // ISO-8601 UTC instant, e.g. 2026-12-16T07:51:28Z
+    val relay: String = "firestore",
+    val uploadId: String = "", // customer_prescription_uploads doc id (= attachment id)
+    val sha256: String = "",   // hex SHA-256 of the relayed bytes
+    val chunkCount: Int = 0,
 )
 
 enum class PrescriptionUploadState { UPLOADING, UPLOADED, FAILED, CANCELLED }
