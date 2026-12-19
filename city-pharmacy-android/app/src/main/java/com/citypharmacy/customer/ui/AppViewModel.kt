@@ -1645,7 +1645,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * quota) to a customer-readable [PrescriptionUploadException];
      * show that as-is. Anything unexpected keeps the raw detail.
      */
-    private fun prescriptionUploadErrorText(error: Exception): String =
+    private fun prescriptionUploadErrorText(error: Throwable): String =
         if (error is PrescriptionUploadException) {
             error.message ?: "Prescription upload failed. Tap Retry."
         } else {
