@@ -109,9 +109,10 @@ class UpdateController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Show the real reason (rate limit vs server vs network);
+                // never blame the customer's internet by default.
                 state = UpdateUiState.Failed(
-                    "Could not check for updates. Please check your internet " +
-                        "connection and try again.",
+                    e.message ?: AppUpdate.checkErrorText(null),
                     retryInfo = null,
                 )
             }

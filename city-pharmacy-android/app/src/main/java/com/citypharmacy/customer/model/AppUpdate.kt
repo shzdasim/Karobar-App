@@ -43,6 +43,78 @@ object AppUpdate {
 
     const val APK_ASSET_NAME = "CityPharmacy-Android.apk"
 
+    /**
+     * Primary update source: the release's expanded-assets page on
+     * github.com. The unauthenticated GitHub API above allows only
+     * 60 requests/hour PER IP ADDRESS — on Pakistani carrier NAT many
+     * customers share one IP, so the API check dies with HTTP 403
+     * "rate limit exceeded" while the customer's internet is fine
+     * (seen live 2026-12-19, app 1.0.28). github.com pages are not
+     * under that API quota, and this fragment lists every asset with
+     * its versioned name (CityPharmacy-Android-1.0.30.apk) and the
+     * stable asset's sha256 digest — everything the check needs.
+     */
+    const val EXPANDED_ASSETS_URL =
+        "https://github.com/shzdasim/Karobar-App/releases/expanded_assets/" +
+            "city-pharmacy-android-latest"
+
+    /** Stable APK the QR poster points at; always the newest build. */
+    const val STABLE_APK_URL =
+        "https://github.com/shzdasim/Karobar-App/releases/download/" +
+            "city-pharmacy-android-latest/CityPharmacy-Android.apk"
+
+    private val VERSIONED_APK_PATTERN =
+        Regex("""CityPharmacy-Android-(\d+\.\d+\.\d+)\.apk""")
+
+    private val STABLE_DIGEST_PATTERN = Regex(
+        """aria-label="Copy to clipboard digest for CityPharmacy-Android\.apk"[^>]*""" +
+            """value="(sha256:[0-9a-fA-F]{64})""""
+    )
+
+    /**
+     * Parses the expanded-assets HTML fragment. Returns null when the
+     * versioned APK asset or the stable download link is absent (page
+     * shape changed) so the caller can fall back to the API. The digest
+     * is read only from the stable asset's own copy-button label, never
+     * guessed from another asset. Never throws.
+     */
+    fun parseExpandedAssets(html: String?): AppUpdateInfo? {
+        if (html.isNullOrBlank()) return null
+        if (!html.contains("/releases/download/city-pharmacy-android-latest/$APK_ASSET_NAME")) {
+            return null
+        }
+        val versionText = VERSIONED_APK_PATTERN.find(html)?.groupValues?.get(1)
+            ?: return null
+        val version = versionFromText(versionText) ?: return null
+        return AppUpdateInfo(
+            versionName = version.first,
+            versionCode = version.second,
+            whatsNew = "",
+            apkUrl = STABLE_APK_URL,
+            apkSizeBytes = null,
+            apkDigest = STABLE_DIGEST_PATTERN.find(html)?.groupValues?.get(1),
+        )
+    }
+
+    /**
+     * Honest customer wording for a failed update check. A GitHub rate
+     * limit is NOT the customer's internet and must never be reported
+     * as such.
+     */
+    fun checkErrorText(httpStatus: Int?): String = when {
+        httpStatus == 403 || httpStatus == 429 ->
+            "The update service is busy right now (GitHub rate limit, " +
+                "HTTP $httpStatus). Your internet is fine — please try " +
+                "again in a few minutes, or scan the shop QR code to " +
+                "install the latest version directly."
+        httpStatus != null ->
+            "Could not check for updates (server answered HTTP " +
+                "$httpStatus). Please try again in a few minutes."
+        else ->
+            "Could not reach the update service. Please check your " +
+                "internet connection and try again."
+    }
+
     private const val MAX_WHATS_NEW_CHARS = 2_000
 
     private val VERSION_PATTERN = Regex("""(\d+)\.(\d+)\.(\d+)""")

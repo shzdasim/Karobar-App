@@ -54,14 +54,46 @@ object AppUpdater {
      * silent start-up check swallows it.
      */
     suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
-        val connection = openGet(AppUpdate.RELEASE_API_URL)
+        // Primary: expanded-assets page (github.com, no API rate limit).
+        // One retry after a short pause for a transient network blip.
+        var lastStatus: Int? = null
+        repeat(2) { attempt ->
+            try {
+                val (status, body) = fetchText(AppUpdate.EXPANDED_ASSETS_URL)
+                lastStatus = status
+                if (status in 200..299) {
+                    AppUpdate.parseExpandedAssets(body)?.let { return@withContext it }
+                }
+            } catch (e: IOException) {
+                if (attempt == 1) lastStatus = null
+            }
+            if (attempt == 0) Thread.sleep(1_000)
+        }
+        // Fallback: GitHub API (60/hour/IP unauthenticated — may 403 on
+        // shared carrier IPs; that is reported honestly, never as the
+        // customer's internet).
+        try {
+            val (status, body) = fetchText(AppUpdate.RELEASE_API_URL)
+            lastStatus = status
+            if (status in 200..299) {
+                return@withContext AppUpdate.parseRelease(body)
+            }
+        } catch (e: IOException) {
+            if (lastStatus == null) throw IOException(AppUpdate.checkErrorText(null))
+        }
+        throw IOException(AppUpdate.checkErrorText(lastStatus))
+    }
+
+    private fun fetchText(url: String): Pair<Int, String> {
+        val connection = openGet(url)
         try {
             val status = connection.responseCode
-            if (status !in 200..299) {
-                throw IOException("Update check failed (HTTP $status).")
+            val body = if (status in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                ""
             }
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            AppUpdate.parseRelease(body)
+            return status to body
         } finally {
             connection.disconnect()
         }

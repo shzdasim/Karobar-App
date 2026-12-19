@@ -124,6 +124,51 @@ class AppUpdateTest {
         assertTrue(capped.endsWith("…"))
     }
 
+    // Trimmed shape of the live expanded-assets fragment for the
+    // 1.0.30 release (fetched 2026-12-19): versioned APK + AAB assets,
+    // stable APK with its digest copy-button. The AAB digest differs
+    // and must never be picked up for the APK.
+    private val expandedAssetsHtml = """
+        <a href="/shzdasim/Karobar-App/releases/download/city-pharmacy-android-latest/CityPharmacy-Android-1.0.30.aab"><span>CityPharmacy-Android-1.0.30.aab</span></a>
+        <clipboard-copy aria-label="Copy to clipboard digest for CityPharmacy-Android-1.0.30.aab" type="button" value="sha256:9b25babbfd8c34c71b70f0a4b0cd0ce3caf29262f90e5e116331c58f2a522627"></clipboard-copy>
+        <a href="/shzdasim/Karobar-App/releases/download/city-pharmacy-android-latest/CityPharmacy-Android-1.0.30.apk"><span>CityPharmacy-Android-1.0.30.apk</span></a>
+        <a href="/shzdasim/Karobar-App/releases/download/city-pharmacy-android-latest/CityPharmacy-Android.apk" rel="nofollow"><span class="text-bold">CityPharmacy-Android.apk</span></a>
+        <clipboard-copy id="clipboard-button-sha256:81f1e6cc" aria-label="Copy to clipboard digest for CityPharmacy-Android.apk" type="button" value="sha256:81f1e6ccdeec08d915e6d179336d91bba427ff08a564d4ee59d4764a4affea9f"></clipboard-copy>
+    """.trimIndent()
+
+    @Test fun parsesExpandedAssetsLiveShape() {
+        val info = AppUpdate.parseExpandedAssets(expandedAssetsHtml)!!
+        assertEquals("1.0.30", info.versionName)
+        assertEquals(30L, info.versionCode)
+        assertEquals(AppUpdate.STABLE_APK_URL, info.apkUrl)
+        assertEquals(
+            "sha256:81f1e6ccdeec08d915e6d179336d91bba427ff08a564d4ee59d4764a4affea9f",
+            info.apkDigest,
+        )
+        assertTrue(AppUpdate.isUpdateAvailable(28L, info))
+        assertFalse(AppUpdate.isUpdateAvailable(30L, info))
+    }
+
+    @Test fun expandedAssetsRejectsUnusablePages() {
+        assertNull(AppUpdate.parseExpandedAssets(null))
+        assertNull(AppUpdate.parseExpandedAssets(""))
+        assertNull(AppUpdate.parseExpandedAssets("<html>rate limited</html>"))
+        // Versioned asset without the stable link: fall back to API.
+        assertNull(
+            AppUpdate.parseExpandedAssets(
+                """<a href="/x/CityPharmacy-Android-1.0.30.apk">a</a>"""
+            )
+        )
+    }
+
+    @Test fun checkErrorTextIsHonest() {
+        assertTrue(AppUpdate.checkErrorText(403).contains("rate limit"))
+        assertTrue(AppUpdate.checkErrorText(403).contains("internet is fine"))
+        assertTrue(AppUpdate.checkErrorText(429).contains("rate limit"))
+        assertTrue(AppUpdate.checkErrorText(500).contains("HTTP 500"))
+        assertTrue(AppUpdate.checkErrorText(null).contains("internet"))
+    }
+
     @Test fun digestVerification() {
         // sha256("") — the fixture digest above.
         val emptyHash = AppUpdate.sha256Hex(ByteArray(0))
