@@ -90,8 +90,15 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 const MESSAGES = {
   sent: 'We sent a 6-digit code to your WhatsApp. Enter it within 5 minutes.',
   whatsappDown: 'We could not send the code because the shop WhatsApp is '
-    + 'disconnected or the shop computer is offline. Please try again in '
-    + 'a few minutes, or call City Pharmacy.',
+    + 'disconnected. Please try again in a few minutes, or call City Pharmacy.',
+  whatsappReconnecting: 'The shop WhatsApp is reconnecting — your code '
+    + 'will arrive on WhatsApp shortly. Please keep this screen open.',
+  whatsappNotRegistered: 'This mobile number does not appear to be on '
+    + 'WhatsApp. Please check the number, or call City Pharmacy.',
+  whatsappSendFailed: 'WhatsApp could not deliver your code. Please '
+    + 'request a new code, or call City Pharmacy.',
+  shopSystemDown: 'The shop system is temporarily unable to send codes. '
+    + 'Please try again in a few minutes, or call City Pharmacy.',
   desktopOffline: 'This code request expired because the shop computer '
     + 'was offline. Please request a new code.',
   invalidPhone: 'Enter a valid Pakistani mobile number (e.g. 0300 1234567).',
@@ -159,6 +166,23 @@ function hashesEqual(a, b) {
   return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 }
 
+// Distinct customer errors: not_connected is provably pre-dispatch
+// (safe to hold + retry); a not-on-WhatsApp answer needs a different
+// customer action than a disconnected shop; anything else from a
+// live sidecar is ambiguous and must never auto-retry (the message
+// may already have gone out).
+function classifySendFailure(result) {
+  const status = String(result?.status || '');
+  const message = String(result?.message || '');
+  if (status === 'not_connected' || /not connected|disconnected/i.test(message)) {
+    return { code: 'whatsapp_unavailable', retryable: true, customerMessage: MESSAGES.whatsappDown };
+  }
+  if (/not.*(on|registered).*whatsapp|no whatsapp|invalid.*(number|phone|jid)/i.test(message)) {
+    return { code: 'whatsapp_not_registered', retryable: false, customerMessage: MESSAGES.whatsappNotRegistered };
+  }
+  return { code: 'whatsapp_send_failed', retryable: false, customerMessage: MESSAGES.whatsappSendFailed };
+}
+
 // deps: { db, auth, sendWhatsAppMessage, now, generateCode, logger,
 //         retryBaseMs } — db/auth/send injectable for tests; production
 // defaults resolve lazily (bookerFirebase Admin app + whatsappAgent)
@@ -168,6 +192,27 @@ function createCustomerOtpService(deps = {}) {
   const makeCode = deps.generateCode || generateCode;
   const log = deps.logger || console;
   const retryBaseMs = deps.retryBaseMs ?? RETRY_BASE_MS;
+  // Brief WhatsApp reconnect hold: retry pre-dispatch failures for
+  // ~70s total, well inside the 5-minute code TTL / 10-minute
+  // pending window. Injectable so tests never really wait.
+  const sendRetryDelaysMs = deps.sendRetryDelaysMs ?? [10 * 1000, 20 * 1000, 40 * 1000];
+  const sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const health = {
+    listener_error: null, listener_error_at: null,
+    last_error: null, last_error_at: null,
+    last_success_at: null, last_sent_at: null, last_verified_at: null,
+  };
+  function stampHealthError(message) {
+    health.last_error = String(message || 'unknown error');
+    health.last_error_at = new Date().toISOString();
+  }
+  function markHealthSuccess(kind) {
+    health.last_success_at = new Date().toISOString();
+    health.last_error = null; health.last_error_at = null;
+    health.listener_error = null; health.listener_error_at = null;
+    if (kind === 'sent') health.last_sent_at = health.last_success_at;
+    if (kind === 'verified') health.last_verified_at = health.last_success_at;
+  }
 
   let started = false;
   let unsubscribe = null;
@@ -341,48 +386,85 @@ function createCustomerOtpService(deps = {}) {
     }
 
     // Secret first, then send, then stamp. The code itself is only in
-    // memory and in the WhatsApp message.
-    const code = makeCode();
-    const expiresMs = nowMs + CODE_TTL_MS;
-    await secretRef.set({
-      expected_hash: hashOtp(requestId, code),
-      expires_at: iso(expiresMs),
-      attempts: 0,
-      uid,
-      phone,
-      purpose,
-      account_uid: accountUid,
-      created_at: iso(nowMs),
-    });
-
-    let result;
-    try {
-      result = await resolveSend()({
+    // memory and in the WhatsApp message. A provably pre-dispatch
+    // failure (shop WhatsApp reconnecting) holds the request pending
+    // and retries with a fresh code inside the TTL instead of
+    // failing the customer instantly (2026-12-19).
+    let result = null;
+    let failure = null;
+    let code = null;
+    let expiresMs = null;
+    for (let attempt = 0; attempt <= sendRetryDelaysMs.length; attempt += 1) {
+      code = makeCode();
+      expiresMs = now() + CODE_TTL_MS;
+      await secretRef.set({
+        expected_hash: hashOtp(requestId, code),
+        expires_at: iso(expiresMs),
+        attempts: 0,
+        uid,
         phone,
-        message: otpMessage(code, purpose),
-        sensitive: true,
+        purpose,
+        account_uid: accountUid,
+        created_at: iso(now()),
       });
-    } catch (e) {
-      result = { ok: false, status: 'failed', message: e.message };
+      try {
+        result = await resolveSend()({
+          phone,
+          message: otpMessage(code, purpose),
+          sensitive: true,
+        });
+      } catch (e) {
+        result = { ok: false, status: 'failed', message: e.message };
+      }
+      if (result?.ok) break;
+      failure = classifySendFailure(result);
+      if (!failure.retryable || attempt >= sendRetryDelaysMs.length) break;
+      await stamp(db, requestId, {
+        status: 'pending',
+        error_code: 'whatsapp_reconnecting',
+        customer_message: MESSAGES.whatsappReconnecting,
+      }).catch(() => {});
+      log.log(`[customer-otp] WhatsApp reconnecting, holding request `
+        + `${requestId} (retry ${attempt + 1}/${sendRetryDelaysMs.length})`);
+      await sleep(sendRetryDelaysMs[attempt]);
+      // Customer may have abandoned / request may have expired while
+      // held: never send a code nobody is waiting for.
+      const fresh = await db.collection(COLLECTIONS.requests).doc(requestId).get();
+      if (!fresh.exists || fresh.data()?.status !== 'pending') {
+        await secretRef.delete().catch(() => {});
+        return { outcome: 'skipped', reason: 'request-no-longer-pending' };
+      }
+      if (createdMs != null && now() - createdMs > STALE_PENDING_MS) {
+        await secretRef.delete().catch(() => {});
+        await stamp(db, requestId, {
+          status: 'expired', error_code: 'desktop_offline',
+          customer_message: MESSAGES.desktopOffline,
+        });
+        return { outcome: 'expired', code: 'desktop_offline' };
+      }
     }
     if (!result?.ok) {
       // No live code may survive an undelivered send.
       await secretRef.delete().catch(() => {});
       log.log(`[customer-otp] send failed for request ${requestId}: `
-        + `${result?.status || 'failed'}`);
-      return failRequest(db, requestId, 'whatsapp_unavailable',
-        MESSAGES.whatsappDown);
+        + `${result?.status || 'failed'} (${failure.code})`);
+      stampHealthError(`OTP WhatsApp send failed: ${failure.code}`);
+      return failRequest(db, requestId, failure.code, failure.customerMessage);
     }
+    const sentMs = now();
+    expiresMs = sentMs + CODE_TTL_MS;
+    await secretRef.set({ expires_at: iso(expiresMs) }, { merge: true });
 
     await stamp(db, requestId, {
       status: 'sent',
       customer_message: MESSAGES.sent,
-      sent_at: iso(nowMs),
+      sent_at: iso(sentMs),
       expires_at: iso(expiresMs),
       attempts_left: MAX_ATTEMPTS,
       error_code: null,
       retry_after_seconds: null,
     });
+    markHealthSuccess('sent');
     log.log(`[customer-otp] code sent (${purpose}) request ${requestId}`);
     return { outcome: 'sent' };
   }
@@ -512,6 +594,7 @@ function createCustomerOtpService(deps = {}) {
         customer_message: MESSAGES.verifiedRegister,
         verified_at: iso(nowMs),
       });
+      markHealthSuccess('verified');
       log.log(`[customer-otp] register verified request ${requestId}`);
       return { outcome: 'verified', purpose: 'register' };
     }
@@ -527,6 +610,7 @@ function createCustomerOtpService(deps = {}) {
       verified_at: iso(nowMs),
       reset_token: resetToken,
     });
+    markHealthSuccess('verified');
     log.log(`[customer-otp] reset verified request ${requestId}`);
     return { outcome: 'verified', purpose: 'reset' };
   }
@@ -557,6 +641,10 @@ function createCustomerOtpService(deps = {}) {
     } catch (e) {
       log.error(`[customer-otp] request ${requestId} held (will retry):`,
         e.message);
+      stampHealthError(`OTP request held: ${e.message}`);
+      if (typeof deps.onError === 'function') {
+        try { deps.onError(e); } catch { /* recovery is best-effort */ }
+      }
       scheduleRetry(requestId);
       return { outcome: 'held', reason: 'transient' };
     }
@@ -583,8 +671,16 @@ function createCustomerOtpService(deps = {}) {
         });
       }, (err) => {
         log.error('[customer-otp] listener error:', err.message);
+        health.listener_error = err.message;
+        health.listener_error_at = new Date().toISOString();
+        stampHealthError(`OTP listener error: ${err.message}`);
+        started = false;
+        if (typeof deps.onListenerError === 'function') {
+          try { deps.onListenerError(err); } catch { /* best-effort */ }
+        }
       });
     started = true;
+    health.listener_error = null; health.listener_error_at = null;
     log.log('[customer-otp] watcher started (collection '
       + 'customer_otp_requests)');
     return true;
@@ -606,6 +702,11 @@ function createCustomerOtpService(deps = {}) {
     stop,
     handleRequest,
     isStarted: () => started,
+    getHealth: () => ({
+      started,
+      ...health,
+      held_count: retryTimers.size,
+    }),
     // Test/drain helper: resolves when the sequential chain is idle.
     whenIdle: () => chain,
   };
@@ -634,6 +735,14 @@ function isCustomerOtpWatcherStarted() {
   return Boolean(singleton?.isStarted());
 }
 
+function getCustomerOtpWatcherHealth() {
+  return singleton ? singleton.getHealth() : {
+    started: false, listener_error: null, listener_error_at: null,
+    last_error: null, last_error_at: null, last_success_at: null,
+    last_sent_at: null, last_verified_at: null, held_count: 0,
+  };
+}
+
 module.exports = {
   COLLECTIONS,
   CODE_TTL_MS,
@@ -650,4 +759,6 @@ module.exports = {
   startCustomerOtpWatcher,
   stopCustomerOtpWatcher,
   isCustomerOtpWatcherStarted,
+  getCustomerOtpWatcherHealth,
+  classifySendFailure,
 };

@@ -128,6 +128,24 @@ async function afterCustomerOrderInvoiced(orderId, invoiceId) {
     console.error('[customer-app] post-invoice status sync failed (sale unaffected):', e.message);
   }
 }
+// Invoice edited while linked to a customer order: re-sync the
+// status doc so the phone's invoice snapshot (invoice_no /
+// invoice_total / discount_amount / delivery_fee / invoice_items /
+// fulfilment) is the edited bill, live. Best-effort — the edit
+// already committed and must never fail on a relay write.
+async function syncCustomerOrderForInvoice(invoiceId) {
+  try {
+    const [rows] = await pool.query(
+      `SELECT id FROM order_requests
+        WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`,
+      [invoiceId]).catch(() => [[]]);
+    if (!rows.length) return;
+    const { syncOrderStatus } = require('../services/customerAppStatus');
+    await syncOrderStatus(rows[0].id);
+  } catch (e) {
+    console.error('[customer-app] post-edit status sync failed (sale unaffected):', e.message);
+  }
+}
 // Invoice deleted/reversed while the order is still only packed:
 // unlink and put the order back to Accepted so staff can move it to a
 // fresh invoice. Once dispatched/delivered the order history stands
@@ -2610,6 +2628,11 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
         ...clinicalWarningFields(data._clinical),
       } };
     });
+    if (result && result.status === 200) {
+      // Linked online order: push the edited invoice snapshot to the
+      // customer's phone now (best-effort, never fails the edit).
+      await syncCustomerOrderForInvoice(id);
+    }
     if (result) return res.status(result.status).json(result.body);
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);

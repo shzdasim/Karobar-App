@@ -6,6 +6,7 @@ import com.citypharmacy.customer.model.Catalogue
 import com.citypharmacy.customer.model.CustomerDetails
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.OrderStatus
+import com.citypharmacy.customer.model.OrderStatusParser
 import com.citypharmacy.customer.model.PrescriptionAttachment
 import com.citypharmacy.customer.model.PrescriptionFileMetadata
 import com.citypharmacy.customer.model.Product
@@ -14,6 +15,8 @@ import com.citypharmacy.customer.model.DealsParser
 import com.citypharmacy.customer.model.MerchandisingParser
 import com.citypharmacy.customer.model.ShopProfile
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
@@ -272,7 +275,8 @@ class CityPharmacyRepository(
     /**
      * Live status for one order. Desktop Karobar writes
      * customer_order_status/<idempotency_key>; until it does, the order is
-     * simply "pending". Caller must remove the returned registration.
+     * synthetic "placed" (not a desk stage, so it never triggers a
+     * Received notification). Caller must remove the registration.
      */
     fun listenOrderStatus(
         idempotencyKey: String,
@@ -284,7 +288,7 @@ class CityPharmacyRepository(
                 when {
                     error != null -> onError(error)
                     snap == null || !snap.exists() ->
-                        onStatus(OrderStatus(idempotencyKey = idempotencyKey, status = "pending"))
+                        onStatus(OrderStatus(idempotencyKey = idempotencyKey, status = "placed"))
                     else -> onStatus(parseStatus(idempotencyKey, snap.data ?: emptyMap()))
                 }
             }
@@ -299,10 +303,25 @@ class CityPharmacyRepository(
         val snap = db.collection(COL_STATUS).document(idempotencyKey)
             .get(Source.SERVER).await()
         return if (!snap.exists()) {
-            OrderStatus(idempotencyKey = idempotencyKey, status = "pending")
+            OrderStatus(idempotencyKey = idempotencyKey, status = "placed")
         } else {
             parseStatus(idempotencyKey, snap.data ?: emptyMap())
         }
+    }
+
+    /**
+     * Customer confirms receipt: writes ONLY customer_received_at
+     * (server timestamp) onto their own status doc. Firestore rules
+     * must allow exactly this one-field update for the owning uid
+     * while the order is dispatched/delivered/collected — see
+     * firestore.rules.example. The live listener then echoes the
+     * stamped value back into the UI.
+     */
+    suspend fun markCustomerReceived(idempotencyKey: String) {
+        ensureSignedIn()
+        db.collection(COL_STATUS).document(idempotencyKey)
+            .update("customer_received_at", FieldValue.serverTimestamp())
+            .await()
     }
 
     // ---- parsing (defensive: desktop publisher owns the exact shape) ----
@@ -389,9 +408,18 @@ class CityPharmacyRepository(
                 hours["close_time"] ?: map["close_time"] ?: map["shop_close_time"]
             ) ?: "",
             openNow = map["open_now"] as? Boolean,
-            deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
-            freeDeliveryAbove = (map["free_delivery_above"] as? Number)?.toDouble(),
-            minimumOrder = ((map["minimum_order"] ?: map["min_order"]) as? Number)?.toDouble(),
+            // Published settings values only — no hardcoded fee/minimum/
+            // free-above defaults anywhere in the app. Absent or invalid
+            // stays null ("confirmed by the pharmacy" / no minimum /
+            // no free-delivery threshold); a published 0 fee is a real
+            // FREE delivery, a 0 threshold/minimum means none.
+            deliveryFee = DealsParser.numberOf(map["delivery_fee"])
+                ?.takeIf { it >= 0 },
+            freeDeliveryAbove = DealsParser.numberOf(map["free_delivery_above"])
+                ?.takeIf { it > 0 },
+            minimumOrder = DealsParser.numberOf(
+                map["minimum_order"] ?: map["min_order"]
+            )?.takeIf { it > 0 },
             deliveryAreasNote = str("delivery_areas_note", "delivery_areas"),
             pickupEnabled = map["pickup_enabled"] as? Boolean ?: true,
             deliveryEnabled = map["delivery_enabled"] as? Boolean ?: true,
@@ -420,21 +448,19 @@ class CityPharmacyRepository(
         return if (open.isNotBlank() && close.isNotBlank()) "$open – $close" else ""
     }
 
-    private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus = OrderStatus(
-        idempotencyKey = key,
-        status = map["status"]?.toString() ?: "pending",
-        reference = map["reference"]?.toString() ?: "",
-        message = map["message"]?.toString() ?: map["note"]?.toString() ?: "",
-        confirmedTotal = (map["confirmed_total"] as? Number)?.toDouble(),
-        deliveryFee = (map["delivery_fee"] as? Number)?.toDouble(),
-        fulfilment = map["fulfilment"]?.toString() ?: "",
-        invoiceNumber = map["sale_invoice_number"]?.toString() ?: "",
-        rejectedReason = map["rejected_reason"]?.toString() ?: "",
-        couponCode = MerchandisingParser.cleanString(map["coupon_code"]) ?: "",
-        couponDiscount = DealsParser.numberOf(
-            map["coupon_discount"] ?: map["coupon_discount_amount"]
-        )?.takeIf { it > 0 },
-    )
+    private fun parseStatus(key: String, map: Map<String, Any?>): OrderStatus {
+        // Firestore Timestamps (customer_received_at) become ISO strings
+        // for the pure parser; everything else passes through untouched.
+        val normalised = if (map.values.any { it is Timestamp }) {
+            map.mapValues { (_, value) ->
+                if (value is Timestamp) value.toDate().toInstant().toString()
+                else value
+            }
+        } else {
+            map
+        }
+        return OrderStatusParser.parse(key, normalised)
+    }
 
     companion object {
         const val COL_MANIFEST = "customer_catalogue_manifest"

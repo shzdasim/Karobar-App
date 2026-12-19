@@ -162,11 +162,15 @@ object MerchandisingParser {
             cta = "Browse medicines",
         )
         val feeLine = when {
-            profile.deliveryFee != null && profile.freeDeliveryAbove != null ->
+            profile.deliveryFee != null && profile.deliveryFee > 0 &&
+                profile.freeDeliveryAbove != null &&
+                profile.freeDeliveryAbove > 0 ->
                 "Home delivery ${formatRs(profile.deliveryFee)} · free above " +
                     formatRs(profile.freeDeliveryAbove)
-            profile.deliveryFee != null ->
+            profile.deliveryFee != null && profile.deliveryFee > 0 ->
                 "Home delivery ${formatRs(profile.deliveryFee)} · or pick up from the shop"
+            profile.deliveryFee == 0.0 ->
+                "FREE home delivery · or pick up from the shop"
             else -> "Home delivery or pickup from the shop — pay cash, no card needed"
         }
         slides += PromoBanner(

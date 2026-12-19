@@ -18,6 +18,7 @@ import {
 } from "@/components/customerAppFields.jsx";
 import {
   apiErrorMessages, CUSTOMER_APP_GREEN,
+  parseDeliverySettings, buildDeliverySettingsPayload,
   CUSTOMER_APP_MAX_BANNERS, CUSTOMER_APP_MAX_CATEGORY_ORDER,
   emptyMerchandising, emptyMerchandisingBanner, moveListItem,
   parseMerchandising, buildMerchandisingPayload,
@@ -48,7 +49,7 @@ function PublishCatalogueRow() {
     <div className="flex flex-wrap items-center gap-3">
       <button
         type="button" onClick={publish} disabled={publishing}
-        className="products-action products-action-primary shrink-0"
+        className="products-action shrink-0"
         style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
       >
         <ArrowUpTrayIcon className="w-4 h-4" aria-hidden="true" />
@@ -367,7 +368,7 @@ export function DealsSection() {
 
       {editingId === null ? (
         <button
-          type="button" className="products-action products-action-primary"
+          type="button" className="products-action"
           style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
           onClick={() => { setEditingId("new"); setDraft(emptyDealDraft()); setFormErrors([]); }}
         >
@@ -493,7 +494,7 @@ export function DealsSection() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button" onClick={saveDeal} disabled={busy}
-              className="products-action products-action-primary"
+              className="products-action"
               style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
             >
               <span>{busy ? "Saving…" : editingId === "new" ? "Create deal" : "Save deal"}</span>
@@ -735,7 +736,7 @@ export function CouponsSection() {
 
       {editingId === null ? (
         <button
-          type="button" className="products-action products-action-primary"
+          type="button" className="products-action"
           style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
           onClick={() => { setEditingId("new"); setDraft(emptyCouponDraft()); setFormErrors([]); }}
         >
@@ -822,7 +823,7 @@ export function CouponsSection() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button" disabled={busy}
-              className="products-action products-action-primary"
+              className="products-action"
               style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
               onClick={saveCoupon}
             >
@@ -857,6 +858,12 @@ export function AppContentSection() {
   const [loadError, setLoadError] = useState(null);
   const [saveErrors, setSaveErrors] = useState([]);
   const [merchandising, setMerchandisingState] = useState(emptyMerchandising);
+  // Delivery charges live here (their one home — removed from
+  // Settings). Loaded from the same settings GET; saved alone via
+  // buildDeliverySettingsPayload (server partial-patch).
+  const [delivery, setDelivery] = useState(() => parseDeliverySettings(null));
+  const [deliverySaving, setDeliverySaving] = useState(false);
+  const [deliveryErrors, setDeliveryErrors] = useState([]);
   const [categoryNames, setCategoryNames] = useState([]);
   const [newCategoryOrderName, setNewCategoryOrderName] = useState("");
 
@@ -891,6 +898,7 @@ export function AppContentSection() {
       .then(({ data }) => {
         if (cancelled) return;
         setMerchandisingState(parseMerchandising(data?.merchandising));
+        setDelivery(parseDeliverySettings(data));
         setLoadError(null);
       })
       .catch((err) => {
@@ -918,6 +926,25 @@ export function AppContentSection() {
       .catch(() => { if (!cancelled) setCategoryNames([]); });
     return () => { cancelled = true; };
   }, []);
+
+  const saveDelivery = async () => {
+    if (deliverySaving) return;
+    setDeliverySaving(true);
+    setDeliveryErrors([]);
+    try {
+      const { data } = await axios.put("/api/customer-app/settings",
+        buildDeliverySettingsPayload(delivery));
+      setDelivery(parseDeliverySettings(data));
+      toast.success("Delivery charges saved — publish the catalogue so the app shows them.");
+      window.dispatchEvent(new CustomEvent("customer-app-settings-changed"));
+    } catch (err) {
+      const messages = apiErrorMessages(err, "Could not save delivery charges.");
+      setDeliveryErrors(messages);
+      messages.forEach((m) => toast.error(m));
+    } finally {
+      setDeliverySaving(false);
+    }
+  };
 
   const save = async () => {
     if (saving) return;
@@ -966,6 +993,62 @@ export function AppContentSection() {
           <option key={name} value={name} />
         ))}
       </datalist>
+
+      {/* Delivery charges — their one home (moved from Settings).
+          Save here, then Publish (top of tab) so the app shows them. */}
+      <div className="rounded-2xl border border-gray-300 dark:border-slate-600 p-4 space-y-4">
+        <div>
+          <span className="settings-note-title">Delivery charges</span>
+          <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
+            What customers pay for home delivery. Save delivery charges,
+            then press “Publish catalogue now” above so the app shows
+            the new charges. Orders already placed keep the charges
+            they were placed with.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <NumberField
+            label="Delivery fee (Rs.)"
+            hint="Charged on delivery orders below the free-delivery amount."
+            value={delivery.delivery_fee} min="0" step="1"
+            disabled={deliverySaving}
+            onChange={(v) => setDelivery((s) => ({ ...s, delivery_fee: v }))}
+          />
+          <NumberField
+            label="Minimum order (Rs.)"
+            hint="Smallest goods total for an order. Prescription-photo-only orders are exempt — the pharmacist builds those at the desk."
+            value={delivery.min_order} min="0" step="1"
+            disabled={deliverySaving}
+            onChange={(v) => setDelivery((s) => ({ ...s, min_order: v }))}
+          />
+          <NumberField
+            label="Free delivery above (Rs.)"
+            hint="0 = delivery is never free."
+            value={delivery.free_delivery_above} min="0" step="1"
+            disabled={deliverySaving}
+            onChange={(v) => setDelivery((s) => ({ ...s, free_delivery_above: v }))}
+          />
+        </div>
+        {deliveryErrors.length > 0 && (
+          <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-3" role="alert">
+            <ul className="list-disc pl-5 text-sm text-rose-800 dark:text-rose-200">
+              {deliveryErrors.map((m, i) => <li key={i}>{m}</li>)}
+            </ul>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button" onClick={saveDelivery} disabled={deliverySaving}
+            className="products-action"
+            style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
+          >
+            <span>{deliverySaving ? "Saving…" : "Save delivery charges"}</span>
+          </button>
+          <span className="text-sm text-gray-600 dark:text-slate-400">
+            Saving alone does not change the app — publish afterwards.
+          </span>
+        </div>
+      </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
@@ -1160,7 +1243,7 @@ export function AppContentSection() {
         <div className="mt-3">
           <button
             type="button"
-            className="products-action products-action-primary"
+            className="products-action"
             style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
             disabled={merchandising.banners.length >= CUSTOMER_APP_MAX_BANNERS}
             onClick={() => setMerchandising({
@@ -1192,7 +1275,7 @@ export function AppContentSection() {
           <ol className="mt-2 divide-y divide-gray-200 dark:divide-slate-700 rounded-lg border border-gray-200 dark:border-slate-700">
             {merchandising.category_order.map((name, i) => (
               <li key={`${name}-${i}`} className="flex items-center gap-3 px-3 py-2">
-                <span className="text-sm font-bold text-gray-500 dark:text-slate-400 w-6">
+                <span className="text-sm font-bold text-gray-600 dark:text-slate-400 w-6">
                   {i + 1}.
                 </span>
                 <span className="min-w-0 flex-1 text-sm font-bold text-gray-900 dark:text-slate-100">
@@ -1260,7 +1343,7 @@ export function AppContentSection() {
           <div className="flex items-end gap-2">
             <button
               type="button"
-              className="products-action products-action-primary"
+              className="products-action"
               style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
               disabled={!newCategoryOrderName.trim()}
               onClick={addCategoryToOrder}
@@ -1292,7 +1375,7 @@ export function AppContentSection() {
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button" onClick={save} disabled={saving}
-          className="products-action products-action-primary"
+          className="products-action"
           style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
         >
           <span>{saving ? "Saving…" : "Save app content"}</span>

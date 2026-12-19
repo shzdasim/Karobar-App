@@ -139,9 +139,15 @@ router.get('/customer-app/connect-info', requirePerm('customer_app.settings'),
         watcher_running: customerAppWatcher.isWatcherStarted(),
         watcher_state: resolveRelayMode() !== 'firebase'
           ? 'no_config'
-          : (customerAppWatcher.isWatcherStarted() ? 'running' : 'down'),
+          : (!customerAppWatcher.isWatcherStarted() ? 'down'
+            : customerAppWatcher.getWatcherHealth().firebase_state === 'auth_failed'
+              ? 'auth_failed'
+              : customerAppWatcher.getWatcherHealth().firebase_state === 'degraded'
+                ? 'degraded' : 'running'),
         watcher_health: customerAppWatcher.getWatcherHealth(),
+        firebase_health: bookerFirebase.getFirebaseHealth(),
         otp_watcher_running: customerAppOtp.isCustomerOtpWatcherStarted(),
+        otp_watcher_health: customerAppOtp.getCustomerOtpWatcherHealth(),
         ordering_enabled: settings.ordering_enabled,
         project_id: firebaseStatus?.project_id
           || firebaseStatus?.web_config?.projectId || null,
@@ -201,6 +207,9 @@ router.post('/customer-app/watcher/restart',
         relay_mode: resolveRelayMode(),
         firebase_configured: isFirebaseConfigured(),
         watcher_health: customerAppWatcher.getWatcherHealth(),
+        firebase_health: bookerFirebase.getFirebaseHealth(),
+        otp_watcher_running: customerAppOtp.isCustomerOtpWatcherStarted(),
+        otp_watcher_health: customerAppOtp.getCustomerOtpWatcherHealth(),
       });
     } catch (e) { return next(e); }
   });

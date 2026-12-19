@@ -11,6 +11,7 @@ import {
   linePriceWarning, CUSTOMER_APP_DEFAULTS, isPrescriptionHold,
   statusLabel, orderTimeline, lineUnits,
   parseMerchandising, buildMerchandisingPayload, moveListItem,
+  parseDeliverySettings, buildDeliverySettingsPayload, orderTotals,
   emptyMerchandisingBanner, CUSTOMER_APP_MAX_BANNERS,
 } from "../../resources/js/utils/customerApp.js";
 
@@ -20,7 +21,12 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 test("settings parse: OFF by default, 0/1 bools, effective branding kept", () => {
   const empty = parseCustomerAppSettings({});
   assert.equal(empty.ordering_enabled, false);
-  assert.equal(empty.delivery_fee, CUSTOMER_APP_DEFAULTS.delivery_fee);
+  // No hardcoded delivery charges in the frontend: until the API
+  // answers, fee/threshold/minimum are undefined (fields show blank).
+  for (const f of ["delivery_fee", "free_delivery_above", "min_order"]) {
+    assert.equal(empty[f], undefined, `${f} has no hardcoded default`);
+    assert.ok(!(f in CUSTOMER_APP_DEFAULTS), `${f} not in defaults`);
+  }
   const parsed = parseCustomerAppSettings({
     ordering_enabled: 1, delivery_fee: "200",
     display_name: null,
@@ -47,8 +53,11 @@ test("settings payload: bools 0/1, blank branding null, blank number stays blank
   assert.equal(payload.ordering_enabled, 1);
   assert.equal(payload.display_name, "City Pharmacy");
   assert.equal(payload.tagline, null);
-  assert.equal(payload.delivery_fee, "");
-  assert.equal(payload.min_order, 300);
+  // Delivery charges are NOT in the Settings payload (one home:
+  // Online Orders -> App Content), like merchandising.
+  for (const f of ["delivery_fee", "free_delivery_above", "min_order"]) {
+    assert.ok(!(f in payload), `${f} excluded from Settings payload`);
+  }
   for (const legacy of ["rx_listed", "strict_rx_pickup_only", "excluded_category_ids"]) {
     assert.ok(!(legacy in payload), `${legacy} never sent`);
   }
@@ -290,7 +299,7 @@ test("deals/coupons/app content live on Online Orders tabs, not Settings", () =>
   const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
   assert.doesNotMatch(card, /DealsSection|CouponsSection|App home screen/);
   assert.doesNotMatch(card, /Add banner|Add a deal|Add a coupon/);
-  assert.match(card, /Deals, coupons and app home content now live on the/);
+  assert.match(card, /Deals, coupons, app home content and delivery charges now live on the/);
   assert.match(card, /Publish catalogue now/);
   // Online Orders tabs: same gate as Settings had, roving tablist.
   const desk = read("resources/js/pages/CustomerApp/OnlineOrders.jsx");
@@ -303,4 +312,46 @@ test("deals/coupons/app content live on Online Orders tabs, not Settings", () =>
   assert.match(desk, /activeTab === "orders"/);
   const setting = read("resources/js/pages/Setting.jsx");
   assert.match(setting, /banner banners offer offers deals home screen merchandising/);
+});
+
+test("delivery charges: parse/payload round-trip, blanks stay blank, one home", () => {
+  assert.deepEqual(parseDeliverySettings(null),
+    { delivery_fee: "", free_delivery_above: "", min_order: "" });
+  assert.deepEqual(
+    parseDeliverySettings({ delivery_fee: "200", free_delivery_above: 0, min_order: null }),
+    { delivery_fee: 200, free_delivery_above: 0, min_order: "" });
+  assert.deepEqual(
+    buildDeliverySettingsPayload({ delivery_fee: "200", free_delivery_above: "", min_order: 300, merchandising: {} }),
+    { delivery_fee: 200, free_delivery_above: "", min_order: 300 });
+  // Editable in App Content tab with Save + Publish workflow...
+  const mgmt = read("resources/js/pages/CustomerApp/AppManagement.jsx");
+  assert.match(mgmt, /Delivery charges/);
+  assert.match(mgmt, /label="Delivery fee \(Rs\.\)"/);
+  assert.match(mgmt, /label="Minimum order \(Rs\.\)"/);
+  assert.match(mgmt, /label="Free delivery above \(Rs\.\)"/);
+  assert.match(mgmt, /Save delivery charges/);
+  assert.match(mgmt, /buildDeliverySettingsPayload\(delivery\)/);
+  // ...and removed from Settings, which keeps only a pointer.
+  const card = read("resources/js/components/settings/CustomerAppSetting.jsx");
+  assert.doesNotMatch(card, /label="Delivery fee|label="Free delivery above|label="Minimum order/);
+  assert.match(card, /App Content tab → Delivery charges/);
+});
+
+test("orderTotals: invoiced shows invoice_total + discount, else confirmed", () => {
+  assert.deepEqual(orderTotals({ confirmed_total: 1000 }),
+    { invoiced: false, invoiceTotal: null, discountAmount: 0, displayTotal: 1000 });
+  assert.deepEqual(
+    orderTotals({ confirmed_total: 1000, invoice_total: 850, discount_amount: 150 }),
+    { invoiced: true, invoiceTotal: 850, discountAmount: 150, displayTotal: 850 });
+  // Zero/absent discount and garbage invoice_total never invent money.
+  assert.equal(orderTotals({ invoice_total: 850, discount_amount: 0 }).discountAmount, 0);
+  assert.equal(orderTotals({ confirmed_total: 5, invoice_total: "junk" }).invoiced, false);
+  const detail = read("resources/js/pages/CustomerApp/CustomerOrderDetail.jsx");
+  assert.match(detail, /Customer confirmed received/);
+  assert.match(detail, /customer_received_at/);
+  assert.match(detail, /Invoice discount/);
+  assert.match(detail, /Invoice Total/);
+  assert.equal(
+    orderTimeline({ status: "delivered", customer_received_at: "2026-12-19T10:00:00Z" }).at(-1).at,
+    "2026-12-19T10:00:00Z");
 });

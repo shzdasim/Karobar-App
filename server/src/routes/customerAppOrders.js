@@ -78,16 +78,12 @@ async function loadCustomerOr404(req, res) {
 }
 
 async function respondOrder(res, loaded, status = 200, extra = {}) {
-  const invoice = await svc.loadSaleInvoiceLink(pool, loaded.order.sale_invoice_id);
-  let invoiceFull = invoice;
-  if (invoice) {
-    const [rows] = await pool.query(
-      'SELECT id, posted_number, total, delivery_fee, sale_type, invoice_type, total_receive FROM sale_invoices WHERE id = ? LIMIT 1',
-      [invoice.id]).catch(() => [[]]);
-    invoiceFull = rows[0] || invoice;
-  }
+  // Full live invoice snapshot: invoice_total / discount_amount /
+  // delivery_fee / invoice_items are the invoice's current values,
+  // so an invoice edit shows on the desk immediately.
+  const invoice = await svc.loadInvoiceSnapshot(pool, loaded.order.sale_invoice_id);
   return res.status(status).json(serialize({
-    ...svc.serializeCustomerOrder(loaded.order, loaded.items, invoiceFull),
+    ...svc.serializeCustomerOrder(loaded.order, loaded.items, invoice),
     ...extra,
   }));
 }
@@ -109,8 +105,10 @@ router.post('/customer-app/orders/import',
           await rxFiles.ensureLocalPrescriptionFiles(loadedRx.order)
             .catch(() => null);
           const reloaded = await svc.loadCustomerOrder(pool, result.id);
+          const invoice = await svc.loadInvoiceSnapshot(
+            pool, reloaded.order.sale_invoice_id).catch(() => null);
           result = {
-            ...svc.serializeCustomerOrder(reloaded.order, reloaded.items, null),
+            ...svc.serializeCustomerOrder(reloaded.order, reloaded.items, invoice),
             already_submitted: result.already_submitted,
           };
         }
@@ -174,7 +172,7 @@ router.get('/customer-app/orders', async (req, res, next) => {
     for (const row of rows) {
       if (row.channel === 'customer_app') {
         const loaded = await svc.loadCustomerOrder(pool, row.id);
-        const invoice = await svc.loadSaleInvoiceLink(pool, row.sale_invoice_id);
+        const invoice = await svc.loadInvoiceSnapshot(pool, row.sale_invoice_id);
         out.push(svc.serializeCustomerOrder(loaded.order, loaded.items, invoice));
       } else {
         const loaded = await loadOrder(pool, row.id);
@@ -1026,6 +1024,8 @@ router.post('/customer-app/orders/:id/convert-to-invoice',
         const attached = await rxFiles.attachPrescriptionFilesToInvoice(
           order, order.sale_invoice_id).catch(() => 0);
         const final = await svc.loadCustomerOrder(pool, order.id);
+        // Self-heal the phone's invoice snapshot on replay too.
+        await syncOrderStatus(final);
         return await respondOrder(res, final, 200,
           { already_converted: true, prescription_files_attached: attached });
       }

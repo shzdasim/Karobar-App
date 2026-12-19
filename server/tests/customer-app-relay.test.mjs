@@ -531,7 +531,7 @@ test('connect-info: permission-gated, public config only, no secrets', async () 
   assert.match(r.json.firestore_rules, /customer_orders/);
 });
 
-test('firestore.rules: catalogue read, registered phone-verified orders, profile own, status read-own, rest denied', () => {
+test('firestore.rules: catalogue read, registered phone-verified orders, profile own, status read-own + received stamp only, rest denied', () => {
   const rules = fs.readFileSync(path.join(REPO_ROOT, 'server', 'firestore.rules'), 'utf8');
   assert.match(rules, /rules_version = '2'/);
   assert.match(rules, /MERGE/); // never replace the Booker rules
@@ -549,6 +549,12 @@ test('firestore.rules: catalogue read, registered phone-verified orders, profile
   assert.match(rules, /match \/customer_otp_secrets\/\{requestId\} \{\s+allow read, write: if false;/);
   assert.match(rules, /payload\.idempotency_key == orderId/);
   assert.match(rules, /match \/customer_profiles\/\{uid\}/);
-  assert.match(rules, /match \/customer_order_status\/\{statusId\} \{\s+allow read: if signedIn\(\)\s+&& resource\.data\.uid == request\.auth\.uid;\s+allow write: if false;/);
+  // Status: read-own; the ONE client write is customer_received_at
+  // (server timestamp, exactly that field) at dispatched/delivered/
+  // collected, only if not already stamped. Create/delete denied.
+  assert.match(rules, /match \/customer_order_status\/\{statusId\} \{\s+allow read: if signedIn\(\)\s+&& resource\.data\.uid == request\.auth\.uid;/);
+  assert.match(rules, /hasOnly\(\['customer_received_at'\]\)/);
+  assert.match(rules, /\['dispatched', 'on_the_way', 'delivered', 'collected'\]/);
+  assert.match(rules, /customer_received_at is timestamp/);
   assert.match(rules, /match \/\{document=\*\*\} \{\s+allow read, write: if false;/);
 });

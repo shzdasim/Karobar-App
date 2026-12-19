@@ -1,9 +1,11 @@
 // Settings -> Customer App tab: TRUE settings only (ordering switch,
 // catalogue, Firebase relay/watcher, fulfilment & money, shop profile,
-// anti-abuse/blocklist). Deals, Coupons and App Content (home-screen
-// merchandising) moved to the Online Orders page tabs on 2026-12-19
-// (pages/CustomerApp/AppManagement.jsx) — no duplicate homes. The save
-// payload deliberately EXCLUDES merchandising
+// anti-abuse/blocklist). Deals, Coupons, App Content (home-screen
+// merchandising) and the delivery charges (fee / minimum order /
+// free-delivery threshold) moved to the Online Orders page tabs
+// (pages/CustomerApp/AppManagement.jsx) — no duplicate homes, only a
+// pointer below. The save payload deliberately EXCLUDES merchandising
+// and the delivery charges
 // (buildCustomerAppSettingsPayload), so this form can never overwrite
 // App Content edited on the desk; App Content saves only
 // { merchandising } the other way. Loads/saves via
@@ -24,7 +26,7 @@ import {
 } from "@/components/customerAppFields.jsx";
 import {
   parseCustomerAppSettings, buildCustomerAppSettingsPayload,
-  apiErrorMessages, CUSTOMER_APP_GREEN, CUSTOMER_APP_GOLD,
+  apiErrorMessages, CUSTOMER_APP_GREEN,
 } from "@/utils/customerApp.js";
 
 function formatDateTime(v) {
@@ -289,7 +291,7 @@ export default function CustomerAppSetting() {
               {form.ordering_enabled && (
                 <p className="text-sm text-gray-700 dark:text-slate-300">
                   Orders are handled on the{" "}
-                  <Link to="/online-orders" className="font-bold underline" style={{ color: CUSTOMER_APP_GOLD }}>
+                  <Link to="/online-orders" className="font-bold underline text-amber-800 dark:text-amber-300">
                     Online Orders desk
                   </Link>
                   . Save after changing anything below, then publish the catalogue
@@ -315,7 +317,7 @@ export default function CustomerAppSetting() {
                     {publishStatus?.last_published_count ?? form.last_published_count ?? 0} products
                   </p>
                   {publishStatus?.last_publish?.result === "failed" && (
-                    <p className="mt-1 font-semibold text-rose-600 dark:text-rose-400">
+                    <p className="mt-1 font-semibold text-rose-700 dark:text-rose-300">
                       Last publish failed{publishStatus.last_publish.error ? `: ${publishStatus.last_publish.error}` : "."}
                     </p>
                   )}
@@ -324,7 +326,7 @@ export default function CustomerAppSetting() {
                   type="button"
                   onClick={publish}
                   disabled={publishing}
-                  className="products-action products-action-primary shrink-0"
+                  className="products-action shrink-0"
                   style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
                 >
                   <ArrowUpTrayIcon className="w-4 h-4" />
@@ -387,6 +389,28 @@ export default function CustomerAppSetting() {
                       : "Local file relay — configure Firebase on the Bookers page to connect the Android app"
                     : "Loading…"}
                 </p>
+                {connectInfo?.relay_mode === "firebase" && (
+                  <p>
+                    <span className="font-bold text-gray-900 dark:text-slate-100">Firebase login:</span>{" "}
+                    {connectInfo.watcher_health?.firebase_state === "auth_failed"
+                      ? "REJECTED — reconnecting automatically; if it stays, check the PC clock, then Bookers page → Test connection / save a new service-account key"
+                      : connectInfo.watcher_health?.firebase_state === "healthy"
+                        ? `healthy — last successful contact ${connectInfo.watcher_health.last_successful_contact_at ? new Date(connectInfo.watcher_health.last_successful_contact_at).toLocaleString() : "just now"}`
+                        : "checking automatically…"}
+                    {" · "}
+                    <span className="font-bold text-gray-900 dark:text-slate-100">OTP watcher:</span>{" "}
+                    {connectInfo.otp_watcher_running ? "running" : "not running"}
+                    {connectInfo.otp_watcher_health?.last_sent_at
+                      ? ` — last code sent ${new Date(connectInfo.otp_watcher_health.last_sent_at).toLocaleString()}` : ""}
+                    {connectInfo.watcher_health?.last_auto_publish_at
+                      ? ` · catalogue auto-republished ${new Date(connectInfo.watcher_health.last_auto_publish_at).toLocaleString()}` : ""}
+                  </p>
+                )}
+                {connectInfo?.otp_watcher_health?.last_error && (
+                  <p className="font-semibold text-rose-700 dark:text-rose-300">
+                    OTP error: {connectInfo.otp_watcher_health.last_error}
+                  </p>
+                )}
                 {connectInfo?.watcher_health && (
                   <p>
                     <span className="font-bold text-gray-900 dark:text-slate-100">Order import:</span>{" "}
@@ -399,14 +423,14 @@ export default function CustomerAppSetting() {
                   </p>
                 )}
                 {connectInfo?.watcher_health?.last_error && (
-                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                  <p className="font-semibold text-rose-700 dark:text-rose-300">
                     Last relay error: {connectInfo.watcher_health.last_error}
                     {connectInfo.watcher_health.last_error_at
                       ? ` (${new Date(connectInfo.watcher_health.last_error_at).toLocaleString()})` : ""}
                   </p>
                 )}
                 {connectInfo?.relay_mode === "firebase" && !connectInfo.watcher_running && (
-                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                  <p className="font-semibold text-rose-700 dark:text-rose-300">
                     Firebase is configured but the order watcher is DOWN —
                     app orders will not reach the Online Orders desk.
                     Press Restart watcher below; if it stays down, check
@@ -414,7 +438,7 @@ export default function CustomerAppSetting() {
                   </p>
                 )}
                 {connectInfo?.relay_mode === "firebase" && !connectInfo.web_config && (
-                  <p className="font-semibold text-rose-600 dark:text-rose-400">
+                  <p className="font-semibold text-rose-700 dark:text-rose-300">
                     Firebase web config is missing — save it on the Bookers page so the Android app can connect.
                   </p>
                 )}
@@ -476,23 +500,6 @@ export default function CustomerAppSetting() {
                   checked={form.delivery_enabled}
                   onChange={(v) => set("delivery_enabled", v)}
                 />
-                <NumberField
-                  label="Delivery fee (Rs.)"
-                  value={form.delivery_fee} min="0" step="1"
-                  onChange={(v) => set("delivery_fee", v)}
-                />
-                <NumberField
-                  label="Free delivery above (Rs.)"
-                  hint="0 = delivery is never free."
-                  value={form.free_delivery_above} min="0" step="1"
-                  onChange={(v) => set("free_delivery_above", v)}
-                />
-                <NumberField
-                  label="Minimum order (Rs.)"
-                  hint="Prescription-photo-only orders are exempt — the pharmacist builds those at the desk."
-                  value={form.min_order} min="0" step="1"
-                  onChange={(v) => set("min_order", v)}
-                />
                 <TextField
                   label="Shop opens" type="time" value={form.shop_open_time}
                   onChange={(v) => set("shop_open_time", v)}
@@ -508,6 +515,15 @@ export default function CustomerAppSetting() {
                   onChange={(v) => set("accept_orders_24_7", v)}
                 />
               </div>
+              <p className="text-sm text-gray-700 dark:text-slate-300">
+                Delivery fee, minimum order and free-delivery amount are
+                edited on the{" "}
+                <Link to="/online-orders" className="font-bold underline text-emerald-800 dark:text-emerald-300">
+                  Online Orders page
+                </Link>
+                {" "}(App Content tab → Delivery charges) — save there,
+                then publish, so the app shows the new charges.
+              </p>
               <div>
                 <label className={labelClass} htmlFor="customer-app-delivery-areas">
                   Delivery areas note
@@ -517,7 +533,7 @@ export default function CustomerAppSetting() {
                   value={form.delivery_areas_note}
                   onChange={(e) => set("delivery_areas_note", e.target.value)}
                   placeholder="e.g. Delivery within 5 km of the shop — Johar Town, Wapda Town and nearby areas."
-                  className="w-full border rounded-lg px-2.5 py-2 text-sm font-medium bg-white dark:bg-slate-800 border-gray-300 dark:border-slate-600 text-gray-900 dark:text-slate-100"
+                  className="w-full border rounded-lg px-2.5 py-2 text-sm font-medium bg-white dark:bg-slate-800 border-gray-400 dark:border-slate-500 text-gray-900 dark:text-slate-100"
                 />
                 <p className={hintClass}>Shown to customers before they order, so out-of-area orders are rare.</p>
               </div>
@@ -577,11 +593,11 @@ export default function CustomerAppSetting() {
               <DevicePhoneMobileIcon aria-hidden="true" />
               <div>
                 <span className="settings-note-title">Deals, coupons &amp; app content moved</span>
-                Deals, coupons and app home content now live on the{" "}
+                Deals, coupons, app home content and delivery charges now live on the{" "}
                 <Link to="/online-orders" className="font-bold underline">
                   Online Orders page
                 </Link>
-                {" "}(Deals, Coupons and App Content tabs) — this tab keeps
+                {" "}(Deals, Coupons and App Content tabs; delivery charges are in App Content) — this tab keeps
                 the true settings only.
               </div>
             </div>
@@ -627,7 +643,7 @@ export default function CustomerAppSetting() {
                   <ul className="mt-2 divide-y divide-gray-200 dark:divide-slate-700 rounded-lg border border-gray-200 dark:border-slate-700">
                     {blocklist.map((entry) => (
                       <li key={entry.id} className="flex items-center gap-3 px-3 py-2">
-                        <ShieldCheckIcon className="h-5 w-5 shrink-0 text-gray-500 dark:text-slate-400" aria-hidden="true" />
+                        <ShieldCheckIcon className="h-5 w-5 shrink-0 text-gray-600 dark:text-slate-400" aria-hidden="true" />
                         <div className="min-w-0 flex-1">
                           <span className="text-sm font-bold text-gray-900 dark:text-slate-100">
                             {entry.phone}
@@ -637,7 +653,7 @@ export default function CustomerAppSetting() {
                               {" "}— {entry.reason}
                             </span>
                           )}
-                          <span className="block text-[13px] text-gray-500 dark:text-slate-400">
+                          <span className="block text-[13px] text-gray-600 dark:text-slate-400">
                             Blocked {formatDateTime(entry.created_at)}
                             {entry.created_by_name ? ` by ${entry.created_by_name}` : ""}
                           </span>
@@ -672,7 +688,7 @@ export default function CustomerAppSetting() {
                       type="button"
                       onClick={addBlockedPhone}
                       disabled={blockBusy || !blockPhone.trim()}
-                      className="products-action products-action-primary"
+                      className="products-action"
                       style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
                     >
                       <span>{blockBusy ? "Working…" : "Block number"}</span>
@@ -699,7 +715,7 @@ export default function CustomerAppSetting() {
               </span>
               <button
                 type="button" onClick={save} disabled={saving}
-                className="products-action products-action-primary"
+                className="products-action"
                 style={{ backgroundColor: CUSTOMER_APP_GREEN, color: "#fff" }}
               >
                 <span>{saving ? "Saving…" : "Save Customer App settings"}</span>

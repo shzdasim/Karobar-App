@@ -25,7 +25,7 @@ import {
   apiErrorMessages, flagLabel, allowedOrderActions, ACTION_LABELS,
   ACTION_ENDPOINTS, fulfilmentLabel, paymentLabel, linePriceWarning,
   channelMeta, isPrescriptionHold, orderTimeline, lineUnits,
-  PRE_INVOICE_STATUSES, statusLabel, CUSTOMER_APP_GREEN,
+  PRE_INVOICE_STATUSES, statusLabel, orderTotals,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { GlassCard } from "@/components/Glass.jsx";
@@ -307,8 +307,7 @@ export default function CustomerOrderDetail() {
                         <a
                           href={order.customer.maps_url}
                           target="_blank" rel="noreferrer"
-                          className="font-bold underline"
-                          style={{ color: CUSTOMER_APP_GREEN }}
+                          className="font-bold underline text-emerald-800 dark:text-emerald-300"
                         >
                           Open map pin in Google Maps
                         </a>
@@ -324,7 +323,7 @@ export default function CustomerOrderDetail() {
                   <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">Customer note: {order.note}</p>
                 )}
                 {order.status === "rejected" && order.rejected_reason && (
-                  <p className="text-sm text-rose-600 dark:text-rose-400 mt-0.5">Rejected: {order.rejected_reason}</p>
+                  <p className="text-sm text-rose-700 dark:text-rose-300 mt-0.5">Rejected: {order.rejected_reason}</p>
                 )}
                 {order.confirm_call_at && (
                   <p className="text-sm text-emerald-700 dark:text-emerald-300 mt-0.5">
@@ -333,18 +332,26 @@ export default function CustomerOrderDetail() {
                     {order.confirm_call_note ? ` — ${order.confirm_call_note}` : ""}
                   </p>
                 )}
+                {order.customer_received_at && (
+                  <p className="text-sm font-bold text-emerald-800 dark:text-emerald-300 mt-0.5">
+                    <CheckCircleIcon className="inline w-4 h-4 align-text-bottom" />{" "}
+                    Customer confirmed received {formatDateTime(order.customer_received_at)}
+                  </p>
+                )}
                 {order.sale_invoice && (
                   <p className="text-sm mt-1">
                     <Link
                       to={`/sale-invoices/${order.sale_invoice.id}`}
-                      className="text-blue-600 dark:text-blue-400 hover:underline font-bold"
+                      className="text-blue-700 dark:text-blue-300 hover:underline font-bold"
                     >
                       Invoice {order.sale_invoice.posted_number || `#${order.sale_invoice.id}`}
                     </Link>
                     <span className="text-gray-600 dark:text-slate-400">
                       {" "}— retail invoice created from this order
-                      {order.sale_invoice.total !== null && order.sale_invoice.total !== undefined
-                        ? ` (${formatCurrency(order.sale_invoice.total)})` : ""}.
+                      {orderTotals(order).invoiced
+                        ? ` (${formatCurrency(orderTotals(order).invoiceTotal)})`
+                        : order.sale_invoice.total !== null && order.sale_invoice.total !== undefined
+                          ? ` (${formatCurrency(order.sale_invoice.total)})` : ""}.
                     </span>
                   </p>
                 )}
@@ -368,26 +375,26 @@ export default function CustomerOrderDetail() {
                             ? "bg-emerald-700 border-emerald-700 text-white"
                             : step.state === "current"
                               ? "border-emerald-700 text-emerald-800 dark:text-emerald-300 bg-emerald-500/10"
-                              : "border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-400"
+                              : "border-gray-400 dark:border-slate-500 text-gray-600 dark:text-slate-400"
                         }`}>
                           {step.state === "done"
                             ? <CheckCircleIcon className="w-5 h-5" /> : i + 1}
                         </span>
                         <span className={`mt-1.5 text-sm font-bold ${
                           step.state === "upcoming"
-                            ? "text-gray-500 dark:text-slate-400"
+                            ? "text-gray-600 dark:text-slate-400"
                             : "text-gray-900 dark:text-white"}`}>
                           {step.label}
                         </span>
                         {step.at && (
-                          <span className="text-xs text-gray-500 dark:text-slate-400">
+                          <span className="text-xs text-gray-600 dark:text-slate-400">
                             {formatDateTime(step.at)}
                           </span>
                         )}
                       </div>
                       {i < arr.length - 1 && (
                         <span aria-hidden="true" className={`mt-4 h-0.5 w-8 sm:w-14 ${
-                          step.state === "done" ? "bg-emerald-700" : "bg-gray-300 dark:bg-slate-600"}`} />
+                          step.state === "done" ? "bg-emerald-700" : "bg-gray-400 dark:bg-slate-500"}`} />
                       )}
                     </li>
                   ))}
@@ -543,7 +550,7 @@ export default function CustomerOrderDetail() {
                       <span className="font-semibold text-gray-800 dark:text-slate-200">
                         {file.file_name}
                       </span>
-                      <span className="text-xs text-gray-500 dark:text-slate-400">
+                      <span className="text-xs text-gray-600 dark:text-slate-400">
                         {file.is_pdf ? "PDF" : "Image"}
                         {file.size_bytes ? ` · ${Math.max(1, Math.round(file.size_bytes / 1024))} KB` : ""}
                         {file.uploaded_at ? ` · uploaded ${formatDateTime(file.uploaded_at)}` : ""}
@@ -596,11 +603,11 @@ export default function CustomerOrderDetail() {
                       <GlassBtn
                         disabled={busy !== null}
                         onClick={() => setRxRejectOpen((v) => !v)}
-                        className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                        className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                       >
                         Reject Prescription
                       </GlassBtn>
-                      <span className="text-xs text-gray-500 dark:text-slate-400">
+                      <span className="text-xs text-gray-600 dark:text-slate-400">
                         View the prescription first — accept is audited to you.
                       </span>
                     </div>
@@ -616,7 +623,7 @@ export default function CustomerOrderDetail() {
                         <GlassBtn
                           disabled={busy !== null}
                           onClick={rejectPrescription}
-                          className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                          className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                         >
                           {busy === "rx-reject" ? "Rejecting…" : "Confirm Reject"}
                         </GlassBtn>
@@ -671,7 +678,7 @@ export default function CustomerOrderDetail() {
                     const draft = lineDraft[l.id] || {};
                     const u = lineUnits(l);
                     return (
-                      <tr key={l.id} className={l.line_state === "unavailable" ? "opacity-60" : ""}>
+                      <tr key={l.id} className={l.line_state === "unavailable" ? "bg-gray-50 dark:bg-slate-800/40" : ""}>
                         <td className="px-4 py-3 align-top">
                           <div className="font-semibold text-gray-900 dark:text-white">
                             {l.product_name || `Product #${l.product_id}`}
@@ -712,7 +719,7 @@ export default function CustomerOrderDetail() {
                         </td>
                         <td className="px-4 py-3 text-right align-top font-extrabold text-lg text-gray-900 dark:text-white">
                           {u.units}
-                          <span className="text-sm font-semibold text-gray-500 dark:text-slate-400"> units</span>
+                          <span className="text-sm font-semibold text-gray-600 dark:text-slate-400"> units</span>
                           {l.line_state === "reduced" && (
                             <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                               reduced from {l.sell_kind === "pack" ? l.qty * Math.max(1, l.pack_size || 1) : l.qty}
@@ -760,7 +767,7 @@ export default function CustomerOrderDetail() {
                               <GlassBtn
                                 disabled={busy !== null}
                                 onClick={() => setLineState(l, "unavailable")}
-                                className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                                className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                               >
                                 Unavailable
                               </GlassBtn>
@@ -855,12 +862,23 @@ export default function CustomerOrderDetail() {
                     </td>
                     <td />
                   </tr>
+                  {orderTotals(order).discountAmount > 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        Invoice discount
+                      </td>
+                      <td className="px-4 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                        −{formatCurrency(orderTotals(order).discountAmount)}
+                      </td>
+                      <td />
+                    </tr>
+                  )}
                   <tr className="border-t border-gray-200 dark:border-slate-700">
                     <td colSpan={3} className="px-4 py-3 text-right text-xs font-bold uppercase tracking-wider text-gray-600 dark:text-slate-400">
-                      Total to Collect
+                      {orderTotals(order).invoiced ? "Invoice Total" : "Total to Collect"}
                     </td>
                     <td className="px-4 py-3 text-right text-xl font-extrabold text-gray-900 dark:text-white">
-                      {formatCurrency(order.confirmed_total)}
+                      {formatCurrency(orderTotals(order).displayTotal)}
                     </td>
                     <td />
                   </tr>
@@ -895,7 +913,7 @@ export default function CustomerOrderDetail() {
                   <GlassBtn
                     disabled={busy !== null}
                     onClick={() => setRefuseOpen((v) => !v)}
-                    className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                    className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                   >
                     Refuse COD
                   </GlassBtn>
@@ -924,7 +942,7 @@ export default function CustomerOrderDetail() {
                 <div className="flex items-center gap-2">
                   <GlassBtn
                     disabled={busy !== null}
-                    className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                    className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                     onClick={() => run("refuse-cod",
                       () => axios.post(`/api/customer-app/orders/${order.id}/refuse-cod`,
                         { reason: refuseReason.trim() || null, blocklist: refuseBlocklist }),
@@ -953,7 +971,7 @@ export default function CustomerOrderDetail() {
                       disabled={busy !== null}
                       onClick={() => transition(target)}
                       className={target === "rejected" || target === "cancelled"
-                        ? "text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10" : ""}
+                        ? "text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10" : ""}
                     >
                       {busy === target ? "Working…" : ACTION_LABELS[target]}
                     </GlassBtn>
@@ -987,7 +1005,7 @@ export default function CustomerOrderDetail() {
                 <div className="flex items-center gap-2">
                   <GlassBtn
                     type="submit" disabled={busy !== null}
-                    className="text-rose-600 dark:text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                    className="text-rose-700 dark:text-rose-300 border-rose-500/30 hover:bg-rose-500/10"
                   >
                     {busy === "rejected" ? "Rejecting…" : "Reject Order"}
                   </GlassBtn>
@@ -997,7 +1015,7 @@ export default function CustomerOrderDetail() {
                 </div>
               </form>
             )}
-            <p className="text-xs text-gray-500 dark:text-slate-500">
+            <p className="text-xs text-gray-600 dark:text-slate-400">
               {channelMeta("customer_app").label} order — retail prices. Booker (wholesale)
               orders are handled on the Bookers desk and can never be converted here.
             </p>

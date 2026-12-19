@@ -143,6 +143,22 @@ class FileRelayAdapter {
     fs.mkdirSync(statusDir, { recursive: true });
     writeJsonAtomic(path.join(statusDir, `${safeName(reference)}.json`), statusDoc);
   }
+
+  // Status docs carrying a customer-confirmed receipt stamp
+  // (customer_received_at), file-relay twin of the Firestore query
+  // below. The doc id is the order's idempotency_key.
+  async readCustomerReceivedQueue() {
+    const statusDir = path.join(this.dir, 'status');
+    if (!fs.existsSync(statusDir)) return [];
+    return fs.readdirSync(statusDir)
+      .filter((n) => n.endsWith('.json'))
+      .sort()
+      .map((n) => ({
+        doc_id: n.replace(/\.json$/, ''),
+        ...JSON.parse(fs.readFileSync(path.join(statusDir, n), 'utf8')),
+      }))
+      .filter((d) => d.customer_received_at);
+  }
 }
 
 // Is a shop Firebase project configured (without initializing it)?
@@ -306,6 +322,14 @@ class FirebaseRelayAdapter {
       { ...patch, relay_updated_at: new Date().toISOString() }, { merge: true });
   }
 
+  // Authenticated round-trip proving Google accepts the saved key
+  // right now (supervisor health probe). Mock DBs in tests exercise
+  // the same write+read through bookerFirebase.probeConnection.
+  async probeConnection() {
+    const db = await this.resolveDb();
+    return require('./bookerFirebase').probeConnection(db);
+  }
+
   async watchPendingFeedback(handler, onError) {
     const db = await this.resolveDb();
     return db.collection(COLLECTIONS.feedback)
@@ -317,6 +341,39 @@ class FirebaseRelayAdapter {
       }, (err) => {
         if (onError) onError(err);
         else console.error('[customer-app] feedback listener error:', err.message);
+      });
+  }
+
+  // Customer-confirmed receipt stamps: status docs where the app
+  // wrote customer_received_at (its one allowed client write, see
+  // firestore.rules). The watcher drains each stamp into
+  // order_requests.customer_received_at. Inequality on one field —
+  // no composite index needed; docs without the field never match.
+  async readCustomerReceivedQueue() {
+    const db = await this.resolveDb();
+    const snap = await db.collection(COLLECTIONS.status)
+      .where('customer_received_at', '!=', null).get();
+    const docs = [];
+    snap.forEach((doc) => docs.push({ doc_id: doc.id, ...(doc.data() || {}) }));
+    return docs;
+  }
+
+  async watchCustomerReceived(handler, onError) {
+    const db = await this.resolveDb();
+    return db.collection(COLLECTIONS.status)
+      .where('customer_received_at', '!=', null)
+      .onSnapshot((snap) => {
+        snap.docChanges().forEach((ch) => {
+          // 'added' covers stamps made while the PC was off (initial
+          // snapshot) and 'modified' a stamp landing on a doc that
+          // already existed without one... a doc only enters this
+          // query once the field is set, so both are handled; the
+          // drain is idempotent (first stamp wins in the DB).
+          if (ch.type === 'added' || ch.type === 'modified') handler(ch.doc);
+        });
+      }, (err) => {
+        if (onError) onError(err);
+        else console.error('[customer-app] received listener error:', err.message);
       });
   }
 

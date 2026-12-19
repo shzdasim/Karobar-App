@@ -20,6 +20,14 @@ const NUMBER_FIELDS = [
   "high_value_confirm_threshold", "safety_buffer",
   "stale_pause_hours", "prescription_retention_days", "per_phone_daily_cap",
 ];
+// Delivery charges have ONE home: Online Orders -> App Content tab
+// (Delivery charges section). They are parsed from the settings API
+// like everything else, but the Settings payload below deliberately
+// EXCLUDES them (same no-duplicate-home rule as merchandising), so a
+// stale Settings form can never overwrite charges edited on the desk.
+export const DELIVERY_SETTING_FIELDS = [
+  "delivery_fee", "free_delivery_above", "min_order",
+];
 const STRING_FIELDS = [
   "shop_open_time", "shop_close_time", "delivery_areas_note",
   "display_name", "tagline", "display_phone", "display_whatsapp",
@@ -113,9 +121,11 @@ export function moveListItem(list, index, direction) {
 
 export const CUSTOMER_APP_DEFAULTS = {
   ordering_enabled: false,
-  delivery_fee: 150,
-  free_delivery_above: 2500,
-  min_order: 300,
+  // No hardcoded delivery fee / free-delivery threshold / minimum
+  // order defaults: those values come only from the settings API
+  // (edited in Online Orders -> App Content). Until the API answers
+  // they stay undefined and the fields show blank rather than
+  // inventing a charge the shop never set.
   pickup_enabled: true,
   delivery_enabled: true,
   shop_open_time: "08:00",
@@ -165,15 +175,17 @@ export function parseCustomerAppSettings(data) {
 // (true settings only). Numbers stay numbers (empty string passes
 // through so the API 422 is shown plainly instead of silently coercing
 // to 0); blank branding strings become null = fall back to the Business
-// Profile values. Merchandising is deliberately EXCLUDED: App Content
-// lives on the Online Orders page and saves { merchandising } alone
-// (server partial-patch), so a stale Settings form can never overwrite
-// banners/promise/category order edited there.
+// Profile values. Merchandising and the delivery charges are
+// deliberately EXCLUDED: both live on the Online Orders page (App
+// Content tab) and save alone (server partial-patch), so a stale
+// Settings form can never overwrite banners/promise/category order or
+// delivery charges edited there.
 export function buildCustomerAppSettingsPayload(form) {
   const f = form || {};
   const out = {};
   for (const field of BOOL_FIELDS) out[field] = f[field] ? 1 : 0;
   for (const field of NUMBER_FIELDS) {
+    if (DELIVERY_SETTING_FIELDS.includes(field)) continue;
     out[field] = f[field] === "" || f[field] === null || f[field] === undefined
       ? ""
       : Number(f[field]);
@@ -322,7 +334,7 @@ export function orderTimeline(order) {
     {
       id: "delivered",
       label: pickup ? "Collected" : "Delivered",
-      at: order?.delivered_at || null,
+      at: order?.delivered_at || order?.customer_received_at || null,
     },
   ];
   const status = order?.status || "received";
@@ -401,4 +413,52 @@ export function linePriceWarning(line) {
   if (Math.abs(seenDiff) > 0.005) return "seen";
   if (Math.abs(currentDiff) > 0.005) return "current";
   return null;
+}
+
+// Delivery charges -> PUT /api/customer-app/settings body (App Content
+// tab, Delivery charges section). Only the three delivery fields are
+// sent (server partial-patch), so saving charges can never overwrite
+// merchandising or true settings. Blank stays blank so the API 422 is
+// shown plainly instead of silently coercing a charge to 0.
+export function buildDeliverySettingsPayload(form) {
+  const f = form || {};
+  const out = {};
+  for (const field of DELIVERY_SETTING_FIELDS) {
+    out[field] = f[field] === "" || f[field] === null || f[field] === undefined
+      ? ""
+      : Number(f[field]);
+  }
+  return out;
+}
+
+// Settings API row -> Delivery charges form state (blank when the API
+// has no value yet — never a hardcoded charge).
+export function parseDeliverySettings(data) {
+  const d = data && typeof data === "object" ? data : {};
+  const out = {};
+  for (const field of DELIVERY_SETTING_FIELDS) {
+    out[field] = d[field] === null || d[field] === undefined
+      || !Number.isFinite(Number(d[field]))
+      ? "" : Number(d[field]);
+  }
+  return out;
+}
+
+// Order money for the desk: once invoiced, the invoice is the truth —
+// invoice_total (after any invoice discount_amount) is what the
+// customer pays, not the pre-invoice confirmed_total estimate. Before
+// invoicing (or if the API sends no invoice_total) fall back to
+// confirmed_total and show no invoice discount.
+export function orderTotals(order) {
+  const invoiceTotal = order?.invoice_total;
+  const invoiced = invoiceTotal !== null && invoiceTotal !== undefined
+    && invoiceTotal !== "" && Number.isFinite(Number(invoiceTotal));
+  const discount = Number(order?.discount_amount);
+  return {
+    invoiced,
+    invoiceTotal: invoiced ? Number(invoiceTotal) : null,
+    discountAmount: invoiced && Number.isFinite(discount) && discount > 0
+      ? discount : 0,
+    displayTotal: invoiced ? Number(invoiceTotal) : order?.confirmed_total,
+  };
 }

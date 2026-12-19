@@ -40,7 +40,7 @@ import { usePermissions } from "@/api/usePermissions.js";
 import { useCurrency } from "@/context/CurrencyContext.jsx";
 import {
   apiErrorMessages, flagLabel, fulfilmentLabel, paymentLabel,
-  CUSTOMER_APP_GREEN,
+  CUSTOMER_APP_GREEN, orderTotals,
 } from "@/utils/customerApp.js";
 import { StatusBadge, ChannelBadge } from "./badges.jsx";
 import { usePageTitle } from "@/utils/usePageTitle.js";
@@ -149,7 +149,7 @@ function FeedbackSection({ canManage }) {
                     {f.category}
                   </span>
                   {f.rating && (
-                    <span className="text-sm font-bold text-amber-600 dark:text-amber-400"
+                    <span className="text-sm font-bold text-amber-700 dark:text-amber-300"
                       aria-label={`${f.rating} of 5 stars`}>
                       {"★".repeat(f.rating)}{"☆".repeat(5 - f.rating)}
                     </span>
@@ -325,7 +325,7 @@ export default function OnlineOrders() {
   if (!pageTabs.length) {
     return (
       <GlassCard className="p-8 text-center">
-        <XCircleIcon className="w-10 h-10 mx-auto text-rose-500 mb-2" />
+        <XCircleIcon className="w-10 h-10 mx-auto text-rose-600 dark:text-rose-400 mb-2" />
         <h2 className="text-base font-bold text-gray-900 dark:text-white">Access Restricted</h2>
         <p className="text-sm text-gray-600 dark:text-slate-400 mt-1">
           You don&apos;t have permission to view online orders.
@@ -401,7 +401,7 @@ export default function OnlineOrders() {
               className={`karobar-tab px-4 py-2.5 rounded-lg text-sm font-bold transition border ${
                 activeTab === tab.id
                   ? "is-active border-transparent"
-                  : "text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 border-gray-200 dark:border-slate-700"
+                  : "bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700 border-gray-300 dark:border-slate-600"
               }`}
             >
               {tab.label}
@@ -433,6 +433,8 @@ export default function OnlineOrders() {
 
         {relayHealth && relayHealth.ordering_enabled !== false
           && (relayHealth.relay_mode !== "firebase" || !relayHealth.started
+            || relayHealth.firebase_state === "auth_failed"
+            || relayHealth.otp?.started === false
             || relayHealth.listener_error || relayHealth.held_count > 0) && (
           <GlassCard className="p-4 border-l-4" style={{ borderLeftColor: "#e11d48" }}>
             <p className="text-sm font-bold text-gray-900 dark:text-white">
@@ -441,7 +443,9 @@ export default function OnlineOrders() {
             <p className="text-sm text-gray-600 dark:text-slate-400 mt-0.5">
               {relayHealth.relay_mode !== "firebase"
                 ? "Firebase is not configured on this computer (Bookers page), so the order watcher is not running. "
-                : !relayHealth.started
+                : relayHealth.firebase_state === "auth_failed"
+                  ? "Firebase login was rejected — orders and OTP are paused while the shop system reconnects automatically. If this stays, check the PC clock, then Bookers page → Test connection. "
+                  : !relayHealth.started
                   ? "The Firebase order watcher is not running on this computer. "
                   : relayHealth.listener_error
                     ? `The Firebase order listener hit an error and is restarting: ${relayHealth.listener_error}. `
@@ -522,7 +526,7 @@ export default function OnlineOrders() {
                   className={`karobar-tab px-3.5 py-2 rounded-lg text-sm font-bold transition border ${
                     channel === t.id
                       ? "is-active border-transparent"
-                      : "text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 border-gray-200 dark:border-slate-700"
+                      : "bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-700 border-gray-300 dark:border-slate-600"
                   }`}
                 >
                   {t.label}
@@ -530,7 +534,7 @@ export default function OnlineOrders() {
               ))}
             </div>
             <div className="relative w-full max-w-md">
-              <MagnifyingGlassIcon className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <MagnifyingGlassIcon className="w-4 h-4 text-gray-500 dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <GlassInput
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -549,7 +553,7 @@ export default function OnlineOrders() {
                 className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition ${
                   statusFilter === f.id
                     ? "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30"
-                    : "text-gray-600 dark:text-slate-400 hover:bg-gray-100 dark:hover:bg-slate-800 border border-transparent"
+                    : "text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 border border-transparent"
                 }`}
               >
                 {f.label}
@@ -634,7 +638,7 @@ export default function OnlineOrders() {
                           ? ` + ${o.prescription_refs.length} Rx photo${o.prescription_refs.length === 1 ? "" : "s"}` : ""}
                       </td>
                       <td className="px-4 py-3 text-right font-semibold text-gray-900 dark:text-white">
-                        {formatCurrency(isCustomer ? o.confirmed_total : o.estimated_total)}
+                        {formatCurrency(isCustomer ? orderTotals(o).displayTotal : o.estimated_total)}
                       </td>
                       <td className="px-4 py-3"><StatusBadge status={o.status} /></td>
                       <td className="px-4 py-3 text-xs text-gray-600 dark:text-slate-400 whitespace-nowrap">
@@ -661,7 +665,7 @@ export default function OnlineOrders() {
                 {!filtered.length && !loading && (
                   <tr>
                     <td colSpan={9} className="px-4 py-10 text-center">
-                      <ShoppingBagIcon className="w-9 h-9 mx-auto text-gray-300 dark:text-slate-600 mb-2" />
+                      <ShoppingBagIcon className="w-9 h-9 mx-auto text-gray-500 dark:text-slate-400 mb-2" aria-hidden="true" />
                       <div className="text-sm font-semibold text-gray-700 dark:text-slate-300">
                         {!hasLoaded ? "Loading orders…" : total === 0 ? "No orders here yet" : "No matching orders"}
                       </div>
@@ -693,7 +697,7 @@ export default function OnlineOrders() {
               <GlassBtn disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
                 Previous
               </GlassBtn>
-              <span className="mx-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-medium">{page}</span>
+              <span className="mx-1 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 font-semibold text-gray-900 dark:text-white">{page}</span>
               <GlassBtn disabled={page >= lastPage} onClick={() => setPage((p) => Math.min(lastPage, p + 1))}>
                 Next
               </GlassBtn>

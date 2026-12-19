@@ -91,6 +91,34 @@ class WhatsAppOtpTest {
         assertEquals(0, WhatsAppOtp.resendCooldownSeconds(0L, requestedAt))
     }
 
+    @Test fun codeFieldStaysTappableBeforeCodeArrives() {
+        // 1.0.26 regression: entry was gated on SENT/WRONG, so while
+        // no WhatsApp code had arrived the field was disabled and
+        // could not be tapped at all.
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(null, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.PENDING, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.FAILED, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.EXPIRED, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.LOCKED, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.SENT, authBusy = false))
+        assertTrue(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.WRONG, authBusy = false))
+        // Only an in-flight request or a finished verification locks it.
+        assertFalse(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.SENT, authBusy = true))
+        assertFalse(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.VERIFIED, authBusy = false))
+        assertFalse(WhatsAppOtp.isCodeEntryEnabled(OtpStatus.CONSUMED, authBusy = false))
+    }
+
+    @Test fun onlySentOrWrongCodeCanBeSubmitted() {
+        assertTrue(WhatsAppOtp.canSubmitCode(OtpStatus.SENT))
+        assertTrue(WhatsAppOtp.canSubmitCode(OtpStatus.WRONG))
+        assertFalse(WhatsAppOtp.canSubmitCode(null))
+        assertFalse(WhatsAppOtp.canSubmitCode(OtpStatus.PENDING))
+        assertFalse(WhatsAppOtp.canSubmitCode(OtpStatus.FAILED))
+        assertFalse(WhatsAppOtp.canSubmitCode(OtpStatus.EXPIRED))
+        assertFalse(WhatsAppOtp.canSubmitCode(OtpStatus.LOCKED))
+        assertFalse(WhatsAppOtp.canSubmitCode(OtpStatus.VERIFIED))
+    }
+
     @Test fun waitingForShopAfterTwentySecondsPending() {
         val requestedAt = 1_000_000L
         assertFalse(

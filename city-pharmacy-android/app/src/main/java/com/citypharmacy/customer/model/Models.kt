@@ -175,10 +175,20 @@ data class CustomerDetails(
     val longitude: Double? = null,
 )
 
+/** One line of the pharmacy-published invoice snapshot. */
+data class InvoiceItem(
+    val name: String,
+    val qty: Double,
+    val unitPrice: Double? = null,
+    val lineTotal: Double? = null,
+    val isFree: Boolean = false,
+)
+
 /** Status written back by desktop Karobar into customer_order_status/<key>. */
 data class OrderStatus(
     val idempotencyKey: String,
-    val status: String = "pending",
+    // "placed" = local/synthetic only: no status doc from the desk yet.
+    val status: String = "placed",
     val reference: String = "",          // e.g. CP-2026-0001, once the desk accepts
     val message: String = "",
     val confirmedTotal: Double? = null,
@@ -189,11 +199,31 @@ data class OrderStatus(
     /** Phase 3 coupon outcome, once the pharmacy confirms it. */
     val couponCode: String = "",
     val couponDiscount: Double? = null,
+    /** Live invoice snapshot fields (invoice_total etc.), when published. */
+    val invoiceTotal: Double? = null,
+    val discountAmount: Double? = null,
+    val invoiceItems: List<InvoiceItem> = emptyList(),
+    /** ISO instant the customer confirmed receipt; "" = not confirmed. */
+    val customerReceivedAt: String = "",
 ) {
+    /** Invoice total wins over the earlier confirmed/order total. */
+    fun displayTotal(fallback: Double): Double =
+        invoiceTotal ?: confirmedTotal ?: fallback
+
+    /** Published invoice discount wins over the coupon-only amount. */
+    val effectiveDiscount: Double?
+        get() = discountAmount ?: couponDiscount
+
+    val hasInvoice: Boolean
+        get() = invoiceItems.isNotEmpty() || invoiceTotal != null ||
+            invoiceNumber.isNotBlank()
+
+    val isReceivedConfirmed: Boolean get() = customerReceivedAt.isNotBlank()
+
     val isPickup: Boolean get() = fulfilment.equals("pickup", ignoreCase = true)
     /** Delivered (or Collected for pickup) — review/refill moment. */
     val isDeliveredOrCollected: Boolean
-        get() = status.lowercase() == "delivered"
+        get() = status.lowercase() in setOf("delivered", "collected")
     val isCancelledOrRejected: Boolean
         get() = status.lowercase() in setOf("cancelled", "rejected", "failed")
 
@@ -201,11 +231,11 @@ data class OrderStatus(
     // Received -> Invoice generated / Packed -> Dispatched -> Delivered.
     val friendlyStatus: String
         get() = when (status.lowercase()) {
-            "pending", "received", "under_review" ->
+            "placed", "pending", "received", "under_review" ->
                 "Order received — waiting for the pharmacy"
             "accepted", "confirmed" -> "Accepted by City Pharmacy"
             "packing" -> "Being packed"
-            "invoiced" -> if (isPickup) {
+            "packed", "invoiced" -> if (isPickup) {
                 "Invoice generated — ready for pickup"
             } else {
                 "Invoice generated — your medicines are packed"
@@ -213,6 +243,7 @@ data class OrderStatus(
             "ready_for_pickup" -> "Ready for pickup"
             "dispatched", "on_the_way" -> "Dispatched — on the way"
             "delivered" -> if (isPickup) "Collected" else "Delivered"
+            "collected" -> "Collected"
             "cancelled" -> "Cancelled"
             "rejected", "failed" -> if (rejectedReason.isNotBlank()) {
                 "Could not be accepted: $rejectedReason"
@@ -235,11 +266,11 @@ data class OrderStatus(
         get() {
             val last = timelineLabels.lastIndex
             return when (status.lowercase()) {
-                "pending", "received", "under_review", "accepted",
+                "placed", "pending", "received", "under_review", "accepted",
                 "confirmed", "packing" -> 0
-                "invoiced", "ready_for_pickup" -> 1
+                "invoiced", "packed", "ready_for_pickup" -> 1
                 "dispatched", "on_the_way" -> if (isPickup) 1 else 2
-                "delivered" -> last
+                "delivered", "collected" -> last
                 else -> 0
             }
         }

@@ -25,7 +25,7 @@ Firestore contract:
 | `customer_catalogue_manifest` | `current` | desktop → app | `{ manifest: {version, chunk_ids[] or chunk_count}, profile: {name, phone, address, delivery_fee, free_delivery_above, minimum_order} }` |
 | `customer_catalogue_chunks` | chunk docs | desktop → app | `{ products: [row, …] }` |
 | `customer_orders` | id = `idempotency_key` | app → desktop | `{ relay_status: "pending", uid, payload: order }` |
-| `customer_order_status` | id = `idempotency_key` | desktop → app | `{ uid, status, reference, message, confirmed_total, delivery_fee }` (app reads its own) |
+| `customer_order_status` | id = `idempotency_key` | desktop → app, plus one app write | `{ uid, status, reference, message, confirmed_total, invoice_no, invoice_total, discount_amount, delivery_fee, invoice_items: [{name, qty, unit_price, line_total, is_free}], customer_received_at }` (app reads its own; the only app write is `customer_received_at`) |
 | `customer_profiles` | id = uid | app → app | `{ uid, name, phone_e164, email, updated_at }` (own doc only) |
 | `customer_otp_requests` | id = requestId | app ⇄ desktop | app creates `{ uid, phone_e164, purpose: "register"\|"reset", status: "pending", created_at }`, listens to its own doc, submits `{ attempt_hash, attempt_at }`; desktop stamps `status` (`sent`/`wrong`/`failed`/`verified`/`expired`/`locked`), `customer_message`, `attempts_left`, and `reset_token` (reset only) |
 | Cloud Storage `prescriptions/{uid}/{orderDraftId}/{fileId}-{file_name}` | object | app → desktop | prescription JPG/PNG/WebP/PDF; `orderDraftId` **is** the `idempotency_key` |
@@ -246,9 +246,21 @@ preview/                           labelled HTML design previews (not the APK),
   already-uploaded objects survive; re-attached files get new fileIds under
   the same draft). Gallery/PDF Uris are not copied into app storage.
   Pharmacy still verifies the original before supplying a controlled medicine.
-- Delivery fee/free-delivery/minimum from `profile` are shown honestly
-  (unpublished fee = "confirmed by the pharmacy", never Rs 0); the final
-  total is still the pharmacy's confirmation (`confirmed_total`).
+- Delivery fee/free-delivery/minimum come only from the published
+  `profile` settings — no hardcoded defaults in the app. Unpublished
+  fee = "confirmed by the pharmacy" (never claimed FREE/Rs 0), absent
+  minimum/free-above = none; a published 0 fee is FREE.
+- Order stage changes (Received/Accepted/Packed/Dispatched/
+  Delivered/Collected) post a **listener-driven local notification**
+  plus the in-app tracking banner/timeline. There is **no FCM**: a
+  change is notified while the app/listener is alive, or on next app
+  open when the listener sees a stage newer than the one persisted on
+  the phone. The live `invoice_total`/`discount_amount`/
+  `delivery_fee` override the order total, **View Invoice** shows the
+  `invoice_items` snapshot, and **Mark as Received**
+  (Dispatched/Delivered/Collected) writes `customer_received_at` —
+  which needs the matching one-field update rule deployed (see
+  `firestore.rules.example`).
 - Order history is local to the phone (orders placed from this device);
   live status comes from `customer_order_status/<key>` per order.
 - Desktop side must publish the catalogue chunks and write status docs

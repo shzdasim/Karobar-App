@@ -386,8 +386,7 @@ private fun OtpForm(state: UiState, viewModel: AppViewModel) {
     var code by remember { mutableStateOf("") }
     val nowMs = rememberNowMs(state.otpRequestedAt > 0L)
     val cooldown = WhatsAppOtp.resendCooldownSeconds(state.otpRequestedAt, nowMs)
-    val codeReady = state.otpStatus == OtpStatus.SENT ||
-        state.otpStatus == OtpStatus.WRONG
+    val otpHint = otpFieldHint(state)
 
     Text("Enter WhatsApp code", style = MaterialTheme.typography.titleLarge)
     Spacer(Modifier.height(6.dp))
@@ -396,15 +395,22 @@ private fun OtpForm(state: UiState, viewModel: AppViewModel) {
     OutlinedTextField(
         code, { if (it.length <= 6) code = it.filter { c -> c.isDigit() } },
         label = { Text("6-digit code *") },
+        supportingText = if (otpHint == null) null else ({ Text(otpHint) }),
         modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
-        enabled = codeReady && !state.authBusy,
+        // Always tappable (see WhatsAppOtp.isCodeEntryEnabled): in
+        // 1.0.26 this was gated on the shop having sent the code,
+        // so while no OTP had arrived the field looked dead.
+        enabled = WhatsAppOtp.isCodeEntryEnabled(state.otpStatus, state.authBusy),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = KeyboardType.NumberPassword),
-        keyboardActions = doneFieldActions { if (codeReady && code.length == 6) viewModel.verifyOtp(code) },
+        keyboardActions = doneFieldActions { if (code.length == 6) viewModel.verifyOtp(code) },
     )
     Spacer(Modifier.height(20.dp))
     Button(
         onClick = { viewModel.verifyOtp(code) },
-        enabled = !state.authBusy && codeReady && code.length == 6,
+        // Not gated on the shop having sent: tapping with a full
+        // code while still waiting explains itself via the
+        // ViewModel instead of being another dead control.
+        enabled = !state.authBusy && code.length == 6,
         modifier = Modifier.fillMaxWidth().height(CityDimens.buttonHeight),
         colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
         shape = RoundedCornerShape(16.dp),
@@ -429,9 +435,8 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
     val codeRequested = state.pendingPhone.isNotBlank()
     val nowMs = rememberNowMs(state.otpRequestedAt > 0L)
     val cooldown = WhatsAppOtp.resendCooldownSeconds(state.otpRequestedAt, nowMs)
-    val codeReady = state.otpStatus == OtpStatus.SENT ||
-        state.otpStatus == OtpStatus.WRONG
     val codeVerified = state.otpStatus == OtpStatus.VERIFIED
+    val otpHint = otpFieldHint(state)
 
     Text("Reset password", style = MaterialTheme.typography.titleLarge)
     Spacer(Modifier.height(6.dp))
@@ -474,8 +479,10 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
         OutlinedTextField(
             code, { if (it.length <= 6) code = it.filter { c -> c.isDigit() } },
             label = { Text("6-digit code *") },
+            supportingText = if (otpHint == null) null else ({ Text(otpHint) }),
             modifier = Modifier.fillMaxWidth().keepVisibleOnFocus(), singleLine = true, shape = RoundedCornerShape(CityDimens.fieldRadius),
-            enabled = codeReady && !state.authBusy,
+            // Always tappable, same 1.0.26 dead-field fix as OtpForm.
+            enabled = WhatsAppOtp.isCodeEntryEnabled(state.otpStatus, state.authBusy),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.NumberPassword),
             keyboardActions = nextFieldActions(),
         )
@@ -499,7 +506,7 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = { viewModel.resetPassword(code, newPassword, confirm) },
-            enabled = !state.authBusy && (codeVerified || (codeReady && code.length == 6)),
+            enabled = !state.authBusy && (codeVerified || code.length == 6),
             modifier = Modifier.fillMaxWidth().height(CityDimens.buttonHeight),
             colors = ButtonDefaults.buttonColors(containerColor = CityGreen),
             shape = RoundedCornerShape(16.dp),
@@ -518,6 +525,24 @@ private fun ResetForm(state: UiState, viewModel: AppViewModel) {
     }
     Spacer(Modifier.height(10.dp))
     TextButton(onClick = { viewModel.showLogin() }) { Text("Back to log in") }
+}
+
+/**
+ * Hint under the code field while no checkable code exists yet, so
+ * the (now always tappable) field explains what to do next instead
+ * of silently doing nothing. Null once the shop has sent a code.
+ */
+private fun otpFieldHint(state: UiState): String? = when {
+    WhatsAppOtp.canSubmitCode(state.otpStatus) -> null
+    state.otpStatus == null ->
+        "Tap \"Send code on WhatsApp\" below, then enter the code here."
+    state.otpStatus == OtpStatus.PENDING ->
+        "Waiting for the code on WhatsApp — you can type it here as soon as it arrives."
+    state.otpStatus == OtpStatus.FAILED ||
+        state.otpStatus == OtpStatus.EXPIRED ||
+        state.otpStatus == OtpStatus.LOCKED ->
+        "Request a new code below, then enter it here."
+    else -> null
 }
 
 /**

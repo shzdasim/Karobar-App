@@ -228,7 +228,9 @@ async function importCustomerOrder(db, payload, actor = {}) {
         [String(actor.relayUid).slice(0, 128), existing[0].id]).catch(() => {});
     }
     const loaded = await loadCustomerOrder(conn0, existing[0].id);
-    return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
+    const invoice = await loadInvoiceSnapshot(
+      conn0, loaded.order.sale_invoice_id).catch(() => null);
+    return { ...serializeCustomerOrder(loaded.order, loaded.items, invoice),
       already_submitted: true };
   }
 
@@ -651,7 +653,9 @@ async function importCustomerOrder(db, payload, actor = {}) {
               'SELECT * FROM order_requests WHERE idempotency_key = ? LIMIT 1', [idemKey]);
             if (again.length && again[0].payload_hash === payloadHash) {
               const loaded = await loadCustomerOrder(pool, again[0].id);
-              return { ...serializeCustomerOrder(loaded.order, loaded.items, null),
+              const invoice = await loadInvoiceSnapshot(
+                pool, loaded.order.sale_invoice_id).catch(() => null);
+              return { ...serializeCustomerOrder(loaded.order, loaded.items, invoice),
                 already_submitted: true };
             }
             throw new OrderError(409, 'idempotency_conflict',
@@ -713,6 +717,74 @@ async function loadCustomerOrder(conn, orderId) {
        LEFT JOIN products p ON p.id = i.product_id
       WHERE i.order_request_id = ? ORDER BY i.id ASC`, [orderId]);
   return { order, items };
+}
+
+// Live invoice snapshot for a linked customer order (2026-12-19):
+// the sale invoice is the money truth once it exists, so the desk API
+// and the customer status doc carry invoice_no / invoice_total /
+// discount_amount / delivery_fee / invoice_items straight from the
+// invoice rows — an invoice edit is reflected on the next sync, never
+// a stale copy stored on the order. Items merge batch-split rows of
+// the same product/price (FEFO allocation can split one ordered line
+// across batches); qty/unit_price are per base unit as invoiced, a
+// 0-price line is a free deal line. Customer-safe fields only: no
+// batch, cost or stock data. Returns null when there is no invoice.
+async function loadInvoiceSnapshot(conn, saleInvoiceId) {
+  if (!saleInvoiceId) return null;
+  const [rows] = await conn.query(
+    `SELECT id, posted_number, status, total, discount_amount,
+            item_discount, tax_amount, delivery_fee, gross_amount
+       FROM sale_invoices WHERE id = ? LIMIT 1`, [saleInvoiceId])
+    .catch(() => [[]]);
+  if (!rows.length) return null;
+  const inv = rows[0];
+  const [itemRows] = await conn.query(
+    `SELECT sii.product_id, sii.quantity, sii.price, sii.sub_total,
+            p.name AS product_name
+       FROM sale_invoice_items sii
+       LEFT JOIN products p ON p.id = sii.product_id
+      WHERE sii.sale_invoice_id = ? ORDER BY sii.id ASC`, [saleInvoiceId])
+    .catch(() => [[]]);
+  const merged = [];
+  for (const it of itemRows) {
+    const qty = Number(it.quantity) || 0;
+    const unitPrice = r2(Number(it.price) || 0);
+    const lineTotal = r2(Number(it.sub_total) || 0);
+    const isFree = unitPrice === 0 && lineTotal === 0;
+    const twin = merged.find((m) => m._product_id === Number(it.product_id)
+      && m.unit_price === unitPrice && m.is_free === isFree);
+    if (twin) {
+      twin.qty += qty;
+      twin.line_total = r2(twin.line_total + lineTotal);
+    } else {
+      merged.push({
+        _product_id: Number(it.product_id),
+        name: it.product_name || `Product #${it.product_id}`,
+        qty,
+        unit_price: unitPrice,
+        line_total: lineTotal,
+        is_free: isFree,
+      });
+    }
+  }
+  return {
+    id: inv.id,
+    posted_number: inv.posted_number,
+    invoice_no: inv.posted_number,
+    status: inv.status || null,
+    total: inv.total === null || inv.total === undefined
+      ? null : Number(inv.total),
+    invoice_total: inv.total === null || inv.total === undefined
+      ? null : Number(inv.total),
+    discount_amount: r2(Number(inv.discount_amount) || 0),
+    item_discount: r2(Number(inv.item_discount) || 0),
+    tax_amount: r2(Number(inv.tax_amount) || 0),
+    gross_amount: inv.gross_amount === null || inv.gross_amount === undefined
+      ? null : Number(inv.gross_amount),
+    delivery_fee: inv.delivery_fee === null || inv.delivery_fee === undefined
+      ? null : Number(inv.delivery_fee),
+    invoice_items: merged.map(({ _product_id, ...item }) => item),
+  };
 }
 
 function lineQty(item) {
@@ -888,6 +960,31 @@ function serializeCustomerOrder(order, items, invoice) {
   if (prescriptionStatus === 'pending_review') flags.push('prescription_pending_review');
   if (prescriptionStatus === 'rejected') flags.push('prescription_rejected');
   if (prescriptionEvidence === 'reference_only') flags.push('prescription_reference_only');
+  // Invoice truth (2026-12-19): once invoiced, invoice_total (after
+  // the invoice discount_amount, plus its delivery_fee) is what the
+  // customer pays — `total` below is that, not the pre-invoice
+  // confirmed_total estimate (kept alongside for the desk history).
+  // `invoice` may be a full snapshot (loadInvoiceSnapshot) or the
+  // light link row; missing money fields stay null, never invented.
+  const invoiceTotalRaw = invoice
+    ? (invoice.invoice_total ?? invoice.total) : null;
+  const invoiceTotal = invoiceTotalRaw === null
+    || invoiceTotalRaw === undefined
+    || !Number.isFinite(Number(invoiceTotalRaw))
+    ? null : Number(invoiceTotalRaw);
+  const invoiceDiscount = invoice
+    && invoice.discount_amount !== null
+    && invoice.discount_amount !== undefined
+    && Number.isFinite(Number(invoice.discount_amount))
+    ? r2(Number(invoice.discount_amount)) : null;
+  const invoiceDeliveryFee = invoice
+    && invoice.delivery_fee !== null && invoice.delivery_fee !== undefined
+    && Number.isFinite(Number(invoice.delivery_fee))
+    ? Number(invoice.delivery_fee) : null;
+  const confirmedTotal = order.confirmed_total === null
+    || order.confirmed_total === undefined
+    ? r2(payableSubtotal + (Number(order.delivery_fee) || 0))
+    : Number(order.confirmed_total);
   return {
     id: order.id,
     reference: order.reference,
@@ -927,7 +1024,11 @@ function serializeCustomerOrder(order, items, invoice) {
     source_catalogue_version: order.source_catalogue_version || null,
     subtotal,
     estimated_total: Number(order.estimated_total),
-    delivery_fee: Number(order.delivery_fee) || 0,
+    // Invoiced: the invoice's delivery fee (an edit may have changed
+    // it); before that, the fee repriced from settings at import /
+    // line confirmation.
+    delivery_fee: invoiceDeliveryFee !== null
+      ? invoiceDeliveryFee : (Number(order.delivery_fee) || 0),
     confirmed_subtotal: confSubtotal,
     // Deals (2026-12-18): bundle discount granted at import (capped at
     // the confirmed subtotal), what applied, and the payable goods
@@ -939,9 +1040,15 @@ function serializeCustomerOrder(order, items, invoice) {
     // deal + coupon: the invoice prefill discount_amount.
     discount_total: r2(dealDiscount + couponDiscount),
     payable_subtotal: payableSubtotal,
-    confirmed_total: order.confirmed_total === null || order.confirmed_total === undefined
-      ? r2(payableSubtotal + (Number(order.delivery_fee) || 0))
-      : Number(order.confirmed_total),
+    confirmed_total: confirmedTotal,
+    // Live invoice snapshot fields (null until invoiced).
+    invoice_no: invoice ? (invoice.invoice_no || invoice.posted_number || null) : null,
+    invoice_total: invoiceTotal,
+    discount_amount: invoiceDiscount,
+    invoice_items: invoice && Array.isArray(invoice.invoice_items)
+      ? invoice.invoice_items : [],
+    // The one total the desk/app should show: invoice when invoiced.
+    total: invoiceTotal !== null ? invoiceTotal : confirmedTotal,
     duplicate_flag: Number(order.duplicate_flag) === 1,
     flags,
     prescription_hold: prescriptionHold,
@@ -954,9 +1061,19 @@ function serializeCustomerOrder(order, items, invoice) {
     sale_invoice_id: order.sale_invoice_id || null,
     sale_invoice: invoice ? {
       id: invoice.id, posted_number: invoice.posted_number,
-      total: invoice.total === undefined ? null : Number(invoice.total),
-      delivery_fee: invoice.delivery_fee === undefined
-        ? null : Number(invoice.delivery_fee),
+      invoice_no: invoice.invoice_no || invoice.posted_number || null,
+      total: invoiceTotal,
+      invoice_total: invoiceTotal,
+      discount_amount: invoiceDiscount,
+      item_discount: invoice.item_discount === null
+        || invoice.item_discount === undefined
+        ? null : r2(Number(invoice.item_discount) || 0),
+      tax_amount: invoice.tax_amount === null
+        || invoice.tax_amount === undefined
+        ? null : r2(Number(invoice.tax_amount) || 0),
+      delivery_fee: invoiceDeliveryFee,
+      invoice_items: Array.isArray(invoice.invoice_items)
+        ? invoice.invoice_items : [],
     } : null,
     lines,
     received_at: order.received_at || null,
@@ -966,6 +1083,9 @@ function serializeCustomerOrder(order, items, invoice) {
     invoiced_at: order.invoiced_at || null,
     dispatched_at: order.dispatched_at || null,
     delivered_at: order.delivered_at || null,
+    // Customer-confirmed receipt, drained from the status doc by the
+    // watcher (null until the customer taps Mark as Received).
+    customer_received_at: order.customer_received_at || null,
     cancelled_at: order.cancelled_at || null,
     created_at: order.created_at || null,
     updated_at: order.updated_at || null,
@@ -1021,6 +1141,7 @@ module.exports = {
   retailPrice,
   importCustomerOrder,
   loadCustomerOrder,
+  loadInvoiceSnapshot,
   serializeCustomerOrder,
   confirmedSubtotal,
   dealDiscountFor,

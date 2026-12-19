@@ -545,7 +545,7 @@ object GoogleReview {
         promptedKeys: Set<String>,
     ): Boolean {
         if (status == null) return false
-        if (status.status.lowercase() != "delivered") return false
+        if (!status.isDeliveredOrCollected) return false
         if (status.idempotencyKey in promptedKeys) return false
         return validUrl(profile.googleReviewUrl) != null
     }

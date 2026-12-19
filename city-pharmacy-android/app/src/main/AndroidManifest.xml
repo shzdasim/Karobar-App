@@ -5,7 +5,7 @@
     <!-- Phase 3 map pin "use my location" (only when tapped). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- Phase 5 refill reminder notification (asked when set). -->
+    <!-- Order stage updates + refill reminders (asked on tracking / when set). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

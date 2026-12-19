@@ -193,7 +193,7 @@ class MockAuth {
   }
 }
 
-function makeHarness({ sendResult = { ok: true, status: 'sent' } } = {}) {
+function makeHarness({ sendResult = { ok: true, status: 'sent' }, sendRetryDelaysMs = [] } = {}) {
   const db = new MockFirestore();
   const auth = new MockAuth();
   const sends = [];
@@ -209,6 +209,8 @@ function makeHarness({ sendResult = { ok: true, status: 'sent' } } = {}) {
     now: () => nowMs,
     generateCode: () => CODE,
     retryBaseMs: 0,
+    sendRetryDelaysMs,
+    sleep: async () => {},
     logger: {
       log: (...a) => logs.push(a.join(' ')),
       error: (...a) => logs.push(a.join(' ')),
@@ -439,7 +441,6 @@ test('WhatsApp disconnected: failed with shop wording, secret deleted, no cooldo
   const req = h.db.docData('customer_otp_requests', 'req-offline');
   assert.equal(req.status, 'failed');
   assert.match(req.customer_message, /WhatsApp is disconnected/);
-  assert.match(req.customer_message, /shop computer is offline/);
   assert.equal(req.sent_at, undefined, 'failed send must not start cooldown');
   assert.equal(h.db.docData('customer_otp_secrets', 'req-offline'), null);
   assert.ok(!h.db.allDocsJson().includes(CODE));
@@ -708,4 +709,37 @@ test('non-sensitive send still records the real body (no behaviour change)', asy
   } finally {
     global.fetch = realFetch;
   }
+});
+
+test('WhatsApp reconnecting: pre-dispatch failure held pending, retried, then sent', async () => {
+  let calls = 0;
+  const h = makeHarness({
+    sendRetryDelaysMs: [1, 1],
+    sendResult: () => (++calls === 1
+      ? { ok: false, status: 'not_connected', message: 'agent down' }
+      : { ok: true, status: 'sent' }),
+  });
+  registerUser(h);
+  seedRequest(h, 'req-reconnect');
+  const result = await h.service.handleRequest('req-reconnect');
+  assert.equal(result.outcome, 'sent');
+  assert.equal(h.sends.length, 2, 'one retry after reconnect');
+  const req = h.db.docData('customer_otp_requests', 'req-reconnect');
+  assert.equal(req.status, 'sent');
+  assert.equal(h.service.getHealth().last_sent_at !== null, true);
+  assert.equal(h.service.getHealth().last_error, null);
+});
+
+test('distinct errors: not-on-WhatsApp is not retried and says check the number', async () => {
+  const h = makeHarness({
+    sendRetryDelaysMs: [1, 1],
+    sendResult: { ok: false, status: 'failed', message: 'number is not on WhatsApp' },
+  });
+  registerUser(h);
+  seedRequest(h, 'req-not-wa');
+  const result = await h.service.handleRequest('req-not-wa');
+  assert.equal(result.code, 'whatsapp_not_registered');
+  assert.equal(h.sends.length, 1, 'ambiguous/permanent failure never auto-retries');
+  assert.match(h.db.docData('customer_otp_requests', 'req-not-wa').customer_message,
+    /does not appear to be on WhatsApp/);
 });

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
@@ -67,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +88,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.citypharmacy.customer.model.AddressBook
+import com.citypharmacy.customer.model.CustomerReceived
 import com.citypharmacy.customer.model.Fulfilment
 import com.citypharmacy.customer.model.GoogleReview
 import com.citypharmacy.customer.model.OrderStatus
@@ -311,6 +314,261 @@ fun TalkToPharmacistCard(state: UiState) {
                     }
                 }
             }
+        }
+    }
+}
+
+
+// ------------------------------------------------- invoice + received
+
+private fun formatQty(qty: Double): String =
+    if (qty % 1.0 == 0.0) qty.toLong().toString() else qty.toString()
+
+/**
+ * View Invoice: the pharmacy-published invoice snapshot from the
+ * status doc (invoice_items/discount_amount/delivery_fee/invoice_no/
+ * invoice_total). The invoice total overrides the order total; item
+ * details are shown only when the pharmacy published them.
+ */
+@Composable
+fun InvoiceSection(
+    status: OrderStatus,
+    fallbackTotal: Double,
+    initiallyExpanded: Boolean = true,
+) {
+    if (!status.hasInvoice) return
+    var expanded by remember(status.idempotencyKey) {
+        mutableStateOf(initiallyExpanded)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SecondaryButton(
+            if (expanded) "Hide invoice" else "View invoice",
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            Surface(
+                color = CityMint,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CityGreenSoft),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.ReceiptLong, null, tint = CityGreen,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Invoice" + if (status.invoiceNumber.isNotBlank()) {
+                                " no: ${status.invoiceNumber}"
+                            } else {
+                                ""
+                            },
+                            fontWeight = FontWeight.ExtraBold,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = CityHeading,
+                        )
+                    }
+                    if (status.invoiceItems.isEmpty()) {
+                        Text(
+                            "Item details will appear here when the " +
+                                "pharmacy publishes the invoice items.",
+                            color = CityMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        status.invoiceItems.forEach { item ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "${item.name} × ${formatQty(item.qty)}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (item.isFree) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (item.isFree) {
+                                            CityGreenDark
+                                        } else {
+                                            CityHeading
+                                        },
+                                    )
+                                    Text(
+                                        when {
+                                            item.isFree -> "FREE"
+                                            item.unitPrice != null ->
+                                                "${formatRs(item.unitPrice)} each"
+                                            else -> ""
+                                        },
+                                        color = CityMuted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                Text(
+                                    when {
+                                        item.isFree -> "Rs 0"
+                                        item.lineTotal != null ->
+                                            formatRs(item.lineTotal)
+                                        else -> "—"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (item.isFree) {
+                                        CityGreen
+                                    } else {
+                                        CityHeading
+                                    },
+                                )
+                            }
+                        }
+                        val itemsTotal = status.invoiceItems
+                            .takeIf { items -> items.all { it.lineTotal != null } }
+                            ?.sumOf { it.lineTotal ?: 0.0 }
+                        if (itemsTotal != null) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Items total", color = CityMuted)
+                                Text(formatRs(itemsTotal))
+                            }
+                        }
+                    }
+                    status.effectiveDiscount?.let { discount ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Discount", color = CityMuted)
+                            Text(
+                                "- ${formatRs(discount)}",
+                                color = CityGold,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    when {
+                        status.deliveryFee != null -> Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Delivery fee", color = CityMuted)
+                            Text(
+                                if (status.deliveryFee <= 0) {
+                                    "FREE"
+                                } else {
+                                    formatRs(status.deliveryFee)
+                                },
+                                fontWeight = FontWeight.Bold,
+                                color = if (status.deliveryFee <= 0) {
+                                    CityGreen
+                                } else {
+                                    CityHeading
+                                },
+                            )
+                        }
+                        status.isPickup -> Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Pickup", color = CityMuted)
+                            Text("No delivery fee")
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Invoice total", fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            formatRs(status.displayTotal(fallbackTotal)),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CityGreen,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mark as Received, shown once Dispatched/Delivered/Collected until
+ * the customer confirms; then the confirmed state stays visible.
+ */
+@Composable
+fun ReceivedConfirmation(
+    status: OrderStatus,
+    marking: Boolean,
+    onMarkReceived: () -> Unit,
+) {
+    when {
+        status.isReceivedConfirmed -> Surface(
+            color = CityMint,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.CheckCircle, null, tint = CityGreen,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Receipt confirmed — thank you.",
+                    color = CityGreenDark,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        CustomerReceived.canMarkReceived(status) -> Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PrimaryButton(
+                "Mark as Received",
+                onClick = onMarkReceived,
+                busy = marking,
+            )
+            Text(
+                "Tap once the medicines are in your hand.",
+                color = CityMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+
+/**
+ * Asks for POST_NOTIFICATIONS once when order tracking opens (Android
+ * 13+), so listener-driven stage notifications can actually post.
+ * Denied is fine: the in-app banner/timeline still shows every stage.
+ */
+@Composable
+fun RequestOrderNotificationPermission() {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* granted or not, tracking works either way */ }
+    LaunchedEffect(Unit) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }
@@ -1154,8 +1412,8 @@ private fun OrderHistoryCard(
             if (order.couponCode.isNotBlank()) {
                 Text(
                     "Coupon ${order.couponCode}" + when {
-                        status?.couponDiscount != null ->
-                            " — discount ${formatRs(status.couponDiscount)} applied"
+                        status?.effectiveDiscount != null ->
+                            " — discount applied (see invoice)"
                         else -> " — checked by the pharmacy at confirmation"
                     },
                     color = CityGold,
@@ -1164,18 +1422,50 @@ private fun OrderHistoryCard(
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Medicines total", color = CityMuted)
                 Text(
-                    formatRs(status?.confirmedTotal ?: order.medicinesTotal),
+                    when {
+                        status?.invoiceTotal != null -> "Invoice total"
+                        status?.confirmedTotal != null -> "Confirmed total"
+                        else -> "Medicines total"
+                    },
+                    color = CityMuted,
+                )
+                Text(
+                    formatRs(
+                        status?.displayTotal(order.medicinesTotal)
+                            ?: order.medicinesTotal
+                    ),
                     fontWeight = FontWeight.ExtraBold,
                     color = CityGreen,
                 )
+            }
+            status?.effectiveDiscount?.let {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Discount", color = CityMuted)
+                    Text(
+                        "- ${formatRs(it)}",
+                        color = CityGold,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
             status?.deliveryFee?.let {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Delivery fee", color = CityMuted)
                     Text(if (it <= 0) "FREE" else formatRs(it))
                 }
+            }
+            if (status != null) {
+                InvoiceSection(
+                    status = status,
+                    fallbackTotal = order.medicinesTotal,
+                    initiallyExpanded = false,
+                )
+                ReceivedConfirmation(
+                    status = status,
+                    marking = status.idempotencyKey in state.receivedMarkingKeys,
+                    onMarkReceived = { viewModel.markOrderReceived(status) },
+                )
             }
             if (reminder != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -499,13 +499,18 @@ private fun PromiseStrip(state: UiState, viewModel: AppViewModel) {
         chips += Icons.Filled.Schedule to "Online ordering paused"
     }
     when {
-        profile.deliveryFee != null && profile.freeDeliveryAbove != null ->
+        // Published values only: absent fee shows no amount, a
+        // published 0 is FREE, a 0/absent threshold shows no promise.
+        profile.deliveryFee != null && profile.deliveryFee > 0 &&
+            profile.freeDeliveryAbove != null && profile.freeDeliveryAbove > 0 ->
             chips += Icons.Filled.LocalShipping to
                 "Delivery ${formatRs(profile.deliveryFee)} · free above " +
                 formatRs(profile.freeDeliveryAbove)
-        profile.deliveryFee != null ->
+        profile.deliveryFee != null && profile.deliveryFee > 0 ->
             chips += Icons.Filled.LocalShipping to
                 "Delivery ${formatRs(profile.deliveryFee)}"
+        profile.deliveryFee == 0.0 ->
+            chips += Icons.Filled.LocalShipping to "FREE delivery"
         profile.deliveryEnabled ->
             chips += Icons.Filled.LocalShipping to "Home delivery & pickup"
     }

@@ -1857,6 +1857,7 @@ private fun CheckoutScreen(state: UiState, viewModel: AppViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
+    RequestOrderNotificationPermission()
     var showRefill by remember { mutableStateOf(false) }
     val status = state.orderStatus
     if (state.lastOrderKey == null || status == null) {
@@ -1892,6 +1893,8 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
             Text(error, color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium)
         }
+        // In-app stage-change banner (the local notification's twin).
+        NoticeCard(state, viewModel)
         Card(
             colors = CardDefaults.cardColors(containerColor = CityGreen),
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
@@ -1989,8 +1992,25 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                         }
                     }
                 }
-                status.confirmedTotal?.let {
-                    Text("Confirmed total: ${formatRs(it)}", fontWeight = FontWeight.Bold, color = CityGreen)
+                val placed = state.selectedOrder
+                val fallbackTotal = placed?.medicinesTotal ?: 0.0
+                if (status.invoiceTotal != null || status.confirmedTotal != null) {
+                    Text(
+                        (if (status.invoiceTotal != null) {
+                            "Invoice total: "
+                        } else {
+                            "Confirmed total: "
+                        }) + formatRs(status.displayTotal(fallbackTotal)),
+                        fontWeight = FontWeight.Bold,
+                        color = CityGreen,
+                    )
+                }
+                status.effectiveDiscount?.let {
+                    Text(
+                        "Discount: - ${formatRs(it)}",
+                        color = CityGold,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 status.deliveryFee?.let {
                     Text(
@@ -1998,20 +2018,21 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                         else "Delivery fee: ${formatRs(it)}"
                     )
                 }
-                val placed = state.selectedOrder
                 val coupon = status.couponCode.ifBlank { placed?.couponCode ?: "" }
                 if (coupon.isNotBlank()) {
                     Text(
                         "Coupon $coupon" + when {
-                            status.couponDiscount != null ->
-                                " — discount ${formatRs(status.couponDiscount)} applied"
+                            status.effectiveDiscount != null ->
+                                " — discount applied (see invoice)"
                             else -> " — checked by the pharmacy at confirmation"
                         },
                         color = CityGold,
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                if (placed != null && placed.lines.isNotEmpty()) {
+                if (status.invoiceItems.isEmpty() &&
+                    placed != null && placed.lines.isNotEmpty()
+                ) {
                     Spacer(Modifier.height(4.dp))
                     Text("Your medicines", fontWeight = FontWeight.Bold)
                     placed.lines.forEach { line ->
@@ -2025,6 +2046,16 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                         }
                     }
                 }
+                InvoiceSection(
+                    status = status,
+                    fallbackTotal = fallbackTotal,
+                    initiallyExpanded = true,
+                )
+                ReceivedConfirmation(
+                    status = status,
+                    marking = status.idempotencyKey in state.receivedMarkingKeys,
+                    onMarkReceived = { viewModel.markOrderReceived(status) },
+                )
                 Text(
                     "Keep your phone reachable so the pharmacy can confirm.",
                     color = CityMuted,
@@ -2053,7 +2084,6 @@ private fun StatusScreen(state: UiState, viewModel: AppViewModel) {
                 )
             }
         }
-        NoticeCard(state, viewModel)
         Button(
             onClick = { viewModel.go(Screen.ORDERS) },
             modifier = Modifier.fillMaxWidth().height(52.dp),

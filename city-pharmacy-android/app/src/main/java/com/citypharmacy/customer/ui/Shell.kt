@@ -492,8 +492,12 @@ private fun PolicyScreen(sections: List<Pair<String, String>>) {
 private fun feeSentence(state: UiState): String {
     val p = state.catalogue.profile
     val parts = mutableListOf<String>()
-    p.deliveryFee?.let { parts += "Delivery fee is ${formatRs(it)}" }
-    p.freeDeliveryAbove?.let { parts += "free on orders above ${formatRs(it)}" }
+    p.deliveryFee?.takeIf { it >= 0 }?.let {
+        parts += if (it <= 0) "delivery is FREE" else "delivery fee is ${formatRs(it)}"
+    }
+    p.freeDeliveryAbove?.takeIf { it > 0 }?.let {
+        parts += "free on orders above ${formatRs(it)}"
+    }
     p.minimumOrder?.takeIf { it > 0 }?.let { parts += "minimum order ${formatRs(it)}" }
     return if (parts.isEmpty()) {
         "Any delivery fee is confirmed by the pharmacy before your order is packed."

@@ -59,7 +59,12 @@
 //   customer_message, attempts_left, reset_token, ...
 // - customer_otp_secrets/{requestId}: expected code hash + attempts.
 //   Admin SDK only — every client read/write is denied.
-// - customer_order_status: read-only, own uid only.
+// - customer_order_status: read own uid only; the ONE client write is
+//   customer_received_at (server timestamp, exactly that field) while
+//   status is dispatched/on_the_way/delivered/collected and it is not
+//   already set. Every other field is shop-PC (Admin SDK) only,
+//   including the invoice snapshot (invoice_no/invoice_total/
+//   discount_amount/delivery_fee/invoice_items).
 // - Everything else: denied.
 rules_version = '2';
 service cloud.firestore {
@@ -217,11 +222,23 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // ---- Order status: read-own, shop PC writes only -------------
+    // ---- Order status: read-own; customer_received_at only -------
     match /customer_order_status/{statusId} {
       allow read: if signedIn()
         && resource.data.uid == request.auth.uid;
-      allow write: if false;
+      // Mark as Received: the owning customer may stamp exactly
+      // customer_received_at (a timestamp) once the order is on its
+      // way / delivered / collected, and only if not already stamped.
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status in
+             ['dispatched', 'on_the_way', 'delivered', 'collected']
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['customer_received_at'])
+        && request.resource.data.customer_received_at is timestamp
+        && (!('customer_received_at' in resource.data)
+            || resource.data.customer_received_at == null);
+      allow create, delete: if false;
     }
 
     // ---- Feedback / complaints: verified, create-own --------------

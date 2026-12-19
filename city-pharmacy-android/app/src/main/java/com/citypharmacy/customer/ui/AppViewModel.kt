@@ -10,6 +10,7 @@ import com.citypharmacy.customer.data.AuthRepository
 import com.citypharmacy.customer.data.CityPharmacyRepository
 import com.citypharmacy.customer.data.PickedPrescriptionFile
 import com.citypharmacy.customer.data.PrescriptionFileRules
+import com.citypharmacy.customer.data.OrderNotifier
 import com.citypharmacy.customer.data.RefillScheduler
 import com.citypharmacy.customer.data.inspectPrescriptionFile
 import com.citypharmacy.customer.model.AuthValidation
@@ -40,6 +41,10 @@ import com.citypharmacy.customer.model.WhatsAppOtp
 import com.citypharmacy.customer.model.AddressBook
 import com.citypharmacy.customer.model.CartPersistence
 import com.citypharmacy.customer.model.Coupon
+import com.citypharmacy.customer.model.CustomerReceived
+import com.citypharmacy.customer.model.OrderNotifications
+import com.citypharmacy.customer.model.OrderStage
+import com.citypharmacy.customer.model.OrderStages
 import com.citypharmacy.customer.model.DeliveryPricing
 import com.citypharmacy.customer.model.DeliveryQuote
 import com.citypharmacy.customer.model.GoogleReview
@@ -65,6 +70,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 
 enum class Screen {
@@ -110,6 +116,8 @@ data class UiState(
     val lastOrderKey: String? = null,
     val orderStatus: OrderStatus? = null,
     val orderRefreshing: Boolean = false,
+    /** Orders whose Mark as Received write is in flight. */
+    val receivedMarkingKeys: Set<String> = emptySet(),
     val orderRefreshError: String? = null,
     val prescriptionAttachments: List<PrescriptionAttachment> = emptyList(),
     val prescriptionError: String? = null,
@@ -202,6 +210,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingEmail: String = ""
     private var statusListener: ListenerRegistration? = null
     private val statusListeners = mutableMapOf<String, ListenerRegistration>()
+    /**
+     * Last canonical stage observed per order (persisted), the dedup
+     * key for listener-driven local notifications. Seeded with
+     * OrderStages.PLACED_BASELINE when this phone places an order.
+     */
+    private val lastStageByOrder: MutableMap<String, String> =
+        LocalCodec.decode(prefs.getString(KEY_ORDER_STAGES, null))
+            .mapNotNull { fields ->
+                val key = fields.getOrNull(0)?.takeIf { it.isNotBlank() }
+                val stage = fields.getOrNull(1)?.takeIf { it.isNotBlank() }
+                if (key != null && stage != null) key to stage else null
+            }.toMap().toMutableMap()
     private val uploadTasks = mutableMapOf<String, UploadTask>()
     private val uploadJobs = mutableMapOf<String, Job>()
 
@@ -474,7 +494,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().remove(KEY_LAST_ORDER).remove(KEY_PENDING_ORDER)
                 .remove(KEY_CART).remove(KEY_PLACED_ORDERS)
                 .remove(RefillScheduler.KEY_REMINDERS).remove(KEY_RX_REFS)
-                .remove(KEY_REVIEW_PROMPTED).apply()
+                .remove(KEY_REVIEW_PROMPTED).remove(KEY_ORDER_STAGES).apply()
+            lastStageByOrder.clear()
             _state.update {
                 it.copy(
                     account = null,
@@ -1191,7 +1212,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 selectedOrderKey = key,
                 orderStatus = it.orderStatuses[key]
-                    ?: OrderStatus(key, status = "pending"),
+                    ?: OrderStatus(key, status = "placed"),
             )
         }
         listenStatus(key)
@@ -1690,12 +1711,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         lastOrderKey = submittedKey,
                         selectedOrderKey = submittedKey,
                         placedOrders = orders,
-                        orderStatus = OrderStatus(submittedKey, status = "pending"),
+                        orderStatus = OrderStatus(submittedKey, status = "placed"),
                         orderStatuses = it.orderStatuses +
-                            (submittedKey to OrderStatus(submittedKey, status = "pending")),
+                            (submittedKey to OrderStatus(submittedKey, status = "placed")),
                         screen = Screen.STATUS,
                     )
                 }
+                // Baseline so the first desk stage (Received onwards)
+                // notifies; without it the first snapshot would seed
+                // silently like a pre-feature order.
+                lastStageByOrder[submittedKey] = OrderStages.PLACED_BASELINE
+                persistOrderStages()
                 listenAllPlacedOrders()
             }.onFailure { e ->
                 _state.update {
@@ -1723,13 +1749,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val status = repository.fetchOrderStatusOnce(key)
-                _state.update {
-                    it.copy(
-                        orderStatus = status,
-                        orderStatuses = it.orderStatuses + (key to status),
-                        orderRefreshing = false,
-                    )
-                }
+                applyOrderStatus(status)
+                _state.update { it.copy(orderRefreshing = false) }
                 listenAllPlacedOrders()
             } catch (e: Exception) {
                 _state.update {
@@ -1748,20 +1769,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (statusListeners.containsKey(key)) return
         statusListeners[key] = repository.listenOrderStatus(
             idempotencyKey = key,
-            onStatus = { status ->
-                _state.update { state ->
-                    state.copy(
-                        orderStatuses = state.orderStatuses + (key to status),
-                        orderStatus = if (
-                            key == (state.selectedOrderKey ?: state.lastOrderKey)
-                        ) {
-                            status
-                        } else {
-                            state.orderStatus
-                        },
-                    )
-                }
-            },
+            onStatus = { status -> applyOrderStatus(status) },
             onError = { /* keep last known status; listener retries itself */ },
         )
         statusListener = statusListeners[key]
@@ -1783,19 +1791,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(orderRefreshing = true, orderRefreshError = null) }
         viewModelScope.launch {
             var failed = false
-            val fresh = mutableMapOf<String, OrderStatus>()
+            var fetched = 0
             for (key in keys) {
                 runCatching { repository.fetchOrderStatusOnce(key) }
-                    .onSuccess { fresh[key] = it }
+                    .onSuccess { status ->
+                        fetched++
+                        applyOrderStatus(status)
+                    }
                     .onFailure { failed = true }
             }
             _state.update { state ->
-                val selected = state.selectedOrderKey ?: state.lastOrderKey
                 state.copy(
-                    orderStatuses = state.orderStatuses + fresh,
-                    orderStatus = fresh[selected] ?: state.orderStatus,
                     orderRefreshing = false,
-                    orderRefreshError = if (failed && fresh.isEmpty()) {
+                    orderRefreshError = if (failed && fetched == 0) {
                         "Could not refresh just now — check your internet " +
                             "and pull down again."
                     } else {
@@ -1804,6 +1812,122 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             listenAllPlacedOrders()
+        }
+    }
+
+    private fun persistOrderStages() {
+        prefs.edit().putString(
+            KEY_ORDER_STAGES,
+            LocalCodec.encode(
+                lastStageByOrder.entries.map { listOf(it.key, it.value) }
+            ),
+        ).apply()
+    }
+
+    /**
+     * Single entry point for every observed status snapshot (live
+     * listener and pull-to-refresh alike): updates state, and on a
+     * canonical stage change posts the local notification plus the
+     * in-app banner (notice). Dedup/persistence rules live in
+     * OrderNotifications.decide — no FCM, so a change is surfaced
+     * while the listener is alive or on next app open.
+     */
+    private fun applyOrderStatus(incoming: OrderStatus) {
+        val key = incoming.idempotencyKey
+        // customer_received_at is monotonic: a pending server-timestamp
+        // snapshot can briefly read back empty and must not un-confirm
+        // a receipt the customer already confirmed on this phone.
+        val existing = _state.value.orderStatuses[key]
+        // A synthetic "placed" (status doc absent) never downgrades a
+        // real desk stage already observed.
+        if (
+            incoming.status == "placed" && existing != null &&
+            OrderStages.of(existing) != OrderStage.UNKNOWN
+        ) {
+            return
+        }
+        val status = if (
+            incoming.customerReceivedAt.isBlank() &&
+            existing?.customerReceivedAt?.isNotBlank() == true
+        ) {
+            incoming.copy(customerReceivedAt = existing.customerReceivedAt)
+        } else {
+            incoming
+        }
+        val decision = OrderNotifications.decide(lastStageByOrder[key], status)
+        if (lastStageByOrder[key] != decision.persistStageKey) {
+            lastStageByOrder[key] = decision.persistStageKey
+            persistOrderStages()
+        }
+        if (decision.shouldNotify) {
+            OrderNotifier.notifyStatusChange(appContext, status, decision)
+        }
+        _state.update { state ->
+            state.copy(
+                orderStatuses = state.orderStatuses + (key to status),
+                orderStatus = if (
+                    key == (state.selectedOrderKey ?: state.lastOrderKey)
+                ) {
+                    status
+                } else {
+                    state.orderStatus
+                },
+                notice = if (decision.shouldNotify) {
+                    decision.body.ifBlank { decision.title }
+                } else {
+                    state.notice
+                },
+            )
+        }
+    }
+
+    /**
+     * Mark as Received (Dispatched/Delivered/Collected): writes
+     * customer_received_at to the status doc, then shows the confirmed
+     * state immediately; the listener echo carries the server stamp.
+     */
+    fun markOrderReceived(status: OrderStatus) {
+        val repository = repo ?: return
+        val key = status.idempotencyKey
+        if (!CustomerReceived.canMarkReceived(status)) return
+        if (key in _state.value.receivedMarkingKeys) return
+        _state.update {
+            it.copy(receivedMarkingKeys = it.receivedMarkingKeys + key)
+        }
+        viewModelScope.launch {
+            runCatching { repository.markCustomerReceived(key) }
+                .onSuccess {
+                    val confirmed = (_state.value.orderStatuses[key] ?: status)
+                        .copy(customerReceivedAt = Instant.now().toString())
+                    _state.update { state ->
+                        state.copy(
+                            receivedMarkingKeys =
+                                state.receivedMarkingKeys - key,
+                            orderStatuses =
+                                state.orderStatuses + (key to confirmed),
+                            orderStatus = if (
+                                key == (state.selectedOrderKey
+                                    ?: state.lastOrderKey)
+                            ) {
+                                confirmed
+                            } else {
+                                state.orderStatus
+                            },
+                            notice = "Thank you — receipt confirmed.",
+                        )
+                    }
+                }
+                .onFailure {
+                    _state.update { state ->
+                        state.copy(
+                            receivedMarkingKeys =
+                                state.receivedMarkingKeys - key,
+                            notice = "Could not confirm receipt just now — " +
+                                "check your internet and tap Mark as " +
+                                "Received again.",
+                        )
+                    }
+                }
         }
     }
 
@@ -1829,5 +1953,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_PLACED_ORDERS = "placed_orders_v1"
         private const val KEY_RX_REFS = "prescription_refs_v1"
         private const val KEY_REVIEW_PROMPTED = "review_prompted_v1"
+        private const val KEY_ORDER_STAGES = "order_stages_v1"
     }
 }

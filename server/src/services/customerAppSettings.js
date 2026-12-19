@@ -37,9 +37,19 @@ const { recordHistory } = require('./documentHistory');
 
 const DEFAULTS = {
   ordering_enabled: 0,
-  delivery_fee: 150,
-  free_delivery_above: 2500, // 0 = no free-delivery threshold
-  min_order: 300,
+  // Delivery charges have NO hardcoded code default (2026-12-19): the
+  // customer_app_settings row is the single source (edited in Online
+  // Orders -> App Content -> Delivery charges, saved via the partial
+  // PUT). The row's initial values come from the table definition
+  // once, at install; after that only the shop's saved values exist.
+  // A missing/malformed stored value normalizes to null — never an
+  // invented charge — so the desk fields show blank, the publisher
+  // sends null ("confirmed by the pharmacy" in the app, not Rs. 0),
+  // and repricing treats it as no fee / no minimum.
+  // free_delivery_above = 0 in the row means no free-delivery threshold.
+  delivery_fee: null,
+  free_delivery_above: null,
+  min_order: null,
   pickup_enabled: 1,
   delivery_enabled: 1,
   shop_open_time: '08:00',

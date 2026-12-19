@@ -101,4 +101,22 @@ object WhatsAppOtp {
     fun isWaitingForShop(status: OtpStatus?, requestedAtMs: Long, nowMs: Long): Boolean =
         status == OtpStatus.PENDING && requestedAtMs > 0L &&
             nowMs - requestedAtMs > WAITING_FOR_SHOP_AFTER_MS
+
+    /** True only when the shop has sent a code that can be checked. */
+    fun canSubmitCode(status: OtpStatus?): Boolean =
+        status == OtpStatus.SENT || status == OtpStatus.WRONG
+
+    /**
+     * The code field must stay tappable/typeable in every state
+     * except while a request is in flight or already verified.
+     * Gating entry on [canSubmitCode] (the 1.0.26 bug) left the
+     * field disabled — looking dead and unclickable — exactly when
+     * no code had arrived yet: PENDING while the shop had not sent,
+     * null when resuming verification after login, and
+     * FAILED/EXPIRED/LOCKED. Submission stays guarded separately
+     * (ViewModel explains "waiting" / "request a new code"), so
+     * letting the customer type early is safe.
+     */
+    fun isCodeEntryEnabled(status: OtpStatus?, authBusy: Boolean): Boolean =
+        !authBusy && status != OtpStatus.VERIFIED && status != OtpStatus.CONSUMED
 }

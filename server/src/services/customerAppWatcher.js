@@ -44,6 +44,7 @@ const RETRY_MAX_MS = 5 * 60 * 1000;
 let started = false;
 let unsubscribe = null;
 let unsubscribeFeedback = null;
+let unsubscribeReceived = null;
 let activeRelay = null;
 // Health surfaced to Settings + Online Orders desk (2026-12-18: an
 // order sat pending in Firestore while the desk showed 0 and nothing
@@ -53,7 +54,12 @@ let activeRelay = null;
 const health = {
   listener_error: null, listener_error_at: null,
   last_import_at: null, last_import_reference: null,
+  last_customer_received_at: null, last_customer_received_reference: null,
   last_error: null, last_error_at: null,
+  // Real Firebase contact (probe-proven), not listener registration.
+  firebase_state: 'unknown', // healthy | degraded | auth_failed | unknown
+  last_successful_contact_at: null, last_probe_at: null,
+  last_auto_publish_at: null, last_auto_publish_error: null,
   held: {}, // docId -> reason (ordering_disabled / transient / ...)
   restart_attempts: 0,
   last_start_attempt_at: null, last_started_at: null, last_start_reason: null,
@@ -68,6 +74,41 @@ function stampError(message) {
   health.last_error_at = new Date().toISOString();
 }
 
+function isUnauthenticated(e) {
+  try {
+    return require('./bookerFirebase').isUnauthenticatedError(e);
+  } catch {
+    return e?.code === 16 || /UNAUTHENTICATED/i.test(String(e?.message || e || ''));
+  }
+}
+
+// A proven Firebase round-trip: current health is good, so any stale
+// error banner must clear (2026-12-19 screenshot showed a 12:47 AM
+// error at 7:55 AM with no way to tell if it still applied).
+function markContactSuccess() {
+  health.firebase_state = 'healthy';
+  health.last_successful_contact_at = new Date().toISOString();
+  health.last_error = null;
+  health.last_error_at = null;
+  health.listener_error = null;
+  health.listener_error_at = null;
+  health.restart_attempts = 0;
+  try { require('./bookerFirebase').markFirebaseSuccess(); } catch { /* mock */ }
+}
+
+function markContactFailure(e, label) {
+  const unauth = isUnauthenticated(e);
+  health.firebase_state = unauth ? 'auth_failed' : 'degraded';
+  stampError(unauth
+    ? 'Firebase login rejected (UNAUTHENTICATED) — orders and OTP are '
+      + 'paused while the shop system reconnects automatically. If this '
+      + 'stays, check the shop PC clock, then Bookers page → Test '
+      + 'connection / save a new service-account key.'
+    : `${label}: ${e.message}`);
+  try { require('./bookerFirebase').markFirebaseFailure(e); } catch { /* mock */ }
+  return unauth;
+}
+
 function getWatcherHealth() {
   return {
     started,
@@ -75,8 +116,16 @@ function getWatcherHealth() {
     listener_error_at: health.listener_error_at,
     last_import_at: health.last_import_at,
     last_import_reference: health.last_import_reference,
+    last_customer_received_at: health.last_customer_received_at,
+    last_customer_received_reference: health.last_customer_received_reference,
     last_error: health.last_error,
     last_error_at: health.last_error_at,
+    firebase_state: health.firebase_state,
+    last_successful_contact_at: health.last_successful_contact_at,
+    last_probe_at: health.last_probe_at,
+    last_auto_publish_at: health.last_auto_publish_at,
+    last_auto_publish_error: health.last_auto_publish_error,
+    otp: otpService.getCustomerOtpWatcherHealth(),
     held_count: Object.keys(health.held).length,
     held_reasons: { ...health.held },
     restart_attempts: health.restart_attempts,
@@ -236,8 +285,11 @@ async function handleOrderData(data, relay, deps = {}) {
     if (prescriptionDownload.failed > 0) {
       try {
         const loaded = await svc.loadCustomerOrder(pool, result.id).catch(() => null);
+        const invoice = loaded
+          ? await svc.loadInvoiceSnapshot(pool, loaded.order.sale_invoice_id)
+            .catch(() => null) : null;
         const doc = buildStatusDoc(
-          loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, null) : result,
+          loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, invoice) : result,
           loaded?.order || {
             idempotency_key: payload.idempotency_key, relay_uid: uid || null,
           });
@@ -262,8 +314,11 @@ async function handleOrderData(data, relay, deps = {}) {
   try {
     const loaded = result.id
       ? await svc.loadCustomerOrder(pool, result.id).catch(() => null) : null;
+    const invoice = loaded
+      ? await svc.loadInvoiceSnapshot(pool, loaded.order.sale_invoice_id)
+        .catch(() => null) : null;
     const doc = buildStatusDoc(
-      loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, null) : result,
+      loaded ? svc.serializeCustomerOrder(loaded.order, loaded.items, invoice) : result,
       loaded?.order || {
         idempotency_key: payload.idempotency_key, relay_uid: uid || null,
       });
@@ -354,6 +409,102 @@ async function handleFeedbackData(data, relay, deps = {}) {
   };
 }
 
+// ---- Customer-confirmed receipt (2026-12-19) -------------------------------
+// The app's one client write: customer_received_at (server timestamp)
+// on customer_order_status/<idempotency_key>, allowed by
+// firestore.rules only while dispatched/on_the_way/delivered/collected
+// and only once. This drain copies that stamp into
+// order_requests.customer_received_at so the desk API shows it.
+// First stamp wins (UPDATE ... IS NULL): replays, listener + queue
+// double-delivery and supervisor re-drains are all idempotent, and a
+// later stamp can never move the recorded receipt time. The order
+// status is NOT auto-changed — staff still mark Delivered; the desk
+// timeline shows the customer's confirmation alongside.
+const RECEIVED_DRAIN_STATUSES = ['dispatched', 'delivered'];
+
+// Firestore Timestamp / {seconds,_seconds} / ISO string / epoch ->
+// epoch ms, or null when unparseable (never guessed).
+function receivedStampMs(value) {
+  if (!value) return null;
+  if (typeof value.toDate === 'function') {
+    const ms = value.toDate().getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof value === 'object') {
+    const seconds = Number(value.seconds ?? value._seconds);
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    const nanos = Number(value.nanoseconds ?? value._nanoseconds) || 0;
+    return Math.round(seconds * 1000 + nanos / 1e6);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return null;
+    return value < 100_000_000_000 ? value * 1000 : value;
+  }
+  const ms = Date.parse(String(value));
+  return Number.isNaN(ms) ? null : ms;
+}
+
+// Epoch ms -> shop-local 'YYYY-MM-DD HH:MM:SS', the same shape
+// delivered_at/received_at carry (DB NOW() local), so the desk
+// timeline parses it as the same instant.
+function formatLocalDatetime(ms) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `
+    + `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+async function handleCustomerReceivedData(data, relay, deps = {}) {
+  const docId = data?.doc_id;
+  const stampMs = receivedStampMs(data?.customer_received_at);
+  if (!docId || stampMs === null) return { outcome: 'skipped' };
+  const idempotencyKey = String(data.idempotency_key || docId);
+  const [rows] = await pool.query(
+    `SELECT id, reference, status, customer_received_at
+       FROM order_requests
+      WHERE idempotency_key = ? AND channel = 'customer_app' LIMIT 1`,
+    [idempotencyKey]);
+  if (!rows.length) return { outcome: 'skipped', reason: 'order-not-found' };
+  const order = rows[0];
+  if (order.customer_received_at) {
+    return { outcome: 'already-recorded', reference: order.reference };
+  }
+  if (!RECEIVED_DRAIN_STATUSES.includes(order.status)) {
+    // Rules only allow the stamp at dispatched/delivered/collected;
+    // anything else (cancelled after dispatch, a hand-edited doc) is
+    // not recorded. The supervisor re-drain retries if the desk
+    // status later reaches dispatched/delivered.
+    return { outcome: 'skipped', reason: `status-${order.status}`,
+      reference: order.reference };
+  }
+  const receivedAt = formatLocalDatetime(stampMs);
+  const [upd] = await pool.query(
+    `UPDATE order_requests SET customer_received_at = ?, updated_at = NOW()
+      WHERE id = ? AND customer_received_at IS NULL`,
+    [receivedAt, order.id]);
+  if (!upd.affectedRows) {
+    return { outcome: 'already-recorded', reference: order.reference };
+  }
+  health.last_customer_received_at = new Date(stampMs).toISOString();
+  health.last_customer_received_reference = order.reference;
+  await svc.auditOrder(
+    { userId: null, terminalId: null, source: 'firebase-relay' },
+    order, 'customer_received',
+    `Customer confirmed receipt of order ${order.reference} in the app`,
+    { customer_received_at: null, status: order.status },
+    { customer_received_at: receivedAt, status: order.status })
+    .catch((e) => console.error(
+      '[customer-app] customer-received audit failed:', e.message));
+  console.log(`[customer-app] order ${order.reference} `
+    + 'customer-confirmed received (drained from status doc)');
+  return { outcome: 'recorded', reference: order.reference,
+    customer_received_at: receivedAt };
+}
+
 async function startCustomerAppWatcher(args = {}) {
   if (started) return true;
   if (startingPromise) return startingPromise;
@@ -382,17 +533,187 @@ async function restartCustomerAppWatcher(args = {}) {
   return startCustomerAppWatcher({ ...keepArgs, reason: 'manual-restart' });
 }
 
-// Periodic self-heal: if Firebase config exists and the watcher is
-// down for any reason, start it. No-op in file-relay mode.
+// Periodic self-heal (60s): watcher down -> start it; watcher up ->
+// probe Firebase for real (every ~2 min, or immediately when
+// degraded) so a dead login is detected and reconnected without
+// Malik touching anything; catalogue approaching stale -> republish
+// before ordering pauses. No-op in file-relay mode.
+let supervisorTickInFlight = false;
+let lastProbeMs = 0;
+let lastAutoPublishAttemptMs = 0;
+let autoPublishInFlight = false;
+
+async function probeFirebase(deps = {}) {
+  const adapter = activeRelay;
+  const probe = deps.probeConnection
+    || (adapter && typeof adapter.probeConnection === 'function'
+      ? () => adapter.probeConnection() : null)
+    || (() => require('./bookerFirebase').probeConnection());
+  health.last_probe_at = new Date().toISOString();
+  lastProbeMs = Date.now();
+  try {
+    await probe();
+    markContactSuccess();
+    return true;
+  } catch (e) {
+    const unauth = markContactFailure(e, 'Firebase health probe failed');
+    console.error('[customer-app] Firebase health probe failed:', e.message);
+    if (unauth) scheduleAuthRecovery();
+    return false;
+  }
+}
+
+// UNAUTHENTICATED recovery: tear listeners down, re-read the saved
+// key from disk + rebuild the Admin app (bookerFirebase.reconnect),
+// restart order/feedback/OTP listeners, probe. Backoff via
+// scheduleWatcherRestart's attempt counter; supervisor keeps trying.
+let authRecoveryInFlight = false;
+function scheduleAuthRecovery() {
+  if (authRecoveryInFlight || restartTimer) return;
+  health.restart_attempts += 1;
+  const baseDelay = startArgs?.deps?.authRecoveryDelayMs ?? 5000;
+  const delay = Math.min(
+    baseDelay * 2 ** (health.restart_attempts - 1), RETRY_MAX_MS);
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    authRecoveryInFlight = true;
+    (async () => {
+      const args = startArgs || {};
+      stopListenersOnly();
+      // Injected relay/deps (tests) must not touch the real key file.
+      if (!args.relay && !args.deps?.reconnectFirebase) {
+        await require('./bookerFirebase').reconnect();
+      } else if (args.deps?.reconnectFirebase) {
+        await args.deps.reconnectFirebase();
+      }
+      const ok = await startCustomerAppWatcher(
+        { ...args, reason: 'auth-recovery' });
+      if (ok) await probeFirebase(args.deps || {});
+      if (!ok || health.firebase_state === 'auth_failed') {
+        scheduleAuthRecovery();
+      }
+    })().catch((e) => {
+      markContactFailure(e, 'Firebase reconnect failed');
+      scheduleAuthRecovery();
+    }).finally(() => { authRecoveryInFlight = false; });
+  }, delay);
+  if (restartTimer.unref) restartTimer.unref();
+}
+
+function stopListenersOnly() {
+  otpService.stopCustomerOtpWatcher();
+  if (unsubscribe) { try { unsubscribe(); } catch { /* gone */ } unsubscribe = null; }
+  if (unsubscribeFeedback) {
+    try { unsubscribeFeedback(); } catch { /* gone */ }
+    unsubscribeFeedback = null;
+  }
+  if (unsubscribeReceived) {
+    try { unsubscribeReceived(); } catch { /* gone */ }
+    unsubscribeReceived = null;
+  }
+  started = false;
+  activeRelay = null;
+}
+
+// Catalogue freshness: ordering pauses when the snapshot passes
+// stale_pause_hours, but publishing was manual-only — so a shop that
+// forgot for 12h silently stopped taking app orders (2026-12-19:
+// last published 22h earlier). When ordering is ON, republish
+// automatically an hour before the pause (or when never published),
+// throttled on failure. Same publisher + banned-field scan as the
+// manual button; audit reason marks it automatic.
+function parsePublishedMs(value) {
+  if (!value) return null;
+  const raw = String(value);
+  const ms = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)
+    ? raw : `${raw.replace(' ', 'T')}Z`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+async function checkCatalogueFreshness(deps = {}) {
+  if (autoPublishInFlight) return { outcome: 'in-flight' };
+  const getSettings = deps.getSettings
+    || (() => customerAppSettings.getSettings());
+  let settings;
+  try {
+    settings = await getSettings();
+  } catch (e) {
+    return { outcome: 'settings-unavailable', error: e.message };
+  }
+  if (!settings.ordering_enabled) return { outcome: 'ordering-off' };
+  const staleHours = Number(settings.stale_pause_hours) || 0;
+  if (staleHours <= 0) return { outcome: 'never-pauses' };
+  const publishedMs = parsePublishedMs(settings.last_published_at);
+  const thresholdMs = Math.max(60 * 60 * 1000,
+    staleHours * 60 * 60 * 1000 - 60 * 60 * 1000);
+  const nowMs = deps.now ? deps.now() : Date.now();
+  if (publishedMs != null && nowMs - publishedMs < thresholdMs) {
+    return { outcome: 'fresh' };
+  }
+  if (nowMs - lastAutoPublishAttemptMs < 15 * 60 * 1000
+      && lastAutoPublishAttemptMs > 0) {
+    return { outcome: 'throttled' };
+  }
+  lastAutoPublishAttemptMs = nowMs;
+  autoPublishInFlight = true;
+  try {
+    const publish = deps.publishCatalogue || (async () => {
+      const publisher = require('./customerAppPublisher');
+      const { getRelayAdapter } = require('./customerAppRelay');
+      return publisher.publishCatalogue(pool, getRelayAdapter(), {});
+    });
+    const { manifest } = await publish();
+    health.last_auto_publish_at = new Date().toISOString();
+    health.last_auto_publish_error = null;
+    markContactSuccess();
+    console.log('[customer-app] catalogue auto-republished '
+      + `(${manifest?.product_count ?? '?'} products) before stale pause`);
+    return { outcome: 'published', manifest };
+  } catch (e) {
+    health.last_auto_publish_error = e.message;
+    const unauth = markContactFailure(e, 'catalogue auto-republish failed');
+    console.error('[customer-app] catalogue auto-republish failed:', e.message);
+    if (unauth) scheduleAuthRecovery();
+    return { outcome: 'failed', error: e.message };
+  } finally {
+    autoPublishInFlight = false;
+  }
+}
+
+async function supervisorTick(deps = {}) {
+  if (supervisorTickInFlight) return;
+  if (!deps.relay && resolveRelayMode() !== 'firebase') return;
+  supervisorTickInFlight = true;
+  try {
+    if (!started) {
+      await ensureCustomerAppWatcher(deps, 'supervisor');
+    } else if (health.firebase_state !== 'healthy'
+        || Date.now() - lastProbeMs >= 2 * 60 * 1000) {
+      await probeFirebase(deps);
+    }
+    if (started) {
+      // Re-drain customer-received stamps: heals a stamp that arrived
+      // before the desk status reached dispatched/delivered, or one
+      // the listener missed. Idempotent (first stamp wins).
+      const adapter = deps.relay || activeRelay;
+      if (adapter && typeof adapter.readCustomerReceivedQueue === 'function') {
+        const docs = await adapter.readCustomerReceivedQueue();
+        for (const doc of docs) {
+          await handleCustomerReceivedData(doc, adapter, deps);
+        }
+      }
+      await checkCatalogueFreshness(deps);
+    }
+  } catch (e) {
+    stampError(`relay watcher supervisor failed: ${e.message}`);
+  } finally {
+    supervisorTickInFlight = false;
+  }
+}
+
 function startCustomerAppWatcherSupervisor(intervalMs = 60 * 1000) {
   if (supervisorTimer) return supervisorTimer;
-  supervisorTimer = setInterval(() => {
-    if (!started) {
-      ensureCustomerAppWatcher({}, 'supervisor').catch((e) => {
-        stampError(`relay watcher supervisor start failed: ${e.message}`);
-      });
-    }
-  }, intervalMs);
+  supervisorTimer = setInterval(() => { supervisorTick(); }, intervalMs);
   if (supervisorTimer.unref) supervisorTimer.unref();
   return supervisorTimer;
 }
@@ -428,8 +749,11 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
       console.error('[customer-app] relay listener error:', err.message);
       health.listener_error = err.message;
       health.listener_error_at = new Date().toISOString();
-      stampError(`relay listener error: ${err.message}`);
-      scheduleWatcherRestart();
+      if (markContactFailure(err, 'relay listener error')) {
+        scheduleAuthRecovery();
+      } else {
+        scheduleWatcherRestart();
+      }
     });
   } catch (e) {
     console.error('[customer-app] relay watcher failed to start:', e.message);
@@ -443,15 +767,20 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
   health.listener_error_at = null;
   health.last_started_at = new Date().toISOString();
   console.log(`[customer-app] relay watcher started (collection customer_orders, ${reason})`);
+  // Supervisor must survive Bookers save/disconnect stop+start cycles:
+  // (re)arming it here makes every start path self-healing.
+  startCustomerAppWatcherSupervisor();
   // Drain anything already pending (e.g. Malik's stuck order): the
   // listener's initial 'added' events normally cover this, but an
   // explicit queue read makes start-import guaranteed and testable.
   // Idempotent import makes double-delivery harmless.
   if (typeof adapter.readOrderQueue === 'function') {
     adapter.readOrderQueue()
-      .then((docs) => { docs.forEach((doc) => enqueue(doc)); })
+      .then((docs) => { markContactSuccess(); docs.forEach((doc) => enqueue(doc)); })
       .catch((e) => {
-        stampError(`pending order drain failed: ${e.message}`);
+        if (markContactFailure(e, 'pending order drain failed')) {
+          scheduleAuthRecovery();
+        }
         console.error('[customer-app] pending order drain failed:', e.message);
       });
   }
@@ -467,7 +796,9 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
             '[customer-app] feedback handler error:', e.message));
       }, (err) => {
         console.error('[customer-app] feedback listener error:', err.message);
-        stampError(`feedback listener error: ${err.message}`);
+        if (markContactFailure(err, 'feedback listener error')) {
+          scheduleAuthRecovery();
+        }
       });
     } catch (e) {
       console.error('[customer-app] feedback watcher failed to start:',
@@ -478,6 +809,7 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
   if (typeof adapter.readFeedbackQueue === 'function') {
     adapter.readFeedbackQueue()
       .then((docs) => {
+        markContactSuccess();
         docs.forEach((doc) => {
           chain = chain
             .then(() => handleFeedbackData(doc, adapter, deps))
@@ -486,14 +818,75 @@ async function doStartCustomerAppWatcher({ relay = null, deps = {}, reason = 'st
         });
       })
       .catch((e) => {
-        stampError(`pending feedback drain failed: ${e.message}`);
+        if (markContactFailure(e, 'pending feedback drain failed')) {
+          scheduleAuthRecovery();
+        }
         console.error('[customer-app] pending feedback drain failed:',
+          e.message);
+      });
+  }
+  // Customer-received listener + drain (2026-12-19): best-effort
+  // beside orders, same rule as feedback — a received-stamp listener
+  // failure must never take order import down. The queue drain covers
+  // stamps made while the PC was off; the supervisor re-drains.
+  if (typeof adapter.watchCustomerReceived === 'function') {
+    try {
+      unsubscribeReceived = await adapter.watchCustomerReceived((docSnap) => {
+        const doc = { doc_id: docSnap.id, ...(docSnap.data() || {}) };
+        chain = chain
+          .then(() => handleCustomerReceivedData(doc, adapter, deps))
+          .catch((e) => console.error(
+            '[customer-app] customer-received handler error:', e.message));
+      }, (err) => {
+        console.error('[customer-app] customer-received listener error:',
+          err.message);
+        if (markContactFailure(err, 'customer-received listener error')) {
+          scheduleAuthRecovery();
+        }
+      });
+    } catch (e) {
+      console.error('[customer-app] customer-received watcher failed to start:',
+        e.message);
+      stampError(`customer-received watcher failed to start: ${e.message}`);
+    }
+  }
+  if (typeof adapter.readCustomerReceivedQueue === 'function') {
+    adapter.readCustomerReceivedQueue()
+      .then((docs) => {
+        markContactSuccess();
+        docs.forEach((doc) => {
+          chain = chain
+            .then(() => handleCustomerReceivedData(doc, adapter, deps))
+            .catch((e) => console.error(
+              '[customer-app] customer-received drain error:', e.message));
+        });
+      })
+      .catch((e) => {
+        if (markContactFailure(e, 'customer-received drain failed')) {
+          scheduleAuthRecovery();
+        }
+        console.error('[customer-app] customer-received drain failed:',
           e.message);
       });
   }
   if (!relay || deps.otp) {
     try {
-      const otpDeps = { ...(deps.otp || {}) };
+      const otpDeps = {
+        onListenerError: (err) => {
+          if (markContactFailure(err, 'OTP listener error')) {
+            scheduleAuthRecovery();
+          } else {
+            scheduleWatcherRestart();
+          }
+        },
+        onError: (err) => {
+          if (isUnauthenticated(err)) {
+            markContactFailure(err, 'OTP request held');
+            scheduleAuthRecovery();
+          }
+        },
+        ...(deps.otp || {}),
+      };
       if (!otpDeps.db && relay) otpDeps.db = await adapter.resolveDb();
       await otpService.startCustomerOtpWatcher(otpDeps);
     } catch (e) {
@@ -512,13 +905,7 @@ function scheduleWatcherRestart() {
     restartTimer = null;
     const args = startArgs || {};
     // Tear down the dead listener without wiping held-order retries.
-    if (unsubscribe) { try { unsubscribe(); } catch { /* gone */ } unsubscribe = null; }
-    if (unsubscribeFeedback) {
-      try { unsubscribeFeedback(); } catch { /* gone */ }
-      unsubscribeFeedback = null;
-    }
-    started = false;
-    activeRelay = null;
+    stopListenersOnly();
     startCustomerAppWatcher(args).catch((e) => {
       stampError(`relay watcher restart failed: ${e.message}`);
       scheduleWatcherRestart();
@@ -531,20 +918,10 @@ function stopCustomerAppWatcher({ keepSupervisor = false } = {}) {
   if (!keepSupervisor) stopCustomerAppWatcherSupervisor();
   if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   startArgs = null;
-  otpService.stopCustomerOtpWatcher();
-  if (unsubscribe) {
-    try { unsubscribe(); } catch { /* already gone */ }
-    unsubscribe = null;
-  }
-  if (unsubscribeFeedback) {
-    try { unsubscribeFeedback(); } catch { /* already gone */ }
-    unsubscribeFeedback = null;
-  }
+  stopListenersOnly();
   for (const timer of retryTimers.values()) clearTimeout(timer);
   retryTimers.clear();
   retryAttempts.clear();
-  activeRelay = null;
-  started = false;
 }
 
 module.exports = {
@@ -558,4 +935,11 @@ module.exports = {
   getWatcherHealth,
   handleOrderData,
   handleFeedbackData,
+  handleCustomerReceivedData,
+  receivedStampMs,
+  probeFirebase,
+  checkCatalogueFreshness,
+  supervisorTick,
+  scheduleAuthRecovery,
+  parsePublishedMs,
 };

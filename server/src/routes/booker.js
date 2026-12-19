@@ -581,7 +581,7 @@ router.post(
       bookerFirebase.parseServiceAccount(body.service_account);
       bookerFirebase.parseWebConfig(body.web_config);
       bookerWatcher.stopBookerWatcher();
-      customerAppWatcher.stopCustomerAppWatcher();
+      customerAppWatcher.stopCustomerAppWatcher({ keepSupervisor: true });
       let status;
       try {
         status = await bookerFirebase.saveUiConfig({
@@ -591,6 +591,7 @@ router.post(
       } finally {
         await bookerWatcher.startBookerWatcher();
         await customerAppWatcher.startCustomerAppWatcher();
+        customerAppWatcher.startCustomerAppWatcherSupervisor();
       }
       await audit('firebase.config.save', {
         actorUserId: req.user.id,
@@ -634,13 +635,14 @@ router.post(
   async (req, res, next) => {
     try {
       bookerWatcher.stopBookerWatcher();
-      customerAppWatcher.stopCustomerAppWatcher();
+      customerAppWatcher.stopCustomerAppWatcher({ keepSupervisor: true });
       let status;
       try {
         status = await bookerFirebase.disconnectUiConfig();
       } finally {
         await bookerWatcher.startBookerWatcher();
         await customerAppWatcher.startCustomerAppWatcher();
+        customerAppWatcher.startCustomerAppWatcherSupervisor();
       }
       await audit('firebase.config.disconnect', {
         actorUserId: req.user.id,
