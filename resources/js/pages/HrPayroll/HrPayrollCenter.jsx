@@ -10,6 +10,16 @@ import { useTheme } from "@/context/ThemeContext.jsx";
 import { getThemeButtonClasses } from "@/utils/buttonStyles.js";
 import { DeleteIcon, EditIcon, PrintIcon } from "@/components/ActionIcons.jsx";
 import {
+  advanceEquation,
+  advanceSourceNote,
+  advanceWhatLabel,
+  cancelledAdvanceCount,
+  cleanAdvanceNote,
+  isCancelledAdvance,
+  visibleAdvances,
+  visibleHistoryTimeline,
+} from "./hrAdvanceSimple.js";
+import {
   UserGroupIcon,
   ClockIcon,
   BanknotesIcon,
@@ -130,16 +140,6 @@ const paidLabel = (s) => (s === "paid" ? "Paid" : "Not Paid Yet");
 const attendanceLabel = (s) =>
   ({ present: "Present", late: "Late", half_day: "Half Day", absent: "Absent", paid_leave: "Paid Leave", holiday: "Holiday / Off" }[s] ||
    String(s || "").replace(/_/g, " "));
-const HISTORY_SUMMARY_LABELS = {
-  advance_balance: "Advance Still to Return",
-  total_advances_given: "Total Advance Money Given",
-  total_repaid: "Total Money Returned",
-  total_recovered_in_payroll: "Total Advance Cut From Salary",
-  total_salary_paid: "Total Salary Given",
-  total_commission_paid: "Total Commission Given",
-  overtime_hours: "Total Extra Hours",
-  fines: "Total Fine",
-};
 const historyKindLabel = (k) =>
   ({ attendance: "Attendance", advance: "Advance Money", payroll: "Salary", commission: "Sales Commission" }[k] ||
    String(k || "Entry").replace(/_/g, " "));
@@ -258,6 +258,10 @@ export default function HrPayrollCenter() {
   const [activeRunId, setActiveRunId] = useState(null);
   const [generatingPayroll, setGeneratingPayroll] = useState(false);
   const [advances, setAdvances] = useState([]);
+  const [advanceEmployeeFilter, setAdvanceEmployeeFilter] = useState("all");
+  const [advanceSearch, setAdvanceSearch] = useState("");
+  const [showCancelledAdvances, setShowCancelledAdvances] = useState(false);
+  const [showCancelledHistory, setShowCancelledHistory] = useState(false);
   const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
   const [editingAdvance, setEditingAdvance] = useState(null);
   const [savingAdvance, setSavingAdvance] = useState(false);
@@ -279,6 +283,7 @@ export default function HrPayrollCenter() {
   const [historyData, setHistoryData] = useState(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [historyMonth, setHistoryMonth] = useState(currentMonthIso);
 
   // Change salary, pay salary and salary slip boxes
   const [editingPayslip, setEditingPayslip] = useState(null);
@@ -313,8 +318,6 @@ export default function HrPayrollCenter() {
   const [printingPayslip, setPrintingPayslip] = useState(null);
 
   // Tab 4: Sales Commissions State
-  const [commFrom, setCommFrom] = useState(() => `${currentMonthIso}-01`);
-  const [commTo, setCommTo] = useState(todayIso);
   const [commReport, setCommReport] = useState({
     summary: {
       total_invoices: 0,
@@ -334,6 +337,17 @@ export default function HrPayrollCenter() {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+
+  const monthLabel = (month) => {
+    if (!month || month === "all") return "All time";
+    const [y, m] = String(month).split("-").map(Number);
+    return new Date(y, (m || 1) - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  };
+  const commFrom = `${selectedPayrollMonth}-01`;
+  const commTo = (() => {
+    const [y, m] = selectedPayrollMonth.split("-").map(Number);
+    return `${selectedPayrollMonth}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`;
+  })();
 
   // Fetch core data
   const fetchCoreData = useCallback(async () => {
@@ -389,18 +403,17 @@ export default function HrPayrollCenter() {
     try {
       const [runsRes, advRes] = await Promise.all([
         axios.get("/api/hr/payroll-runs"),
-        axios.get("/api/hr/advances"),
+        axios.get("/api/hr/advances", { params: { month: selectedPayrollMonth, include_deleted: 1 } }),
       ]);
       const runs = Array.isArray(runsRes.data) ? runsRes.data : [];
       setPayrollRuns(runs);
       setAdvances(Array.isArray(advRes.data) ? advRes.data : []);
-      if (runs.length > 0 && !activeRunId) {
-        setActiveRunId(runs[0].id);
-      }
+      const monthRun = runs.find((r) => r.period_month === selectedPayrollMonth);
+      setActiveRunId(monthRun ? monthRun.id : null);
     } catch {
       /* ignore */
     }
-  }, [activeRunId]);
+  }, [selectedPayrollMonth]);
 
   const fetchCommissions = useCallback(async () => {
     setLoadingCommissions(true);
@@ -649,6 +662,40 @@ export default function HrPayrollCenter() {
     [treasuryAccounts]
   );
 
+  // Simple Advance Money view: one employee or all, cancelled hidden.
+  const advanceRows = useMemo(
+    () => visibleAdvances(advances, {
+      employeeId: advanceEmployeeFilter,
+      search: advanceSearch,
+      showCancelled: showCancelledAdvances,
+      month: selectedPayrollMonth,
+    }),
+    [advances, advanceEmployeeFilter, advanceSearch, showCancelledAdvances, selectedPayrollMonth]
+  );
+  const hiddenCancelledCount = useMemo(
+    () => cancelledAdvanceCount(advances, advanceEmployeeFilter, selectedPayrollMonth),
+    [advances, advanceEmployeeFilter, selectedPayrollMonth]
+  );
+  const advanceFilterEmployee = useMemo(
+    () => employees.find((e) => String(e.id) === String(advanceEmployeeFilter)) || null,
+    [employees, advanceEmployeeFilter]
+  );
+  const advanceTotals = useMemo(() => {
+    const server = advanceEmployeeFilter === "all"
+      ? overview?.advance_totals?.all
+      : overview?.advance_totals?.by_employee?.[String(advanceEmployeeFilter)];
+    if (server) {
+      return {
+        opening: Number(server.opening_balance || 0),
+        given: Number(server.given || 0),
+        returned: Number(server.returned || 0),
+        takenBackFromSalary: Number(server.taken_back_from_salary ?? server.cut_from_salary ?? 0),
+        stillToReturn: Number(server.still_to_return || 0),
+      };
+    }
+    return advanceEquation(advances, { employeeId: advanceEmployeeFilter, month: selectedPayrollMonth });
+  }, [overview, advances, advanceEmployeeFilter, selectedPayrollMonth]);
+
   const handleOpenAdvanceModal = (preselectedEmp = null, type = "advance") => {
     setEditingAdvance(null);
     setAdvanceForm({
@@ -773,13 +820,15 @@ export default function HrPayrollCenter() {
   };
 
   // Employee History: attendance, salary, advances, deductions, commission.
-  const handleOpenHistory = async (emp) => {
+  const handleOpenHistory = async (emp, month = currentMonthIso) => {
+    setShowCancelledHistory(false);
+    setHistoryMonth(month);
     setHistoryEmployee(emp);
     setHistoryData(null);
     setHistoryError("");
     setLoadingHistory(true);
     try {
-      const { data } = await axios.get(`/api/hr/employees/${emp.id}/history`);
+      const { data } = await axios.get(`/api/hr/employees/${emp.id}/history`, { params: { month } });
       setHistoryData(data || {});
     } catch (err) {
       setHistoryError(err?.response?.data?.message || "Could not load this employee's history. Please try again.");
@@ -791,10 +840,10 @@ export default function HrPayrollCenter() {
   // Cheque advance/repayment lifecycle: pending moves no money until
   // cleared here; bounced reverses a cleared movement.
   const handleAdvanceChequeStatus = async (adv, status) => {
-    if (status === "bounced" && !window.confirm(`Cheque ${adv.advance_number} bounced (bank did not pay)?\n\nThe money will go back as before.`)) return;
+    if (status === "bounced" && !window.confirm(`This cheque bounced (bank did not pay)?\n\nThe money will go back as before.`)) return;
     try {
       await axios.post(`/api/hr/advances/${adv.id}/cheque-status`, { cheque_status: status });
-      toast.success(status === "cleared" ? `Cheque ${adv.advance_number} cleared. Money moved.` : `Cheque ${adv.advance_number} bounced. Money put back.`);
+      toast.success(status === "cleared" ? "Cheque cleared. Money moved." : "Cheque bounced. Money put back.");
       await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
     } catch (err) {
       toast.error(err?.response?.data?.message || "Could not save cheque change. Please try again.");
@@ -825,13 +874,10 @@ export default function HrPayrollCenter() {
     }
   };
 
-  const activePayrollRun = useMemo(() => {
-    if (activeRunId) {
-      const found = payrollRuns.find((r) => Number(r.id) === Number(activeRunId));
-      if (found) return found;
-    }
-    return payrollRuns.find((r) => r.period_month === selectedPayrollMonth) || payrollRuns[0] || null;
-  }, [payrollRuns, activeRunId, selectedPayrollMonth]);
+  const activePayrollRun = useMemo(
+    () => payrollRuns.find((r) => r.period_month === selectedPayrollMonth) || null,
+    [payrollRuns, selectedPayrollMonth]
+  );
 
   // Edit Payslip Modal
   const handleOpenEditPayslip = (item) => {
@@ -1031,7 +1077,7 @@ export default function HrPayrollCenter() {
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 block truncate">
-            Fixed Salary + Extra (month)
+            Fixed Salary + Extra ({monthLabel(selectedPayrollMonth)})
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">
             {fmtCurrency(overview?.monthly_fixed_payroll_pool ?? 0)}
@@ -1043,7 +1089,7 @@ export default function HrPayrollCenter() {
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 block truncate">
-            Sales Commission ({selectedPayrollMonth})
+            Sales Commission ({monthLabel(selectedPayrollMonth)})
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1 truncate">
             {fmtCurrency(overview?.monthly_commissions_total ?? 0)}
@@ -1055,13 +1101,13 @@ export default function HrPayrollCenter() {
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0 col-span-2 sm:col-span-1">
           <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block truncate">
-            Advance Money Still to Return
+            Advance Still to Return ({monthLabel(selectedPayrollMonth)})
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-amber-600 dark:text-amber-400 mt-1 truncate">
             {fmtCurrency(overview?.total_outstanding_advances ?? 0)}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            Employees will return it, or it will be cut from salary
+            Old advance is shown separately in Advance Money
           </p>
         </div>
       </div>
@@ -1075,7 +1121,7 @@ export default function HrPayrollCenter() {
             attendance: attendanceDate,
             payroll: selectedPayrollMonth,
             advances: fmtCurrency(overview?.total_outstanding_advances ?? 0),
-            commissions: fmtCurrency(commReport?.summary?.total_incentives || 0),
+            commissions: fmtCurrency(overview?.monthly_commissions_total || 0),
           }[tab.key];
           const isActive = activeTab === tab.key;
           return (
@@ -1660,7 +1706,7 @@ export default function HrPayrollCenter() {
                     onChange={(e) => setAutoDeductAdvances(e.target.checked)}
                     className="rounded border-slate-300 text-blue-600"
                   />
-                  <span>Cut advance money still to return from salary (automatic)</span>
+                  <span>Take advance still to return back from salary (automatic)</span>
                 </label>
               </div>
 
@@ -1736,7 +1782,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/60">
                     <span className="text-[10px] uppercase font-bold text-amber-600 dark:text-amber-400">
-                      Advance Money Cut
+                      Advance Taken Back From Salary
                     </span>
                     <div className="font-mono font-bold text-xs text-amber-700 dark:text-amber-300 mt-0.5">
                       {fmtCurrency(activePayrollRun.total_advance_deductions)}
@@ -1779,7 +1825,7 @@ export default function HrPayrollCenter() {
                         <th className="py-2.5 px-3 text-right">Extra Hours + Bonus</th>
                         <th className="py-2.5 px-3 text-right">Sales Commission</th>
                         <th className="py-2.5 px-3 text-right">Absent / Fine Cut</th>
-                        <th className="py-2.5 px-3 text-right">Advance Cut</th>
+                        <th className="py-2.5 px-3 text-right">Advance Taken Back</th>
                         <th className="py-2.5 px-3 text-right">Salary to Give</th>
                         <th className="py-2.5 px-3 text-center">Working?</th>
                         <th className="py-2.5 px-3 text-right">Do</th>
@@ -1904,7 +1950,7 @@ export default function HrPayrollCenter() {
                           <td colSpan={10} className="py-1.5 px-3 text-[11px] text-slate-700 dark:text-slate-200 whitespace-normal break-words">
                             <span className="font-bold">How salary is made: </span>
                             <span className="font-mono">
-                              Fixed salary {fmtCurrency(item.basic_salary)} + extra money {fmtCurrency(item.allowances)} + extra hours {fmtCurrency(item.overtime_pay)} + commission {fmtCurrency(item.sales_commission)} + bonus {fmtCurrency(Number(item.target_bonus || 0) + Number(item.other_bonus || 0))}, minus absent cut {fmtCurrency(item.absence_deduction)}, minus fine {fmtCurrency(item.late_or_fine_deduction)}, minus advance money cut {fmtCurrency(item.advance_deduction)}, minus other cut {fmtCurrency(item.other_deduction)} ={" "}
+                              Fixed salary {fmtCurrency(item.basic_salary)} + extra money {fmtCurrency(item.allowances)} + extra hours {fmtCurrency(item.overtime_pay)} + commission {fmtCurrency(item.sales_commission)} + bonus {fmtCurrency(Number(item.target_bonus || 0) + Number(item.other_bonus || 0))}, minus absent cut {fmtCurrency(item.absence_deduction)}, minus fine {fmtCurrency(item.late_or_fine_deduction)}, minus advance taken back from salary {fmtCurrency(item.advance_deduction)}, minus other cut {fmtCurrency(item.other_deduction)} ={" "}
                               <strong>Salary to Give {fmtCurrency(item.net_payable)}</strong>
                             </span>
                           </td>
@@ -1919,7 +1965,7 @@ export default function HrPayrollCenter() {
               <div className="py-8 text-center text-xs text-slate-400">
                 Salary list is not made for {selectedPayrollMonth} yet. Press{" "}
                 <strong>"Make Salary List ({selectedPayrollMonth})"</strong> above. Attendance,
-                commission and advance money cut will be counted for you.
+                commission and advance taken back from salary will be counted for you.
               </div>
             )}
           </div>
@@ -1930,29 +1976,29 @@ export default function HrPayrollCenter() {
       {/* TAB: ADVANCES (advance money / "Kharcha") */}
       {activeTab === "advances" && (
         <div role="tabpanel" id="hr-panel-advances" aria-labelledby="hr-tab-advances" className="space-y-4">
-          <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                   Advance Money — money given before salary (kharcha)
                 </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Give advance money, save money returned, or fix a wrong entry with Change / Delete. Still to return:{" "}
-                  <strong className="font-mono">{fmtCurrency(overview?.total_outstanding_advances ?? 0)}</strong>
-                  {cashAccount ? <> · Cash Drawer / Cash in Hand: <strong className="font-mono">{fmtCurrency(cashAccount.current_balance)}</strong></> : null}
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Fresh data for <strong>{monthLabel(selectedPayrollMonth)}</strong> only. Old advance is shown separately below.
+                  Give advance money, save money returned, or fix a wrong entry with Change / Delete.
+                  {cashAccount ? <> Cash in drawer: <strong className="font-mono">{fmtCurrency(cashAccount.current_balance)}</strong></> : null}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleOpenAdvanceModal(null, "repayment")}
+                  onClick={() => handleOpenAdvanceModal(advanceFilterEmployee, "repayment")}
                   className="px-5 py-3 rounded-xl text-base font-bold border border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer"
                 >
                   Money Returned
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleOpenAdvanceModal(null, "advance")}
+                  onClick={() => handleOpenAdvanceModal(advanceFilterEmployee, "advance")}
                   className="px-5 py-3 rounded-xl text-base font-bold bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
                 >
                   + Add Money — Give Advance
@@ -1960,132 +2006,148 @@ export default function HrPayrollCenter() {
               </div>
             </div>
 
+            <div className="flex flex-col md:flex-row md:items-end gap-3">
+              <div className="md:w-52">
+                <label htmlFor="advance-month" className="block text-sm font-bold mb-1">Month</label>
+                <input
+                  id="advance-month"
+                  type="month"
+                  value={selectedPayrollMonth}
+                  onChange={(e) => e.target.value && setSelectedPayrollMonth(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-base font-bold"
+                />
+              </div>
+              <div className="md:w-64">
+                <label htmlFor="advance-employee-filter" className="block text-sm font-bold mb-1">Employee</label>
+                <select
+                  id="advance-employee-filter"
+                  value={advanceEmployeeFilter}
+                  onChange={(e) => setAdvanceEmployeeFilter(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-base"
+                >
+                  <option value="all">All employees</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>{emp.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex-1">
+                <label htmlFor="advance-search" className="block text-sm font-bold mb-1">Search</label>
+                <input
+                  id="advance-search"
+                  type="search"
+                  value={advanceSearch}
+                  onChange={(e) => setAdvanceSearch(e.target.value)}
+                  placeholder="Employee name or note"
+                  className="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-base"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-sm font-bold cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showCancelledAdvances}
+                  onChange={(e) => setShowCancelledAdvances(e.target.checked)}
+                  className="w-5 h-5"
+                />
+                Show cancelled{hiddenCancelledCount ? ` (${hiddenCancelledCount})` : ""}
+              </label>
+            </div>
+
+            <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 text-base sm:text-lg text-slate-900 dark:text-slate-100">
+              <strong>{advanceFilterEmployee ? advanceFilterEmployee.name : "All employees"} — {monthLabel(selectedPayrollMonth)}:</strong>{" "}
+              Old advance brought from last month <strong className="font-mono">Rs {fmtCurrency(advanceTotals.opening)}</strong>
+              {" + "}Given this month <strong className="font-mono">Rs {fmtCurrency(advanceTotals.given)}</strong>
+              {" − "}Returned this month <strong className="font-mono">Rs {fmtCurrency(advanceTotals.returned)}</strong>
+              {" − "}Advance taken back from salary this month <strong className="font-mono">Rs {fmtCurrency(advanceTotals.takenBackFromSalary)}</strong>
+              {" = "}<strong>Still to return <span className="font-mono">Rs {fmtCurrency(advanceTotals.stillToReturn)}</span></strong>
+            </div>
+
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-              <table className="index-table w-full text-xs text-left">
-                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
+              <table className="index-table w-full text-sm text-left">
+                <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                   <tr>
-                    <th className="py-2 px-3">No.</th>
-                    <th className="py-2 px-3">Date</th>
-                    <th className="py-2 px-3">Employee</th>
-                    <th className="py-2 px-3">What Happened</th>
-                    <th className="py-2 px-3">Money From / Went To</th>
-                    <th className="py-2 px-3 text-right">Amount</th>
-                    <th className="py-2 px-3 text-right">Still to Return After This</th>
-                    <th className="py-2 px-3">Note</th>
-                    <th className="py-2 px-3">Do</th>
+                    <th className="py-3 px-3">Date</th>
+                    <th className="py-3 px-3">Employee</th>
+                    <th className="py-3 px-3">What Happened</th>
+                    <th className="py-3 px-3 text-right">Amount</th>
+                    <th className="py-3 px-3 text-right">Still to Return</th>
+                    <th className="py-3 px-3">Note</th>
+                    <th className="py-3 px-3">Do</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
-                  {advances.length === 0 ? (
+                  {advanceRows.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="py-6 text-center text-slate-400">
-                        No advance money yet. Press "Add Money — Give Advance" to give money to an employee.
+                      <td colSpan={7} className="py-8 text-center text-slate-500 dark:text-slate-400">
+                        {advanceSearch || advanceEmployeeFilter !== "all"
+                          ? `No advance money found in ${monthLabel(selectedPayrollMonth)} for this search.`
+                          : `No advance money in ${monthLabel(selectedPayrollMonth)} yet. Old advance, if any, is in the total above.`}
                       </td>
                     </tr>
                   ) : (
-                    advances.map((adv) => (
-                      <tr key={adv.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-700/30">
-                        <td className="py-2 px-3 font-mono font-semibold">{adv.advance_number}</td>
-                        <td className="py-2 px-3 font-mono">{(adv.date || "").slice(0, 10)}</td>
-                        <td className="py-2 px-3 font-bold">
-                          {adv.employee?.name}{" "}
-                          <span className="font-mono text-[10px] text-slate-400">
-                            ({adv.employee?.employee_code})
-                          </span>
-                        </td>
-                        <td className="py-2 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              adv.type === "advance"
+                    advanceRows.map((adv) => {
+                      const cancelled = isCancelledAdvance(adv);
+                      const sourceNote = advanceSourceNote(adv, paymentSourceLabel(adv));
+                      const note = cleanAdvanceNote(adv);
+                      return (
+                      <tr key={adv.id} className={cancelled ? "opacity-55" : "hover:bg-slate-50/80 dark:hover:bg-slate-700/30"}>
+                        <td className="py-3 px-3 whitespace-nowrap">{(adv.date || "").slice(0, 10)}</td>
+                        <td className="py-3 px-3 font-bold">{adv.employee?.name}</td>
+                        <td className="py-3 px-3">
+                          <span className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold ${
+                            cancelled
+                              ? "bg-slate-500/15 text-slate-600 dark:text-slate-300"
+                              : adv.type === "advance"
                                 ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                                 : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            }`}
-                          >
-                            {adv.type === "advance"
-                              ? "Money Given"
-                              : adv.type === "payroll_deduction"
-                              ? "Cut From Salary"
-                              : adv.type === "reversal"
-                              ? "Cancelled Entry"
-                              : "Money Returned"}
-                            {adv.deleted_at ? " · Deleted" : adv.is_reversed ? " · Cancelled" : ""}
+                          }`}>
+                            {advanceWhatLabel(adv)}
                           </span>
+                          {sourceNote ? <span className="block mt-1 text-xs text-slate-500 dark:text-slate-400">{sourceNote}</span> : null}
                         </td>
-                        <td className="py-2 px-3">
-                          <span className="font-semibold text-slate-800 dark:text-slate-100">{paymentSourceLabel(adv)}</span>
-                          {adv.account?.name && sourceFromAdvance(adv).value !== "cash_drawer" ? (
-                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">{adv.account.name}</span>
-                          ) : null}
-                          {adv.cheque_status && (
-                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 font-mono">
-                              Cheque {adv.cheque_status === "pending" ? "not cleared yet" : adv.cheque_status === "cleared" ? "cleared" : adv.cheque_status === "bounced" ? "bounced" : adv.cheque_status}
-                            </span>
-                          )}
+                        <td className={`py-3 px-3 text-right font-mono font-bold whitespace-nowrap ${cancelled ? "" : adv.type === "advance" ? "text-amber-600" : "text-emerald-600"}`}>
+                          {adv.type === "advance" ? "+" : "−"}{fmtCurrency(adv.amount)}
                         </td>
-                        <td
-                          className={`py-2 px-3 text-right font-mono font-bold ${
-                            adv.type === "advance" ? "text-amber-600" : "text-emerald-600"
-                          }`}
-                        >
-                          {adv.type === "advance" ? "+" : "-"}
-                          {fmtCurrency(adv.amount)}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono font-semibold">
+                        <td className="py-3 px-3 text-right font-mono font-semibold whitespace-nowrap">
                           {fmtCurrency(adv.balance_after)}
                         </td>
-                        <td className="py-2 px-3 text-slate-500">{adv.description}</td>
-                        <td className="py-2 px-3">
-                          <div className="flex flex-wrap items-center gap-1">
-                          {adv.cheque_status === "pending" && !adv.is_reversed && !adv.deleted_at && (
-                            <button
-                              type="button"
-                              onClick={() => handleAdvanceChequeStatus(adv, "cleared")}
-                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
-                            >
+                        <td className="py-3 px-3 text-slate-600 dark:text-slate-300">{note}</td>
+                        <td className="py-3 px-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                          {!cancelled && adv.cheque_status === "pending" && (
+                            <button type="button" onClick={() => handleAdvanceChequeStatus(adv, "cleared")} className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer">
                               Cheque Cleared
                             </button>
                           )}
-                          {adv.cheque_status === "cleared" && !adv.is_reversed && !adv.deleted_at && (
-                            <button
-                              type="button"
-                              onClick={() => handleAdvanceChequeStatus(adv, "bounced")}
-                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                            >
+                          {!cancelled && adv.cheque_status === "cleared" && (
+                            <button type="button" onClick={() => handleAdvanceChequeStatus(adv, "bounced")} className="px-2.5 py-1.5 rounded-lg text-xs font-bold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer">
                               Cheque Bounced
                             </button>
                           )}
-                          {["advance", "repayment"].includes(adv.type) && !adv.is_reversed && !adv.deleted_at ? (
+                          {!cancelled && ["advance", "repayment"].includes(adv.type) ? (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditAdvance(adv)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-                                title="Change this entry — money will be corrected"
-                              >
-                                <EditIcon className="w-3.5 h-3.5" /> Change
+                              <button type="button" onClick={() => handleOpenEditAdvance(adv)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer" title="Change this entry — money will be corrected">
+                                <EditIcon className="w-4 h-4" /> Change
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAdvance(adv)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                                title="Delete this entry — money will go back; entry stays in See History"
-                              >
-                                <DeleteIcon className="w-3.5 h-3.5" /> Delete
+                              <button type="button" onClick={() => handleDeleteAdvance(adv)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer" title="Delete this entry — money will go back; entry stays in See History">
+                                <DeleteIcon className="w-4 h-4" /> Delete
                               </button>
                             </>
-                          ) : adv.deleted_at ? (
-                            <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Deleted</span>
-                          ) : adv.is_reversed ? (
-                            <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Cancelled</span>
                           ) : null}
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
+            {!showCancelledAdvances && hiddenCancelledCount > 0 ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                {hiddenCancelledCount} cancelled {hiddenCancelledCount === 1 ? "entry is" : "entries are"} hidden. Tick “Show cancelled” to see {hiddenCancelledCount === 1 ? "it" : "them"}.
+              </p>
+            ) : null}
           </div>
         </div>
       )}
@@ -2093,25 +2155,25 @@ export default function HrPayrollCenter() {
       {/* TAB: SALES COMMISSION */}
       {activeTab === "commissions" && (
         <div role="tabpanel" id="hr-panel-commissions" aria-labelledby="hr-tab-commissions" className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
-          <p className="text-sm text-slate-700 dark:text-slate-200">Commission is extra money on sale. <strong>Total sale</strong> means sale money after return and discount. <strong>Profit on sale</strong> means money left after buying cost.</p>
+          <p className="text-sm text-slate-700 dark:text-slate-200">Fresh data for <strong>{monthLabel(selectedPayrollMonth)}</strong> only. Commission is extra money on sale. <strong>Total sale</strong> means sale money after return and discount. <strong>Profit on sale</strong> means money left after buying cost.</p>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                  From Date
+                <label htmlFor="commission-month" className="block text-sm font-bold mb-1">
+                  Month
                 </label>
-                <ModernDatePicker size="h9" value={commFrom} onChange={setCommFrom} />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                  To Date
-                </label>
-                <ModernDatePicker size="h9" value={commTo} onChange={setCommTo} />
+                <input
+                  id="commission-month"
+                  type="month"
+                  value={selectedPayrollMonth}
+                  onChange={(e) => e.target.value && setSelectedPayrollMonth(e.target.value)}
+                  className="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-base font-bold"
+                />
               </div>
               <button
                 type="button"
                 onClick={fetchCommissions}
-                className="mt-4 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                className="px-4 py-3 rounded-xl text-sm font-bold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
               >
                 Show Commission
               </button>
@@ -2588,7 +2650,7 @@ export default function HrPayrollCenter() {
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {editingAdvance
-                  ? `Edit ${giving ? "Money Given" : "Money Returned"}${editingAdvance.advance_number ? ` — ${editingAdvance.advance_number}` : ""}`
+                  ? `Change ${giving ? "Money Given" : "Money Returned"}`
                   : giving
                   ? "Give Advance / Add Money"
                   : "Money Returned"}
@@ -2629,7 +2691,7 @@ export default function HrPayrollCenter() {
                   <option value="">-- Choose Employee --</option>
                   {employees.map((emp) => (
                     <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.employee_code}) — still to return: {fmtCurrency(emp.advance_balance)}
+                      {emp.name} — still to return: {fmtCurrency(emp.advance_balance)}
                     </option>
                   ))}
                 </select>
@@ -2914,7 +2976,7 @@ export default function HrPayrollCenter() {
                 </div>
                 <div>
                   <label className="block font-semibold mb-1 text-amber-600">
-                    Advance Money Cut From Salary
+                    Advance Taken Back From Salary
                   </label>
                   <input
                     type="number"
@@ -2994,7 +3056,7 @@ export default function HrPayrollCenter() {
                     <strong className="font-mono">{fmtCurrency(payingPayslip.gross_earnings)}</strong>
                   </div>
                   <div className="flex justify-between text-amber-600">
-                    <span>Advance money cut:</span>
+                    <span>Advance taken back from salary:</span>
                     <strong className="font-mono">-{fmtCurrency(payingPayslip.advance_deduction)}</strong>
                   </div>
                   <div className="flex justify-between text-sm font-bold text-emerald-700 dark:text-emerald-300 pt-1 border-t border-emerald-200 dark:border-emerald-800">
@@ -3204,7 +3266,7 @@ export default function HrPayrollCenter() {
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Advance Money Cut</span>
+                    <span>Advance Taken Back From Salary</span>
                     <span className="font-mono">
                       {fmtCurrency(printingPayslip.advance_deduction)}
                     </span>
@@ -3250,26 +3312,31 @@ export default function HrPayrollCenter() {
         if (timeline.length === 0 && historyData) {
           timeline = [
             ...attendance.map((r) => ({ date: r.date, type: "Attendance", title: `Attendance — ${String(r.status || "").replace(/_/g, " ")}`, amount: r.fine_amount ? -Number(r.fine_amount) : null, note: r.notes })),
-            ...empAdvances.map((r) => ({ date: r.date, type: r.type === "repayment" ? "Money Returned" : r.type === "payroll_deduction" ? "Advance Cut From Salary" : "Advance Money Given", title: r.description || r.advance_number || "Advance money", amount: r.amount, note: paymentSourceLabel(r) })),
-            ...empPayroll.map((r) => ({ date: r.paid_at || r.date || (r.period_month ? `${r.period_month}-01` : ""), type: "Salary", title: `Salary ${r.period_month || ""} (${r.payment_status || r.status || ""})`, amount: r.net_payable ?? r.net_salary ?? r.amount, note: r.notes })),
+            ...empAdvances.map((r) => ({ date: r.date, kind: "advance", advance_type: r.type, is_cancelled: isCancelledAdvance(r), is_deleted: Boolean(r.deleted_at), balance_after: r.balance_after, title: advanceWhatLabel(r), amount: r.type === "advance" ? Number(r.amount) : -Number(r.amount), note: [advanceSourceNote(r, paymentSourceLabel(r)), cleanAdvanceNote(r)].filter(Boolean).join(" · ") })),
+            ...empPayroll.map((r) => ({ date: r.paid_at || r.date || (r.period_month ? `${r.period_month}-01` : ""), kind: "payroll", title: `Salary ${r.period_month || ""} — ${paidLabel(r.payment_status || r.status)}`, amount: r.net_payable ?? r.net_salary ?? r.amount, note: r.notes })),
             ...empCommissions.map((r) => ({ date: r.date || r.period_month, type: "Sales Commission", title: "Sales commission", amount: r.commission_earned ?? r.amount ?? r.total_incentive, note: r.formula || r.description })),
           ].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
         }
-        const humanize = (k) => HISTORY_SUMMARY_LABELS[k] || k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-        const moneyKey = /(salary|advance|commission|bonus|deduction|paid|payable|amount|balance|fine|earning|total_)/i;
-        const summaryEntries = Object.entries(summary).filter(([, v]) => v !== null && v !== undefined && typeof v !== "object");
+        const shownTimeline = visibleHistoryTimeline(timeline, showCancelledHistory, historyMonth);
+        const cancelledHistoryCount = timeline.filter((item) => item.is_cancelled || item.is_deleted || item.advance_type === "reversal").length;
+        const historyEquation = {
+          opening: Number(summary.opening_advance_balance || 0),
+          given: Number(summary.given_this_month ?? summary.total_advances_given ?? 0),
+          returned: Number(summary.returned_this_month ?? summary.total_repaid ?? 0),
+          takenBackFromSalary: Number(summary.taken_back_from_salary_this_month ?? summary.total_recovered_in_payroll ?? 0),
+          stillToReturn: Number(summary.advance_balance ?? emp.advance_balance ?? 0),
+        };
         return (
         <div ref={historyModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`History of ${emp.name || "employee"}`} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <style>{`@media print { body * { visibility: hidden !important; } .hr-history-print, .hr-history-print * { visibility: visible !important; } .hr-history-print { position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; max-height: none !important; overflow: visible !important; background: #fff !important; color: #111 !important; } .hr-history-print .print\\:hidden { display: none !important; } }`}</style>
           <div className="hr-history-print bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-3xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 text-slate-900 dark:text-slate-100">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-3">
               <div>
-                <h3 className="text-base font-bold">History — {emp.name}</h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  {emp.employee_code}{emp.designation ? ` · ${emp.designation}` : ""}{emp.department ? ` · ${emp.department}` : ""}
-                  {emp.joining_date ? ` · Joined ${String(emp.joining_date).slice(0, 10)}` : ""}
+                <h3 className="text-lg font-bold">History — {emp.name}</h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {[emp.designation, emp.department, emp.joining_date ? `Joined ${String(emp.joining_date).slice(0, 10)}` : ""].filter(Boolean).join(" · ")}
                 </p>
-                <p className="text-xs text-slate-600 dark:text-slate-300">Attendance, salary, advance money, money cut and commission — new first, old last.</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300">{historyMonth === "all" ? "All time" : monthLabel(historyMonth)} only. New first, old last.</p>
               </div>
               <div className="flex items-center gap-2 print:hidden">
                 <button
@@ -3302,65 +3369,88 @@ export default function HrPayrollCenter() {
               </div>
             ) : (
               <>
-                {summaryEntries.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                    {summaryEntries.map(([key, value]) => (
-                      <div key={key} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
-                        <span className="block text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">{humanize(key)}</span>
-                        <span className="block font-mono font-bold text-sm mt-0.5">
-                          {typeof value === "number" || /^\d+(\.\d+)?$/.test(String(value))
-                            ? moneyKey.test(key) ? fmtCurrency(value) : Number(value).toLocaleString()
-                            : String(value)}
-                        </span>
-                      </div>
-                    ))}
+                <div className="flex flex-wrap items-end gap-3 print:hidden">
+                  <div>
+                    <label htmlFor="history-month" className="block text-sm font-bold mb-1">Month</label>
+                    <input
+                      id="history-month"
+                      type="month"
+                      value={historyMonth === "all" ? currentMonthIso : historyMonth}
+                      onChange={(e) => e.target.value && handleOpenHistory(historyEmployee, e.target.value)}
+                      className="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-base font-bold"
+                    />
                   </div>
-                )}
-
-                <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
-                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Attendance days saved: {attendance.length}</span>
-                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Advance money entries: {empAdvances.length}</span>
-                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Salary months: {empPayroll.length}</span>
-                  {empCommissions[0] ? (
-                    <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">
-                      Commission this month: {fmtCurrency(empCommissions[0].commission_earned ?? empCommissions[0].total_incentive ?? 0)}
-                      {empCommissions[0].invoices_count !== undefined ? ` (${empCommissions[0].invoices_count} bills, total sale ${fmtCurrency(empCommissions[0].net_sales)})` : ""}
-                    </span>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenHistory(historyEmployee, "all")}
+                    className={`h-11 px-4 rounded-xl text-sm font-bold border cursor-pointer ${historyMonth === "all" ? "bg-blue-600 text-white border-blue-600" : "border-slate-300 dark:border-slate-600"}`}
+                  >
+                    All time
+                  </button>
+                  {historyMonth === "all" ? (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenHistory(historyEmployee, currentMonthIso)}
+                      className="h-11 px-4 rounded-xl text-sm font-bold border border-slate-300 dark:border-slate-600 cursor-pointer"
+                    >
+                      This month
+                    </button>
                   ) : null}
-                  {summary.attendance_counts && Object.keys(summary.attendance_counts).length > 0 && (
-                    <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">
-                      Attendance: {Object.entries(summary.attendance_counts).map(([k, v]) => `${attendanceLabel(k)} ${v}`).join(" · ")}
-                    </span>
-                  )}
-                  <span className="px-2 py-1 rounded-full bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200">
-                    Advance still to return: {fmtCurrency(summary.advance_balance ?? summary.outstanding_advance ?? summary.total_outstanding_advances ?? emp.advance_balance ?? 0)}
-                  </span>
+                </div>
+                <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-4 py-3 text-base sm:text-lg">
+                  Advance money: {historyMonth === "all" ? null : <>Old advance brought from last month <strong className="font-mono">Rs {fmtCurrency(historyEquation.opening)}</strong>{" + "}</>}Given{historyMonth === "all" ? "" : " this month"} <strong className="font-mono">Rs {fmtCurrency(historyEquation.given)}</strong>
+                  {" − "}Returned{historyMonth === "all" ? "" : " this month"} <strong className="font-mono">Rs {fmtCurrency(historyEquation.returned)}</strong>
+                  {" − "}Advance taken back from salary{historyMonth === "all" ? "" : " this month"} <strong className="font-mono">Rs {fmtCurrency(historyEquation.takenBackFromSalary)}</strong>
+                  {" = "}<strong>Still to return <span className="font-mono">Rs {fmtCurrency(historyEquation.stillToReturn)}</span></strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-slate-700 dark:text-slate-200">
+                  <span>Salary given: <strong className="font-mono">Rs {fmtCurrency(summary.total_salary_paid || 0)}</strong></span>
+                  <span>Commission given: <strong className="font-mono">Rs {fmtCurrency(summary.total_commission_paid || 0)}</strong></span>
+                  {summary.attendance_counts && Object.keys(summary.attendance_counts).length > 0 ? (
+                    <span>Attendance: {Object.entries(summary.attendance_counts).map(([k, v]) => `${attendanceLabel(k)} ${v}`).join(" · ")}</span>
+                  ) : null}
+                  {cancelledHistoryCount > 0 ? (
+                    <label className="inline-flex items-center gap-2 font-bold cursor-pointer select-none print:hidden">
+                      <input type="checkbox" checked={showCancelledHistory} onChange={(e) => setShowCancelledHistory(e.target.checked)} className="w-5 h-5" />
+                      Show cancelled ({cancelledHistoryCount})
+                    </label>
+                  ) : null}
                 </div>
 
-                {timeline.length === 0 ? (
-                  <p className="py-6 text-center text-sm text-slate-600 dark:text-slate-300">Nothing saved for this employee yet.</p>
+                {shownTimeline.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-slate-600 dark:text-slate-300">Nothing saved for this employee in this month.</p>
                 ) : (
                   <ol className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
-                    {timeline.map((item, i) => {
+                    {shownTimeline.map((item, i) => {
                       const date = String(item.date || item.created_at || item.paid_at || "").slice(0, 10);
-                      const kind = item.type || item.category || item.kind || "Entry";
-                      const title = item.title || item.label || item.description || historyKindLabel(String(kind));
+                      const kind = item.kind || item.type || item.category || "Entry";
+                      const title = item.title || item.label || historyKindLabel(String(kind));
                       const amount = item.amount ?? item.net_payable ?? item.value;
-                      const note = item.note || item.detail || item.details || item.payment_source_label || (item.account?.name ? item.account.name : "");
+                      const note = item.note || item.detail || item.details || "";
+                      const cancelled = Boolean(item.is_cancelled || item.is_deleted || item.advance_type === "reversal");
                       return (
-                        <li key={item.id || `${date}-${kind}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 bg-white dark:bg-slate-800 text-xs">
-                          <span className="font-mono text-slate-500 dark:text-slate-400 w-24 shrink-0">{date || "—"}</span>
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700 font-bold text-[10px] uppercase">{historyKindLabel(String(kind))}</span>
-                          <span className="font-semibold flex-1 min-w-40">{title}{note && note !== title ? <span className="block font-normal text-slate-600 dark:text-slate-300">{note}</span> : null}</span>
+                        <li key={item.id || `${date}-${kind}-${i}`} className={`flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-3 bg-white dark:bg-slate-800 text-sm ${cancelled ? "opacity-55" : ""}`}>
+                          <span className="text-slate-500 dark:text-slate-400 w-24 shrink-0">{date || "—"}</span>
+                          <span className="font-semibold flex-1 min-w-44">
+                            {title}
+                            {note && note !== title ? <span className="block font-normal text-slate-600 dark:text-slate-300">{note}</span> : null}
+                          </span>
                           {amount !== null && amount !== undefined && amount !== "" && (
-                            <span className="font-mono font-bold">{Number(amount) < 0 ? "−" : ""}{fmtCurrency(Math.abs(Number(amount)))}</span>
+                            <span className="font-mono font-bold whitespace-nowrap">{Number(amount) < 0 ? "−" : "+"}{fmtCurrency(Math.abs(Number(amount)))}</span>
                           )}
-                          {item.status && <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">{paidLabel(item.status) === "Paid" || item.status === "paid" ? "Paid" : attendanceLabel(item.status)}</span>}
+                          {item.balance_after !== null && item.balance_after !== undefined ? (
+                            <span className="text-slate-600 dark:text-slate-300 whitespace-nowrap">Still to return: <strong className="font-mono">{fmtCurrency(item.balance_after)}</strong></span>
+                          ) : null}
                         </li>
                       );
                     })}
                   </ol>
                 )}
+                {!showCancelledHistory && cancelledHistoryCount > 0 ? (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 print:hidden">
+                    {cancelledHistoryCount} cancelled {cancelledHistoryCount === 1 ? "entry is" : "entries are"} hidden.
+                  </p>
+                ) : null}
               </>
             )}
           </div>

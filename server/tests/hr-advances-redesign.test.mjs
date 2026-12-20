@@ -230,7 +230,7 @@ test('employee history: attendance, advances, payroll, commission, payments, tim
     date: '2026-12-01', entries: [{ employee_id: empA, status: 'present', overtime_hours: 2, fine_amount: 0 }],
   } });
   assert.ok([200, 201].includes(r.status), JSON.stringify(r.json));
-  r = await api(`/api/hr/employees/${empA}/history`);
+  r = await api(`/api/hr/employees/${empA}/history?month=all`);
   assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 300));
   assert.equal(r.json.employee.id, empA);
   assert.ok(r.json.summary, 'summary');
@@ -238,14 +238,55 @@ test('employee history: attendance, advances, payroll, commission, payments, tim
   assert.ok(Array.isArray(r.json.advances) && r.json.advances.some((a) => a.type === 'payroll_deduction'));
   assert.ok(Array.isArray(r.json.payroll) && r.json.payroll.length >= 2);
   assert.ok(Array.isArray(r.json.timeline) && r.json.timeline.length >= 3);
+  // Simple history: no entry codes, no repeated cash source, cancelled flagged.
+  for (const item of r.json.timeline) {
+    assert.ok(!/ADV-\d/.test(item.title || ''), `code in history title: ${item.title}`);
+    assert.ok(!/Cash Drawer/.test(item.detail || ''), `cash source repeated: ${item.detail}`);
+  }
+  const cancelled = r.json.timeline.filter((t) => t.is_cancelled);
+  assert.ok(cancelled.length >= 1, 'cancelled entries flagged for hide-by-default');
+  assert.equal(Number(r.json.summary.total_advances_given), 9000);
+  assert.equal(Number(r.json.summary.total_recovered_in_payroll), 9000);
+  assert.equal(Number(r.json.summary.advance_balance), 0);
   assert.ok(r.json.commissions, 'commissions section');
+  assert.ok(r.json.timeline.some((t) => t.title === 'Advance taken back from salary'));
+  // Fresh monthly history: December given 9000, taken back 4000, still 5000.
+  r = await api(`/api/hr/employees/${empA}/history?month=2026-12`);
+  assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 300));
+  assert.equal(Number(r.json.summary.opening_advance_balance), 0);
+  assert.equal(Number(r.json.summary.given_this_month), 9000);
+  assert.equal(Number(r.json.summary.taken_back_from_salary_this_month), 4000);
+  assert.equal(Number(r.json.summary.advance_balance), 5000);
+  assert.ok(r.json.timeline.every((t) => String(t.date).startsWith('2026-12')));
+  // January fresh: old 5000 brought forward, given 0, taken back 5000.
+  r = await api(`/api/hr/employees/${empA}/history?month=2027-01`);
+  assert.equal(Number(r.json.summary.opening_advance_balance), 5000);
+  assert.equal(Number(r.json.summary.given_this_month), 0);
+  assert.equal(Number(r.json.summary.taken_back_from_salary_this_month), 5000);
+  assert.equal(Number(r.json.summary.advance_balance), 0);
 });
 
 test('overview exposes payment sources with drawer balance', async () => {
-  const r = await api('/api/hr/overview');
+  const r = await api('/api/hr/overview?month=2026-12');
   assert.equal(r.status, 200, JSON.stringify(r.json).slice(0, 200));
   const src = r.json.payment_sources || [];
   const drawer = src.find((s) => s.source === 'cash_drawer');
   assert.ok(drawer, JSON.stringify(src));
   assert.equal(Number(drawer.balance), bal(cashId));
+  // December fresh totals: old 0 + given 9000 - taken back 4000 = 5000.
+  const totals = r.json.advance_totals;
+  assert.ok(totals?.all && totals?.by_employee, JSON.stringify(totals));
+  assert.equal(totals.month, '2026-12');
+  assert.equal(Number(totals.by_employee[String(empA)].opening_balance), 0);
+  assert.equal(Number(totals.by_employee[String(empA)].given), 9000);
+  assert.equal(Number(totals.by_employee[String(empA)].returned), 0);
+  assert.equal(Number(totals.by_employee[String(empA)].taken_back_from_salary), 4000);
+  assert.equal(Number(totals.by_employee[String(empA)].still_to_return), 5000);
+  // January fresh totals: old 5000 brought forward, given 0, taken back 5000.
+  const jan = await api('/api/hr/overview?month=2027-01');
+  const janTotals = jan.json.advance_totals.by_employee[String(empA)];
+  assert.equal(Number(janTotals.opening_balance), 5000);
+  assert.equal(Number(janTotals.given), 0);
+  assert.equal(Number(janTotals.taken_back_from_salary), 5000);
+  assert.equal(Number(janTotals.still_to_return), 0);
 });
