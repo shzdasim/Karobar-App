@@ -39,8 +39,7 @@
 // `response_too_large` instead of writing a document Firestore would reject.
 // A full catalogue in ONE request would exceed the limit — the phone must
 // keep pulling page by page (it already does).
-const { FieldValue } = require('firebase-admin/firestore');
-const { ensureDb } = require('./bookerFirebase');
+const { ensureDb, getFieldValue } = require('./bookerFirebase');
 
 const API_COLLECTION = 'booker_api_requests';
 
@@ -109,13 +108,13 @@ async function handleApiRequest(docSnap) {
   // a document that was already handled).
   const fresh = await doc.get();
   if (!fresh.exists || fresh.data().status !== 'pending') return;
-  await doc.update({ status: 'processing', processed_at: FieldValue.serverTimestamp() });
+  await doc.update({ status: 'processing', processed_at: getFieldValue().serverTimestamp() });
   const fail = async (error, message) => {
     await doc.update({
       status: 'failed',
       error,
       message,
-      answered_at: FieldValue.serverTimestamp(),
+      answered_at: getFieldValue().serverTimestamp(),
     });
     scheduleDelete(doc);
   };
@@ -211,7 +210,7 @@ async function handleApiRequest(docSnap) {
       status: 'done',
       http_status: res.status,
       body: payload,
-      answered_at: FieldValue.serverTimestamp(),
+      answered_at: getFieldValue().serverTimestamp(),
     });
     console.log(`[booker] mailbox ${type} → HTTP ${res.status}`);
     scheduleDelete(doc);

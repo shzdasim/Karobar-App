@@ -45,6 +45,14 @@ export default defineConfig({
                             priority: 18,
                         },
                         {
+                            // MapLibre + TerraDraw (~1.2 MB) only serve the
+                            // lazy Bookers map tab; keep them out of the
+                            // catch-all vendor chunk every startup parses.
+                            name: 'vendor-map',
+                            test: /node_modules[\\/](maplibre-gl|terra-draw|terra-draw-maplibre-gl-adapter|@maplibre|@mapbox|earcut|gl-matrix|kdbush|murmurhash-js|pbf|potpack|quickselect|supercluster|tinyqueue)[\\/]/,
+                            priority: 19,
+                        },
+                        {
                             name: 'vendor-charts',
                             test: /node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor)[\\/]/,
                             priority: 15,

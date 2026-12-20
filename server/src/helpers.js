@@ -45,10 +45,20 @@ function paginate(req, total, rows, perPage, page) {
     const qs = new URLSearchParams({ ...req.query, page: String(p) });
     return `${base}?${qs.toString()}`;
   };
+  // Windowed links (Laravel paginator style): first, current +/-2, last,
+  // with '...' gaps. One link per page made a 25-row list over 60k rows
+  // ship 2,406 link objects (~300 KB) that no screen renders.
   const links = [];
   links.push({ url: page > 1 ? mkUrl(page - 1) : null, label: '&laquo; Previous', active: false });
-  for (let p = 1; p <= lastPage; p++) {
+  const windowPages = new Set([1, lastPage]);
+  for (let p = page - 2; p <= page + 2; p++) {
+    if (p >= 1 && p <= lastPage) windowPages.add(p);
+  }
+  let prevPage = 0;
+  for (const p of [...windowPages].sort((a, b) => a - b)) {
+    if (prevPage && p > prevPage + 1) links.push({ url: null, label: '...', active: false });
     links.push({ url: mkUrl(p), label: String(p), active: p === page });
+    prevPage = p;
   }
   links.push({ url: page < lastPage ? mkUrl(page + 1) : null, label: 'Next &raquo;', active: false });
   return {

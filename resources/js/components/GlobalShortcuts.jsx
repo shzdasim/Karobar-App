@@ -10,7 +10,11 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext.jsx";
 import { usePermissions } from "@/api/usePermissions.js";
 import { resolveGlobalShortcut } from "@/utils/shortcutRegistry.js";
-import { useGuideBotOpenState } from "./GuideBotTrigger.jsx";
+import {
+  useGuideBotOpenState,
+  useBottomMascotEnabledState,
+} from "./GuideBotTrigger.jsx";
+import RoamingCubeCompanion from "./GuideBotCompanion.jsx";
 
 const ProductSearchModal = lazy(() => import("@/components/ProductSearchModal.jsx"));
 const PageSearchModal = lazy(() => import("@/components/PageSearchModal.jsx"));
@@ -45,6 +49,15 @@ export default function GlobalShortcuts() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [guideBotOpen, setGuideBotOpen] = useGuideBotOpenState();
+  const [bottomMascotEnabled] = useBottomMascotEnabledState();
+  // Perf Batch 1: the 696 KB FeatureGuideBot chunk loads only on first
+  // open; before that only the roaming companion mascot is mounted.
+  // Once opened it stays mounted so close animation + spotlight tours
+  // behave exactly as before.
+  const [guideBotEverOpened, setGuideBotEverOpened] = useState(guideBotOpen);
+  useEffect(() => {
+    if (guideBotOpen) setGuideBotEverOpened(true);
+  }, [guideBotOpen]);
 
   const canOpenDrawer =
     has("cash-drawer.open") || has("cash-drawer.close") || has("cash-drawer.transaction");
@@ -124,9 +137,14 @@ export default function GlobalShortcuts() {
           <KeyboardShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
         )}
       </Suspense>
-      <Suspense fallback={null}>
-        <FeatureGuideBot isOpen={guideBotOpen} onClose={() => setGuideBotOpen(false)} />
-      </Suspense>
+      {!guideBotOpen && bottomMascotEnabled && (
+        <RoamingCubeCompanion onOpen={() => setGuideBotOpen(true)} />
+      )}
+      {(guideBotOpen || guideBotEverOpened) && (
+        <Suspense fallback={null}>
+          <FeatureGuideBot isOpen={guideBotOpen} onClose={() => setGuideBotOpen(false)} />
+        </Suspense>
+      )}
     </>
   );
 }
