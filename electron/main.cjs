@@ -838,21 +838,68 @@ async function runElevatedWatcherAction(action, config) {
     adminLogPath: pd.adminLogPath,
   }), 'utf8');
   const launch = buildElevationCommand(scriptPath);
-  const run = await execFilePromise(launch.file, launch.args, 240000);
+  // Bounded wait with result-file polling: never trust the elevated
+  // child to exit (an idle elevated console once left the panel on
+  // "Working…" for the full 240s timeout, Malik 3.1.53). Resolve as
+  // soon as the result JSON lands, the launcher exits, or 180s pass
+  // — whichever first — and surface the admin log tail on failure.
+  const run = await new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(poll);
+      clearTimeout(deadline);
+      resolve(value);
+    };
+    const child = execFile(launch.file, launch.args,
+      { windowsHide: true }, (err, stdout, stderr) => {
+        finish({
+          code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: String(stdout || ''), stderr: String(stderr || ''),
+          timedOut: false,
+        });
+      });
+    const poll = setInterval(() => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+        if (parsed && typeof parsed.ok === 'boolean') {
+          finish({ code: parsed.ok ? 0 : 1, stdout: '', stderr: '', timedOut: false });
+        }
+      } catch (_) {}
+    }, 500);
+    poll.unref?.();
+    const deadline = setTimeout(() => {
+      try { child.kill(); } catch (_) {}
+      finish({ code: 1, stdout: '', stderr: '', timedOut: true });
+    }, 180000);
+    deadline.unref?.();
+  });
   let result = null;
   try { result = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (_) {}
-  if (run.code === 0 && result?.ok !== false) return { ok: true, error: null };
+  if (!run.timedOut && run.code === 0 && result?.ok !== false) {
+    return { ok: true, error: null };
+  }
+  let adminTail = '';
+  try {
+    adminTail = tailLines(fs.readFileSync(pd.adminLogPath, 'utf8'),
+      { maxLines: 6, maxChars: 700 });
+  } catch (_) {}
   const stderrTail = tailLines(run.stderr, { maxLines: 5, maxChars: 500 });
   const declined = /cancel|1223|declined/i.test(`${run.stderr} ${result?.error || ''}`);
   return {
     ok: false,
     error: result?.error
-      || (declined
-        ? 'Administrator approval was declined — the watcher service '
-          + 'was not changed.'
-        : stderrTail
-          || `Elevated watcher ${action} failed (exit ${run.code}). `
-            + 'See watcher logs.'),
+      || (run.timedOut
+        ? `Watcher ${action} did not finish in 3 minutes and was `
+          + 'stopped waiting. Press Refresh status; if the service is '
+          + `still stopped, check Show logs. ${adminTail}`.trim()
+        : declined
+          ? 'Administrator approval was declined — the watcher service '
+            + 'was not changed.'
+          : stderrTail || adminTail
+            || `Elevated watcher ${action} failed (exit ${run.code}). `
+              + 'See watcher logs.'),
   };
 }
 

@@ -176,6 +176,8 @@ function buildWinSwXml({
     '  <resetfailure>1 day</resetfailure>',
     '  <stoptimeout>15 sec</stoptimeout>',
     '  <startmode>Automatic</startmode>',
+    '  <delayedAutoStart>true</delayedAutoStart>',
+    '  <serviceaccount><user>LocalSystem</user></serviceaccount>',
     '</service>',
     '',
   ].join('\r\n');
@@ -227,8 +229,10 @@ function buildElevatedScript({
     '}',
     'function Invoke-Native($file, $arguments, $allowFail) {',
     '  Write-AdminLog ("run: {0} {1}" -f $file, ($arguments -join \' \'))',
-    '  & $file @arguments',
+    '  $output = & $file @arguments 2>&1',
     '  $code = $LASTEXITCODE',
+    '  foreach ($line in @($output)) {',
+    '    if ("$line".Trim()) { Write-AdminLog ("  {0}" -f $line) } }',
     '  if ($code -ne 0 -and -not $allowFail) {',
     '    throw ("{0} {1} failed with exit code {2}" -f $file,'
       + ' ($arguments -join \' \'), $code)',
@@ -276,16 +280,38 @@ function buildElevatedScript({
     '      throw "service did not stop in time" }',
     '  }',
     '}',
+    'function Get-WatcherLogTail {',
+    '  $parts = @()',
+    '  foreach ($name in @(\'CityPharmacyWatcher.err.log\',',
+    '      \'CityPharmacyWatcher.out.log\', \'watcher.log\')) {',
+    '    $path = Join-Path $logDir $name',
+    '    try {',
+    '      if (Test-Path -LiteralPath $path) {',
+    '        $tail = Get-Content -LiteralPath $path -Tail 8 -ErrorAction Stop',
+    '        if ($tail) { $parts += ("{0}: {1}" -f $name, ($tail -join \' | \')) }',
+    '      }',
+    '    } catch {}',
+    '  }',
+    '  if ($parts.Count -eq 0) { return \'no watcher log yet\' }',
+    '  $text = $parts -join \' ;; \'',
+    '  if ($text.Length -gt 1200) { $text = $text.Substring($text.Length - 1200) }',
+    '  return $text',
+    '}',
     'function Start-WatcherService {',
     '  if ((Get-ServiceState) -eq \'RUNNING\') {',
     '    Write-AdminLog "service already running"; return }',
     '  if (Test-Path -LiteralPath $exePath) {',
-    '    Invoke-Native $exePath @(\'start\') $false | Out-Null',
+    '    Invoke-Native $exePath @(\'start\') $true | Out-Null',
     '  } else {',
-    '    Invoke-Native \'sc.exe\' @(\'start\', $serviceName) $false | Out-Null',
+    '    Invoke-Native \'sc.exe\' @(\'start\', $serviceName) $true | Out-Null',
     '  }',
     '  if (-not (Wait-ServiceState \'RUNNING\' 60)) {',
-    '    throw "service did not reach RUNNING in time" }',
+    '    throw ("watcher service did not start (state: {0}). {1}" -f',
+    '      (Get-ServiceState), (Get-WatcherLogTail)) }',
+    '  Start-Sleep -Seconds 5',
+    '  if ((Get-ServiceState) -ne \'RUNNING\') {',
+    '    throw ("watcher service started then stopped (state: {0}). {1}" -f',
+    '      (Get-ServiceState), (Get-WatcherLogTail)) }',
     '}',
     'try {',
     '  $adminLogDir = Split-Path -Parent $adminLogPath',
@@ -363,17 +389,28 @@ function buildElevatedScript({
 // -Verb RunAs, waits, and propagates the elevated exit code.
 // EncodedCommand avoids a second script file and quoting traps.
 function buildElevationCommand(scriptPath) {
+  // Start-Process -ArgumentList joins elements with spaces and does
+  // NOT quote them (Windows PowerShell 5.1): the script lives under
+  // %APPDATA%\City Pharmacy Karobar\, so an unquoted -File path was
+  // split at the first space, the elevated PowerShell never ran the
+  // script and sat at an idle interactive prompt while the UI waited
+  // (Malik, 3.1.53). Embed double quotes around the path element,
+  // and run hidden + non-interactive so no console can ever appear
+  // or wait for input.
+  const quotedScript = `"${String(scriptPath).replace(/"/g, '')}"`;
   const inner = [
     '$p = Start-Process -FilePath \'powershell.exe\'',
-    '  -ArgumentList @(\'-NoProfile\', \'-ExecutionPolicy\', \'Bypass\',',
-    `    '-File', ${psQuote(scriptPath)})`,
-    '  -Verb RunAs -Wait -PassThru',
+    '  -ArgumentList @(\'-NoProfile\', \'-NonInteractive\',',
+    '    \'-WindowStyle\', \'Hidden\', \'-ExecutionPolicy\', \'Bypass\',',
+    `    '-File', ${psQuote(quotedScript)})`,
+    '  -Verb RunAs -Wait -PassThru -WindowStyle Hidden',
     'exit $p.ExitCode',
   ].join('\r\n');
   return {
     file: 'powershell.exe',
     args: [
-      '-NoProfile', '-ExecutionPolicy', 'Bypass',
+      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-ExecutionPolicy', 'Bypass',
       '-EncodedCommand', Buffer.from(inner, 'utf16le').toString('base64'),
     ],
     script: inner,

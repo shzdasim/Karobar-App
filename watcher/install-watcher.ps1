@@ -225,8 +225,20 @@ try {
     # error reported to SCM, not only on a crash.
     & sc.exe failureflag $ServiceName '1' | Out-Null
 
+    # The seeded config has no sqlitePath yet: the headless exe would
+    # fatal-exit on it and the service would crash-loop to "Installed
+    # but stopped" with no plain reason (Malik, 3.1.53). Register
+    # only; the Settings panel Install/Start writes the real config
+    # (sqlitePath/storageDir) and starts the service.
+    $configReady = $false
+    try {
+        $configText = [IO.File]::ReadAllText($ConfigPath)
+        $configReady = $configText -match '"sqlitePath"\s*:\s*"[^"]+"'
+    } catch { }
     if ($NoStart) {
         Write-Step "$ServiceName registered (delayed auto-start, LocalSystem); not started (-NoStart)."
+    } elseif (-not $configReady) {
+        Write-Warning "[watcher-install] $ServiceName registered but NOT started: $ConfigPath has no sqlitePath yet. Open Karobar Settings -> Customer App -> Shop PC 24/7 -> Watcher service -> Start (writes the real config and starts it)."
     } else {
         Write-Step "Starting $ServiceName"
         Start-Service -Name $ServiceName

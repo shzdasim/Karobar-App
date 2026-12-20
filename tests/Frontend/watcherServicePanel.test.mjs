@@ -41,7 +41,8 @@ test("Install/Start/Stop/Restart + logs tail viewer wired to the bridge", () => 
   for (const action of ["install", "start", "stop", "restart"]) {
     assert.match(card, new RegExp(`actionButton\\("${action}"`), action);
   }
-  assert.match(card, /await b\[action\]\(\)/);
+  assert.match(card, /Promise\.race\(\[\s*b\[action\]\(\),/);
+  assert.match(card, /210000/); // Working… bounded, never stuck
   assert.match(card, /getLogs/);
   assert.match(card, /slice\(-100\)/, "logs tail capped at latest 100 lines");
   assert.match(card, /Watcher logs \(latest/);

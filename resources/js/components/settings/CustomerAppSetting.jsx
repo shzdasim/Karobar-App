@@ -135,8 +135,19 @@ function WatcherServicePanel({ attached }) {
       "Stop the watcher service?\n\nWhile it is stopped and Karobar is closed, OTP codes, app orders and order alerts pause until it is started again.",
     )) return;
     setBusy(action);
+    // Bounded wait: "Working…" must never stick (an idle elevated
+    // console once held it for minutes). Poll status meanwhile and
+    // give up plainly after 3.5 minutes; main also bounds at 3.
+    const poll = setInterval(() => { refresh(); }, 5000);
     try {
-      const result = await b[action]();
+      const result = await Promise.race([
+        b[action](),
+        new Promise((_, reject) => setTimeout(
+          () => reject(new Error(
+            `Watcher ${action} is taking too long. Press Refresh status — `
+            + "if the service is still stopped, press Show logs.")),
+          210000)),
+      ]);
       const next = normalizeWatcherStatus(result);
       if (next) setStatus(next);
       if (result && result.ok === false) {
@@ -157,6 +168,7 @@ function WatcherServicePanel({ attached }) {
         toast.error(err?.message || `Watcher service ${action} failed.`);
       }
     } finally {
+      clearInterval(poll);
       setBusy(null);
       refresh();
     }

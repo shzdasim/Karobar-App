@@ -247,3 +247,28 @@ test('status shape is stable for the UI', () => {
   assert.equal(s.port, 3001);
   assert.equal(s.error, null);
 });
+
+test('elevation quotes spaced script path, hidden + non-interactive (3.1.53 idle prompt)', () => {
+  const cmd = w.buildElevationCommand(
+    'C:\\Users\\Malik Asim\\AppData\\Roaming\\City Pharmacy Karobar\\watcher-admin-start.ps1');
+  const decoded = Buffer.from(cmd.args[cmd.args.length - 1], 'base64')
+    .toString('utf16le');
+  // ArgumentList element carries embedded double quotes so
+  // Start-Process joining cannot split the path at its spaces.
+  assert.match(decoded,
+    /'-File', '"C:\\Users\\Malik Asim\\AppData\\Roaming\\City Pharmacy Karobar\\watcher-admin-start\.ps1"'/);
+  assert.match(decoded, /-NonInteractive/);
+  assert.match(decoded, /-WindowStyle Hidden/);
+  assert.ok(cmd.args.includes('-NonInteractive'));
+  assert.ok(cmd.args.includes('Hidden'));
+});
+
+test('start failure throws plain reason with watcher log tail', () => {
+  const s = scriptFor('start');
+  assert.match(s, /Get-WatcherLogTail/);
+  assert.match(s, /CityPharmacyWatcher\.err\.log/);
+  assert.match(s, /watcher service did not start \(state:/);
+  assert.match(s, /watcher service started then stopped/);
+  // Native output captured into admin log, not lost to hidden console.
+  assert.match(s, /\$output = & \$file @arguments 2>&1/);
+});
