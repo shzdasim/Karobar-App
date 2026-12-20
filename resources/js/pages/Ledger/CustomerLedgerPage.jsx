@@ -1,4 +1,5 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import useAutoOpenLedgerSearch from "@/hooks/useAutoOpenLedgerSearch.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // resources/js/pages/Ledger/CustomerLedgerPage.jsx
@@ -659,6 +660,17 @@ const [customers, setCustomers] = useState([]);
     setSaveModalOpen(false);
     await doBulkSave();
   };
+
+  // Pop the customer search open on load / tab return until a customer is selected.
+  useAutoOpenLedgerSearch({
+    enabled: !permsLoading && can.view,
+    selectedId: customerId,
+    searchOpen: customerSearchOpen,
+    otherModalOpen:
+      recordPaymentOpen || paymentHistoryOpen || shareModalOpen ||
+      deleteModalOpen || addModal.open || saveModalOpen || Boolean(settleTarget),
+    openSearch: () => setCustomerSearchOpen(true),
+  });
 
   // ---------- derived rows: running balance + ordering ----------
   // 1) Running balance is always computed chronologically (oldest -> newest).

@@ -554,6 +554,47 @@ async function decorateAdvance(conn, row) {
   };
 }
 
+// Plain monthly advance totals. Fresh month data: old advance is shown
+// separately as brought from last month, never mixed into given.
+// opening + given this month - returned this month
+//   - advance taken back from salary this month = still to return.
+// Cancelled/deleted entries (original + reversal) never count.
+async function advanceTotalsByEmployee(conn, month) {
+  const [rows] = await conn.query(
+    'SELECT employee_id, type, amount, date, deleted_at, advance_number, reference_number FROM employee_advances');
+  const reversedNumbers = new Set(
+    rows.filter((r) => r.type === 'reversal' && String(r.reference_number || '').startsWith('REVERSAL:'))
+      .map((r) => String(r.reference_number).slice(9)));
+  const blank = () => ({ opening_balance: 0, given: 0, returned: 0, taken_back_from_salary: 0, cut_from_salary: 0, still_to_return: 0 });
+  const byEmployee = {};
+  const all = blank();
+  for (const r of rows) {
+    if (r.deleted_at || r.type === 'reversal' || reversedNumbers.has(r.advance_number)) continue;
+    if (!['advance', 'repayment', 'payroll_deduction'].includes(r.type)) continue;
+    const empKey = String(r.employee_id);
+    if (!byEmployee[empKey]) byEmployee[empKey] = blank();
+    const amount = toNum(r.amount);
+    const signed = r.type === 'advance' ? amount : -amount;
+    const rowMonth = String(r.date || '').slice(0, 7);
+    for (const bucket of [all, byEmployee[empKey]]) {
+      if (rowMonth < month) {
+        bucket.opening_balance = r2(bucket.opening_balance + signed);
+      } else if (rowMonth === month) {
+        if (r.type === 'advance') bucket.given = r2(bucket.given + amount);
+        else if (r.type === 'repayment') bucket.returned = r2(bucket.returned + amount);
+        else {
+          bucket.taken_back_from_salary = r2(bucket.taken_back_from_salary + amount);
+          bucket.cut_from_salary = bucket.taken_back_from_salary;
+        }
+      }
+    }
+  }
+  for (const bucket of [all, ...Object.values(byEmployee)]) {
+    bucket.still_to_return = r2(bucket.opening_balance + bucket.given - bucket.returned - bucket.taken_back_from_salary);
+  }
+  return { month, all, by_employee: byEmployee };
+}
+
 // ---------- routes ----------
 
 // GET /api/hr/overview
@@ -632,6 +673,7 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
     paymentSources.push({ source: 'cheque', label: 'Cheque', method: 'cheque', account_id: null, balance: null });
     const [runs] = await pool.query('SELECT * FROM payroll_runs WHERE period_month = ? LIMIT 1', [month]);
     const currentRun = runs.length ? await loadRunWithItems(pool, runs[0].id) : null;
+    const advanceTotals = await advanceTotalsByEmployee(pool, month);
     res.json(serialize({
       period_month: month,
       attendance_date: attDate,
@@ -640,7 +682,9 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
       on_leave_employees: employees.filter((e) => e.status === 'on_leave').length,
       inactive_employees: employees.filter((e) => e.status === 'inactive').length,
       monthly_fixed_payroll_pool: r2(activeEmployees.reduce((s, e) => s + toNum(e.basic_salary) + toNum(e.default_allowances), 0)),
-      total_outstanding_advances: r2(employees.reduce((s, e) => s + toNum(e.advance_balance), 0)),
+      total_outstanding_advances: advanceTotals.all.still_to_return,
+      current_outstanding_advances: r2(employees.reduce((s, e) => s + toNum(e.advance_balance), 0)),
+      advance_totals: advanceTotals,
       monthly_commissions_total: commissionsReport.summary.total_incentives || 0,
       monthly_net_sales_attributed: commissionsReport.summary.total_net_sales || 0,
       today_attendance: { date: attDate, present, late, absent, leave, unmarked },
@@ -823,22 +867,31 @@ router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) =>
     const id = Number(req.params.id);
     const employee = await loadEmployeeWithUser(pool, id);
     if (!employee) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
-    const [attendance] = await pool.query(
+    const historyMonthRaw = req.query.month !== undefined && String(req.query.month).trim() !== ''
+      ? String(req.query.month).trim() : todayStr().slice(0, 7);
+    if (historyMonthRaw !== 'all' && !/^\d{4}-(0[1-9]|1[0-2])$/.test(historyMonthRaw)) {
+      return res.status(422).json({ message: 'Please choose a correct month.', errors: { month: ['Please choose a correct month.'] } });
+    }
+    const historyMonth = historyMonthRaw;
+    const inHistoryMonth = (date) => historyMonth === 'all' || String(date || '').slice(0, 7) === historyMonth;
+    const [allAttendance] = await pool.query(
       'SELECT * FROM employee_attendances WHERE employee_id = ? ORDER BY date DESC, id DESC LIMIT 400', [id]);
+    const attendance = allAttendance.filter((a) => inHistoryMonth(a.date));
     const attCounts = {};
     for (const a of attendance) attCounts[a.status] = (attCounts[a.status] || 0) + 1;
     const [advanceRows] = await pool.query(
       'SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY date DESC, id DESC LIMIT 400', [id]);
-    const advances = [];
-    for (const r of advanceRows) advances.push(await decorateAdvance(pool, r));
-    const [payroll] = await pool.query(
+    const allAdvances = [];
+    for (const r of advanceRows) allAdvances.push(await decorateAdvance(pool, r));
+    const advances = allAdvances.filter((a) => inHistoryMonth(a.date));
+    const [allPayroll] = await pool.query(
       `SELECT pi.*, pr.run_number, pr.period_month, pr.status AS run_status,
               e.expense_number, e.amount AS expense_amount, e.date AS expense_date
        FROM payroll_items pi
        JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
        LEFT JOIN expenses e ON e.id = pi.expense_id
        WHERE pi.employee_id = ? ORDER BY pr.period_month DESC, pi.id DESC LIMIT 120`, [id]);
-    for (const item of payroll) {
+    for (const item of allPayroll) {
       item.account = await loadAdvanceAccount(pool, item.account_id);
       item.calculation = {
         earnings: r2(toNum(item.basic_salary) + toNum(item.allowances) + toNum(item.overtime_pay)
@@ -846,20 +899,38 @@ router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) =>
         deductions: r2(toNum(item.absence_deduction) + toNum(item.late_or_fine_deduction)
           + toNum(item.advance_deduction) + toNum(item.other_deduction)),
         net_payable: r2(toNum(item.net_payable)),
-        formula: 'Fixed salary + extra money + extra hours + commission + bonus, minus absent cut, fine, advance money cut and other cut = Salary to give',
+        formula: 'Fixed salary + extra money + extra hours + commission + bonus, minus absent cut, fine, advance taken back from salary and other cut = Salary to give',
       };
     }
+    const payroll = allPayroll.filter((i) => historyMonth === 'all' || i.period_month === historyMonth);
     const today = todayStr();
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const commissionCurrent = await calculateEmployeeCommission(pool, employee, monthStart, today);
+    const commissionMonth = historyMonth === 'all' ? today.slice(0, 7) : historyMonth;
+    const [cy, cm] = commissionMonth.split('-').map(Number);
+    const commissionFrom = `${commissionMonth}-01`;
+    const commissionTo = `${commissionMonth}-${String(new Date(cy, cm, 0).getDate()).padStart(2, '0')}`;
+    const commissionCurrent = await calculateEmployeeCommission(pool, employee, commissionFrom, commissionTo);
+    const liveAdvances = allAdvances.filter((a) => !a.deleted_at && !a.is_reversed && a.type !== 'reversal');
+    const signedAdvance = (a) => (a.type === 'advance' ? toNum(a.amount) : -toNum(a.amount));
+    const openingAdvance = historyMonth === 'all' ? 0
+      : r2(liveAdvances.filter((a) => String(a.date || '').slice(0, 7) < historyMonth)
+        .reduce((sum, a) => sum + signedAdvance(a), 0));
+    const givenThisMonth = r2(advances.filter((a) => a.type === 'advance' && !a.deleted_at && !a.is_reversed)
+      .reduce((sum, a) => sum + toNum(a.amount), 0));
+    const returnedThisMonth = r2(advances.filter((a) => a.type === 'repayment' && !a.deleted_at && !a.is_reversed)
+      .reduce((sum, a) => sum + toNum(a.amount), 0));
+    const takenBackThisMonth = r2(advances.filter((a) => a.type === 'payroll_deduction' && !a.deleted_at && !a.is_reversed)
+      .reduce((sum, a) => sum + toNum(a.amount), 0));
     const summary = {
-      advance_balance: r2(toNum(employee.advance_balance)),
-      total_advances_given: r2(advances.filter((a) => a.type === 'advance' && !a.deleted_at && !a.is_reversed)
-        .reduce((sum, a) => sum + toNum(a.amount), 0)),
-      total_repaid: r2(advances.filter((a) => a.type === 'repayment' && !a.deleted_at && !a.is_reversed)
-        .reduce((sum, a) => sum + toNum(a.amount), 0)),
-      total_recovered_in_payroll: r2(advances.filter((a) => a.type === 'payroll_deduction')
-        .reduce((sum, a) => sum + toNum(a.amount), 0)),
+      month: historyMonth,
+      opening_advance_balance: openingAdvance,
+      given_this_month: givenThisMonth,
+      returned_this_month: returnedThisMonth,
+      taken_back_from_salary_this_month: takenBackThisMonth,
+      advance_balance: r2(openingAdvance + givenThisMonth - returnedThisMonth - takenBackThisMonth),
+      current_advance_balance: r2(toNum(employee.advance_balance)),
+      total_advances_given: givenThisMonth,
+      total_repaid: returnedThisMonth,
+      total_recovered_in_payroll: takenBackThisMonth,
       total_salary_paid: r2(payroll.filter((i) => i.payment_status === 'paid')
         .reduce((sum, i) => sum + toNum(i.net_payable), 0)),
       total_commission_paid: r2(payroll.filter((i) => i.payment_status === 'paid')
@@ -875,23 +946,37 @@ router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) =>
       detail: [a.overtime_hours ? `Extra hours ${a.overtime_hours}` : null,
         toNum(a.fine_amount) ? `Fine ${r2(toNum(a.fine_amount))}` : null, a.notes].filter(Boolean).join(' · '),
     });
-    for (const a of advances) timeline.push({
-      date: String(a.date).slice(0, 10), kind: 'advance',
-      title: `${a.advance_number} — ${{advance:'Advance money given',repayment:'Money returned',payroll_deduction:'Advance cut from salary',reversal:'Cancelled entry'}[a.type] || a.type}${a.deleted_at ? ' (deleted)' : ''}${a.is_reversed && a.type !== 'reversal' ? ' (cancelled)' : ''}`,
-      amount: a.type === 'advance' ? r2(toNum(a.amount)) : -r2(toNum(a.amount)),
-      detail: `${{cash_drawer:'Cash Drawer',cash_in_hand:'Cash Drawer',cash:'Cash Drawer',bank:'Bank',bank_transfer:'Bank',mobile_wallet:'Mobile Wallet',cheque:'Cheque'}[a.payment_source || a.payment_method] || a.payment_source || a.payment_method}${a.account ? ` · ${a.account.name}` : ''} · Still to return after this: ${r2(toNum(a.balance_after))}${a.description ? ` · ${a.description}` : ''}`,
-    });
+    for (const a of advances) {
+      const cancelled = Boolean(a.deleted_at || a.is_reversed || a.type === 'reversal');
+      // Only name the source when it is not ordinary cash; repeating
+      // "Cash Drawer" on every line confused a layman (Malik 2026-12-20).
+      const sourceName = {bank:'Bank',bank_transfer:'Bank',mobile_wallet:'Mobile Wallet',cheque:'Cheque'}[a.payment_source || a.payment_method] || '';
+      const autoNote = /^(advance money given to|salary advance to|reversal of|deleted (advance|repayment)|payroll advance deduction|advance (cut|taken back) from salary|money returned by) /i
+        .test(String(a.description || '').trim());
+      timeline.push({
+        date: String(a.date).slice(0, 10), kind: 'advance',
+        advance_type: a.type,
+        is_cancelled: cancelled,
+        is_deleted: Boolean(a.deleted_at),
+        balance_after: r2(toNum(a.balance_after)),
+        title: cancelled ? 'Cancelled entry'
+          : {advance:'Money given',repayment:'Money returned',payroll_deduction:'Advance taken back from salary'}[a.type] || 'Entry',
+        amount: a.type === 'advance' ? r2(toNum(a.amount)) : -r2(toNum(a.amount)),
+        detail: [sourceName ? `${sourceName}${a.account ? ` · ${a.account.name}` : ''}` : null,
+          !autoNote && a.description ? a.description : null].filter(Boolean).join(' · '),
+      });
+    }
     for (const item of payroll) timeline.push({
       date: item.paid_at ? String(item.paid_at).slice(0, 10) : `${item.period_month}-01`,
       kind: 'payroll',
-      title: `Salary ${item.period_month} (${item.run_number}) — ${item.payment_status === 'paid' ? 'Paid' : 'Not Paid Yet'}`,
+      title: `Salary ${item.period_month} — ${item.payment_status === 'paid' ? 'Paid' : 'Not Paid Yet'}`,
       amount: r2(toNum(item.net_payable)),
-      detail: `Total before money cut ${item.calculation.earnings}, minus money cut ${item.calculation.deductions} (advance money cut ${r2(toNum(item.advance_deduction))}, commission ${r2(toNum(item.sales_commission))}) = Salary to give ${item.calculation.net_payable}`,
+      detail: `Total before money cut ${item.calculation.earnings}, minus money cut ${item.calculation.deductions} (advance taken back from salary ${r2(toNum(item.advance_deduction))}, commission ${r2(toNum(item.sales_commission))}) = Salary to give ${item.calculation.net_payable}`,
     });
     timeline.sort((a, b) => String(b.date).localeCompare(String(a.date)));
     res.json(serialize({
-      employee, summary, attendance, advances, payroll,
-      commissions: { current_month: commissionCurrent },
+      employee, month: historyMonth, summary, attendance, advances, payroll,
+      commissions: { current_month: commissionCurrent, selected_month: commissionCurrent },
       payments: payroll.filter((i) => i.payment_status === 'paid').map((i) => ({
         payroll_item_id: i.id, period_month: i.period_month, paid_at: i.paid_at,
         amount: r2(toNum(i.net_payable)), payment_method: i.payment_method,
@@ -1052,6 +1137,13 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
       where.push('deleted_at IS NULL');
     }
     const params = [];
+    if (req.query.month && String(req.query.month).trim() !== '') {
+      const advanceMonth = String(req.query.month).trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(advanceMonth)) {
+        return res.status(422).json({ message: 'Please choose a correct month.', errors: { month: ['Please choose a correct month.'] } });
+      }
+      where.push("substr(date, 1, 7) = ?"); params.push(advanceMonth);
+    }
     if (req.query.employee_id) { where.push('employee_id = ?'); params.push(Number(req.query.employee_id)); }
     if (req.query.type && req.query.type !== 'all') { where.push('type = ?'); params.push(req.query.type); }
     // SQ7-BUG-05 sweep: ?search= was silently ignored. Match employee name.
@@ -1249,7 +1341,7 @@ router.put('/hr/advances/:id', requireManageHr, async (req, res, next) => {
         if (eid === Number(original.employee_id)) simulated = r2(simulated - oldEffect);
         if (eid === newEmpId) simulated = r2(simulated + newEffect);
         if (simulated < -0.009) {
-          vfail({ amount: [`This change is not possible. ${employees.get(eid).name} has already returned this money, or it was cut from salary.`] });
+          vfail({ amount: [`This change is not possible. ${employees.get(eid).name} has already returned this money, or it was taken back from salary.`] });
         }
         const scheduled = await scheduledAdvanceDeductions(conn, eid);
         if (simulated + 0.009 < scheduled) {
@@ -1315,7 +1407,7 @@ router.delete('/hr/advances/:id', requireManageHr, async (req, res, next) => {
       const effect = original.type === 'advance' ? amt : -amt;
       const simulated = r2(toNum(employee.advance_balance) - effect);
       if (simulated < -0.009) {
-        vfail({ amount: [`Cannot delete ${original.advance_number}. ${employee.name} has already returned this money, or it was cut from salary.`] });
+        vfail({ amount: [`Cannot delete ${original.advance_number}. ${employee.name} has already returned this money, or it was taken back from salary.`] });
       }
       const scheduled = await scheduledAdvanceDeductions(conn, employee.id);
       if (simulated + 0.009 < scheduled) {
@@ -1388,7 +1480,7 @@ router.post('/hr/advances/:id/reverse', requireManageHr, async (req, res, next) 
       let newBalance;
       if (original.type === 'advance') {
         if (amt > currentBalance + 0.009) {
-          vfail({ amount: [`Cannot cancel ${original.advance_number}. Employee has already returned this money, or it was cut from salary.`] });
+          vfail({ amount: [`Cannot cancel ${original.advance_number}. Employee has already returned this money, or it was taken back from salary.`] });
         }
         newBalance = r2(currentBalance - amt);
       } else {
@@ -1697,7 +1789,7 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
       const advanceDeduction = get('advance_deduction');
       const otherDeduction = get('other_deduction');
       if (advanceDeduction > toNum(emp?.advance_balance) + 0.009) {
-        vfail({ advance_deduction: [`Advance money cut (${advanceDeduction}) cannot be more than still to return (${emp?.advance_balance}).`] });
+        vfail({ advance_deduction: [`Advance taken back from salary (${advanceDeduction}) cannot be more than still to return (${emp?.advance_balance}).`] });
       }
       const grossEarnings = r2(basicSalary + allowances + overtimePay + salesCommission + targetBonus + otherBonus);
       const totalDeductions = r2(absenceDeduction + lateOrFineDeduction + advanceDeduction + otherDeduction);

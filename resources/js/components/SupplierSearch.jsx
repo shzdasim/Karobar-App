@@ -89,7 +89,7 @@ export default function SupplierSearch({ isOpen, onClose, onSelect, title, confi
   // Focus input when modal opens
   useEffect(() => {
     if (isOpen && inputRef.current) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setTimeout(() => { inputRef.current?.focus(); inputRef.current?.select(); }, 50);
     }
   }, [isOpen]);
 

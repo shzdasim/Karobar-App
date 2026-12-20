@@ -90,7 +90,7 @@ export default function CustomerSearch({ isOpen, onClose, onSelect, onCreate }) 
   // Focus input when modal opens
   useEffect(() => {
     if (isOpen && inputRef.current) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      setTimeout(() => { inputRef.current?.focus(); inputRef.current?.select(); }, 50);
     }
   }, [isOpen]);
 

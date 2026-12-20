@@ -1,4 +1,5 @@
 import useDirtyFormGuard from "@/hooks/useDirtyFormGuard.js";
+import useAutoOpenLedgerSearch from "@/hooks/useAutoOpenLedgerSearch.js";
 import DraftRecoveryBanner from "@/components/DraftRecoveryBanner.jsx";
 import { hasShortcutModifier, isAltOrCtrlKey } from "@/utils/shortcutRegistry.js";
 // resources/js/pages/Ledger/SupplierLedgerPage.jsx
@@ -638,6 +639,17 @@ const [suppliers, setSuppliers] = useState([]);
     setSaveModalOpen(false);
     await doBulkSave();
   };
+
+  // Pop the supplier search open on load / tab return until a supplier is selected.
+  useAutoOpenLedgerSearch({
+    enabled: !permsLoading && can.view,
+    selectedId: supplierId,
+    searchOpen: supplierSearchOpen,
+    otherModalOpen:
+      recordPaymentOpen || paymentHistoryOpen || shareModalOpen ||
+      deleteModalOpen || addModal.open || saveModalOpen || Boolean(settleTarget),
+    openSearch: () => setSupplierSearchOpen(true),
+  });
 
   // ---------- derived rows: running balance + ordering ----------
   // 1) Running balance is always computed chronologically (oldest -> newest).
