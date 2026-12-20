@@ -304,6 +304,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
         qty: it.quantity,
         bonus: it.bonus || 0,
         price: it.price,
+        discPct: Number(it.item_discount_percentage || 0),
         sub: it.sub_total,
         batch: it.batch_number || '',
         expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',

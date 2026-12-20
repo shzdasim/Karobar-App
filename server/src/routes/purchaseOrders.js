@@ -77,6 +77,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => poPrintScope(req.params.
         qty: it.ordered_packs ?? it.ordered_quantity ?? 0,
         bonus: 0,
         price: it.pack_purchase_price ?? it.unit_purchase_price ?? 0,
+        discPct: Number(it.item_discount_percentage || 0),
         sub: it.sub_total ?? 0,
       })),
     };
