@@ -1604,6 +1604,9 @@ CREATE TABLE IF NOT EXISTS employee_advances (
   reference_number VARCHAR(100) NULL,
   description VARCHAR(400) NULL,
   created_by INTEGER NULL,
+  payment_source TEXT NULL,
+  deleted_at TEXT NULL,
+  deleted_by INTEGER NULL,
   created_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT employee_advances_employee_id_fk FOREIGN KEY (employee_id) REFERENCES employees (id) ON DELETE CASCADE

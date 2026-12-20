@@ -849,13 +849,13 @@ export const TRAINED_ERP_INTENTS = [
     requiredGroups: [["attendance", "present", "absent", "hazri", "حاضری"]],
     keywords: ["attendance", "hazri"],
     title: {
-      en: "How to Mark Daily Staff Attendance",
+      en: "How to Mark Attendance",
       ur: "عملے کی روزانہ حاضری (Daily Attendance) لگانے کا طریقہ",
     },
-    en: "To mark daily attendance for your staff:\n\n1. Open **HR & Payroll Center** (`/hr-payroll`) and switch to **Tab 2: Daily Attendance** (`/hr-payroll?tab=attendance`).\n2. Select the **Attendance Date**.\n3. Mark each employee as **Present**, **Late**, **Half-Day**, **Absent**, **Paid Leave**, or **Holiday** (or click **Mark All Present** for one-click entry).\n4. Click **Save Attendance**.\n\n**Impact:** Absent and Half-Day records automatically calculate pro-rated deductions when you generate **Monthly Payroll** at month-end!",
-    ur: "دکان کے ملازمین کی روزانہ حاضری لگانے کا طریقہ:\n\n1. **HR & Payroll Center** (`/hr-payroll?tab=attendance`) کھولیں اور **Attendance** ٹیب پر کلک کریں۔\n2. تاریخ منتخب کریں اور ہر ملازم کے آگے **Present (حاضر)**، **Late**، **Half-Day**، **Absent (غیر حاضر)** یا **Leave (چھٹی)** نشان زد کریں (یا سب کو حاضر کرنے کے لیے **Mark All Present** دبائیں)۔\n3. **Save Attendance** پر کلک کریں۔ مہینے کے آخر میں تنخواہ بناتے وقت چھٹیوں کی کٹوتی خودکار ہو جائے گی۔",
+    en: "To mark attendance:\n\n1. Open **Employees, Salary & Advance Money** (`/hr-payroll`) and switch to **Attendance tab** (`/hr-payroll?tab=attendance`).\n2. Choose the **date**.\n3. Mark each employee as **Present**, **Late**, **Half-Day**, **Absent**, **Paid Leave**, or **Holiday** (or press **Mark Everyone Present**).\n4. Press **Save Attendance**.\n\nAbsent and half days will cut money from salary at month end.",
+    ur: "دکان کے ملازمین کی روزانہ حاضری لگانے کا طریقہ:\n\n1. **Employees, Salary & Advance Money** (`/hr-payroll?tab=attendance`) کھولیں اور **Attendance** ٹیب پر کلک کریں۔\n2. تاریخ منتخب کریں اور ہر ملازم کے آگے **Present (حاضر)**، **Late**، **Half-Day**، **Absent (غیر حاضر)** یا **Leave (چھٹی)** نشان زد کریں (یا سب کو حاضر کرنے کے لیے **Mark All Present** دبائیں)۔\n3. **Save Attendance** پر کلک کریں۔ مہینے کے آخر میں تنخواہ بناتے وقت چھٹیوں کی کٹوتی خودکار ہو جائے گی۔",
     links: [
-      { path: "/hr-payroll", en: "Open HR & Attendance Center", ur: "ایچ آر اور حاضری کھولیں" },
+      { path: "/hr-payroll", en: "Open Employees and Attendance", ur: "ایچ آر اور حاضری کھولیں" },
     ],
   },
 
@@ -869,13 +869,13 @@ export const TRAINED_ERP_INTENTS = [
     requiredGroups: [["salary", "payroll", "commission", "advance", "employee", "staff", "tankhwah", "تنخواہ", "پے رول", "کمیشن", "ملازم"]],
     keywords: ["salary", "payroll", "commission", "tankhwah"],
     title: {
-      en: "How to Manage Employees, Salary Advances, Monthly Payroll & Sales Commissions",
+      en: "Employees, Advance Money, Salary and Sales Commission",
       ur: "ملازمین کی تنخواہ (Payroll)، ایڈوانس اور سیلز کمیشن دینے کا طریقہ",
     },
-    en: "All staff compensation is managed in **HR & Payroll Center (`/hr-payroll`)**:\n\n1. **Add Employees & Salary Advances (`Tab 1 — Directory`):**\n   • Register each staff member with their **Basic Salary**, **Allowances**, and **Sales Commission Rule** (`% of Sale`, `% of Profit`, or `Fixed per Invoice`).\n   • If an employee takes a mid-month loan/advance, click **Issue Salary Advance**.\n2. **Generate & Pay Monthly Salary (`Tab 3 — Monthly Payroll`):**\n   • Select the **Month** and click **Generate Payroll**. The system automatically deducts **Absent Days** and **Salary Advances** and adds **Earned Commissions**.\n   • Click **Disburse / Pay Salary** to pay from **Cash Drawer** or **Bank** and print the **Salary Slip**.\n3. **Sales Commissions (`Tab 4 — Commissions`):**\n   • Track and settle salesperson commissions earned on wholesale/retail invoices.",
-    ur: "اسٹاف کی تنخواہ، ایڈوانس اور کمیشن کا مکمل انتظام **HR & Payroll Center (`/hr-payroll`)** میں ہوتا ہے:\n\n1. **ملازم کا اندراج اور ایڈوانس (`Directory ٹیب`):**\n   • ملازم کا نام، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں۔ اگر ملازم مہینے کے درمیان **ایڈوانس (پیشگی رقم)** لے تو وہ بھی یہیں سے درج کریں۔\n2. **ماہانہ تنخواہ کی تیاری اور ادائیگی (`Payroll ٹیب`):**\n   • مہینہ منتخب کر کے **Generate Payroll** دبائیں۔ سسٹم خودکار طور پر غیر حاضری اور ایڈوانس کاٹ کر اور کمیشن شامل کر کے خالص تنخواہ نکال دے گا۔\n   • **Pay / Disburse** پر کلک کر کے کیش یا بینک سے تنخواہ ادا کریں اور سلپ پرنٹ کریں۔",
+    en: "All employee money work is in **Employees, Salary & Advance Money (`/hr-payroll`)**:\n\n1. **Employees tab:**\n   • Add each employee with **fixed salary**, **extra money**, and **how to give commission** (% of total sale, % of profit on sale, or fixed money on every bill).\n   • If an employee needs money before salary, press **Give Advance**.\n2. **Salary tab:**\n   • Choose the **month** and press **Make Salary List**. Absent money cut and advance money cut will be counted, and commission will be added.\n   • Press **Pay Salary**, choose **Cash Drawer** or **Bank**, and print the **salary slip**.\n3. **Sales Commission tab:**\n   • See how much commission each employee has earned.",
+    ur: "اسٹاف کی تنخواہ، ایڈوانس اور کمیشن کا مکمل انتظام **Employees, Salary & Advance Money (`/hr-payroll`)** میں ہوتا ہے:\n\n1. **ملازم کا اندراج اور ایڈوانس (`Employees ٹیب`):**\n   • ملازم کا نام، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں۔ اگر ملازم مہینے کے درمیان **ایڈوانس (پیشگی رقم)** لے تو وہ بھی یہیں سے درج کریں۔\n2. **ماہانہ تنخواہ کی تیاری اور ادائیگی (`Salary ٹیب`):**\n   • مہینہ منتخب کر کے **Make Salary List** دبائیں۔ سسٹم خودکار طور پر غیر حاضری اور ایڈوانس کاٹ کر اور کمیشن شامل کر کے خالص تنخواہ نکال دے گا۔\n   • **Pay Salary** پر کلک کر کے کیش یا بینک سے تنخواہ ادا کریں اور سلپ پرنٹ کریں۔",
     links: [
-      { path: "/hr-payroll", en: "Open HR & Payroll Center", ur: "ایچ آر اور پے رول سینٹر کھولیں" },
+      { path: "/hr-payroll", en: "Open Employees, Salary & Advance Money", ur: "ایچ آر اور پے رول سینٹر کھولیں" },
       { path: "/expenses", en: "Operating Expenses", ur: "کاروباری اخراجات" },
     ],
   },

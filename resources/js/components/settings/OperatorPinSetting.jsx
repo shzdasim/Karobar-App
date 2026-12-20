@@ -526,7 +526,7 @@ export default function OperatorPinSetting({ form, setForm, disableInputs = fals
                       {directory.employees.length === 0 ? (
                         <tr>
                           <td colSpan={3} className="py-4 text-center text-xs text-gray-500">
-                            No employees found. You can add employees in HR & Payroll.
+                            No employees found. Add employees in Employees, Salary & Advance Money.
                           </td>
                         </tr>
                       ) : (

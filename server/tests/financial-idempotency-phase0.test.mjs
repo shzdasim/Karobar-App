@@ -415,7 +415,7 @@ test('failed operation is not recorded: same key retries, even with corrected pa
     }),
   });
   assert.equal(bad.status, 422, JSON.stringify(bad.json).slice(0, 200));
-  assert.match(JSON.stringify(bad.json), /Insufficient balance/);
+  assert.match(JSON.stringify(bad.json), /Not enough money/);
   assert.equal(dbq("SELECT COUNT(*) FROM idempotency_records WHERE idempotency_key='idem-fail-1';"), '0');
   assert.equal(dbq("SELECT COUNT(*) FROM expenses WHERE description='TEST IDEM FAIL HUGE';"), '0',
     'failed expense recorded nothing');

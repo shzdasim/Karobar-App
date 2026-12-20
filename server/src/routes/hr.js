@@ -59,11 +59,11 @@ function canManageHr(user) {
     || (can(user, 'user.update') && can(user, 'account.update'));
 }
 const requireViewHr = (req, res, next) => {
-  if (!canViewHr(req.user)) return res.status(403).json({ message: 'Unauthorized to view HR & Payroll.' });
+  if (!canViewHr(req.user)) return res.status(403).json({ message: 'You do not have permission to see employees and salary.' });
   next();
 };
 const requireManageHr = (req, res, next) => {
-  if (!canManageHr(req.user)) return res.status(403).json({ message: 'Unauthorized to manage HR & Payroll.' });
+  if (!canManageHr(req.user)) return res.status(403).json({ message: 'You do not have permission to change employees and salary.' });
   next();
 };
 
@@ -121,47 +121,47 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
   const str = (f, max) => {
     const v = body[f];
     if (v === undefined || v === null || v === '') return;
-    if (typeof v !== 'string' && typeof v !== 'number') { errors[f] = [`The ${f} must be a string.`]; return; }
+    if (typeof v !== 'string' && typeof v !== 'number') { errors[f] = ['Please write correct words.']; return; }
     const s = String(v);
-    if (max && s.length > max) { errors[f] = [`The ${f} may not be greater than ${max} characters.`]; return; }
+    if (max && s.length > max) { errors[f] = ['This is too long. Write short.']; return; }
     data[f] = s;
   };
   const num = (f, min, max) => {
     const v = body[f];
     if (v === undefined || v === null || v === '') return;
     const n = Number(v);
-    if (Number.isNaN(n)) { errors[f] = [`The ${f} must be a number.`]; return; }
-    if (min !== undefined && n < min) { errors[f] = [`The ${f} must be at least ${min}.`]; return; }
-    if (max !== undefined && n > max) { errors[f] = [`The ${f} may not be greater than ${max}.`]; return; }
+    if (Number.isNaN(n)) { errors[f] = ['Please write a correct number.']; return; }
+    if (min !== undefined && n < min) { errors[f] = [`Please write ${min} or more.`]; return; }
+    if (max !== undefined && n > max) { errors[f] = [`Please write ${max} or less.`]; return; }
     data[f] = n;
   };
   const int = (f, min, max) => {
     const v = body[f];
     if (v === undefined || v === null || v === '') return;
     const n = Number(v);
-    if (!Number.isInteger(n)) { errors[f] = [`The ${f} must be an integer.`]; return; }
-    if (min !== undefined && n < min) { errors[f] = [`The ${f} must be at least ${min}.`]; return; }
-    if (max !== undefined && n > max) { errors[f] = [`The ${f} may not be greater than ${max}.`]; return; }
+    if (!Number.isInteger(n)) { errors[f] = ['Please write a full number, like 26.']; return; }
+    if (min !== undefined && n < min) { errors[f] = [`Please write ${min} or more.`]; return; }
+    if (max !== undefined && n > max) { errors[f] = [`Please write ${max} or less.`]; return; }
     data[f] = n;
   };
 
   if (isUpdate) {
-    if (!body.employee_code) errors.employee_code = ['The employee code field is required.'];
-    if (!body.name) errors.name = ['The name field is required.'];
+    if (!body.employee_code) errors.employee_code = ['Please write employee number.'];
+    if (!body.name) errors.name = ['Please write employee name.'];
   } else if (!body.name) {
-    errors.name = ['The name field is required.'];
+    errors.name = ['Please write employee name.'];
   }
   str('employee_code', 40);
   if (body.user_id !== undefined && body.user_id !== null && body.user_id !== '') {
     const n = Number(body.user_id);
-    if (!Number.isInteger(n)) errors.user_id = ['The user id must be an integer.'];
+    if (!Number.isInteger(n)) errors.user_id = ['Please choose a correct computer login.'];
     else data.user_id = n;
   }
   str('name', 150);
   str('phone', 50);
   if (body.email !== undefined && body.email !== null && body.email !== '') {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email))) errors.email = ['The email must be a valid email address.'];
-    else if (String(body.email).length > 150) errors.email = ['The email may not be greater than 150 characters.'];
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email))) errors.email = ['Please write a correct email.'];
+    else if (String(body.email).length > 150) errors.email = ['Email is too long.'];
     else data.email = String(body.email);
   }
   str('cnic', 50);
@@ -171,14 +171,14 @@ function validateEmployeeBody(req, res, isUpdate, existingId) {
   for (const [f, allowed] of Object.entries(EMP_ENUMS)) {
     const v = body[f];
     if (v === undefined || v === null || v === '') continue;
-    if (!allowed.includes(String(v))) errors[f] = [`The selected ${f} is invalid.`];
+    if (!allowed.includes(String(v))) errors[f] = ['Please choose a correct option.'];
     else data[f] = String(v);
   }
   if (body.joining_date !== undefined && body.joining_date !== null && body.joining_date !== '') {
     // SQ8-BUG-01 (sibling): Date.parse rolls 2026-02-30 over to Mar-02, so
     // the old check accepted impossible joining dates. Strict calendar check.
     if (!isCalendarDate(String(body.joining_date))) {
-      errors.joining_date = ['The joining date is not a valid date.'];
+      errors.joining_date = ['Please choose a correct joining date.'];
     } else data.joining_date = String(body.joining_date).slice(0, 10);
   }
   str('shift_name', 80);
@@ -424,6 +424,136 @@ async function loadAdvanceAccount(conn, accountId) {
   return acc || null;
 }
 
+
+// ---- HR redesign: explicit payment source + edit/delete + history ----
+// Malik 2026-12-20: disbursing an advance must let him pick WHERE the
+// money comes from — Cash Drawer, Cash in Hand, a Bank account, Mobile
+// Wallet or Cheque — and Cash Drawer selection must deduct the drawer.
+// One cash truth (2026-12-12): the drawer and Cash in Hand are the same
+// physical cash / canonical account, so both sources resolve to that
+// account and withdraw()/deposit() mirror into the open drawer session
+// exactly once. The chosen source is stored on the row for the ledger.
+const HR_PAYMENT_SOURCES = ['cash_drawer', 'cash_in_hand', 'bank', 'mobile_wallet', 'cheque'];
+const SOURCE_METHOD = {
+  cash_drawer: 'cash', cash_in_hand: 'cash', bank: 'bank_transfer',
+  mobile_wallet: 'mobile_wallet', cheque: 'cheque',
+};
+function normalizeHrSource(body, fallbackMethod) {
+  const raw = String(body?.payment_source || '').trim().toLowerCase();
+  if (HR_PAYMENT_SOURCES.includes(raw)) return raw;
+  if (raw === 'cash') return 'cash_drawer';
+  if (raw === 'bank_transfer') return 'bank';
+  if (raw === 'wallet') return 'mobile_wallet';
+  const m = normalizePaymentMethod(body?.payment_method || fallbackMethod || 'cash');
+  if (m === 'cash') return 'cash_drawer';
+  if (m === 'bank_transfer') return 'bank';
+  if (m === 'mobile_wallet') return 'mobile_wallet';
+  if (m === 'cheque') return 'cheque';
+  return 'cash_drawer';
+}
+// Resolve source -> { source, method, account } strictly: cash sources
+// always canonical Cash in Hand (drawer); bank/wallet/cheque must name a
+// matching active account or fall back to the default matching one.
+async function resolveHrSource(conn, body, fallbackMethod) {
+  const source = normalizeHrSource(body, fallbackMethod);
+  const method = SOURCE_METHOD[source];
+  const account = await resolveMethodAccount(
+    conn, body?.account_id ? Number(body.account_id) : null, method);
+  return { source, method, account };
+}
+
+// Signed effect of an advance-ledger row on the employee's outstanding
+// balance. A reversal negates the row it reverses (looked up by number).
+function advanceEffect(row, byNumber) {
+  const amt = r2(toNum(row.amount));
+  if (row.type === 'advance') return amt;
+  if (row.type === 'repayment' || row.type === 'payroll_deduction') return -amt;
+  if (row.type === 'reversal') {
+    const ref = String(row.reference_number || '');
+    const orig = ref.startsWith('REVERSAL:') ? byNumber?.get(ref.slice(9)) : null;
+    if (orig) return -advanceEffect(orig, byNumber);
+    return 0;
+  }
+  return 0;
+}
+async function advanceLedgerOffset(conn, employeeId, currentBalance) {
+  const [rows] = await conn.query(
+    'SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY date ASC, id ASC', [employeeId]);
+  const byNumber = new Map(rows.map((r) => [r.advance_number, r]));
+  const sum = r2(rows.reduce((s, r) => s + advanceEffect(r, byNumber), 0));
+  // Preserve any legacy opening balance not represented in the ledger.
+  return { rows, offset: r2(toNum(currentBalance) - sum) };
+}
+// Recompute balance_after down the ledger and the employee balance.
+// Returns the final balance; caller validates it before committing.
+async function recomputeAdvanceLedger(conn, employeeId, offset) {
+  const [rows] = await conn.query(
+    'SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY date ASC, id ASC', [employeeId]);
+  const byNumber = new Map(rows.map((r) => [r.advance_number, r]));
+  let running = r2(offset || 0);
+  for (const row of rows) {
+    running = r2(running + advanceEffect(row, byNumber));
+    if (r2(toNum(row.balance_after)) !== running) {
+      await conn.query('UPDATE employee_advances SET balance_after = ? WHERE id = ?', [running, row.id]);
+    }
+  }
+  await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [running, employeeId]);
+  return running;
+}
+async function scheduledAdvanceDeductions(conn, employeeId) {
+  const [[row]] = await conn.query(
+    `SELECT COALESCE(SUM(advance_deduction), 0) AS s FROM payroll_items
+     WHERE employee_id = ? AND payment_status != 'paid'`, [employeeId]);
+  return r2(toNum(row?.s));
+}
+// Reverse whatever treasury movement a row actually posted (pending
+// cheque / legacy unposted rows move nothing), under refId for audit.
+async function reverseAdvancePosted(conn, original, refId, userId, label) {
+  const posted = await advancePostedMovementTx(conn, original.id);
+  for (const move of posted) {
+    const [[acc]] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [move.account_id]);
+    if (!acc) continue;
+    if (move.netOut > 0) {
+      await deposit(conn, acc, move.netOut, 'employee_advance', refId,
+        `${label} ${original.advance_number}`, userId ?? null);
+    } else if (move.netOut < 0) {
+      await withdraw(conn, acc, Math.abs(move.netOut), 'employee_advance', refId,
+        `${label} ${original.advance_number}`, userId ?? null,
+        { allowNegative: acc.type === 'cash' });
+    }
+  }
+  return posted;
+}
+async function postAdvanceMovement(conn, { type, amount, method, chequeStatus, account, advanceId, advanceNumber, employeeName, userId }) {
+  if (method === 'cheque' && chequeStatus !== 'cleared') return;
+  if (type === 'advance') {
+    await withdraw(conn, account, amount, 'employee_advance', advanceId,
+      `Salary advance ${advanceNumber} to ${employeeName}`, userId ?? null,
+      { allowNegative: account.type === 'cash' });
+  } else {
+    await deposit(conn, account, amount, 'employee_advance', advanceId,
+      `Advance repayment ${advanceNumber} from ${employeeName}`, userId ?? null);
+  }
+}
+async function decorateAdvance(conn, row) {
+  const posted = await advancePostedMovementTx(conn, row.id);
+  const [[reversal]] = await conn.query(
+    'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+    [`REVERSAL:${row.advance_number}`]);
+  const [empRows] = await conn.query(
+    'SELECT id, employee_code, name, department, designation, advance_balance FROM employees WHERE id = ? LIMIT 1',
+    [row.employee_id]);
+  return {
+    ...row,
+    payment_source: row.payment_source || normalizeHrSource(row, row.payment_method),
+    employee: empRows[0] || null,
+    account: await loadAdvanceAccount(conn, row.account_id),
+    cheque_status: advanceChequeStatus(row, posted),
+    is_reversed: !!reversal,
+    is_deleted: !!row.deleted_at,
+  };
+}
+
 // ---------- routes ----------
 
 // GET /api/hr/overview
@@ -435,12 +565,12 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
     // same contract as the report endpoints.
     const monthRaw = req.query.month !== undefined && String(req.query.month).trim() !== '' ? String(req.query.month).trim() : null;
     if (monthRaw !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthRaw)) {
-      return res.status(422).json({ message: 'Invalid month format (expected YYYY-MM).', errors: { month: ['Invalid month format.'] } });
+      return res.status(422).json({ message: 'Please choose a correct month.', errors: { month: ['Please choose a correct month.'] } });
     }
     const month = monthRaw ?? todayStr().slice(0, 7);
     if (req.query.attendance_date !== undefined && String(req.query.attendance_date).trim() !== ''
       && !isCalendarDate(String(req.query.attendance_date).trim())) {
-      return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { attendance_date: ['Invalid date format.'] } });
+      return res.status(422).json({ message: 'Please choose a correct date.', errors: { attendance_date: ['Please choose a correct date.'] } });
     }
     const attDate = req.query.attendance_date ? String(req.query.attendance_date).slice(0, 10) : todayStr();
     const startDate = `${month}-01`;
@@ -463,6 +593,43 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
       else if (['paid_leave', 'half_day', 'holiday'].includes(rec.status)) leave++;
     }
     const commissionsReport = await getCommissionsReport(pool, startDate, endDate);
+    // Payment sources for the advance/payroll forms: Cash Drawer and
+    // Cash in Hand are the same physical cash (canonical account), then
+    // every active bank / wallet account by name with its balance.
+    const [sourceAccounts] = await pool.query(
+      "SELECT id, name, type, code, current_balance, is_default FROM accounts WHERE is_active = 1 ORDER BY type, is_default DESC, id");
+    const cashAccount = sourceAccounts.find((a) => a.type === 'cash' && a.is_default)
+      || sourceAccounts.find((a) => a.type === 'cash') || null;
+    const [openDrawer] = await pool.query(
+      "SELECT id, closing_balance_expected FROM cash_drawer_sessions WHERE status = 'open' ORDER BY opened_at ASC, id ASC LIMIT 1");
+    const paymentSources = [];
+    if (cashAccount) {
+      paymentSources.push({
+        source: 'cash_drawer', label: 'Cash Drawer', method: 'cash',
+        account_id: cashAccount.id, account_name: cashAccount.name,
+        balance: r2(toNum(cashAccount.current_balance)),
+        drawer_session_open: !!openDrawer.length,
+        note: 'Deducts the cash drawer and Cash in Hand (same physical cash).',
+      });
+      paymentSources.push({
+        source: 'cash_in_hand', label: 'Cash in Hand', method: 'cash',
+        account_id: cashAccount.id, account_name: cashAccount.name,
+        balance: r2(toNum(cashAccount.current_balance)),
+        drawer_session_open: !!openDrawer.length,
+        note: 'Same physical cash as the drawer.',
+      });
+    }
+    for (const a of sourceAccounts) {
+      if (a.type === 'bank') paymentSources.push({
+        source: 'bank', label: a.name, method: 'bank_transfer',
+        account_id: a.id, account_name: a.name, balance: r2(toNum(a.current_balance)),
+      });
+      if (a.type === 'mobile_wallet') paymentSources.push({
+        source: 'mobile_wallet', label: a.name, method: 'mobile_wallet',
+        account_id: a.id, account_name: a.name, balance: r2(toNum(a.current_balance)),
+      });
+    }
+    paymentSources.push({ source: 'cheque', label: 'Cheque', method: 'cheque', account_id: null, balance: null });
     const [runs] = await pool.query('SELECT * FROM payroll_runs WHERE period_month = ? LIMIT 1', [month]);
     const currentRun = runs.length ? await loadRunWithItems(pool, runs[0].id) : null;
     res.json(serialize({
@@ -478,6 +645,7 @@ router.get('/hr/overview', requireViewHr, async (req, res, next) => {
       monthly_net_sales_attributed: commissionsReport.summary.total_net_sales || 0,
       today_attendance: { date: attDate, present, late, absent, leave, unmarked },
       current_payroll_run: currentRun,
+      payment_sources: paymentSources,
     }));
   } catch (e) { next(e); }
 });
@@ -498,7 +666,7 @@ router.get('/hr/employees', async (req, res, next) => {
       // Laravel: slim active-salesman lookup for POS/barcode users.
       const canLookup = req.query.status === 'active' && can(user,
         'sale-invoice.view', 'sale-invoice.create', 'barcode-pos.view', 'barcode-pos.create');
-      if (!canLookup) return res.status(403).json({ message: 'Unauthorized to view HR & Payroll.' });
+      if (!canLookup) return res.status(403).json({ message: 'You do not have permission to see employees and salary.' });
       const [rows] = await pool.query(
         `SELECT id, employee_code, name, designation, department, status, commission_rate
          FROM employees WHERE status = 'active' ORDER BY name`);
@@ -535,7 +703,7 @@ router.post('/hr/employees', requireManageHr, async (req, res, next) => {
     const result = await withTx(async (conn) => {
       if (data.user_id) {
         const [u] = await conn.query('SELECT id FROM users WHERE id = ? LIMIT 1', [data.user_id]);
-        if (!u.length) vfail({ user_id: ['The selected user id is invalid.'] });
+        if (!u.length) vfail({ user_id: ['Please choose a correct computer login.'] });
       }
       if (data.employee_code) {
         const [ex] = await conn.query('SELECT id FROM employees WHERE employee_code = ? LIMIT 1', [data.employee_code]);
@@ -590,13 +758,13 @@ router.put('/hr/employees/:id', requireManageHr, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const [existing] = await pool.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [id]);
-    if (!existing.length) return res.status(404).json({ message: 'Not found' });
+    if (!existing.length) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     const data = validateEmployeeBody(req, res, true);
     if (!data) return;
     const result = await withTx(async (conn) => {
       if (data.user_id) {
         const [u] = await conn.query('SELECT id FROM users WHERE id = ? LIMIT 1', [data.user_id]);
-        if (!u.length) vfail({ user_id: ['The selected user id is invalid.'] });
+        if (!u.length) vfail({ user_id: ['Please choose a correct computer login.'] });
       }
       const [dup] = await conn.query(
         'SELECT id FROM employees WHERE employee_code = ? AND id != ? LIMIT 1', [data.employee_code, id]);
@@ -621,12 +789,12 @@ router.delete('/hr/employees/:id', requireManageHr, async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     const [rows] = await pool.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [id]);
-    if (!rows.length) return res.status(404).json({ message: 'Not found' });
+    if (!rows.length) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     const emp = rows[0];
     if (toNum(emp.advance_balance) > 0) {
       return res.status(422).json({
-        message: 'The given data was invalid.',
-        errors: { employee: ['Cannot delete employee with an outstanding salary advance balance. Recover the advance or mark the employee as Inactive.'] },
+        message: 'Please check and try again.',
+        errors: { employee: ['This employee still has advance money to return. Take the money back first, or mark him Not Working.'] },
       });
     }
     // SQ2-BUG-03: the old guard counted only *paid* payslips, so an employee
@@ -636,12 +804,101 @@ router.delete('/hr/employees/:id', requireManageHr, async (req, res, next) => {
       'SELECT COUNT(*) AS n FROM payroll_items WHERE employee_id = ?', [id]);
     if (Number(items.n) > 0) {
       return res.status(422).json({
-        message: 'The given data was invalid.',
-        errors: { employee: ['Cannot delete employee with payslips (including drafts). Mark the employee as Inactive instead.'] },
+        message: 'Please check and try again.',
+        errors: { employee: ['This employee has salary history, so he cannot be deleted. Mark him Not Working instead.'] },
       });
     }
     await pool.query('DELETE FROM employees WHERE id = ?', [id]);
-    res.json({ message: 'Employee deleted successfully.' });
+    res.json({ message: 'Employee deleted.' });
+  } catch (e) { next(e); }
+});
+
+
+// GET /api/hr/employees/:id/history — one employee's complete record:
+// attendance, advances/repayments/recoveries (incl. deleted audit rows),
+// payroll payslips with transparent calculation, commissions, salary
+// payments, and a unified timeline. Printable from the Employees tab.
+router.get('/hr/employees/:id/history', requireViewHr, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const employee = await loadEmployeeWithUser(pool, id);
+    if (!employee) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
+    const [attendance] = await pool.query(
+      'SELECT * FROM employee_attendances WHERE employee_id = ? ORDER BY date DESC, id DESC LIMIT 400', [id]);
+    const attCounts = {};
+    for (const a of attendance) attCounts[a.status] = (attCounts[a.status] || 0) + 1;
+    const [advanceRows] = await pool.query(
+      'SELECT * FROM employee_advances WHERE employee_id = ? ORDER BY date DESC, id DESC LIMIT 400', [id]);
+    const advances = [];
+    for (const r of advanceRows) advances.push(await decorateAdvance(pool, r));
+    const [payroll] = await pool.query(
+      `SELECT pi.*, pr.run_number, pr.period_month, pr.status AS run_status,
+              e.expense_number, e.amount AS expense_amount, e.date AS expense_date
+       FROM payroll_items pi
+       JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+       LEFT JOIN expenses e ON e.id = pi.expense_id
+       WHERE pi.employee_id = ? ORDER BY pr.period_month DESC, pi.id DESC LIMIT 120`, [id]);
+    for (const item of payroll) {
+      item.account = await loadAdvanceAccount(pool, item.account_id);
+      item.calculation = {
+        earnings: r2(toNum(item.basic_salary) + toNum(item.allowances) + toNum(item.overtime_pay)
+          + toNum(item.sales_commission) + toNum(item.target_bonus) + toNum(item.other_bonus)),
+        deductions: r2(toNum(item.absence_deduction) + toNum(item.late_or_fine_deduction)
+          + toNum(item.advance_deduction) + toNum(item.other_deduction)),
+        net_payable: r2(toNum(item.net_payable)),
+        formula: 'Fixed salary + extra money + extra hours + commission + bonus, minus absent cut, fine, advance money cut and other cut = Salary to give',
+      };
+    }
+    const today = todayStr();
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const commissionCurrent = await calculateEmployeeCommission(pool, employee, monthStart, today);
+    const summary = {
+      advance_balance: r2(toNum(employee.advance_balance)),
+      total_advances_given: r2(advances.filter((a) => a.type === 'advance' && !a.deleted_at && !a.is_reversed)
+        .reduce((sum, a) => sum + toNum(a.amount), 0)),
+      total_repaid: r2(advances.filter((a) => a.type === 'repayment' && !a.deleted_at && !a.is_reversed)
+        .reduce((sum, a) => sum + toNum(a.amount), 0)),
+      total_recovered_in_payroll: r2(advances.filter((a) => a.type === 'payroll_deduction')
+        .reduce((sum, a) => sum + toNum(a.amount), 0)),
+      total_salary_paid: r2(payroll.filter((i) => i.payment_status === 'paid')
+        .reduce((sum, i) => sum + toNum(i.net_payable), 0)),
+      total_commission_paid: r2(payroll.filter((i) => i.payment_status === 'paid')
+        .reduce((sum, i) => sum + toNum(i.sales_commission) + toNum(i.target_bonus), 0)),
+      attendance_counts: attCounts,
+      overtime_hours: r2(attendance.reduce((sum, a) => sum + toNum(a.overtime_hours), 0)),
+      fines: r2(attendance.reduce((sum, a) => sum + toNum(a.fine_amount), 0)),
+    };
+    const timeline = [];
+    for (const a of attendance) timeline.push({
+      date: String(a.date).slice(0, 10), kind: 'attendance',
+      title: `Attendance: ${{present:'Present',late:'Late',half_day:'Half Day',absent:'Absent',paid_leave:'Paid Leave',holiday:'Holiday / Off'}[a.status] || a.status}`, amount: null,
+      detail: [a.overtime_hours ? `Extra hours ${a.overtime_hours}` : null,
+        toNum(a.fine_amount) ? `Fine ${r2(toNum(a.fine_amount))}` : null, a.notes].filter(Boolean).join(' · '),
+    });
+    for (const a of advances) timeline.push({
+      date: String(a.date).slice(0, 10), kind: 'advance',
+      title: `${a.advance_number} — ${{advance:'Advance money given',repayment:'Money returned',payroll_deduction:'Advance cut from salary',reversal:'Cancelled entry'}[a.type] || a.type}${a.deleted_at ? ' (deleted)' : ''}${a.is_reversed && a.type !== 'reversal' ? ' (cancelled)' : ''}`,
+      amount: a.type === 'advance' ? r2(toNum(a.amount)) : -r2(toNum(a.amount)),
+      detail: `${{cash_drawer:'Cash Drawer',cash_in_hand:'Cash Drawer',cash:'Cash Drawer',bank:'Bank',bank_transfer:'Bank',mobile_wallet:'Mobile Wallet',cheque:'Cheque'}[a.payment_source || a.payment_method] || a.payment_source || a.payment_method}${a.account ? ` · ${a.account.name}` : ''} · Still to return after this: ${r2(toNum(a.balance_after))}${a.description ? ` · ${a.description}` : ''}`,
+    });
+    for (const item of payroll) timeline.push({
+      date: item.paid_at ? String(item.paid_at).slice(0, 10) : `${item.period_month}-01`,
+      kind: 'payroll',
+      title: `Salary ${item.period_month} (${item.run_number}) — ${item.payment_status === 'paid' ? 'Paid' : 'Not Paid Yet'}`,
+      amount: r2(toNum(item.net_payable)),
+      detail: `Total before money cut ${item.calculation.earnings}, minus money cut ${item.calculation.deductions} (advance money cut ${r2(toNum(item.advance_deduction))}, commission ${r2(toNum(item.sales_commission))}) = Salary to give ${item.calculation.net_payable}`,
+    });
+    timeline.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    res.json(serialize({
+      employee, summary, attendance, advances, payroll,
+      commissions: { current_month: commissionCurrent },
+      payments: payroll.filter((i) => i.payment_status === 'paid').map((i) => ({
+        payroll_item_id: i.id, period_month: i.period_month, paid_at: i.paid_at,
+        amount: r2(toNum(i.net_payable)), payment_method: i.payment_method,
+        account: i.account, expense_number: i.expense_number || null,
+      })),
+      timeline,
+    }));
   } catch (e) { next(e); }
 });
 
@@ -652,7 +909,7 @@ router.get('/hr/attendance', requireViewHr, async (req, res, next) => {
     // SQ8-BUG-01: Date.parse rolls 2026-02-30 over to Mar-02, so the old
     // check accepted impossible dates and echoed them. Strict calendar check.
     if (!isCalendarDate(rawDate)) {
-      return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { date: ['Invalid date format.'] } });
+      return res.status(422).json({ message: 'Please choose a correct date.', errors: { date: ['Please choose a correct date.'] } });
     }
     const date = rawDate;
     const [employees] = await pool.query(
@@ -690,29 +947,29 @@ function validateAttendanceEntry(body, prefix = '') {
   const errors = {};
   const data = {};
   const empId = Number(body.employee_id);
-  if (!body.employee_id || !Number.isInteger(empId)) errors[`${prefix}employee_id`] = ['The employee id field is required.'];
+  if (!body.employee_id || !Number.isInteger(empId)) errors[`${prefix}employee_id`] = ['Please choose an employee.'];
   else data.employee_id = empId;
-  if (!body.date) errors[`${prefix}date`] = ['The date field is required.'];
+  if (!body.date) errors[`${prefix}date`] = ['Please choose a correct date.'];
   // SQ8-BUG-01: the old check was format-only, so 2026-02-30 was stored as
   // a phantom attendance row. Strict calendar check (covers POST single and,
   // via this validator, every bulk entry).
-  else if (!isCalendarDate(String(body.date))) errors[`${prefix}date`] = ['The date is not a valid date.'];
+  else if (!isCalendarDate(String(body.date))) errors[`${prefix}date`] = ['Please choose a correct date.'];
   else data.date = String(body.date).slice(0, 10);
-  if (!ATT_STATUSES.includes(String(body.status))) errors[`${prefix}status`] = ['The selected status is invalid.'];
+  if (!ATT_STATUSES.includes(String(body.status))) errors[`${prefix}status`] = ['Please choose Present, Late, Half Day, Absent, Paid Leave or Holiday.'];
   else data.status = String(body.status);
   if (body.check_in !== undefined && body.check_in !== null && body.check_in !== '') data.check_in = String(body.check_in).slice(0, 10);
   if (body.check_out !== undefined && body.check_out !== null && body.check_out !== '') data.check_out = String(body.check_out).slice(0, 10);
   const late = body.late_minutes === undefined || body.late_minutes === null || body.late_minutes === '' ? 0 : Number(body.late_minutes);
-  if (!Number.isInteger(late) || late < 0) errors[`${prefix}late_minutes`] = ['The late minutes must be an integer greater than or equal to 0.'];
+  if (!Number.isInteger(late) || late < 0) errors[`${prefix}late_minutes`] = ['Late minutes: write zero or more.'];
   else data.late_minutes = late;
   const ot = body.overtime_hours === undefined || body.overtime_hours === null || body.overtime_hours === '' ? 0 : Number(body.overtime_hours);
-  if (Number.isNaN(ot) || ot < 0) errors[`${prefix}overtime_hours`] = ['The overtime hours must be a number greater than or equal to 0.'];
+  if (Number.isNaN(ot) || ot < 0) errors[`${prefix}overtime_hours`] = ['Extra hours: write zero or more.'];
   else data.overtime_hours = ot;
   const fine = body.fine_amount === undefined || body.fine_amount === null || body.fine_amount === '' ? 0 : Number(body.fine_amount);
-  if (Number.isNaN(fine) || fine < 0) errors[`${prefix}fine_amount`] = ['The fine amount must be a number greater than or equal to 0.'];
+  if (Number.isNaN(fine) || fine < 0) errors[`${prefix}fine_amount`] = ['Fine money: write zero or more.'];
   else data.fine_amount = fine;
   if (body.notes !== undefined && body.notes !== null && body.notes !== '') {
-    if (String(body.notes).length > 300) errors[`${prefix}notes`] = ['The notes may not be greater than 300 characters.'];
+    if (String(body.notes).length > 300) errors[`${prefix}notes`] = ['Note is too long. Write a short note.'];
     else data.notes = String(body.notes);
   }
   return { errors, data };
@@ -740,7 +997,7 @@ router.post('/hr/attendance', requireManageHr, async (req, res, next) => {
     if (Object.keys(errors).length) return validationError(res, errors);
     const result = await withTx(async (conn) => {
       const [emp] = await conn.query('SELECT id FROM employees WHERE id = ? LIMIT 1', [data.employee_id]);
-      if (!emp.length) vfail({ employee_id: ['The selected employee id is invalid.'] });
+      if (!emp.length) vfail({ employee_id: ['Please choose a correct employee.'] });
       const att = await upsertAttendance(conn, data, req.user?.id);
       const [e] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [data.employee_id]);
       att.employee = e[0] || null;
@@ -758,9 +1015,9 @@ router.post('/hr/attendance/bulk', requireManageHr, async (req, res, next) => {
   try {
     const body = req.body || {};
     const errors = {};
-    if (!body.date) errors.date = ['The date field is required.'];
-    else if (!isCalendarDate(String(body.date))) errors.date = ['The date is not a valid date.'];
-    if (!Array.isArray(body.entries) || body.entries.length < 1) errors.entries = ['The entries field is required.'];
+    if (!body.date) errors.date = ['Please choose a date.'];
+    else if (!isCalendarDate(String(body.date))) errors.date = ['Please choose a correct date.'];
+    if (!Array.isArray(body.entries) || body.entries.length < 1) errors.entries = ['No attendance to save.'];
     if (Object.keys(errors).length) return validationError(res, errors);
     const dateStr = String(body.date).slice(0, 10);
     const entries = [];
@@ -775,11 +1032,11 @@ router.post('/hr/attendance/bulk', requireManageHr, async (req, res, next) => {
       const [emps] = await conn.query(`SELECT id FROM employees WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
       const found = new Set(emps.map((e) => Number(e.id)));
       for (const e of entries) {
-        if (!found.has(e.employee_id)) vfail({ [`entries.employee_id`]: [`Employee #${e.employee_id} is invalid.`] });
+        if (!found.has(e.employee_id)) vfail({ [`entries.employee_id`]: ['One employee is not correct. Please check attendance list.'] });
       }
       for (const e of entries) await upsertAttendance(conn, e, req.user?.id);
     });
-    res.json({ message: `Saved attendance for ${entries.length} employees on ${dateStr}.`, date: dateStr });
+    res.json({ message: `Attendance saved for ${entries.length} employees on ${dateStr}.`, date: dateStr });
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     next(e);
@@ -791,6 +1048,9 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
   try {
     let sql = 'SELECT * FROM employee_advances';
     const where = [];
+    if (!['1', 'true'].includes(String(req.query.include_deleted || '').toLowerCase())) {
+      where.push('deleted_at IS NULL');
+    }
     const params = [];
     if (req.query.employee_id) { where.push('employee_id = ?'); params.push(Number(req.query.employee_id)); }
     if (req.query.type && req.query.type !== 'all') { where.push('type = ?'); params.push(req.query.type); }
@@ -829,6 +1089,8 @@ router.get('/hr/advances', requireViewHr, async (req, res, next) => {
         account: r.account_id ? (accById.get(Number(r.account_id)) || null) : null,
         cheque_status: advanceChequeStatus(r, posted),
         is_reversed: !!reversal,
+        payment_source: r.payment_source || normalizeHrSource(r, r.payment_method),
+        is_deleted: !!r.deleted_at,
       });
     }
     res.json(serialize(out));
@@ -841,86 +1103,253 @@ router.post('/hr/advances', requireManageHr, async (req, res, next) => {
     const body = req.body || {};
     const errors = {};
     const empId = Number(body.employee_id);
-    if (!body.employee_id || !Number.isInteger(empId)) errors.employee_id = ['The employee id field is required.'];
-    if (!['advance', 'repayment'].includes(String(body.type))) errors.type = ['The selected type is invalid.'];
+    if (!body.employee_id || !Number.isInteger(empId)) errors.employee_id = ['Please choose an employee.'];
+    if (!['advance', 'repayment'].includes(String(body.type))) errors.type = ['Please choose: give advance money, or money returned.'];
     const amount = Number(body.amount);
     if (body.amount === undefined || body.amount === null || body.amount === '' || Number.isNaN(amount) || amount < 0.01) {
-      errors.amount = ['The amount must be at least 0.01.'];
+      errors.amount = ['Please write money amount more than zero.'];
     }
     if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
       && !HR_PAYMENT_METHODS.includes(String(body.payment_method))) {
-      errors.payment_method = ['The selected payment method is invalid.'];
+      errors.payment_method = ['Please choose how money is paid: cash drawer, bank, mobile wallet or cheque.'];
     }
     if (body.cheque_status !== undefined && body.cheque_status !== null && body.cheque_status !== ''
       && !['pending', 'cleared', 'bounced'].includes(String(body.cheque_status))) {
-      errors.cheque_status = ['The selected cheque status is invalid.'];
+      errors.cheque_status = ['Please choose: cheque cleared, or not cleared yet.'];
     }
     // SQ8-BUG-01 (sibling): `date` was stored verbatim with no validation
     // at all — 2026-02-30 landed in employee_advances (pre-fix probe row
     // ADV-20260230-001). Strict calendar check when a date is supplied.
     if (body.date !== undefined && body.date !== null && body.date !== ''
       && !isCalendarDate(String(body.date))) {
-      errors.date = ['The date is not a valid date.'];
+      errors.date = ['Please choose a correct date.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     if (await checkStringLengths(res, 'employee_advances', { reference_number: body.reference_number, description: body.description })) return;
     const dateStr = body.date ? String(body.date).slice(0, 10) : todayStr();
     const result = await withTx(async (conn) => {
       const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [empId]);
-      if (!empRows.length) vfail({ employee_id: ['The selected employee id is invalid.'] });
+      if (!empRows.length) vfail({ employee_id: ['Please choose a correct employee.'] });
       const employee = empRows[0];
       const type = String(body.type);
       const amt = r2(amount);
       const currentBalance = r2(toNum(employee.advance_balance));
       if (type === 'repayment' && amt > currentBalance + 0.009) {
-        vfail({ amount: [`Repayment amount (${amt}) cannot exceed employee's outstanding advance balance (${currentBalance}).`] });
+        vfail({ amount: [`Employee has only ${currentBalance} still to return. Money returned (${amt}) cannot be more than that.`] });
       }
       // Resolve the treasury account strictly by method BEFORE writing:
       // cash forces canonical Cash in Hand (stale bank id ignored),
       // wallet normalizes to mobile_wallet, non-cash needs a matching
       // active account or the default matching one — never cash.
-      const paymentMethod = normalizePaymentMethod(body.payment_method || 'cash');
-      const account = await resolveMethodAccount(
-        conn, body.account_id ? Number(body.account_id) : null, paymentMethod);
+      const { source: paymentSource, method: paymentMethod, account } =
+        await resolveHrSource(conn, body, 'cash');
       const chequeStatus = normalizeChequeStatus(body.cheque_status, paymentMethod);
       const newBalance = type === 'advance' ? r2(currentBalance + amt) : r2(Math.max(0, currentBalance - amt));
       const advanceNumber = await generateAdvanceNumber(conn, dateStr);
       const [ins] = await conn.query(
         `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
-           payment_method, account_id, reference_number, description, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           payment_method, account_id, reference_number, description, created_by, payment_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [advanceNumber, empId, type, amt, newBalance, dateStr, paymentMethod,
          account.id,
          body.reference_number ?? null,
-         body.description ?? (type === 'advance' ? `Salary advance to ${employee.name}` : `Advance repayment from ${employee.name}`),
-         req.user?.id ?? null]);
+         body.description ?? (type === 'advance' ? `Advance money given to ${employee.name}` : `Money returned by ${employee.name}`),
+         req.user?.id ?? null, paymentSource]);
       await conn.query('UPDATE employees SET advance_balance = ? WHERE id = ?', [newBalance, empId]);
       // Treasury posting: an advance pays money OUT, a repayment brings
       // it IN. A cheque moves nothing until cleared. Physical cash may
       // go negative (no counter snag); non-cash keeps the guard, so an
       // over-balance bank advance 422s and rolls the whole row back.
-      if (!(paymentMethod === 'cheque' && chequeStatus !== 'cleared')) {
-        if (type === 'advance') {
-          await withdraw(conn, account, amt, 'employee_advance', ins.insertId,
-            `Salary advance ${advanceNumber} to ${employee.name}`, req.user?.id ?? null,
-            { allowNegative: account.type === 'cash' });
-        } else {
-          await deposit(conn, account, amt, 'employee_advance', ins.insertId,
-            `Advance repayment ${advanceNumber} from ${employee.name}`, req.user?.id ?? null);
-        }
-      }
+      await postAdvanceMovement(conn, {
+        type, amount: amt, method: paymentMethod, chequeStatus, account,
+        advanceId: ins.insertId, advanceNumber, employeeName: employee.name,
+        userId: req.user?.id ?? null,
+      });
       const [rows] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [ins.insertId]);
       const adv = rows[0];
       adv.employee = { ...employee, advance_balance: newBalance };
       adv.account = await loadAdvanceAccount(conn, account.id);
       adv.cheque_status = paymentMethod === 'cheque' ? (chequeStatus || 'pending') : null;
       adv.is_reversed = false;
+      adv.payment_source = paymentSource;
       return adv;
     });
     res.status(201).json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
     if (e.status === 422) return validationError(res, e.errors || { account_id: [e.message] });
+    next(e);
+  }
+});
+
+
+// PUT /api/hr/advances/:id — edit a disbursement/repayment (amount,
+// date, employee, payment source/account, description). The old treasury
+// movement is reversed and the new one posted in the same transaction,
+// so Cash Drawer / Cash in Hand / Bank / Wallet and the employee advance
+// balance always move by exactly the difference. Blocked when the edit
+// would drive the outstanding balance negative or below advances already
+// scheduled for recovery in an unpaid payroll.
+router.put('/hr/advances/:id', requireManageHr, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const body = req.body || {};
+    const amount = Number(body.amount);
+    if (body.amount === undefined || body.amount === null || body.amount === '' || Number.isNaN(amount) || amount < 0.01) {
+      return validationError(res, { amount: ['The amount must be at least 0.01.'] });
+    }
+    if (body.date && !isCalendarDate(String(body.date))) {
+      return validationError(res, { date: ['The date is not a valid date.'] });
+    }
+    if (body.payment_source && !HR_PAYMENT_SOURCES.includes(String(body.payment_source).toLowerCase())) {
+      return validationError(res, { payment_source: ['Please select where the money comes from: Cash Drawer, Cash in Hand, Bank, Mobile Wallet or Cheque.'] });
+    }
+    if (await checkStringLengths(res, 'employee_advances', { reference_number: body.reference_number, description: body.description })) return;
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM employee_advances WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const original = rows[0];
+      if (!['advance', 'repayment'].includes(original.type)) {
+        vfail({ type: [`A ${original.type} entry cannot be edited.`] });
+      }
+      if (original.deleted_at) vfail({ advance: ['This entry was deleted and cannot be edited.'] });
+      const [[existingReversal]] = await conn.query(
+        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+        [`REVERSAL:${original.advance_number}`]);
+      if (existingReversal) vfail({ advance: [`${original.advance_number} is already deleted/cancelled. It cannot be changed.`] });
+
+      const newEmpId = body.employee_id ? Number(body.employee_id) : Number(original.employee_id);
+      const amt = r2(amount);
+      const dateStr = body.date ? String(body.date).slice(0, 10) : String(original.date).slice(0, 10);
+      const { source: paymentSource, method: paymentMethod, account } =
+        await resolveHrSource(conn, body, original.payment_method);
+      const chequeStatus = normalizeChequeStatus(
+        body.cheque_status !== undefined ? body.cheque_status
+          : (paymentMethod === 'cheque' && normalizePaymentMethod(original.payment_method) === 'cheque'
+            ? ((await advancePostedMovementTx(conn, original.id)).length ? 'cleared' : 'pending')
+            : undefined),
+        paymentMethod);
+
+      // Simulate employee balances before touching money.
+      const empIds = [...new Set([Number(original.employee_id), newEmpId])];
+      const employees = new Map();
+      for (const eid of empIds) {
+        const [er] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [eid]);
+        if (!er.length) vfail({ employee_id: ['Please choose a correct employee.'] });
+        employees.set(eid, er[0]);
+      }
+      const oldEffect = original.type === 'advance' ? r2(toNum(original.amount)) : -r2(toNum(original.amount));
+      const newEffect = original.type === 'advance' ? amt : -amt;
+      const offsets = new Map();
+      for (const eid of empIds) {
+        const { offset } = await advanceLedgerOffset(conn, eid, employees.get(eid).advance_balance);
+        offsets.set(eid, offset);
+        let simulated = r2(toNum(employees.get(eid).advance_balance));
+        if (eid === Number(original.employee_id)) simulated = r2(simulated - oldEffect);
+        if (eid === newEmpId) simulated = r2(simulated + newEffect);
+        if (simulated < -0.009) {
+          vfail({ amount: [`This change is not possible. ${employees.get(eid).name} has already returned this money, or it was cut from salary.`] });
+        }
+        const scheduled = await scheduledAdvanceDeductions(conn, eid);
+        if (simulated + 0.009 < scheduled) {
+          vfail({ amount: [`${employees.get(eid).name} has ${scheduled} advance money already cut in a salary list that is not paid yet. Make that salary list again first, then change this entry.`] });
+        }
+      }
+
+      // Reverse old money, update the row, post new money — one tx, so an
+      // insufficient bank/wallet balance rolls everything back untouched.
+      await reverseAdvancePosted(conn, original, original.id, req.user?.id,
+        `Edit reversal of ${original.type}`);
+      await conn.query(
+        `UPDATE employee_advances SET employee_id = ?, amount = ?, date = ?,
+           payment_method = ?, account_id = ?, payment_source = ?,
+           reference_number = ?, description = ? WHERE id = ?`,
+        [newEmpId, amt, dateStr, paymentMethod, account.id, paymentSource,
+         body.reference_number !== undefined ? (body.reference_number || null) : original.reference_number,
+         body.description !== undefined ? (body.description || null) : original.description,
+         id]);
+      await postAdvanceMovement(conn, {
+        type: original.type, amount: amt, method: paymentMethod, chequeStatus, account,
+        advanceId: id, advanceNumber: original.advance_number,
+        employeeName: employees.get(newEmpId).name, userId: req.user?.id ?? null,
+      });
+      for (const eid of empIds) await recomputeAdvanceLedger(conn, eid, offsets.get(eid));
+      const [[fresh]] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [id]);
+      return decorateAdvance(conn, fresh);
+    });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { amount: [e.message] });
+    next(e);
+  }
+});
+
+// DELETE /api/hr/advances/:id — delete a mistaken disbursement/repayment:
+// reverses the treasury movement and the employee balance exactly, keeps
+// the row soft-deleted plus a reversal audit row. Blocked when the money
+// was already repaid/recovered (balance would go negative).
+router.delete('/hr/advances/:id', requireManageHr, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const result = await withTx(async (conn) => {
+      const [rows] = await conn.query(
+        'SELECT * FROM employee_advances WHERE id = ? LIMIT 1 FOR UPDATE', [id]);
+      if (!rows.length) return null;
+      const original = rows[0];
+      if (!['advance', 'repayment'].includes(original.type)) {
+        vfail({ type: [`A ${original.type} entry cannot be deleted.`] });
+      }
+      if (original.deleted_at) vfail({ advance: [`${original.advance_number} was already deleted.`] });
+      const [[existingReversal]] = await conn.query(
+        'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
+        [`REVERSAL:${original.advance_number}`]);
+      if (existingReversal) vfail({ advance: [`${original.advance_number} is already deleted/cancelled.`] });
+      const [empRows] = await conn.query(
+        'SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [original.employee_id]);
+      if (!empRows.length) vfail({ employee_id: ['Please choose a correct employee.'] });
+      const employee = empRows[0];
+      const amt = r2(toNum(original.amount));
+      const effect = original.type === 'advance' ? amt : -amt;
+      const simulated = r2(toNum(employee.advance_balance) - effect);
+      if (simulated < -0.009) {
+        vfail({ amount: [`Cannot delete ${original.advance_number}. ${employee.name} has already returned this money, or it was cut from salary.`] });
+      }
+      const scheduled = await scheduledAdvanceDeductions(conn, employee.id);
+      if (simulated + 0.009 < scheduled) {
+        vfail({ amount: [`${employee.name} has ${scheduled} advance money already cut in a salary list that is not paid yet. Make that salary list again first, then delete this entry.`] });
+      }
+      const { offset } = await advanceLedgerOffset(conn, employee.id, employee.advance_balance);
+      const dateStr = todayStr();
+      const advanceNumber = await generateAdvanceNumber(conn, dateStr);
+      const [ins] = await conn.query(
+        `INSERT INTO employee_advances (advance_number, employee_id, type, amount, balance_after, date,
+           payment_method, account_id, payroll_item_id, reference_number, description, created_by, payment_source)
+         VALUES (?, ?, 'reversal', ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+        [advanceNumber, original.employee_id, amt, simulated, dateStr,
+         normalizePaymentMethod(original.payment_method), original.account_id || null,
+         `REVERSAL:${original.advance_number}`,
+         `Deleted ${original.type} ${original.advance_number} (${employee.name}) — money and balance reversed`,
+         req.user?.id ?? null, original.payment_source || null]);
+      await reverseAdvancePosted(conn, original, ins.insertId, req.user?.id,
+        `Deletion reversal of ${original.type}`);
+      await conn.query(
+        'UPDATE employee_advances SET deleted_at = NOW(), deleted_by = ? WHERE id = ?',
+        [req.user?.id ?? null, id]);
+      await recomputeAdvanceLedger(conn, employee.id, offset);
+      const [[fresh]] = await conn.query('SELECT * FROM employee_advances WHERE id = ? LIMIT 1', [id]);
+      const out = await decorateAdvance(conn, fresh);
+      out.deleted = true;
+      out.reversal_number = advanceNumber;
+      return out;
+    });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
+    res.json(serialize(result));
+  } catch (e) {
+    if (e.status && e.body) return res.status(e.status).json(e.body);
+    if (e.status === 422) return validationError(res, e.errors || { advance: [e.message] });
     next(e);
   }
 });
@@ -939,17 +1368,17 @@ router.post('/hr/advances/:id/reverse', requireManageHr, async (req, res, next) 
       if (!rows.length) return null;
       const original = rows[0];
       if (!['advance', 'repayment'].includes(original.type)) {
-        vfail({ type: [`A ${original.type} entry cannot be reversed from here.`] });
+        vfail({ type: ['This entry cannot be cancelled from here.'] });
       }
       const [[existingReversal]] = await conn.query(
         'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
         [`REVERSAL:${original.advance_number}`]);
       if (existingReversal) {
-        vfail({ advance: [`Advance ${original.advance_number} has already been reversed.`] });
+        vfail({ advance: [`${original.advance_number} is already cancelled.`] });
       }
       const [empRows] = await conn.query(
         'SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [original.employee_id]);
-      if (!empRows.length) vfail({ employee_id: ['The selected employee id is invalid.'] });
+      if (!empRows.length) vfail({ employee_id: ['Please choose a correct employee.'] });
       const employee = empRows[0];
       const amt = r2(toNum(original.amount));
       const currentBalance = r2(toNum(employee.advance_balance));
@@ -959,7 +1388,7 @@ router.post('/hr/advances/:id/reverse', requireManageHr, async (req, res, next) 
       let newBalance;
       if (original.type === 'advance') {
         if (amt > currentBalance + 0.009) {
-          vfail({ amount: [`Cannot reverse advance ${original.advance_number}: outstanding balance (${currentBalance}) is less than the advance (${amt}).`] });
+          vfail({ amount: [`Cannot cancel ${original.advance_number}. Employee has already returned this money, or it was cut from salary.`] });
         }
         newBalance = r2(currentBalance - amt);
       } else {
@@ -999,7 +1428,7 @@ router.post('/hr/advances/:id/reverse', requireManageHr, async (req, res, next) 
       reversal.reversed_advance_number = original.advance_number;
       return reversal;
     });
-    if (!result) return res.status(404).json({ message: 'Not found' });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     res.status(201).json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1016,7 +1445,7 @@ router.post('/hr/advances/:id/cheque-status', requireManageHr, async (req, res, 
     const id = Number(req.params.id);
     const target = String((req.body || {}).cheque_status || (req.body || {}).status || '').trim().toLowerCase();
     if (!['pending', 'cleared', 'bounced'].includes(target)) {
-      return validationError(res, { cheque_status: ['The selected cheque status is invalid.'] });
+      return validationError(res, { cheque_status: ['Please choose: cheque cleared, or not cleared yet.'] });
     }
     const result = await withTx(async (conn) => {
       const [rows] = await conn.query(
@@ -1025,12 +1454,12 @@ router.post('/hr/advances/:id/cheque-status', requireManageHr, async (req, res, 
       const adv = rows[0];
       if (normalizePaymentMethod(adv.payment_method) !== 'cheque'
         || !['advance', 'repayment'].includes(adv.type)) {
-        vfail({ cheque_status: ['Only cheque advances/repayments have a cheque status.'] });
+        vfail({ cheque_status: ['This entry was not paid by cheque.'] });
       }
       const [[reversal]] = await conn.query(
         'SELECT id FROM employee_advances WHERE reference_number = ? LIMIT 1',
         [`REVERSAL:${adv.advance_number}`]);
-      if (reversal) vfail({ cheque_status: ['A reversed entry cannot change cheque status.'] });
+      if (reversal) vfail({ cheque_status: ['This entry is cancelled. Cheque cannot be changed now.'] });
       const posted = await advancePostedMovementTx(conn, adv.id);
       const amt = r2(toNum(adv.amount));
       const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [adv.employee_id]);
@@ -1070,7 +1499,7 @@ router.post('/hr/advances/:id/cheque-status', requireManageHr, async (req, res, 
       out.is_reversed = false;
       return out;
     });
-    if (!result) return res.status(404).json({ message: 'Not found' });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     res.json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1087,7 +1516,7 @@ router.get('/hr/commissions', requireViewHr, async (req, res, next) => {
     // empty range. Present-but-invalid -> 422, same as the report endpoints.
     for (const [key, val] of [['from', req.query.from], ['to', req.query.to]]) {
       if (val !== undefined && String(val).trim() !== '' && !isCalendarDate(String(val).trim())) {
-        return res.status(422).json({ message: 'Invalid date format (expected YYYY-MM-DD).', errors: { [key]: ['Invalid date format.'] } });
+        return res.status(422).json({ message: 'Please choose a correct date.', errors: { [key]: ['Please choose a correct date.'] } });
       }
     }
     const today = todayStr();
@@ -1121,7 +1550,7 @@ router.post('/hr/payroll-runs/generate', requireManageHr, async (req, res, next)
     const body = req.body || {};
     const errors = {};
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(body.period_month || ''))) {
-      errors.period_month = ['Payroll period must be in YYYY-MM format with month 01-12 (e.g. 2026-10).'];
+      errors.period_month = ['Please choose a correct salary month.'];
     }
     if (Object.keys(errors).length) return validationError(res, errors);
     const periodMonth = String(body.period_month);
@@ -1239,11 +1668,11 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
     for (const f of allowed) {
       if (body[f] === undefined || body[f] === null || body[f] === '') continue;
       const n = Number(body[f]);
-      if (Number.isNaN(n) || n < 0) errors[f] = [`The ${f} must be a number greater than or equal to 0.`];
+      if (Number.isNaN(n) || n < 0) errors[f] = ['Please write zero or more money.'];
       else data[f] = r2(n);
     }
     if (body.notes !== undefined && body.notes !== null) {
-      if (String(body.notes).length > 400) errors.notes = ['The notes may not be greater than 400 characters.'];
+      if (String(body.notes).length > 400) errors.notes = ['Note is too long. Write a short note.'];
       else data.notes = String(body.notes);
     }
     if (Object.keys(errors).length) return validationError(res, errors);
@@ -1253,7 +1682,7 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
       if (!rows.length) return null;
       const item = rows[0];
       if (item.payment_status === 'paid') {
-        vfail({ payment_status: ['Cannot modify a payslip that has already been paid.'] });
+        vfail({ payment_status: ['Salary is already paid. It cannot be changed now.'] });
       }
       const [[emp]] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1', [item.employee_id]);
       const get = (f) => (data[f] !== undefined ? data[f] : r2(toNum(item[f])));
@@ -1268,7 +1697,7 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
       const advanceDeduction = get('advance_deduction');
       const otherDeduction = get('other_deduction');
       if (advanceDeduction > toNum(emp?.advance_balance) + 0.009) {
-        vfail({ advance_deduction: [`Advance deduction (${advanceDeduction}) cannot exceed employee's outstanding advance balance (${emp?.advance_balance}).`] });
+        vfail({ advance_deduction: [`Advance money cut (${advanceDeduction}) cannot be more than still to return (${emp?.advance_balance}).`] });
       }
       const grossEarnings = r2(basicSalary + allowances + overtimePay + salesCommission + targetBonus + otherBonus);
       const totalDeductions = r2(absenceDeduction + lateOrFineDeduction + advanceDeduction + otherDeduction);
@@ -1289,7 +1718,7 @@ router.put('/hr/payroll-items/:id', requireManageHr, async (req, res, next) => {
       out.payroll_run = runRows[0] || null;
       return out;
     });
-    if (!result) return res.status(404).json({ message: 'Not found' });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     res.json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1310,19 +1739,23 @@ async function payPayrollItemTx(conn, itemId, body, userId) {
   if (!rows.length) return null;
   const item = rows[0];
   if (item.payment_status === 'paid') {
-    vfail({ payment_status: ['This payslip has already been paid.'] });
+    vfail({ payment_status: ['Salary is already paid. It cannot be paid again.'] });
   }
   const [empRows] = await conn.query('SELECT * FROM employees WHERE id = ? LIMIT 1 FOR UPDATE', [item.employee_id]);
   const employee = empRows[0];
   const [[run]] = await conn.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [item.payroll_run_id]);
-  const paymentMethod = normalizePaymentMethod(
+  const resolvedSource = body.payment_source
+    ? await resolveHrSource(conn, body, item.payment_method || employee?.payment_method || 'cash')
+    : null;
+  const paymentMethod = resolvedSource ? resolvedSource.method : normalizePaymentMethod(
     body.payment_method || item.payment_method || employee?.payment_method || 'cash');
   const paymentDate = body.date ? String(body.date).slice(0, 10) : todayStr();
   const netSalary = r2(item.net_payable);
   // Resolve first: a method/account mismatch (or no matching account)
   // 422s before the advance deduction or any row is touched.
   const account = netSalary > 0
-    ? await resolveMethodAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod)
+    ? (resolvedSource ? resolvedSource.account
+      : await resolveMethodAccount(conn, body.account_id ? Number(body.account_id) : null, paymentMethod))
     : null;
   // 1. Recover advance deduction from the employee's balance.
   const advDeduct = r2(toNum(item.advance_deduction));
@@ -1395,18 +1828,22 @@ function validatePayBody(body, res) {
   const errors = {};
   if (body.payment_method !== undefined && body.payment_method !== null && body.payment_method !== ''
     && !HR_PAYMENT_METHODS.includes(String(body.payment_method))) {
-    errors.payment_method = ['The selected payment method is invalid.'];
+    errors.payment_method = ['Please choose how money is paid: cash drawer, bank, mobile wallet or cheque.'];
   }
   if (body.cheque_status !== undefined && body.cheque_status !== null && body.cheque_status !== ''
     && !['pending', 'cleared', 'bounced'].includes(String(body.cheque_status))) {
-    errors.cheque_status = ['The selected cheque status is invalid.'];
+    errors.cheque_status = ['Please choose: cheque cleared, or not cleared yet.'];
+  }
+  if (body.payment_source !== undefined && body.payment_source !== null && body.payment_source !== ''
+    && !HR_PAYMENT_SOURCES.includes(String(body.payment_source).toLowerCase())) {
+    errors.payment_source = ['Please choose where money comes from: Cash Drawer, Bank, Mobile Wallet or Cheque.'];
   }
   // SQ8-BUG-01 (sibling): `date` was stored verbatim (advance rows +
   // expense date) with no validation. Strict calendar check, before the
   // item lookup, so an impossible date 422s even for a missing payslip.
   if (body.date !== undefined && body.date !== null && body.date !== ''
     && !isCalendarDate(String(body.date))) {
-    errors.date = ['The date is not a valid date.'];
+    errors.date = ['Please choose a correct date.'];
   }
   if (Object.keys(errors).length) { validationError(res, errors); return false; }
   return true;
@@ -1419,7 +1856,7 @@ router.post('/hr/payroll-items/:id/pay', requireManageHr, async (req, res, next)
     const body = req.body || {};
     if (!validatePayBody(body, res)) return;
     const result = await withTx((conn) => payPayrollItemTx(conn, id, body, req.user?.id));
-    if (!result) return res.status(404).json({ message: 'Not found' });
+    if (!result) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     res.json(serialize(result));
   } catch (e) {
     if (e.status && e.body) return res.status(e.status).json(e.body);
@@ -1435,7 +1872,7 @@ router.post('/hr/payroll-runs/:id/pay-all', requireManageHr, async (req, res, ne
     const body = req.body || {};
     if (!validatePayBody(body, res)) return;
     const [runRows] = await pool.query('SELECT * FROM payroll_runs WHERE id = ? LIMIT 1', [id]);
-    if (!runRows.length) return res.status(404).json({ message: 'Not found' });
+    if (!runRows.length) return res.status(404).json({ message: 'Not found. Please refresh and try again.' });
     const [items] = await pool.query(
       "SELECT id FROM payroll_items WHERE payroll_run_id = ? AND payment_status != 'paid' ORDER BY id", [id]);
     // Pay one by one in separate transactions, like Laravel's nested

@@ -409,7 +409,7 @@ export const NAV_SECTIONS = [
     icon: "userGroup",
     items: [
       {
-        name: "HR, Payroll & Commissions",
+        name: "Employees, Salary & Advance Money",
         path: "/hr-payroll",
         icon: "userGroup",
         permAny: ["expense.view", "account.view", "user.view", "hr.view", "payroll.view", "employee.view"],

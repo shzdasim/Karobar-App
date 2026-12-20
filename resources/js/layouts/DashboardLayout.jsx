@@ -261,7 +261,7 @@ export default function DashboardLayout({ children }) {
     "/customer-ledger": "Customer Ledger",
     "/accounts": "Financial Accounts",
     "/accounting": "Double-Entry Accounting & GL",
-    "/hr-payroll": "HR, Payroll & Sales Commissions",
+    "/hr-payroll": "Employees, Salary & Advance Money",
     "/payments": "Payment Vouchers",
     "/cash-drawer": "Cash Drawer",
     "/trade-schemes": "Trade Schemes",

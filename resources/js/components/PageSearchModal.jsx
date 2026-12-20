@@ -413,7 +413,7 @@ export default function PageSearchModal({ isOpen, onClose }) {
         permAny: ["account.view", "report.net-profit.view"],
       },
       {
-        name: "HR, Payroll & Commissions",
+        name: "Employees, Salary & Advance Money",
         path: "/hr-payroll",
         section: "HR",
         keywords: "tankhwah tankha employees salary payroll advances commissions attendance",

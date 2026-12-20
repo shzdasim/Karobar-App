@@ -550,9 +550,9 @@ test('frontend cheque lifecycle + salary-advance warning are wired', () => {
   const hr = fs.readFileSync(path.join(REPO_ROOT, 'resources/js/pages/HrPayroll/HrPayrollCenter.jsx'), 'utf8');
   assert.ok(hr.includes('cheque_status: "pending"'), 'HR forms carry cheque_status');
   assert.ok(hr.includes('/cheque-status'), 'employee ledger can clear/bounce cheque advances');
-  assert.ok(hr.includes('Clear cheque'), 'ledger clear action present');
+  assert.ok(hr.includes('Cheque Cleared'), 'ledger clear action present in plain words');
   const expenses = fs.readFileSync(path.join(REPO_ROOT, 'resources/js/pages/Expenses/index.jsx'), 'utf8');
   assert.ok(expenses.includes('/cheque-status'), 'expenses list can clear/bounce cheque expenses');
-  assert.ok(expenses.includes('Employee salary advance?'), 'salary category warns to use HR advance');
-  assert.ok(expenses.includes('/hr-payroll?tab=payroll'), 'warning links to HR payroll');
+  assert.ok(expenses.includes('Giving advance money to an employee?'), 'salary category warns to use Give Advance');
+  assert.ok(expenses.includes('/hr-payroll?tab=advances'), 'warning links to Advance Money tab');
 });

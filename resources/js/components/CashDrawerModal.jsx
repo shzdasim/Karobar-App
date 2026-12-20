@@ -775,7 +775,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
                       <span className="font-semibold">-{formatCurrency(summary.expenses || 0)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className={isDark ? "text-slate-400" : "text-gray-600"}>Staff Advances:</span>
+                      <span className={isDark ? "text-slate-400" : "text-gray-600"}>Advance Money Given:</span>
                       <span className="font-semibold">-{formatCurrency(summary.staff_advances || 0)}</span>
                     </div>
                     <div className="flex justify-between">
@@ -1318,7 +1318,7 @@ export default function CashDrawerModal({ isOpen, onClose, onSessionUpdated }) {
                               <span className="font-semibold">-{formatCurrency(repSummary.expenses || 0)}</span>
                             </div>
                             <div className="flex justify-between">
-                              <span className={isDark ? "text-slate-400" : "text-gray-600"}>Staff Advances:</span>
+                              <span className={isDark ? "text-slate-400" : "text-gray-600"}>Advance Money Given:</span>
                               <span className="font-semibold">-{formatCurrency(repSummary.staff_advances || 0)}</span>
                             </div>
                             <div className="flex justify-between">
