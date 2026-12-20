@@ -249,38 +249,38 @@ async function resolveMethodAccount(conn, accountId, method, options = {}) {
   const normalized = normalizePaymentMethod(method);
   const type = METHOD_TYPE_MAP[normalized];
   if (!type) {
-    throw Object.assign(new Error(`The selected payment method (${method}) is invalid.`), {
+    throw Object.assign(new Error('Please choose how money is paid: cash drawer, bank, mobile wallet or cheque.'), {
       status: 422,
-      errors: { payment_method: ['The selected payment method is invalid.'] },
+      errors: { payment_method: ['Please choose how money is paid: cash drawer, bank, mobile wallet or cheque.'] },
     });
   }
   if (normalized === 'cash') {
     const canonical = await getDefaultAccount(conn, 'cash');
-    if (!canonical) throw accountValidationError('Cash in Hand account is not available. Please set up the Cash in Hand (Drawer) account.');
+    if (!canonical) throw accountValidationError('Cash drawer is not set up yet. Please set up Cash in Hand (drawer) in Accounts.');
     return canonical;
   }
   if (accountId) {
     const [rows] = await conn.query('SELECT * FROM accounts WHERE id = ? LIMIT 1', [accountId]);
     if (!rows.length) {
-      throw accountValidationError(`The selected account (${accountId}) does not exist.`);
+      throw accountValidationError('This account was not found. Please choose another account.');
     }
     const account = rows[0];
     if (!account.is_active) {
-      throw accountValidationError(`The selected account (${account.name}) is inactive. Please select an active ${type} account.`);
+      throw accountValidationError(`${account.name} is closed/not in use. Please choose another account.`);
     }
     if (account.type !== type) {
       throw accountValidationError(
-        `The selected account (${account.name}) is a ${account.type} account and does not match the ${normalized} payment method. Please select a ${type} account.`);
+        `${account.name} is not the right account for this payment. Please choose a correct account.`);
     }
     return account;
   }
   if (options.allowDefault === false) {
-    throw accountValidationError(`A ${normalized} payment must name the account it moves on. Please select the account.`);
+    throw accountValidationError('Please choose which account money comes from.');
   }
   const fallback = await getDefaultAccount(conn, normalized);
   if (!fallback) {
     throw accountValidationError(
-      `No active ${type} account is available for a ${normalized} payment. Please create or select a ${type} account first.`);
+      'No account found for this payment. Add the account in Accounts first, or choose Cash Drawer.');
   }
   return fallback;
 }
@@ -329,7 +329,7 @@ async function resolveExplicitMethodAccount(conn, accountId, method) {
   const normalized = normalizePaymentMethod(method);
   if (!accountId) {
     throw accountValidationError(
-      `A ${piMethodLabel(normalized).toLowerCase()} payment must name the account it moves on. Please select the account.`);
+      'Please choose which account money comes from.');
   }
   return resolveMethodAccount(conn, accountId, normalized, { allowDefault: false });
 }
@@ -608,7 +608,7 @@ async function withdraw(conn, account, amount, refType, refId, description, user
   // overdrawing a bank/wallet/card account, whatever the caller passed.
   if (!(options.allowNegative && row.type === 'cash') && currentBal < amt - 0.001) {
     throw Object.assign(
-      new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
+      new Error(`Not enough money in ${row.name}. Money there: ${currentBal.toFixed(2)}. Money needed: ${amt.toFixed(2)}.`),
       { status: 422 }
     );
   }
@@ -636,7 +636,7 @@ async function adjustAccount(conn, account, type, amount, reason, userId) {
   const currentBal = Math.round(Number(row.current_balance) * 100) / 100;
   if (type !== 'deposit' && currentBal < amt - 0.001) {
     throw Object.assign(
-      new Error(`Insufficient balance in ${row.name} (available: ${currentBal.toFixed(2)}, requested: ${amt.toFixed(2)}).`),
+      new Error(`Not enough money in ${row.name}. Money there: ${currentBal.toFixed(2)}. Money needed: ${amt.toFixed(2)}.`),
       { status: 422 }
     );
   }

@@ -946,7 +946,7 @@ export default function ExpensesIndex() {
                           onClick={() => openEditModal(exp)}
                           disabled={exp.is_payroll_expense}
                           className="p-1.5 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/30 transition disabled:opacity-30 disabled:cursor-not-allowed"
-                          title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Edit"}
+                          title={exp.is_payroll_expense ? "Salary — change it from Employees, Salary & Advance Money" : "Edit"}
                           aria-label={`Edit ${exp.expense_number}`}
                         >
                           <EditIcon className="w-4 h-4" />
@@ -956,7 +956,7 @@ export default function ExpensesIndex() {
                           onClick={() => handleDelete(exp)}
                           disabled={exp.is_payroll_expense}
                           className="p-1.5 text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition disabled:opacity-30 disabled:cursor-not-allowed"
-                          title={exp.is_payroll_expense ? "Payroll expense — manage from HR & Payroll" : "Delete"}
+                          title={exp.is_payroll_expense ? "Salary — change it from Employees, Salary & Advance Money" : "Delete"}
                           aria-label={`Delete ${exp.expense_number}`}
                         >
                           <DeleteIcon className="w-4 h-4" />
@@ -1071,13 +1071,13 @@ export default function ExpensesIndex() {
 
               {isSalaryCategory && !editingExpense && (
                 <div className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/40 text-xs text-amber-800 dark:text-amber-300">
-                  <strong>Employee salary advance?</strong> Record it in{" "}
-                  <a href="/hr-payroll?tab=payroll" className="font-bold underline">
-                    HR &amp; Payroll → Disburse Staff Advance
+                  <strong>Giving advance money to an employee?</strong> Save it in{" "}
+                  <a href="/hr-payroll?tab=advances" className="font-bold underline">
+                    Employees, Salary &amp; Advance Money → Give Advance
                   </a>{" "}
-                  so it is added to the employee&apos;s advance balance and deducted from
-                  salary. An expense here only records the payout — it does not create an
-                  employee advance.
+                  so it shows in employee&apos;s still-to-return money and is cut from
+                  salary. Saving here only shows money going out — employee advance
+                  money will not be counted.
                 </div>
               )}
 

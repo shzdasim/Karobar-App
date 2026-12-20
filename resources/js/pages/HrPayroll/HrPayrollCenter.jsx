@@ -36,10 +36,10 @@ const DEPARTMENTS = [
 ];
 
 const COMMISSION_TYPES = [
-  { value: "none", label: "No Commission" },
-  { value: "net_sales_percent", label: "% of Net Sales Revenue" },
-  { value: "gross_profit_percent", label: "% of Gross Profit Margin" },
-  { value: "fixed_per_invoice", label: "Fixed Amount per Invoice" },
+  { value: "none", label: "No commission" },
+  { value: "net_sales_percent", label: "% of total sale" },
+  { value: "gross_profit_percent", label: "% of profit on sale" },
+  { value: "fixed_per_invoice", label: "Fixed money on every bill" },
 ];
 
 const ATTENDANCE_STATUSES = [
@@ -75,24 +75,103 @@ function defaultTreasuryAccountId(accounts, method) {
   return match ? String(match.id) : "";
 }
 
+// Clear top tabs (Malik redesign). Old links (?tab=directory / payroll /
+// commissions) keep working by mapping onto the new tab keys.
+const HR_TABS = [
+  { key: "employees", label: "Employees" },
+  { key: "attendance", label: "Attendance" },
+  { key: "payroll", label: "Salary" },
+  { key: "advances", label: "Advance Money" },
+  { key: "commissions", label: "Sales Commission" },
+];
+const LEGACY_TAB_MAP = {
+  directory: "employees",
+  employees: "employees",
+  attendance: "attendance",
+  payroll: "payroll",
+  advances: "advances",
+  advance: "advances",
+  commissions: "commissions",
+  commission: "commissions",
+  "sales-commission": "commissions",
+};
+const normalizeHrTab = (t) => LEGACY_TAB_MAP[t] || "employees";
+
+// Where advance money comes from / goes back to. Cash Drawer and
+// Cash in Hand are the SAME physical cash (one account), so they are one
+// choice here — never two separate balances.
+const PAYMENT_SOURCES = [
+  { value: "cash_drawer", label: "Cash Drawer / Cash in Hand", method: "cash", accountType: "cash" },
+  { value: "bank", label: "Bank Account", method: "bank_transfer", accountType: "bank" },
+  { value: "mobile_wallet", label: "Mobile Wallet", method: "mobile_wallet", accountType: "mobile_wallet" },
+  { value: "cheque", label: "Cheque", method: "cheque", accountType: "bank" },
+];
+const sourceForMethod = (method) =>
+  PAYMENT_SOURCES.find((x) => x.method === normalizeHrMethod(method)) || PAYMENT_SOURCES[0];
+function sourceFromAdvance(adv) {
+  const raw = String(adv?.payment_source || "").toLowerCase();
+  const bySource = PAYMENT_SOURCES.find(
+    (x) => x.value === raw || (x.value === "cash_drawer" && ["cash", "cash_in_hand", "drawer"].includes(raw)) || (x.value === "bank" && raw === "bank_transfer")
+  );
+  if (bySource) return bySource;
+  if (adv?.account?.type) {
+    const byType = PAYMENT_SOURCES.find(
+      (x) => x.accountType === adv.account.type && x.method === normalizeHrMethod(adv.payment_method)
+    );
+    if (byType) return byType;
+  }
+  return sourceForMethod(adv?.payment_method);
+}
+const paymentSourceLabel = (adv) => sourceFromAdvance(adv).label;
+// Plain words for a common man: never show computer words like
+// active / inactive / unpaid / payroll_deduction on screen.
+const workingLabel = (s) => (s === "active" ? "Working" : s === "on_leave" ? "On Leave" : "Not Working");
+const paidLabel = (s) => (s === "paid" ? "Paid" : "Not Paid Yet");
+const attendanceLabel = (s) =>
+  ({ present: "Present", late: "Late", half_day: "Half Day", absent: "Absent", paid_leave: "Paid Leave", holiday: "Holiday / Off" }[s] ||
+   String(s || "").replace(/_/g, " "));
+const HISTORY_SUMMARY_LABELS = {
+  advance_balance: "Advance Still to Return",
+  total_advances_given: "Total Advance Money Given",
+  total_repaid: "Total Money Returned",
+  total_recovered_in_payroll: "Total Advance Cut From Salary",
+  total_salary_paid: "Total Salary Given",
+  total_commission_paid: "Total Commission Given",
+  overtime_hours: "Total Extra Hours",
+  fines: "Total Fine",
+};
+const historyKindLabel = (k) =>
+  ({ attendance: "Attendance", advance: "Advance Money", payroll: "Salary", commission: "Sales Commission" }[k] ||
+   String(k || "Entry").replace(/_/g, " "));
+
 export default function HrPayrollCenter() {
   const formArrowRef = useFormArrowNavigation();
   const [searchParams, setSearchParams] = useSearchParams();
   const { isDark, theme } = useTheme();
 
-  const initialTab = searchParams.get("tab") || "directory";
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const [activeTab, setActiveTab] = useState(() => normalizeHrTab(searchParams.get("tab")));
 
   useEffect(() => {
     const t = searchParams.get("tab");
-    if (t && ["directory", "attendance", "payroll", "commissions"].includes(t)) {
-      setActiveTab(t);
-    }
+    if (t) setActiveTab(normalizeHrTab(t));
   }, [searchParams]);
 
   const switchTab = (tabKey) => {
     setActiveTab(tabKey);
     setSearchParams({ tab: tabKey });
+  };
+
+  // Arrow keys move between tabs (roving tabindex), Home/End jump to ends.
+  const handleTabKeyDown = (e, index) => {
+    let next = null;
+    if (e.key === "ArrowRight") next = (index + 1) % HR_TABS.length;
+    else if (e.key === "ArrowLeft") next = (index - 1 + HR_TABS.length) % HR_TABS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = HR_TABS.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    switchTab(HR_TABS[next].key);
+    document.getElementById(`hr-tab-${HR_TABS[next].key}`)?.focus();
   };
 
   // Theme colors
@@ -180,12 +259,14 @@ export default function HrPayrollCenter() {
   const [generatingPayroll, setGeneratingPayroll] = useState(false);
   const [advances, setAdvances] = useState([]);
   const [advanceModalOpen, setAdvanceModalOpen] = useState(false);
+  const [editingAdvance, setEditingAdvance] = useState(null);
   const [savingAdvance, setSavingAdvance] = useState(false);
   const [advanceForm, setAdvanceForm] = useState({
     employee_id: "",
     type: "advance",
     amount: "",
     date: todayIso,
+    payment_source: "cash_drawer",
     payment_method: "cash",
     account_id: "",
     cheque_status: "pending",
@@ -193,7 +274,13 @@ export default function HrPayrollCenter() {
     description: "",
   });
 
-  // Edit Payslip & Pay Payslip & Print Payslip Modals
+  // Employee History (full record for one employee)
+  const [historyEmployee, setHistoryEmployee] = useState(null);
+  const [historyData, setHistoryData] = useState(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+
+  // Change salary, pay salary and salary slip boxes
   const [editingPayslip, setEditingPayslip] = useState(null);
   const [payslipForm, setPayslipForm] = useState({
     basic_salary: "0",
@@ -219,9 +306,9 @@ export default function HrPayrollCenter() {
     date: todayIso,
   });
   useDirtyFormGuard({ id: editingEmployee ? `employee-edit-${editingEmployee.id}` : "employee-create", label: editingEmployee ? "Edit Employee" : "New Employee", value: empForm, setValue: setEmpForm, enabled: employeeModalOpen, ready: employeeModalOpen, baselineKey: String(editingEmployee?.id || "create") });
-  useDirtyFormGuard({ id: "staff-advance-create", label: "Staff Advance", value: advanceForm, setValue: setAdvanceForm, enabled: advanceModalOpen, ready: advanceModalOpen });
-  useDirtyFormGuard({ id: editingPayslip ? `payslip-edit-${editingPayslip.id}` : "payslip-edit", label: "Edit Payslip", value: payslipForm, setValue: setPayslipForm, enabled: Boolean(editingPayslip), ready: Boolean(editingPayslip), baselineKey: String(editingPayslip?.id || "none") });
-  useDirtyFormGuard({ id: "payslip-pay", label: "Pay Payslip", value: payForm, setValue: setPayForm, enabled: Boolean(payingPayslip), ready: Boolean(payingPayslip), baselineKey: String(payingPayslip?.id || "none") });
+  useDirtyFormGuard({ id: editingAdvance ? `staff-advance-edit-${editingAdvance.id}` : "staff-advance-create", label: editingAdvance ? "Change Advance Money" : "Give Advance", value: advanceForm, setValue: setAdvanceForm, enabled: advanceModalOpen, ready: advanceModalOpen, baselineKey: String(editingAdvance?.id || "create") });
+  useDirtyFormGuard({ id: editingPayslip ? `payslip-edit-${editingPayslip.id}` : "payslip-edit", label: "Change Salary", value: payslipForm, setValue: setPayslipForm, enabled: Boolean(editingPayslip), ready: Boolean(editingPayslip), baselineKey: String(editingPayslip?.id || "none") });
+  useDirtyFormGuard({ id: "payslip-pay", label: "Pay Salary", value: payForm, setValue: setPayForm, enabled: Boolean(payingPayslip), ready: Boolean(payingPayslip), baselineKey: String(payingPayslip?.id || "none") });
   const [processingPayment, setProcessingPayment] = useState(false);
   const [printingPayslip, setPrintingPayslip] = useState(null);
 
@@ -278,7 +365,7 @@ export default function HrPayrollCenter() {
       );
     } catch (err) {
       console.error(err);
-      toast.error("Failed to load HR & Payroll data.");
+      toast.error("Could not load employees and salary. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -292,7 +379,7 @@ export default function HrPayrollCenter() {
       });
       setAttendanceSheet(Array.isArray(data?.sheet) ? data.sheet : []);
     } catch {
-      toast.error("Failed to load daily attendance sheet.");
+      toast.error("Could not load attendance. Please try again.");
     } finally {
       setLoadingAttendance(false);
     }
@@ -323,7 +410,7 @@ export default function HrPayrollCenter() {
       });
       if (data) setCommReport(data);
     } catch {
-      toast.error("Failed to load sales commission report.");
+      toast.error("Could not load sales commission. Please try again.");
     } finally {
       setLoadingCommissions(false);
     }
@@ -339,7 +426,7 @@ export default function HrPayrollCenter() {
   }, [activeTab, attendanceDate, fetchAttendanceSheet]);
 
   useEffect(() => {
-    if (activeTab !== "payroll") return;
+    if (activeTab !== "payroll" && activeTab !== "advances") return;
     fetchPayrollAndAdvances();
   }, [activeTab, fetchPayrollAndAdvances]);
 
@@ -448,7 +535,7 @@ export default function HrPayrollCenter() {
   const handleSaveEmployee = async (e) => {
     e.preventDefault();
     if (!empForm.name.trim()) {
-      toast.error("Employee name is required.");
+      toast.error("Please write the employee name.");
       return;
     }
     setSavingEmployee(true);
@@ -467,10 +554,10 @@ export default function HrPayrollCenter() {
 
       if (editingEmployee) {
         await axios.put(`/api/hr/employees/${editingEmployee.id}`, payload);
-        toast.success(`Updated employee ${empForm.name}`);
+        toast.success(`Saved changes for ${empForm.name}.`);
       } else {
         await axios.post("/api/hr/employees", payload);
-        toast.success(`Added employee ${empForm.name}`);
+        toast.success(`${empForm.name} added.`);
       }
       setEmployeeModalOpen(false);
       await Promise.all([
@@ -483,7 +570,7 @@ export default function HrPayrollCenter() {
         err?.response?.data?.errors?.employee_code?.[0] ||
         err?.response?.data?.errors?.name?.[0] ||
         err?.response?.data?.message ||
-        "Failed to save employee.";
+        "Could not save employee. Please try again.";
       toast.error(msg);
     } finally {
       setSavingEmployee(false);
@@ -492,16 +579,16 @@ export default function HrPayrollCenter() {
 
   // Delete Employee
   const handleDeleteEmployee = async (emp) => {
-    if (!window.confirm(`Delete employee "${emp.name}" (${emp.employee_code})?`)) return;
+    if (!window.confirm(`Delete ${emp.name}?\n\nOnly delete if this employee was added by mistake. If the employee has left the job, do not delete — open Change and set Working or Not to "Not Working".`)) return;
     try {
       await axios.delete(`/api/hr/employees/${emp.id}`);
-      toast.success(`Deleted ${emp.name}`);
+      toast.success(`${emp.name} deleted.`);
       await Promise.all([fetchCoreData(), fetchAttendanceSheet(attendanceDate)]);
     } catch (err) {
       const msg =
         err?.response?.data?.errors?.employee?.[0] ||
         err?.response?.data?.message ||
-        "Cannot delete employee.";
+        "This employee cannot be deleted.";
       toast.error(msg);
     }
   };
@@ -524,12 +611,12 @@ export default function HrPayrollCenter() {
         fine_amount: 0,
       }))
     );
-    toast.success("Marked all staff as Present — click Save Sheet to persist.");
+    toast.success("Everyone marked Present. Now press Save Attendance.");
   };
 
   const handleSaveBulkAttendance = async () => {
     if (attendanceSheet.length === 0) {
-      toast.error("No active employees to save attendance for.");
+      toast.error("No working employees found. Add an employee first.");
       return;
     }
     setSavingAttendance(true);
@@ -547,25 +634,31 @@ export default function HrPayrollCenter() {
           notes: r.notes || null,
         })),
       });
-      toast.success(`Saved attendance sheet for ${attendanceDate}`);
+      toast.success(`Attendance saved for ${attendanceDate}.`);
       await Promise.all([fetchAttendanceSheet(attendanceDate), fetchCoreData()]);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to save attendance sheet.");
+      toast.error(err?.response?.data?.message || "Could not save attendance. Please try again.");
     } finally {
       setSavingAttendance(false);
     }
   };
 
-  // Staff Advance / Repayment Modal Handlers
+  // Advance money: give money, or save money returned.
+  const cashAccount = useMemo(
+    () => matchingTreasuryAccounts(treasuryAccounts, "cash")[0] || null,
+    [treasuryAccounts]
+  );
+
   const handleOpenAdvanceModal = (preselectedEmp = null, type = "advance") => {
-    const defAcc = defaultTreasuryAccountId(treasuryAccounts, "cash");
+    setEditingAdvance(null);
     setAdvanceForm({
       employee_id: preselectedEmp ? String(preselectedEmp.id) : employees[0]?.id ? String(employees[0].id) : "",
       type,
       amount: "",
       date: todayIso,
+      payment_source: "cash_drawer",
       payment_method: "cash",
-      account_id: defAcc,
+      account_id: defaultTreasuryAccountId(treasuryAccounts, "cash"),
       cheque_status: "pending",
       reference_number: "",
       description: "",
@@ -573,73 +666,138 @@ export default function HrPayrollCenter() {
     setAdvanceModalOpen(true);
   };
 
+  const handleOpenEditAdvance = (adv) => {
+    const source = sourceFromAdvance(adv);
+    setEditingAdvance(adv);
+    setAdvanceForm({
+      employee_id: adv.employee_id ? String(adv.employee_id) : adv.employee?.id ? String(adv.employee.id) : "",
+      type: adv.type === "repayment" ? "repayment" : "advance",
+      amount: String(adv.amount ?? ""),
+      date: (adv.date || todayIso).slice(0, 10),
+      payment_source: source.value,
+      payment_method: source.method,
+      account_id: adv.account_id ? String(adv.account_id) : adv.account?.id ? String(adv.account.id) : defaultTreasuryAccountId(treasuryAccounts, source.method),
+      cheque_status: adv.cheque_status || "pending",
+      reference_number: adv.reference_number || "",
+      description: adv.description || "",
+    });
+    setAdvanceModalOpen(true);
+  };
+
+  // Picking a source fixes the method and preselects that source's account.
+  const handleAdvanceSourceChange = (sourceValue) => {
+    const source = PAYMENT_SOURCES.find((x) => x.value === sourceValue) || PAYMENT_SOURCES[0];
+    setAdvanceForm((prev) => ({
+      ...prev,
+      payment_source: source.value,
+      payment_method: source.method,
+      account_id: defaultTreasuryAccountId(treasuryAccounts, source.method),
+      cheque_status: "pending",
+    }));
+  };
+
   const handleSaveAdvance = async (e) => {
     e.preventDefault();
     if (!advanceForm.employee_id || !advanceForm.amount || Number(advanceForm.amount) <= 0) {
-      toast.error("Please select an employee and enter a valid amount.");
+      toast.error("Please choose an employee and write the money amount.");
+      return;
+    }
+    const source = PAYMENT_SOURCES.find((x) => x.value === advanceForm.payment_source) || PAYMENT_SOURCES[0];
+    if (source.value !== "cash_drawer" && !advanceForm.account_id) {
+      toast.error(`Please choose which ${source.label.toLowerCase()} this money ${advanceForm.type === "advance" ? "comes from" : "goes into"}.`);
       return;
     }
     setSavingAdvance(true);
     try {
-      await axios.post("/api/hr/advances", {
-        ...advanceForm,
+      const payload = {
         employee_id: Number(advanceForm.employee_id),
+        type: advanceForm.type,
         amount: Number(advanceForm.amount),
+        date: advanceForm.date,
+        payment_source: source.value,
+        payment_method: source.method,
         account_id: advanceForm.account_id ? Number(advanceForm.account_id) : null,
-      });
-      toast.success(
-        advanceForm.payment_method === "cheque" && advanceForm.cheque_status !== "cleared"
-          ? "Cheque recorded as pending — no money moves until it is cleared from the advances ledger."
-          : advanceForm.type === "advance"
-          ? "Staff salary advance disbursed & recorded in Treasury"
-          : "Staff advance repayment recorded"
-      );
+        cheque_status: source.value === "cheque" ? advanceForm.cheque_status : undefined,
+        reference_number: advanceForm.reference_number || null,
+        description: advanceForm.description || null,
+      };
+      if (editingAdvance) {
+        await axios.put(`/api/hr/advances/${editingAdvance.id}`, payload);
+        toast.success("Saved. Money and still-to-return amount are now correct.");
+      } else {
+        await axios.post("/api/hr/advances", payload);
+        toast.success(
+          source.value === "cheque" && advanceForm.cheque_status !== "cleared"
+            ? "Cheque saved. Money will move only when the cheque clears."
+            : advanceForm.type === "advance"
+            ? "Advance money given and saved."
+            : "Money returned and saved. Still-to-return amount is now less."
+        );
+      }
       setAdvanceModalOpen(false);
+      setEditingAdvance(null);
       await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
     } catch (err) {
       const msg =
         err?.response?.data?.errors?.amount?.[0] ||
         err?.response?.data?.errors?.account_id?.[0] ||
+        err?.response?.data?.errors?.payment_source?.[0] ||
         err?.response?.data?.message ||
-        "Failed to record advance transaction.";
+        "Could not save this money. Please try again.";
       toast.error(msg);
     } finally {
       setSavingAdvance(false);
     }
   };
 
-  const handleReverseAdvance = async (adv) => {
+  const handleDeleteAdvance = async (adv) => {
+    const what = adv.type === "repayment" ? "money returned" : "advance money given";
     if (
       !window.confirm(
-        `Reverse ${adv.type} ${adv.advance_number} (${fmtCurrency(adv.amount)})? This restores the advance balance and reverses the treasury movement.`
+        `Delete this ${what} (${fmtCurrency(adv.amount)}) for ${adv.employee?.name || "this employee"}?\n\nThe money will go back where it came from, and the employee's still-to-return amount will change back. You can still see this deleted entry in See History.\n\nDelete it?`
       )
     ) {
       return;
     }
     try {
-      await axios.post(`/api/hr/advances/${adv.id}/reverse`, {});
-      toast.success(`Reversed ${adv.advance_number}`);
+      await axios.delete(`/api/hr/advances/${adv.id}`);
+      toast.success("Deleted. Money and still-to-return amount are back as before.");
       await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
     } catch (err) {
       toast.error(
-        err?.response?.data?.errors?.amount?.[0] ||
-          err?.response?.data?.errors?.advance?.[0] ||
+        err?.response?.data?.errors?.advance?.[0] ||
           err?.response?.data?.message ||
-          "Failed to reverse advance transaction."
+          "Could not delete this entry. Please try again."
       );
+    }
+  };
+
+  // Employee History: attendance, salary, advances, deductions, commission.
+  const handleOpenHistory = async (emp) => {
+    setHistoryEmployee(emp);
+    setHistoryData(null);
+    setHistoryError("");
+    setLoadingHistory(true);
+    try {
+      const { data } = await axios.get(`/api/hr/employees/${emp.id}/history`);
+      setHistoryData(data || {});
+    } catch (err) {
+      setHistoryError(err?.response?.data?.message || "Could not load this employee's history. Please try again.");
+    } finally {
+      setLoadingHistory(false);
     }
   };
 
   // Cheque advance/repayment lifecycle: pending moves no money until
   // cleared here; bounced reverses a cleared movement.
   const handleAdvanceChequeStatus = async (adv, status) => {
-    if (status === "bounced" && !window.confirm(`Mark cheque ${adv.advance_number} as bounced? The posted amount will be restored.`)) return;
+    if (status === "bounced" && !window.confirm(`Cheque ${adv.advance_number} bounced (bank did not pay)?\n\nThe money will go back as before.`)) return;
     try {
       await axios.post(`/api/hr/advances/${adv.id}/cheque-status`, { cheque_status: status });
-      toast.success(status === "cleared" ? `Cheque ${adv.advance_number} cleared.` : `Cheque ${adv.advance_number} bounced.`);
+      toast.success(status === "cleared" ? `Cheque ${adv.advance_number} cleared. Money moved.` : `Cheque ${adv.advance_number} bounced. Money put back.`);
       await Promise.all([fetchCoreData(), fetchPayrollAndAdvances()]);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to update cheque status.");
+      toast.error(err?.response?.data?.message || "Could not save cheque change. Please try again.");
     }
   };
 
@@ -651,7 +809,7 @@ export default function HrPayrollCenter() {
         period_month: selectedPayrollMonth,
         auto_deduct_advances: autoDeductAdvances,
       });
-      toast.success(`Generated / refreshed payroll for ${selectedPayrollMonth}`);
+      toast.success(`Salary list ready for ${selectedPayrollMonth}.`);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
       if (data?.id) {
         setActiveRunId(data.id);
@@ -660,7 +818,7 @@ export default function HrPayrollCenter() {
       toast.error(
         err?.response?.data?.errors?.period_month?.[0] ||
           err?.response?.data?.message ||
-          "Failed to generate payroll."
+          "Could not make salary list. Please try again."
       );
     } finally {
       setGeneratingPayroll(false);
@@ -711,14 +869,14 @@ export default function HrPayrollCenter() {
         other_deduction: Number(payslipForm.other_deduction || 0),
         notes: payslipForm.notes,
       });
-      toast.success(`Updated payslip for ${editingPayslip.employee?.name}`);
+      toast.success(`Salary changed for ${editingPayslip.employee?.name}.`);
       setEditingPayslip(null);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
     } catch (err) {
       const msg =
         err?.response?.data?.errors?.advance_deduction?.[0] ||
         err?.response?.data?.message ||
-        "Failed to update payslip.";
+        "Could not change salary. Please try again.";
       toast.error(msg);
     } finally {
       setSavingPayslip(false);
@@ -739,13 +897,13 @@ export default function HrPayrollCenter() {
       });
       toast.success(
         payForm.payment_method === "cheque" && payForm.cheque_status !== "cleared"
-          ? `Payslip for ${payingPayslip.employee?.name} recorded — cheque pending, no money moves until cleared from Expenses.`
-          : `Paid payslip for ${payingPayslip.employee?.name} & recorded Operating Expense!`
+          ? `Salary cheque saved for ${payingPayslip.employee?.name}. Money will move only when the cheque clears.`
+          : `Salary paid to ${payingPayslip.employee?.name}.`
       );
       setPayingPayslip(null);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to disburse payslip.");
+      toast.error(err?.response?.data?.message || "Could not pay salary. Please try again.");
     } finally {
       setProcessingPayment(false);
     }
@@ -765,13 +923,13 @@ export default function HrPayrollCenter() {
       });
       toast.success(
         payForm.payment_method === "cheque" && payForm.cheque_status !== "cleared"
-          ? `Payslips for ${payAllRunModal.period_month} recorded — cheques pending, no money moves until cleared from Expenses.`
-          : `Disbursed all unpaid payslips for ${payAllRunModal.period_month}!`
+          ? `Salary cheques saved for ${payAllRunModal.period_month}. Money will move only when the cheques clear.`
+          : `Salary paid to everyone for ${payAllRunModal.period_month}.`
       );
       setPayAllRunModal(null);
       await Promise.all([fetchPayrollAndAdvances(), fetchCoreData()]);
     } catch (err) {
-      toast.error(err?.response?.data?.message || "Failed to disburse payroll run.");
+      toast.error(err?.response?.data?.message || "Could not pay salary to everyone. Please try again.");
     } finally {
       setProcessingPayment(false);
     }
@@ -782,6 +940,7 @@ export default function HrPayrollCenter() {
   const payslipEditModalRef = useModalFocusTrap({ isOpen: Boolean(editingPayslip), onClose: () => setEditingPayslip(null) });
   const payModalRef = useModalFocusTrap({ isOpen: Boolean(payingPayslip || payAllRunModal), onClose: () => { setPayingPayslip(null); setPayAllRunModal(null); } });
   const printPayslipModalRef = useModalFocusTrap({ isOpen: Boolean(printingPayslip), onClose: () => setPrintingPayslip(null) });
+  const historyModalRef = useModalFocusTrap({ isOpen: Boolean(historyEmployee), onClose: () => setHistoryEmployee(null) });
   return (
     <div
       ref={formArrowRef}
@@ -798,14 +957,12 @@ export default function HrPayrollCenter() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg md:text-xl font-bold tracking-tight">
-                HR, Attendance, Payroll & Sales Commissions
+                Employees, Attendance, Salary, Advance Money & Sales Commission
               </h1>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
-                ERP Module 3.6
-              </span>
+
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Manage staff profiles, shift schedules, daily attendance, salary advances ("Kharcha"), automated salesman/cashier commissions, and monthly payslips.
+              Simple words, simple work: employees, daily attendance, monthly salary, advance money (kharcha) and sales commission. Press a big tab below.
             </p>
           </div>
         </div>
@@ -814,17 +971,17 @@ export default function HrPayrollCenter() {
           <button
             type="button"
             onClick={() => handleOpenAdvanceModal(null, "advance")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl theme-btn-secondary cursor-pointer ${btnSecondary.className}`}
+            className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold rounded-xl theme-btn-secondary cursor-pointer ${btnSecondary.className}`}
             style={btnSecondary.style}
           >
             <BanknotesIcon className="w-4 h-4 text-amber-500" />
-            <span>Disburse Staff Advance</span>
+            <span>Give Advance</span>
           </button>
 
           <button
             type="button"
             onClick={handleOpenAddEmployee}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl theme-btn-primary cursor-pointer ${btnPrimary.className}`}
+            className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-sm font-bold rounded-xl theme-btn-primary cursor-pointer ${btnPrimary.className}`}
             style={btnPrimary.style}
           >
             <PlusIcon className="w-4 h-4" />
@@ -837,18 +994,18 @@ export default function HrPayrollCenter() {
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3">
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-            Active Staff
+            Employees Working
           </span>
           <div className="flex items-baseline justify-between gap-1 mt-1">
             <span className="text-lg sm:text-2xl font-bold font-mono text-slate-900 dark:text-white truncate">
               {overview?.active_employees ?? employees.filter((e) => e.status === "active").length}
             </span>
             <span className="text-xs text-slate-500 shrink-0">
-              Total: {overview?.total_employees ?? employees.length}
+              All employees: {overview?.total_employees ?? employees.length}
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            On Leave: {overview?.on_leave_employees ?? 0}
+            On leave today: {overview?.on_leave_employees ?? 0}
           </p>
         </div>
 
@@ -858,96 +1015,84 @@ export default function HrPayrollCenter() {
           </span>
           <div className="flex flex-wrap items-baseline gap-2 sm:gap-3 mt-1 font-mono">
             <span className="text-base sm:text-lg font-bold text-emerald-600 dark:text-emerald-400">
-              P: {overview?.today_attendance?.present ?? 0}
+              Present: {overview?.today_attendance?.present ?? 0}
             </span>
             <span className="text-xs sm:text-sm font-bold text-amber-600 dark:text-amber-400">
-              L: {overview?.today_attendance?.late ?? 0}
+              Late: {overview?.today_attendance?.late ?? 0}
             </span>
             <span className="text-xs sm:text-sm font-bold text-rose-600 dark:text-rose-400">
-              A: {overview?.today_attendance?.absent ?? 0}
+              Absent: {overview?.today_attendance?.absent ?? 0}
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            Unmarked: {overview?.today_attendance?.unmarked ?? 0}
+            Not marked yet: {overview?.today_attendance?.unmarked ?? 0}
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 block truncate">
-            Fixed Monthly Salary Pool
+            Fixed Salary + Extra (month)
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-slate-900 dark:text-white mt-1 truncate">
             {fmtCurrency(overview?.monthly_fixed_payroll_pool ?? 0)}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            Base Salaries + Fixed Allowances
+            For all working employees
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 block truncate">
-            Sales Commissions ({selectedPayrollMonth})
+            Sales Commission ({selectedPayrollMonth})
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-purple-600 dark:text-purple-400 mt-1 truncate">
             {fmtCurrency(overview?.monthly_commissions_total ?? 0)}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            Attributed Net Sales: {fmtCurrency(overview?.monthly_net_sales_attributed ?? 0)}
+            Total sale counted: {fmtCurrency(overview?.monthly_net_sales_attributed ?? 0)}
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3.5 shadow-xs min-w-0 col-span-2 sm:col-span-1">
           <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block truncate">
-            Outstanding Staff Advances
+            Advance Money Still to Return
           </span>
           <div className="text-base sm:text-xl font-bold font-mono text-amber-600 dark:text-amber-400 mt-1 truncate">
             {fmtCurrency(overview?.total_outstanding_advances ?? 0)}
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-            Recoverable from monthly payroll
+            Employees will return it, or it will be cut from salary
           </p>
         </div>
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 pb-1">
-        {[
-          {
-            key: "directory",
-            label: "1. Employee Directory & Shifts",
-            icon: UserGroupIcon,
-            badge: employees.length,
-          },
-          {
-            key: "attendance",
-            label: "2. Daily Attendance & Overtime",
-            icon: ClockIcon,
-            badge: attendanceDate,
-          },
-          {
-            key: "payroll",
-            label: "3. Monthly Payroll, Advances & Payslips",
-            icon: BanknotesIcon,
-            badge: selectedPayrollMonth,
-          },
-          {
-            key: "commissions",
-            label: "4. Salesman & Cashier Commissions",
-            icon: TrophyIcon,
-            badge: fmtCurrency(commReport?.summary?.total_incentives || 0),
-          },
-        ].map((tab) => {
-          const Icon = tab.icon;
+      <div role="tablist" aria-label="Employee and salary sections" className="flex flex-wrap items-center gap-2 pb-1">
+        {HR_TABS.map((tab, index) => {
+          const Icon = { employees: UserGroupIcon, attendance: ClockIcon, payroll: BanknotesIcon, advances: ArrowsRightLeftIcon, commissions: TrophyIcon }[tab.key];
+          const badge = {
+            employees: employees.length,
+            attendance: attendanceDate,
+            payroll: selectedPayrollMonth,
+            advances: fmtCurrency(overview?.total_outstanding_advances ?? 0),
+            commissions: fmtCurrency(commReport?.summary?.total_incentives || 0),
+          }[tab.key];
           const isActive = activeTab === tab.key;
           return (
             <button
               key={tab.key}
+              id={`hr-tab-${tab.key}`}
               type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-controls={`hr-panel-${tab.key}`}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => switchTab(tab.key)}
-              className={`karobar-tab inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-normal text-left transition-all cursor-pointer border min-w-0 ${
+              onKeyDown={(e) => handleTabKeyDown(e, index)}
+              className={`karobar-tab inline-flex items-center gap-2 px-5 py-3 rounded-xl text-base font-bold whitespace-normal text-left transition-all cursor-pointer border min-w-0 ${
                 isActive
                   ? "is-active shadow-sm"
-                  : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700"
+                  : "bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700"
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -956,24 +1101,25 @@ export default function HrPayrollCenter() {
                 className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
                   isActive
                     ? "bg-white/20 text-white"
-                    : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                    : "bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
                 }`}
               >
-                {tab.badge}
+                {badge}
               </span>
             </button>
           );
         })}
       </div>
 
-      {/* TAB 1: EMPLOYEE DIRECTORY & SHIFTS */}
-      {activeTab === "directory" && (
-        <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+      {/* TAB: EMPLOYEES — plain words for a common man */}
+      {activeTab === "employees" && (
+        <div role="tabpanel" id="hr-panel-employees" aria-labelledby="hr-tab-employees" className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+          <p className="text-sm text-slate-700 dark:text-slate-200">All employees are here. Press <strong>See History</strong> to see one employee's attendance, salary and advance money.</p>
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
-                placeholder="Search by name, code, phone, or designation..."
+                placeholder="Search name, code, phone or job..."
                 value={empSearch}
                 onChange={(e) => setEmpSearch(e.target.value)}
                 className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs w-full sm:w-64"
@@ -983,7 +1129,7 @@ export default function HrPayrollCenter() {
                 onChange={(e) => setEmpDeptFilter(e.target.value)}
                 className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs"
               >
-                <option value="all">All Departments</option>
+                <option value="all">All Work Groups</option>
                 {DEPARTMENTS.map((d) => (
                   <option key={d} value={d}>
                     {d}
@@ -995,10 +1141,10 @@ export default function HrPayrollCenter() {
                 onChange={(e) => setEmpStatusFilter(e.target.value)}
                 className="h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">Working or Not — All</option>
                 <option value="active">Active</option>
                 <option value="on_leave">On Leave</option>
-                <option value="inactive">Inactive</option>
+                <option value="inactive">Not Working</option>
               </select>
             </div>
 
@@ -1009,7 +1155,7 @@ export default function HrPayrollCenter() {
               style={btnPrimary.style}
             >
               <PlusIcon className="w-4 h-4" />
-              <span>New Employee</span>
+              <span>Add Employee</span>
             </button>
           </div>
 
@@ -1018,20 +1164,20 @@ export default function HrPayrollCenter() {
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
                   <th className="py-2.5 px-3">Employee</th>
-                  <th className="py-2.5 px-3">Dept & Designation</th>
-                  <th className="py-2.5 px-3">Shift & Days</th>
-                  <th className="py-2.5 px-3 text-right">Basic + Allow.</th>
-                  <th className="py-2.5 px-3">Commission Rule & Target</th>
-                  <th className="py-2.5 px-3 text-right">Advance Bal.</th>
-                  <th className="py-2.5 px-3 text-center">Status</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
+                  <th className="py-2.5 px-3">Job / Post</th>
+                  <th className="py-2.5 px-3">Shift</th>
+                  <th className="py-2.5 px-3 text-right">Fixed Salary + Extra Money</th>
+                  <th className="py-2.5 px-3">Sales Commission</th>
+                  <th className="py-2.5 px-3 text-right">Advance Still to Return</th>
+                  <th className="py-2.5 px-3 text-center">Working?</th>
+                  <th className="py-2.5 px-3 text-right">Do</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                 {filteredEmployees.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-8 text-center text-slate-400">
-                      No employees found. Click "+ Add Employee" to create your first staff record.
+                      No employee found. Press "Add Employee" to add your first employee.
                     </td>
                   </tr>
                 ) : (
@@ -1065,7 +1211,7 @@ export default function HrPayrollCenter() {
                       <td className="py-2.5 px-3">
                         <div className="font-medium">{emp.shift_name}</div>
                         <div className="text-[11px] font-mono text-slate-500">
-                          {emp.shift_start}–{emp.shift_end} ({emp.working_days_per_month}d/mo)
+                          {emp.shift_start}–{emp.shift_end} ({emp.working_days_per_month} days in month)
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono">
@@ -1073,24 +1219,24 @@ export default function HrPayrollCenter() {
                           {fmtCurrency(Number(emp.basic_salary || 0) + Number(emp.default_allowances || 0))}
                         </div>
                         <div className="text-[10px] text-slate-500">
-                          Basic: {fmtCurrency(emp.basic_salary)} | OT: {fmtCurrency(emp.hourly_overtime_rate)}/h
+                          Fixed salary: {fmtCurrency(emp.basic_salary)} | Extra hours: {fmtCurrency(emp.hourly_overtime_rate)} per hour
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         {emp.commission_type === "none" ? (
-                          <span className="text-slate-400">None</span>
+                          <span className="text-slate-400">No commission</span>
                         ) : (
                           <div>
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-500/15 text-purple-700 dark:text-purple-300 border border-purple-500/30">
                               {emp.commission_type === "net_sales_percent"
-                                ? `${emp.commission_rate}% Net Sales`
+                                ? `${emp.commission_rate}% of total sale`
                                 : emp.commission_type === "gross_profit_percent"
-                                ? `${emp.commission_rate}% Gross Profit`
-                                : `${fmtCurrency(emp.commission_rate)} / Invoice`}
+                                ? `${emp.commission_rate}% of profit on sale`
+                                : `${fmtCurrency(emp.commission_rate)} on every bill`}
                             </span>
                             {Number(emp.monthly_sales_target) > 0 && (
                               <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
-                                Target: {fmtCurrency(emp.monthly_sales_target)} (+{fmtCurrency(emp.target_bonus_amount)})
+                                Sale goal: {fmtCurrency(emp.monthly_sales_target)} (extra {fmtCurrency(emp.target_bonus_amount)} if done)
                               </div>
                             )}
                           </div>
@@ -1117,16 +1263,24 @@ export default function HrPayrollCenter() {
                               : "bg-slate-500/15 text-slate-600 dark:text-slate-400"
                           }`}
                         >
-                          {emp.status}
+                          {workingLabel(emp.status)}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => handleOpenHistory(emp)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                            title={`See full history of ${emp.name}: attendance, salary, advance money and commission`}
+                          >
+                            See History
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleOpenAdvanceModal(emp, "advance")}
                             className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 cursor-pointer"
-                            title="Disburse Salary Advance"
+                            title="Give Advance"
                           >
                             <BanknotesIcon className="w-4 h-4" />
                           </button>
@@ -1134,7 +1288,7 @@ export default function HrPayrollCenter() {
                             type="button"
                             onClick={() => handleOpenEditEmployee(emp)}
                             className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
-                            title="Edit Employee"
+                            title="Change Employee"
                           >
                             <EditIcon className="w-4 h-4" />
                           </button>
@@ -1157,14 +1311,15 @@ export default function HrPayrollCenter() {
         </div>
       )}
 
-      {/* TAB 2: DAILY ATTENDANCE & OVERTIME SHEET */}
+      {/* TAB: ATTENDANCE */}
       {activeTab === "attendance" && (
-        <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+        <div role="tabpanel" id="hr-panel-attendance" aria-labelledby="hr-tab-attendance" className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+          <p className="text-sm text-slate-700 dark:text-slate-200">Mark who came today: Present, Late, Half Day or Absent. Then press <strong>Save Attendance</strong>.</p>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3 flex-wrap">
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                  Attendance Date
+                  Date
                 </label>
                 <ModernDatePicker size="h9" value={attendanceDate} onChange={setAttendanceDate} />
               </div>
@@ -1174,7 +1329,7 @@ export default function HrPayrollCenter() {
                 onClick={handleMarkAllPresent}
                 className="mt-4 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 cursor-pointer"
               >
-                ✓ Mark All Present
+                ✓ Mark Everyone Present
               </button>
             </div>
 
@@ -1187,7 +1342,7 @@ export default function HrPayrollCenter() {
             >
               <CheckCircleIcon className="w-4 h-4" />
               <span>
-                {savingAttendance ? "Saving Attendance..." : `Save Attendance Sheet (${attendanceDate})`}
+                {savingAttendance ? "Saving..." : `Save Attendance (${attendanceDate})`}
               </span>
             </button>
           </div>
@@ -1196,11 +1351,11 @@ export default function HrPayrollCenter() {
           <div className="md:hidden space-y-2.5">
             {loadingAttendance ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                Loading attendance sheet...
+                Loading attendance...
               </div>
             ) : attendanceSheet.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-400">
-                No active employees found. Add employees in Tab 1 first.
+                No working employees found. Add employees in the Employees tab first.
               </div>
             ) : (
               attendanceSheet.map((row) => (
@@ -1245,16 +1400,16 @@ export default function HrPayrollCenter() {
                     })}
                   </div>
 
-                  {/* Compact Expandable Row for Check-In / Out / OT / Fine */}
+                  {/* Compact Expandable Row for Time In / Time Out / Extra Hours / Fine */}
                   <details className="group pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
                     <summary className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 cursor-pointer select-none flex items-center justify-between">
                       <span>
-                        Check-In / Out / OT / Fine
+                        Time In / Time Out / Extra Hours / Fine
                         {(Number(row.late_minutes) > 0 ||
                           Number(row.overtime_hours) > 0 ||
                           Number(row.fine_amount) > 0) && (
                           <span className="ml-1.5 text-[10px] font-mono text-slate-500">
-                            ({row.check_in || "—"}–{row.check_out || "—"} | OT:{row.overtime_hours}h)
+                            ({row.check_in || "—"}–{row.check_out || "—"} | Extra hours: {row.overtime_hours})
                           </span>
                         )}
                       </span>
@@ -1264,7 +1419,7 @@ export default function HrPayrollCenter() {
                     </summary>
                     <div className="grid grid-cols-2 gap-2 pt-2 text-[11px]">
                       <div>
-                        <label className="block text-[10px] text-slate-500 mb-0.5">Check In</label>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Time In</label>
                         <input
                           type="time"
                           value={row.check_in || ""}
@@ -1275,7 +1430,7 @@ export default function HrPayrollCenter() {
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-500 mb-0.5">Check Out</label>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Time Out</label>
                         <input
                           type="time"
                           value={row.check_out || ""}
@@ -1286,7 +1441,7 @@ export default function HrPayrollCenter() {
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-500 mb-0.5">Late (Mins)</label>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Late (minutes)</label>
                         <input
                           type="number"
                           min="0"
@@ -1298,7 +1453,7 @@ export default function HrPayrollCenter() {
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-500 mb-0.5">Overtime (Hrs)</label>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Extra Hours</label>
                         <input
                           type="number"
                           step="0.5"
@@ -1311,7 +1466,7 @@ export default function HrPayrollCenter() {
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] text-slate-500 mb-0.5">Fine / Deduction</label>
+                        <label className="block text-[10px] text-slate-500 mb-0.5">Fine (money cut)</label>
                         <input
                           type="number"
                           step="any"
@@ -1327,7 +1482,7 @@ export default function HrPayrollCenter() {
                         <label className="block text-[10px] text-slate-500 mb-0.5">Notes</label>
                         <input
                           type="text"
-                          placeholder="Remark..."
+                          placeholder="Write note..."
                           value={row.notes || ""}
                           onChange={(e) =>
                             updateAttendanceRow(row.employee_id, "notes", e.target.value)
@@ -1346,27 +1501,27 @@ export default function HrPayrollCenter() {
             <table className="index-table w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
-                  <th className="py-2.5 px-3">Employee & Shift</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Check In</th>
-                  <th className="py-2.5 px-3">Check Out</th>
-                  <th className="py-2.5 px-3">Late (Mins)</th>
-                  <th className="py-2.5 px-3">Overtime (Hrs)</th>
-                  <th className="py-2.5 px-3">Fine / Deduction</th>
-                  <th className="py-2.5 px-3">Notes</th>
+                  <th className="py-2.5 px-3">Employee and Duty Time</th>
+                  <th className="py-2.5 px-3">Present / Absent</th>
+                  <th className="py-2.5 px-3">Time In</th>
+                  <th className="py-2.5 px-3">Time Out</th>
+                  <th className="py-2.5 px-3">Late (minutes)</th>
+                  <th className="py-2.5 px-3">Extra Hours</th>
+                  <th className="py-2.5 px-3">Fine (money cut)</th>
+                  <th className="py-2.5 px-3">Note</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                 {loadingAttendance ? (
                   <tr>
                     <td colSpan={8} className="py-8 text-center text-slate-400">
-                      Loading attendance sheet...
+                      Loading attendance...
                     </td>
                   </tr>
                 ) : attendanceSheet.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-8 text-center text-slate-400">
-                      No active employees found. Add employees in Tab 1 first.
+                      No working employees found. Add employees in the Employees tab first.
                     </td>
                   </tr>
                 ) : (
@@ -1461,7 +1616,7 @@ export default function HrPayrollCenter() {
                       <td className="py-2 px-3">
                         <input
                           type="text"
-                          placeholder="Remark..."
+                          placeholder="Write note..."
                           value={row.notes || ""}
                           onChange={(e) =>
                             updateAttendanceRow(row.employee_id, "notes", e.target.value)
@@ -1478,16 +1633,17 @@ export default function HrPayrollCenter() {
         </div>
       )}
 
-      {/* TAB 3: MONTHLY PAYROLL, STAFF ADVANCES & PAYSLIPS */}
+      {/* TAB: PAYROLL (monthly salary) */}
       {activeTab === "payroll" && (
-        <div className="space-y-4">
+        <div role="tabpanel" id="hr-panel-payroll" aria-labelledby="hr-tab-payroll" className="space-y-4">
           {/* Monthly Payroll Generator & Run Selector */}
           <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+            <p className="text-sm text-slate-700 dark:text-slate-200">Choose month, press <strong>Make Salary List</strong>, check salary to give, then press <strong>Pay Salary</strong>.</p>
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
               <div className="flex flex-wrap items-center gap-3">
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
-                    Payroll Period (Month)
+                    Salary Month
                   </label>
                   <input
                     type="month"
@@ -1504,7 +1660,7 @@ export default function HrPayrollCenter() {
                     onChange={(e) => setAutoDeductAdvances(e.target.checked)}
                     className="rounded border-slate-300 text-blue-600"
                   />
-                  <span>Auto-deduct outstanding Staff Advances from net salary</span>
+                  <span>Cut advance money still to return from salary (automatic)</span>
                 </label>
               </div>
 
@@ -1519,8 +1675,8 @@ export default function HrPayrollCenter() {
                   <ArrowPathIcon className={`w-4 h-4 ${generatingPayroll ? "animate-spin" : ""}`} />
                   <span>
                     {generatingPayroll
-                      ? "Calculating Payroll..."
-                      : `Generate / Refresh Payroll (${selectedPayrollMonth})`}
+                      ? "Making salary list..."
+                      : `Make Salary List (${selectedPayrollMonth})`}
                   </span>
                 </button>
 
@@ -1539,7 +1695,7 @@ export default function HrPayrollCenter() {
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
                   >
                     <CheckBadgeIcon className="w-4 h-4" />
-                    <span>Pay All Unpaid Payslips</span>
+                    <span>Pay Salary to All</span>
                   </button>
                 )}
               </div>
@@ -1550,14 +1706,14 @@ export default function HrPayrollCenter() {
                 {/* Run Summary Strip */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
-                    <span className="text-[10px] uppercase font-bold text-slate-400">Run #</span>
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Salary List No.</span>
                     <div className="font-mono font-bold text-xs mt-0.5">
                       {activePayrollRun.run_number}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
                     <span className="text-[10px] uppercase font-bold text-slate-400">
-                      Basic + Allow.
+                      Fixed Salary + Extra Money
                     </span>
                     <div className="font-mono font-bold text-xs mt-0.5">
                       {fmtCurrency(
@@ -1568,7 +1724,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-purple-50/60 dark:bg-purple-950/30 border border-purple-200/60 dark:border-purple-800/60">
                     <span className="text-[10px] uppercase font-bold text-purple-600 dark:text-purple-400">
-                      Commissions + Bonus
+                      Commission + Bonus + Extra Hours
                     </span>
                     <div className="font-mono font-bold text-xs text-purple-700 dark:text-purple-300 mt-0.5">
                       {fmtCurrency(
@@ -1580,7 +1736,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-800/60">
                     <span className="text-[10px] uppercase font-bold text-amber-600 dark:text-amber-400">
-                      Advance Recovered
+                      Advance Money Cut
                     </span>
                     <div className="font-mono font-bold text-xs text-amber-700 dark:text-amber-300 mt-0.5">
                       {fmtCurrency(activePayrollRun.total_advance_deductions)}
@@ -1588,7 +1744,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-rose-50/60 dark:bg-rose-950/30 border border-rose-200/60 dark:border-rose-800/60">
                     <span className="text-[10px] uppercase font-bold text-rose-600 dark:text-rose-400">
-                      Total Deductions
+                      Total Money Cut
                     </span>
                     <div className="font-mono font-bold text-xs text-rose-700 dark:text-rose-300 mt-0.5">
                       {fmtCurrency(activePayrollRun.total_deductions)}
@@ -1596,7 +1752,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/60 dark:border-blue-800/60">
                     <span className="text-[10px] uppercase font-bold text-blue-600 dark:text-blue-400">
-                      Net Payable
+                      Salary to Give
                     </span>
                     <div className="font-mono font-bold text-sm text-blue-700 dark:text-blue-300 mt-0.5">
                       {fmtCurrency(activePayrollRun.total_net_payable)}
@@ -1604,7 +1760,7 @@ export default function HrPayrollCenter() {
                   </div>
                   <div className="p-2.5 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/60 dark:border-emerald-800/60">
                     <span className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400">
-                      Paid Disbursed
+                      Salary Already Given
                     </span>
                     <div className="font-mono font-bold text-sm text-emerald-700 dark:text-emerald-300 mt-0.5">
                       {fmtCurrency(activePayrollRun.total_paid)}
@@ -1619,22 +1775,20 @@ export default function HrPayrollCenter() {
                       <tr>
                         <th className="py-2.5 px-3">Employee</th>
                         <th className="py-2.5 px-3 text-center">Attendance</th>
-                        <th className="py-2.5 px-3 text-right">Basic + Allow.</th>
-                        <th className="py-2.5 px-3 text-right">OT + Bonus</th>
-                        <th className="py-2.5 px-3 text-right">Sales Comm.</th>
-                        <th className="py-2.5 px-3 text-right">Abs./Fine Ded.</th>
-                        <th className="py-2.5 px-3 text-right">Advance Ded.</th>
-                        <th className="py-2.5 px-3 text-right">Net Payable</th>
-                        <th className="py-2.5 px-3 text-center">Status</th>
-                        <th className="py-2.5 px-3 text-right">Actions</th>
+                        <th className="py-2.5 px-3 text-right">Fixed + Extra</th>
+                        <th className="py-2.5 px-3 text-right">Extra Hours + Bonus</th>
+                        <th className="py-2.5 px-3 text-right">Sales Commission</th>
+                        <th className="py-2.5 px-3 text-right">Absent / Fine Cut</th>
+                        <th className="py-2.5 px-3 text-right">Advance Cut</th>
+                        <th className="py-2.5 px-3 text-right">Salary to Give</th>
+                        <th className="py-2.5 px-3 text-center">Working?</th>
+                        <th className="py-2.5 px-3 text-right">Do</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                       {(activePayrollRun.items || []).map((item) => (
-                        <tr
-                          key={item.id}
-                          className="hover:bg-slate-50/80 dark:hover:bg-slate-700/30"
-                        >
+                        <React.Fragment key={item.id}>
+                        <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-700/30">
                           <td className="py-2.5 px-3">
                             <div className="font-bold text-slate-900 dark:text-white">
                               {item.employee?.name}
@@ -1645,14 +1799,14 @@ export default function HrPayrollCenter() {
                           </td>
                           <td className="py-2.5 px-3 text-center font-mono text-[11px]">
                             <span className="text-emerald-600 font-bold">
-                              P:{item.present_days}
+                              Present: {item.present_days}
                             </span>{" "}
                             /{" "}
                             <span className="text-rose-600 font-bold">
-                              A:{item.absent_days}
+                              Absent: {item.absent_days}
                             </span>{" "}
                             /{" "}
-                            <span className="text-blue-600">OT:{item.overtime_hours}h</span>
+                            <span className="text-blue-600">Extra hours: {item.overtime_hours}</span>
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono">
                             {fmtCurrency(Number(item.basic_salary || 0) + Number(item.allowances || 0))}
@@ -1668,7 +1822,7 @@ export default function HrPayrollCenter() {
                             {fmtCurrency(item.sales_commission)}
                             {Number(item.sales_invoices_count) > 0 && (
                               <div className="text-[10px] text-slate-400">
-                                {item.sales_invoices_count} inv ({fmtCurrency(item.sales_volume)})
+                                {item.sales_invoices_count} bills (sale {fmtCurrency(item.sales_volume)})
                               </div>
                             )}
                           </td>
@@ -1693,7 +1847,7 @@ export default function HrPayrollCenter() {
                                   : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                               }`}
                             >
-                              {item.payment_status}
+                              {paidLabel(item.payment_status)}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-right">
@@ -1703,10 +1857,10 @@ export default function HrPayrollCenter() {
                                   <button
                                     type="button"
                                     onClick={() => handleOpenEditPayslip(item)}
-                                    className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 cursor-pointer"
-                                    title="Adjust Payslip"
+                                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 cursor-pointer"
+                                    title="Change Salary"
                                   >
-                                    Adjust
+                                    Change
                                   </button>
                                   <button
                                     type="button"
@@ -1722,10 +1876,10 @@ export default function HrPayrollCenter() {
                                       });
                                       setPayingPayslip(item);
                                     }}
-                                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
-                                    title="Pay Payslip Now"
+                                    className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                                    title="Pay Salary"
                                   >
-                                    Pay
+                                    Pay Salary
                                   </button>
                                 </>
                               )}
@@ -1739,13 +1893,23 @@ export default function HrPayrollCenter() {
                                   })
                                 }
                                 className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 cursor-pointer"
-                                title="View / Print Payslip"
+                                title="See / Print Salary Slip"
                               >
                                 <PrintIcon className="w-4 h-4" />
                               </button>
                             </div>
                           </td>
                         </tr>
+                        <tr className="bg-white dark:bg-slate-800">
+                          <td colSpan={10} className="py-1.5 px-3 text-[11px] text-slate-700 dark:text-slate-200 whitespace-normal break-words">
+                            <span className="font-bold">How salary is made: </span>
+                            <span className="font-mono">
+                              Fixed salary {fmtCurrency(item.basic_salary)} + extra money {fmtCurrency(item.allowances)} + extra hours {fmtCurrency(item.overtime_pay)} + commission {fmtCurrency(item.sales_commission)} + bonus {fmtCurrency(Number(item.target_bonus || 0) + Number(item.other_bonus || 0))}, minus absent cut {fmtCurrency(item.absence_deduction)}, minus fine {fmtCurrency(item.late_or_fine_deduction)}, minus advance money cut {fmtCurrency(item.advance_deduction)}, minus other cut {fmtCurrency(item.other_deduction)} ={" "}
+                              <strong>Salary to Give {fmtCurrency(item.net_payable)}</strong>
+                            </span>
+                          </td>
+                        </tr>
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -1753,38 +1917,45 @@ export default function HrPayrollCenter() {
               </div>
             ) : (
               <div className="py-8 text-center text-xs text-slate-400">
-                No payroll run generated for {selectedPayrollMonth} yet. Click{" "}
-                <strong>"Generate / Refresh Payroll ({selectedPayrollMonth})"</strong> above to
-                automatically compute salaries, attendance, commissions, and advance recoveries.
+                Salary list is not made for {selectedPayrollMonth} yet. Press{" "}
+                <strong>"Make Salary List ({selectedPayrollMonth})"</strong> above. Attendance,
+                commission and advance money cut will be counted for you.
               </div>
             )}
           </div>
 
-          {/* Staff Loans & Salary Advances Ledger ("Kharcha") */}
+        </div>
+      )}
+
+      {/* TAB: ADVANCES (advance money / "Kharcha") */}
+      {activeTab === "advances" && (
+        <div role="tabpanel" id="hr-panel-advances" aria-labelledby="hr-tab-advances" className="space-y-4">
           <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Staff Salary Advances & Loan Ledger ("Kharcha")
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Advance Money — money given before salary (kharcha)
                 </h2>
-                <p className="text-[11px] text-slate-500">
-                  Tracks cash/bank advances given to employees, direct repayments, and automatic monthly payroll deductions.
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Give advance money, save money returned, or fix a wrong entry with Change / Delete. Still to return:{" "}
+                  <strong className="font-mono">{fmtCurrency(overview?.total_outstanding_advances ?? 0)}</strong>
+                  {cashAccount ? <> · Cash Drawer / Cash in Hand: <strong className="font-mono">{fmtCurrency(cashAccount.current_balance)}</strong></> : null}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleOpenAdvanceModal(null, "repayment")}
-                  className="px-3 py-1.5 rounded-xl text-xs font-semibold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer"
+                  className="px-5 py-3 rounded-xl text-base font-bold border border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 cursor-pointer"
                 >
-                  + Record Repayment
+                  Money Returned
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenAdvanceModal(null, "advance")}
-                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
+                  className="px-5 py-3 rounded-xl text-base font-bold bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
                 >
-                  + Disburse Advance
+                  + Add Money — Give Advance
                 </button>
               </div>
             </div>
@@ -1793,22 +1964,22 @@ export default function HrPayrollCenter() {
               <table className="index-table w-full text-xs text-left">
                 <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                   <tr>
-                    <th className="py-2 px-3">Voucher #</th>
+                    <th className="py-2 px-3">No.</th>
                     <th className="py-2 px-3">Date</th>
                     <th className="py-2 px-3">Employee</th>
-                    <th className="py-2 px-3">Type</th>
-                    <th className="py-2 px-3">Method / Account</th>
+                    <th className="py-2 px-3">What Happened</th>
+                    <th className="py-2 px-3">Money From / Went To</th>
                     <th className="py-2 px-3 text-right">Amount</th>
-                    <th className="py-2 px-3 text-right">Balance After</th>
-                    <th className="py-2 px-3">Description</th>
-                    <th className="py-2 px-3">Actions</th>
+                    <th className="py-2 px-3 text-right">Still to Return After This</th>
+                    <th className="py-2 px-3">Note</th>
+                    <th className="py-2 px-3">Do</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                   {advances.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="py-6 text-center text-slate-400">
-                        No staff advance transactions recorded yet.
+                        No advance money yet. Press "Add Money — Give Advance" to give money to an employee.
                       </td>
                     </tr>
                   ) : (
@@ -1831,19 +2002,23 @@ export default function HrPayrollCenter() {
                             }`}
                           >
                             {adv.type === "advance"
-                              ? "Advance Disbursed"
+                              ? "Money Given"
                               : adv.type === "payroll_deduction"
-                              ? "Payroll Recovery"
+                              ? "Cut From Salary"
                               : adv.type === "reversal"
-                              ? "Reversal"
-                              : "Cash Repayment"}
+                              ? "Cancelled Entry"
+                              : "Money Returned"}
+                            {adv.deleted_at ? " · Deleted" : adv.is_reversed ? " · Cancelled" : ""}
                           </span>
                         </td>
                         <td className="py-2 px-3">
-                          {adv.account?.name || adv.payment_method}
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">{paymentSourceLabel(adv)}</span>
+                          {adv.account?.name && sourceFromAdvance(adv).value !== "cash_drawer" ? (
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">{adv.account.name}</span>
+                          ) : null}
                           {adv.cheque_status && (
                             <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 font-mono">
-                              Cheque {adv.cheque_status}
+                              Cheque {adv.cheque_status === "pending" ? "not cleared yet" : adv.cheque_status === "cleared" ? "cleared" : adv.cheque_status === "bounced" ? "bounced" : adv.cheque_status}
                             </span>
                           )}
                         </td>
@@ -1861,34 +2036,47 @@ export default function HrPayrollCenter() {
                         <td className="py-2 px-3 text-slate-500">{adv.description}</td>
                         <td className="py-2 px-3">
                           <div className="flex flex-wrap items-center gap-1">
-                          {adv.cheque_status === "pending" && !adv.is_reversed && (
+                          {adv.cheque_status === "pending" && !adv.is_reversed && !adv.deleted_at && (
                             <button
                               type="button"
                               onClick={() => handleAdvanceChequeStatus(adv, "cleared")}
                               className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
                             >
-                              Clear cheque
+                              Cheque Cleared
                             </button>
                           )}
-                          {adv.cheque_status === "cleared" && !adv.is_reversed && (
+                          {adv.cheque_status === "cleared" && !adv.is_reversed && !adv.deleted_at && (
                             <button
                               type="button"
                               onClick={() => handleAdvanceChequeStatus(adv, "bounced")}
                               className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                             >
-                              Bounce
+                              Cheque Bounced
                             </button>
                           )}
-                          {["advance", "repayment"].includes(adv.type) && !adv.is_reversed ? (
-                            <button
-                              type="button"
-                              onClick={() => handleReverseAdvance(adv)}
-                              className="px-2 py-1 rounded-lg text-[11px] font-semibold border border-rose-300 dark:border-rose-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-                            >
-                              Reverse
-                            </button>
+                          {["advance", "repayment"].includes(adv.type) && !adv.is_reversed && !adv.deleted_at ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditAdvance(adv)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                                title="Change this entry — money will be corrected"
+                              >
+                                <EditIcon className="w-3.5 h-3.5" /> Change
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAdvance(adv)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                                title="Delete this entry — money will go back; entry stays in See History"
+                              >
+                                <DeleteIcon className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            </>
+                          ) : adv.deleted_at ? (
+                            <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Deleted</span>
                           ) : adv.is_reversed ? (
-                            <span className="text-[10px] uppercase font-bold text-slate-400">Reversed</span>
+                            <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">Cancelled</span>
                           ) : null}
                           </div>
                         </td>
@@ -1902,9 +2090,10 @@ export default function HrPayrollCenter() {
         </div>
       )}
 
-      {/* TAB 4: SALESMAN & CASHIER COMMISSION ENGINE */}
+      {/* TAB: SALES COMMISSION */}
       {activeTab === "commissions" && (
-        <div className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+        <div role="tabpanel" id="hr-panel-commissions" aria-labelledby="hr-tab-commissions" className="bg-white dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-4 shadow-xs space-y-4">
+          <p className="text-sm text-slate-700 dark:text-slate-200">Commission is extra money on sale. <strong>Total sale</strong> means sale money after return and discount. <strong>Profit on sale</strong> means money left after buying cost.</p>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <div>
@@ -1924,19 +2113,19 @@ export default function HrPayrollCenter() {
                 onClick={fetchCommissions}
                 className="mt-4 px-3.5 py-2 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
               >
-                Calculate Commissions
+                Show Commission
               </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs font-mono">
               <div className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700">
-                Net Sales: <strong>{fmtCurrency(commReport?.summary?.total_net_sales)}</strong>
+                Total Sale: <strong>{fmtCurrency(commReport?.summary?.total_net_sales)}</strong>
               </div>
               <div className="px-3 py-1.5 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
-                Gross Profit: {fmtCurrency(commReport?.summary?.total_gross_profit)}
+                Profit on Sale: {fmtCurrency(commReport?.summary?.total_gross_profit)}
               </div>
               <div className="px-3 py-1.5 rounded-xl bg-purple-500/15 text-purple-700 dark:text-purple-300 font-bold">
-                Total Incentives: {fmtCurrency(commReport?.summary?.total_incentives)}
+                Commission + Extra Bonus to Give: {fmtCurrency(commReport?.summary?.total_incentives)}
               </div>
             </div>
           </div>
@@ -1945,28 +2134,28 @@ export default function HrPayrollCenter() {
             <table className="index-table w-full text-xs text-left">
               <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-700">
                 <tr>
-                  <th className="py-2.5 px-3">Salesman / Cashier</th>
-                  <th className="py-2.5 px-3">Commission Rule</th>
-                  <th className="py-2.5 px-3 text-center">Invoices</th>
-                  <th className="py-2.5 px-3 text-right">Net Sales</th>
-                  <th className="py-2.5 px-3 text-right">Gross Profit</th>
-                  <th className="py-2.5 px-3">Monthly Target Progress</th>
+                  <th className="py-2.5 px-3">Employee</th>
+                  <th className="py-2.5 px-3">How Commission Is Counted</th>
+                  <th className="py-2.5 px-3 text-center">Bills</th>
+                  <th className="py-2.5 px-3 text-right">Total Sale</th>
+                  <th className="py-2.5 px-3 text-right">Profit on Sale</th>
+                  <th className="py-2.5 px-3">Sale Goal</th>
                   <th className="py-2.5 px-3 text-right">Commission</th>
-                  <th className="py-2.5 px-3 text-right">Target Bonus</th>
-                  <th className="py-2.5 px-3 text-right">Total Incentive</th>
+                  <th className="py-2.5 px-3 text-right">Extra Bonus</th>
+                  <th className="py-2.5 px-3 text-right">Total to Give</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
                 {loadingCommissions ? (
                   <tr>
                     <td colSpan={9} className="py-8 text-center text-slate-400">
-                      Calculating sales commissions...
+                      Counting commission...
                     </td>
                   </tr>
                 ) : (commReport?.rows || []).length === 0 ? (
                   <tr>
                     <td colSpan={9} className="py-8 text-center text-slate-400">
-                      No active employees found.
+                      No working employees found.
                     </td>
                   </tr>
                 ) : (
@@ -1981,23 +2170,23 @@ export default function HrPayrollCenter() {
                         </div>
                         <div className="text-[10px] text-slate-500">
                           {row.employee_code} • {row.designation}
-                          {row.user_name ? ` (User: ${row.user_name})` : ""}
+                          {row.user_name ? ` (Login: ${row.user_name})` : ""}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
                         {row.commission_type === "none" ? (
-                          <span className="text-slate-400">None</span>
+                          <span className="text-slate-400">No commission</span>
                         ) : row.commission_type === "net_sales_percent" ? (
                           <span className="font-semibold text-purple-600 dark:text-purple-400">
-                            {row.commission_rate}% of Net Sales
+                            {row.commission_rate}% of total sale
                           </span>
                         ) : row.commission_type === "gross_profit_percent" ? (
                           <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                            {row.commission_rate}% of Gross Profit
+                            {row.commission_rate}% of profit on sale
                           </span>
                         ) : (
                           <span className="font-semibold text-blue-600 dark:text-blue-400">
-                            {fmtCurrency(row.commission_rate)} / Invoice
+                            {fmtCurrency(row.commission_rate)} on every bill
                           </span>
                         )}
                       </td>
@@ -2018,7 +2207,7 @@ export default function HrPayrollCenter() {
                                 {row.target_progress_pct}% of {fmtCurrency(row.monthly_sales_target)}
                               </span>
                               {row.target_achieved && (
-                                <span className="text-emerald-600 font-bold">★ Achieved!</span>
+                                <span className="text-emerald-600 font-bold">★ Goal Done!</span>
                               )}
                             </div>
                             <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
@@ -2033,17 +2222,33 @@ export default function HrPayrollCenter() {
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-slate-400">No target set</span>
+                          <span className="text-[11px] text-slate-400">No sale goal</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-purple-600 dark:text-purple-400">
-                        {fmtCurrency(row.commission_earned)}
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="font-mono font-semibold text-purple-700 dark:text-purple-300">
+                          {fmtCurrency(row.commission_earned)}
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                          {row.commission_type === "net_sales_percent"
+                            ? `${row.commission_rate}% of total sale ${fmtCurrency(row.net_sales)} = ${fmtCurrency(row.commission_earned)}`
+                            : row.commission_type === "gross_profit_percent"
+                            ? `${row.commission_rate}% of profit on sale ${fmtCurrency(row.gross_profit)} = ${fmtCurrency(row.commission_earned)}`
+                            : row.commission_type === "fixed_per_invoice"
+                            ? `${fmtCurrency(row.commission_rate)} × ${row.invoices_count} bills = ${fmtCurrency(row.commission_earned)}`
+                            : "No commission for this employee"}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                         {fmtCurrency(row.target_bonus)}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-sm text-slate-900 dark:text-white">
-                        {fmtCurrency(row.total_incentive)}
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="font-mono font-bold text-sm text-slate-900 dark:text-white">
+                          {fmtCurrency(row.total_incentive)}
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono">
+                          Commission {fmtCurrency(row.commission_earned)} + extra bonus {fmtCurrency(row.target_bonus)} = {fmtCurrency(row.total_incentive)}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -2056,13 +2261,13 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 1: ADD / EDIT EMPLOYEE */}
       {employeeModalOpen && (
-        <div ref={employeeModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add or edit employee" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+        <div ref={employeeModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Add or change employee" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-3xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 my-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {editingEmployee
-                  ? `Edit Employee — ${editingEmployee.name}`
-                  : "Add New Employee Profile"}
+                  ? `Change Employee — ${editingEmployee.name}`
+                  : "Add New Employee"}
               </h3>
               <button
                 type="button"
@@ -2076,7 +2281,7 @@ export default function HrPayrollCenter() {
             <form onSubmit={handleSaveEmployee} className="space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Employee Code *</label>
+                  <label className="block font-semibold mb-1">Employee No. *</label>
                   <input
                     type="text"
                     required
@@ -2096,13 +2301,13 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Link System Login (Optional)</label>
+                  <label className="block font-semibold mb-1">Computer Login (only if he uses computer)</label>
                   <select
                     value={empForm.user_id}
                     onChange={(e) => setEmpForm((p) => ({ ...p, user_id: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
-                    <option value="">-- Not Linked to User --</option>
+                    <option value="">-- No computer login --</option>
                     {systemUsers.map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name} ({u.email})
@@ -2123,7 +2328,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">CNIC / National ID</label>
+                  <label className="block font-semibold mb-1">CNIC No.</label>
                   <input
                     type="text"
                     placeholder="35202-xxxxxxx-x"
@@ -2133,7 +2338,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Department</label>
+                  <label className="block font-semibold mb-1">Work Group</label>
                   <select
                     value={empForm.department}
                     onChange={(e) => setEmpForm((p) => ({ ...p, department: e.target.value }))}
@@ -2147,7 +2352,7 @@ export default function HrPayrollCenter() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Designation</label>
+                  <label className="block font-semibold mb-1">Job / Post</label>
                   <input
                     type="text"
                     placeholder="e.g. Pharmacist / Order Booker"
@@ -2160,7 +2365,7 @@ export default function HrPayrollCenter() {
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Shift Name</label>
+                  <label className="block font-semibold mb-1">Duty Time Name</label>
                   <input
                     type="text"
                     value={empForm.shift_name}
@@ -2169,7 +2374,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Shift Start</label>
+                  <label className="block font-semibold mb-1">Duty Start Time</label>
                   <input
                     type="time"
                     value={empForm.shift_start}
@@ -2178,7 +2383,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Shift End</label>
+                  <label className="block font-semibold mb-1">Duty End Time</label>
                   <input
                     type="time"
                     value={empForm.shift_end}
@@ -2187,7 +2392,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Working Days / Month</label>
+                  <label className="block font-semibold mb-1">Working Days in Month</label>
                   <input
                     type="number"
                     min="1"
@@ -2204,11 +2409,11 @@ export default function HrPayrollCenter() {
               {/* Compensation & Commission Section */}
               <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-3">
                 <div className="font-bold text-slate-700 dark:text-slate-200 uppercase text-[10px] tracking-wider">
-                  Salary, Overtime & Sales Commission Rules
+                  Salary, Extra Hours and Commission
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">Basic Monthly Salary</label>
+                    <label className="block font-semibold mb-1">Fixed Salary (every month)</label>
                     <input
                       type="number"
                       step="any"
@@ -2219,7 +2424,7 @@ export default function HrPayrollCenter() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Monthly Fixed Allowances</label>
+                    <label className="block font-semibold mb-1">Extra Money (every month)</label>
                     <input
                       type="number"
                       step="any"
@@ -2232,7 +2437,7 @@ export default function HrPayrollCenter() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Overtime Rate (Per Hour)</label>
+                    <label className="block font-semibold mb-1">Extra Hours Money (per hour)</label>
                     <input
                       type="number"
                       step="any"
@@ -2248,7 +2453,7 @@ export default function HrPayrollCenter() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block font-semibold mb-1">Commission Structure</label>
+                    <label className="block font-semibold mb-1">How to Give Commission</label>
                     <select
                       value={empForm.commission_type}
                       onChange={(e) =>
@@ -2266,8 +2471,8 @@ export default function HrPayrollCenter() {
                   <div>
                     <label className="block font-semibold mb-1">
                       {empForm.commission_type === "fixed_per_invoice"
-                        ? "Amount per Invoice"
-                        : "Commission % Rate"}
+                        ? "Money on Every Bill"
+                        : "Commission Percent (%)"}
                     </label>
                     <input
                       type="number"
@@ -2281,7 +2486,7 @@ export default function HrPayrollCenter() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Monthly Sales Target</label>
+                    <label className="block font-semibold mb-1">Sale Goal (every month)</label>
                     <input
                       type="number"
                       step="any"
@@ -2294,7 +2499,7 @@ export default function HrPayrollCenter() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold mb-1">Target Achievement Bonus</label>
+                    <label className="block font-semibold mb-1">Extra Bonus if Goal Done</label>
                     <input
                       type="number"
                       step="any"
@@ -2311,20 +2516,20 @@ export default function HrPayrollCenter() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Preferred Payout Method</label>
+                  <label className="block font-semibold mb-1">Salary Usually Paid By</label>
                   <select
                     value={empForm.payment_method}
                     onChange={(e) => setEmpForm((p) => ({ ...p, payment_method: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
                     <option value="cash">Cash</option>
-                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="bank_transfer">Bank</option>
                     <option value="mobile_wallet">Mobile Wallet (JazzCash / Easypaisa)</option>
                     <option value="cheque">Cheque</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Bank / Wallet Name</label>
+                  <label className="block font-semibold mb-1">Bank / Wallet Name (if any)</label>
                   <input
                     type="text"
                     value={empForm.bank_name}
@@ -2333,15 +2538,15 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Employment Status</label>
+                  <label className="block font-semibold mb-1">Working or Not</label>
                   <select
                     value={empForm.status}
                     onChange={(e) => setEmpForm((p) => ({ ...p, status: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
-                    <option value="active">Active</option>
+                    <option value="active">Working</option>
                     <option value="on_leave">On Leave</option>
-                    <option value="inactive">Inactive</option>
+                    <option value="inactive">Not Working</option>
                   </select>
                 </div>
               </div>
@@ -2362,8 +2567,8 @@ export default function HrPayrollCenter() {
                   {savingEmployee
                     ? "Saving..."
                     : editingEmployee
-                    ? "Update Employee"
-                    : "Create Employee"}
+                    ? "Save Changes"
+                    : "Add Employee"}
                 </button>
               </div>
             </form>
@@ -2371,50 +2576,60 @@ export default function HrPayrollCenter() {
         </div>
       )}
 
-      {/* MODAL 2: STAFF ADVANCE / REPAYMENT */}
-      {advanceModalOpen && (
-        <div ref={advanceModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Staff advance or repayment" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
+      {/* MODAL: GIVE ADVANCE / REPAYMENT / EDIT ADVANCE */}
+      {advanceModalOpen && (() => {
+        const source = PAYMENT_SOURCES.find((x) => x.value === advanceForm.payment_source) || PAYMENT_SOURCES[0];
+        const sourceAccounts = matchingTreasuryAccounts(treasuryAccounts, source.method);
+        const selectedAccount = sourceAccounts.find((a) => String(a.id) === String(advanceForm.account_id)) || null;
+        const giving = advanceForm.type === "advance";
+        return (
+        <div ref={advanceModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={editingAdvance ? "Change advance money" : giving ? "Give advance" : "Money returned"} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {advanceForm.type === "advance"
-                  ? "Disburse Staff Salary Advance (Kharcha)"
-                  : "Record Staff Advance Repayment"}
+                {editingAdvance
+                  ? `Edit ${giving ? "Money Given" : "Money Returned"}${editingAdvance.advance_number ? ` — ${editingAdvance.advance_number}` : ""}`
+                  : giving
+                  ? "Give Advance / Add Money"
+                  : "Money Returned"}
               </h3>
               <button
                 type="button"
-                onClick={() => setAdvanceModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 cursor-pointer"
+                onClick={() => { setAdvanceModalOpen(false); setEditingAdvance(null); }}
+                className="p-1 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close"
               >
                 <XMarkIcon className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveAdvance} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold mb-1">Transaction Type</label>
-                <select
-                  value={advanceForm.type}
-                  onChange={(e) => setAdvanceForm((p) => ({ ...p, type: e.target.value }))}
-                  className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-semibold"
-                >
-                  <option value="advance">Disburse Salary Advance / Loan to Staff</option>
-                  <option value="repayment">Receive Direct Cash/Bank Repayment from Staff</option>
-                </select>
-              </div>
+              {!editingAdvance && (
+                <div>
+                  <label className="block font-semibold mb-1">What is happening?</label>
+                  <select
+                    value={advanceForm.type}
+                    onChange={(e) => setAdvanceForm((prev) => ({ ...prev, type: e.target.value }))}
+                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-semibold"
+                  >
+                    <option value="advance">Give advance money</option>
+                    <option value="repayment">Employee returns money</option>
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block font-semibold mb-1">Employee *</label>
                 <select
                   required
                   value={advanceForm.employee_id}
-                  onChange={(e) => setAdvanceForm((p) => ({ ...p, employee_id: e.target.value }))}
+                  onChange={(e) => setAdvanceForm((prev) => ({ ...prev, employee_id: e.target.value }))}
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 >
-                  <option value="">-- Select Employee --</option>
+                  <option value="">-- Choose Employee --</option>
                   {employees.map((emp) => (
                     <option key={emp.id} value={emp.id}>
-                      {emp.name} ({emp.employee_code}) — Current Advance: {fmtCurrency(emp.advance_balance)}
+                      {emp.name} ({emp.employee_code}) — still to return: {fmtCurrency(emp.advance_balance)}
                     </option>
                   ))}
                 </select>
@@ -2422,90 +2637,146 @@ export default function HrPayrollCenter() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Amount *</label>
+                  <label className="block font-semibold mb-1">Money Amount *</label>
                   <input
                     type="number"
                     step="any"
                     min="1"
                     required
                     value={advanceForm.amount}
-                    onChange={(e) => setAdvanceForm((p) => ({ ...p, amount: e.target.value }))}
+                    onChange={(e) => setAdvanceForm((prev) => ({ ...prev, amount: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-mono font-bold"
                   />
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Date</label>
-                  <ModernDatePicker size="h9" value={advanceForm.date} onChange={(v) => setAdvanceForm((p) => ({ ...p, date: v }))} />
+                  <ModernDatePicker size="h9" value={advanceForm.date} onChange={(v) => setAdvanceForm((prev) => ({ ...prev, date: v }))} />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold mb-1">Payment Method</label>
-                  <select
-                    value={advanceForm.payment_method}
-                    onChange={(e) =>
-                      setAdvanceForm((p) => ({
-                        ...p,
-                        payment_method: e.target.value,
-                        account_id: defaultTreasuryAccountId(treasuryAccounts, e.target.value),
-                        cheque_status: "pending",
-                      }))
-                    }
-                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
-                  >
-                    <option value="cash">Cash</option>
-                    <option value="bank_transfer">Bank Transfer</option>
-                    <option value="mobile_wallet">Mobile Wallet</option>
-                    <option value="cheque">Cheque</option>
-                  </select>
+              <fieldset>
+                <legend className="block font-semibold mb-1.5">
+                  {giving ? "Money comes from *" : "Money goes into *"}
+                </legend>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Money from or to">
+                  {PAYMENT_SOURCES.map((src) => {
+                    const checked = advanceForm.payment_source === src.value;
+                    return (
+                      <label
+                        key={src.value}
+                        className={`flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer ${
+                          checked
+                            ? "border-blue-600 bg-blue-50 dark:bg-blue-950/40 ring-1 ring-blue-600"
+                            : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="advance-payment-source"
+                          value={src.value}
+                          checked={checked}
+                          onChange={() => handleAdvanceSourceChange(src.value)}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="block font-bold text-slate-900 dark:text-white">{src.label}</span>
+                          {src.value === "cash_drawer" && (
+                            <span className="block text-[11px] text-slate-600 dark:text-slate-300">
+                              Money there: <strong className="font-mono">{cashAccount ? fmtCurrency(cashAccount.current_balance) : "—"}</strong>
+                            </span>
+                          )}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
+              </fieldset>
+
+              {source.value === "cash_drawer" ? (
+                <p className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+                  Cash Drawer and Cash in Hand are the <strong>same cash</strong> — one money
+                  {cashAccount ? <> (<strong className="font-mono">{fmtCurrency(cashAccount.current_balance)}</strong>)</> : null}.{" "}
+                  {giving
+                    ? "This money will be cut from the cash drawer."
+                    : "This money will go back into the cash drawer."}
+                </p>
+              ) : (
                 <div>
-                  <label className="block font-semibold mb-1">Treasury Account</label>
+                  <label className="block font-semibold mb-1">
+                    {source.value === "cheque" ? "Cheque is from which bank? *" : `Which ${source.label.toLowerCase()}? *`}
+                  </label>
                   <select
+                    required
                     value={advanceForm.account_id}
-                    onChange={(e) => setAdvanceForm((p) => ({ ...p, account_id: e.target.value }))}
+                    onChange={(e) => setAdvanceForm((prev) => ({ ...prev, account_id: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
-                    <option value="">Default Account for Method</option>
-                    {matchingTreasuryAccounts(treasuryAccounts, advanceForm.payment_method).map((acc) => (
+                    <option value="">-- Select {source.label} --</option>
+                    {sourceAccounts.map((acc) => (
                       <option key={acc.id} value={acc.id}>
-                        {acc.name} ({fmtCurrency(acc.current_balance)})
+                        {acc.name} — Balance {fmtCurrency(acc.current_balance)}
                       </option>
                     ))}
                   </select>
+                  {sourceAccounts.length === 0 ? (
+                    <p className="mt-1 text-rose-700 dark:text-rose-300 font-semibold">
+                      No {source.label.toLowerCase()} added yet. Add it in Accounts first, or choose Cash Drawer.
+                    </p>
+                  ) : selectedAccount ? (
+                    <p className="mt-1 text-slate-600 dark:text-slate-300">
+                      {selectedAccount.name} balance: <strong className="font-mono">{fmtCurrency(selectedAccount.current_balance)}</strong>
+                      {giving ? " — this money will be cut from it." : " — this money will go into it."}
+                    </p>
+                  ) : null}
                 </div>
-              </div>
+              )}
 
-              {advanceForm.payment_method === "cheque" && (
-                <div>
-                  <label className="block font-semibold mb-1">Cheque Status</label>
-                  <select
-                    value={advanceForm.cheque_status}
-                    onChange={(e) => setAdvanceForm((p) => ({ ...p, cheque_status: e.target.value }))}
-                    className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
-                  >
-                    <option value="pending">Pending — no money moves until cleared</option>
-                    <option value="cleared">Cleared — move money now</option>
-                  </select>
+              {source.value === "cheque" && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold mb-1">Cheque Cleared or Not?</label>
+                    <select
+                      value={advanceForm.cheque_status}
+                      onChange={(e) => setAdvanceForm((prev) => ({ ...prev, cheque_status: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
+                    >
+                      <option value="pending">Not cleared yet — money will not move</option>
+                      <option value="cleared">Cleared — move money now</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Cheque No. (if any)</label>
+                    <input
+                      type="text"
+                      value={advanceForm.reference_number}
+                      onChange={(e) => setAdvanceForm((prev) => ({ ...prev, reference_number: e.target.value }))}
+                      className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 font-mono"
+                    />
+                  </div>
                 </div>
               )}
 
               <div>
-                <label className="block font-semibold mb-1">Description / Remarks</label>
+                <label className="block font-semibold mb-1">Note</label>
                 <input
                   type="text"
-                  placeholder="e.g. Mid-month salary advance"
+                  placeholder="e.g. Kharcha money"
                   value={advanceForm.description}
-                  onChange={(e) => setAdvanceForm((p) => ({ ...p, description: e.target.value }))}
+                  onChange={(e) => setAdvanceForm((prev) => ({ ...prev, description: e.target.value }))}
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 />
               </div>
 
+              {editingAdvance && (
+                <p className="text-slate-600 dark:text-slate-300">
+                  Saving will correct the money and the employee's still-to-return amount.
+                </p>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-700">
                 <button
                   type="button"
-                  onClick={() => setAdvanceModalOpen(false)}
+                  onClick={() => { setAdvanceModalOpen(false); setEditingAdvance(null); }}
                   className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 font-semibold cursor-pointer"
                 >
                   Cancel
@@ -2515,25 +2786,26 @@ export default function HrPayrollCenter() {
                   disabled={savingAdvance}
                   className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {savingAdvance ? "Saving..." : "Save Transaction"}
+                  {savingAdvance ? "Saving..." : editingAdvance ? "Save Changes" : giving ? "Give Advance" : "Save Money Returned"}
                 </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 3: ADJUST UNPAID PAYSLIP */}
       {editingPayslip && (
-        <div ref={payslipEditModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Adjust unpaid payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={payslipEditModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Change salary" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Adjust Payslip — {editingPayslip.employee?.name}
+                  Change Salary — {editingPayslip.employee?.name}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Outstanding Advance Balance: {fmtCurrency(editingPayslip.employee?.advance_balance)}
+                  Advance money still to return: {fmtCurrency(editingPayslip.employee?.advance_balance)}
                 </p>
               </div>
               <button
@@ -2548,7 +2820,7 @@ export default function HrPayrollCenter() {
             <form onSubmit={handleSavePayslipEdit} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Basic Salary</label>
+                  <label className="block font-semibold mb-1">Fixed Salary</label>
                   <input
                     type="number"
                     step="any"
@@ -2561,7 +2833,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Allowances</label>
+                  <label className="block font-semibold mb-1">Extra Money</label>
                   <input
                     type="number"
                     step="any"
@@ -2574,7 +2846,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Overtime Pay</label>
+                  <label className="block font-semibold mb-1">Extra Hours Money</label>
                   <input
                     type="number"
                     step="any"
@@ -2600,7 +2872,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Target Bonus</label>
+                  <label className="block font-semibold mb-1">Extra Bonus (sale goal done)</label>
                   <input
                     type="number"
                     step="any"
@@ -2613,7 +2885,7 @@ export default function HrPayrollCenter() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Other Special Bonus</label>
+                  <label className="block font-semibold mb-1">Other Bonus</label>
                   <input
                     type="number"
                     step="any"
@@ -2627,7 +2899,7 @@ export default function HrPayrollCenter() {
                 </div>
                 <div>
                   <label className="block font-semibold mb-1 text-rose-600">
-                    Absence Deduction
+                    Absent Money Cut
                   </label>
                   <input
                     type="number"
@@ -2642,7 +2914,7 @@ export default function HrPayrollCenter() {
                 </div>
                 <div>
                   <label className="block font-semibold mb-1 text-amber-600">
-                    Advance Recovery Deduction
+                    Advance Money Cut From Salary
                   </label>
                   <input
                     type="number"
@@ -2659,7 +2931,7 @@ export default function HrPayrollCenter() {
               </div>
 
               <div>
-                <label className="block font-semibold mb-1">Payslip Notes</label>
+                <label className="block font-semibold mb-1">Note</label>
                 <input
                   type="text"
                   value={payslipForm.notes}
@@ -2681,7 +2953,7 @@ export default function HrPayrollCenter() {
                   disabled={savingPayslip}
                   className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {savingPayslip ? "Saving..." : "Update Payslip"}
+                  {savingPayslip ? "Saving..." : "Save Salary Changes"}
                 </button>
               </div>
             </form>
@@ -2691,13 +2963,13 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 4: PAY SINGLE PAYSLIP OR PAY ALL RUN */}
       {(payingPayslip || payAllRunModal) && (
-        <div ref={payModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pay payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={payModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pay salary" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-3">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {payingPayslip
-                  ? `Disburse Payslip — ${payingPayslip.employee?.name}`
-                  : `Disburse All Unpaid Payslips (${payAllRunModal?.period_month})`}
+                  ? `Pay Salary — ${payingPayslip.employee?.name}`
+                  : `Pay Salary to All (${payAllRunModal?.period_month})`}
               </h3>
               <button
                 type="button"
@@ -2718,22 +2990,22 @@ export default function HrPayrollCenter() {
               {payingPayslip && (
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1">
                   <div className="flex justify-between">
-                    <span>Gross Earnings:</span>
+                    <span>Total salary before money cut:</span>
                     <strong className="font-mono">{fmtCurrency(payingPayslip.gross_earnings)}</strong>
                   </div>
                   <div className="flex justify-between text-amber-600">
-                    <span>Staff Advance Recovery:</span>
+                    <span>Advance money cut:</span>
                     <strong className="font-mono">-{fmtCurrency(payingPayslip.advance_deduction)}</strong>
                   </div>
                   <div className="flex justify-between text-sm font-bold text-emerald-700 dark:text-emerald-300 pt-1 border-t border-emerald-200 dark:border-emerald-800">
-                    <span>Net Salary Payout:</span>
+                    <span>Salary to give:</span>
                     <span className="font-mono">{fmtCurrency(payingPayslip.net_payable)}</span>
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="block font-semibold mb-1">Disbursement Method</label>
+                <label className="block font-semibold mb-1">Pay Salary By</label>
                 <select
                   value={payForm.payment_method}
                   onChange={(e) =>
@@ -2746,21 +3018,21 @@ export default function HrPayrollCenter() {
                   }
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 >
-                  <option value="cash">Cash (Deducts from Cash in Hand / Drawer)</option>
-                  <option value="bank_transfer">Bank Transfer</option>
+                  <option value="cash">Cash Drawer (money cut from drawer)</option>
+                  <option value="bank_transfer">Bank</option>
                   <option value="mobile_wallet">Mobile Wallet</option>
                   <option value="cheque">Cheque</option>
                 </select>
               </div>
 
               <div>
-                <label className="block font-semibold mb-1">Treasury Account</label>
+                <label className="block font-semibold mb-1">Which Account?</label>
                 <select
                   value={payForm.account_id}
                   onChange={(e) => setPayForm((p) => ({ ...p, account_id: e.target.value }))}
                   className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                 >
-                  <option value="">Default Account for Method</option>
+                  <option value="">Usual account</option>
                   {matchingTreasuryAccounts(treasuryAccounts, payForm.payment_method).map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name} ({fmtCurrency(acc.current_balance)})
@@ -2771,20 +3043,20 @@ export default function HrPayrollCenter() {
 
               {payForm.payment_method === "cheque" && (
                 <div>
-                  <label className="block font-semibold mb-1">Cheque Status</label>
+                  <label className="block font-semibold mb-1">Cheque Cleared or Not?</label>
                   <select
                     value={payForm.cheque_status}
                     onChange={(e) => setPayForm((p) => ({ ...p, cheque_status: e.target.value }))}
                     className="w-full h-9 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900"
                   >
-                    <option value="pending">Pending — no money moves until cleared from Expenses</option>
-                    <option value="cleared">Cleared — withdraw from bank now</option>
+                    <option value="pending">Not cleared yet — money will not move</option>
+                    <option value="cleared">Cleared — cut money from bank now</option>
                   </select>
                 </div>
               )}
 
               <div>
-                <label className="block font-semibold mb-1">Payment Date</label>
+                <label className="block font-semibold mb-1">Salary Date</label>
                 <ModernDatePicker size="h9" value={payForm.date} onChange={(v) => setPayForm((p) => ({ ...p, date: v }))} />
               </div>
 
@@ -2804,7 +3076,7 @@ export default function HrPayrollCenter() {
                   disabled={processingPayment}
                   className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {processingPayment ? "Processing..." : "Confirm & Disburse Salary"}
+                  {processingPayment ? "Paying..." : "Pay Salary"}
                 </button>
               </div>
             </form>
@@ -2814,10 +3086,10 @@ export default function HrPayrollCenter() {
 
       {/* MODAL 5: PRINTABLE PAYSLIP VIEW */}
       {printingPayslip && (
-        <div ref={printPayslipModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Employee payslip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div ref={printPayslipModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Salary slip" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white text-slate-900 rounded-2xl max-w-xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 print:hidden">
-              <h3 className="text-base font-bold">Employee Payslip ({printingPayslip.period_month})</h3>
+              <h3 className="text-base font-bold">Salary Slip ({printingPayslip.period_month})</h3>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -2825,7 +3097,7 @@ export default function HrPayrollCenter() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer"
                 >
                   <PrintIcon className="w-4 h-4" />
-                  <span>Print Payslip</span>
+                  <span>Print Salary Slip</span>
                 </button>
                 <button
                   type="button"
@@ -2840,9 +3112,9 @@ export default function HrPayrollCenter() {
             <div className="border border-slate-300 rounded-xl p-4 sm:p-5 space-y-4 text-xs">
               <div className="flex flex-wrap justify-between items-start gap-2 border-b border-slate-200 pb-3">
                 <div>
-                  <h2 className="text-lg font-extrabold tracking-tight">SALARY & COMMISSION SLIP</h2>
+                  <h2 className="text-lg font-extrabold tracking-tight">SALARY SLIP</h2>
                   <p className="text-slate-500">
-                    Payroll Run: <strong>{printingPayslip.run_number}</strong> • Period:{" "}
+                    Salary List No.: <strong>{printingPayslip.run_number}</strong> • Month:{" "}
                     <strong>{printingPayslip.period_month}</strong>
                   </p>
                 </div>
@@ -2853,7 +3125,7 @@ export default function HrPayrollCenter() {
                       : "bg-amber-100 text-amber-800"
                   }`}
                 >
-                  {printingPayslip.payment_status}
+                  {paidLabel(printingPayslip.payment_status)}
                 </span>
               </div>
 
@@ -2863,18 +3135,18 @@ export default function HrPayrollCenter() {
                   <strong>{printingPayslip.employee?.name}</strong>
                 </div>
                 <div>
-                  <span className="text-slate-500">Code:</span>{" "}
+                  <span className="text-slate-500">Employee No.:</span>{" "}
                   <strong className="font-mono">{printingPayslip.employee?.employee_code}</strong>
                 </div>
                 <div>
-                  <span className="text-slate-500">Designation:</span>{" "}
+                  <span className="text-slate-500">Job / Post:</span>{" "}
                   <strong>{printingPayslip.employee?.designation}</strong>
                 </div>
                 <div>
                   <span className="text-slate-500">Attendance:</span>{" "}
                   <strong>
                     {printingPayslip.present_days} Present / {printingPayslip.absent_days} Absent /{" "}
-                    {printingPayslip.overtime_hours}h OT
+                    {printingPayslip.overtime_hours} extra hours
                   </strong>
                 </div>
               </div>
@@ -2882,18 +3154,18 @@ export default function HrPayrollCenter() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <div className="font-bold uppercase text-[10px] text-emerald-700 border-b pb-1">
-                    Earnings & Incentives
+                    Money Added
                   </div>
                   <div className="flex justify-between">
-                    <span>Basic Salary</span>
+                    <span>Fixed Salary</span>
                     <span className="font-mono">{fmtCurrency(printingPayslip.basic_salary)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Fixed Allowances</span>
+                    <span>Extra Money</span>
                     <span className="font-mono">{fmtCurrency(printingPayslip.allowances)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Overtime Pay</span>
+                    <span>Extra Hours Money</span>
                     <span className="font-mono">{fmtCurrency(printingPayslip.overtime_pay)}</span>
                   </div>
                   <div className="flex justify-between">
@@ -2901,7 +3173,7 @@ export default function HrPayrollCenter() {
                     <span className="font-mono">{fmtCurrency(printingPayslip.sales_commission)}</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Target & Special Bonus</span>
+                    <span>Bonus</span>
                     <span className="font-mono">
                       {fmtCurrency(
                         Number(printingPayslip.target_bonus || 0) +
@@ -2910,39 +3182,39 @@ export default function HrPayrollCenter() {
                     </span>
                   </div>
                   <div className="flex justify-between font-bold border-t pt-1">
-                    <span>Gross Earnings</span>
+                    <span>Total Before Money Cut</span>
                     <span className="font-mono">{fmtCurrency(printingPayslip.gross_earnings)}</span>
                   </div>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="font-bold uppercase text-[10px] text-rose-700 border-b pb-1">
-                    Deductions & Recoveries
+                    Money Cut
                   </div>
                   <div className="flex justify-between">
-                    <span>Absence Deduction</span>
+                    <span>Absent Money Cut</span>
                     <span className="font-mono">
                       {fmtCurrency(printingPayslip.absence_deduction)}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Late / Fine Deduction</span>
+                    <span>Late / Fine Money Cut</span>
                     <span className="font-mono">
                       {fmtCurrency(printingPayslip.late_or_fine_deduction)}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Advance Loan Recovery</span>
+                    <span>Advance Money Cut</span>
                     <span className="font-mono">
                       {fmtCurrency(printingPayslip.advance_deduction)}
                     </span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Other Deduction</span>
+                    <span>Other Money Cut</span>
                     <span className="font-mono">{fmtCurrency(printingPayslip.other_deduction)}</span>
                   </div>
                   <div className="flex justify-between font-bold border-t pt-1">
-                    <span>Total Deductions</span>
+                    <span>Total Money Cut</span>
                     <span className="font-mono">
                       {fmtCurrency(printingPayslip.total_deductions)}
                     </span>
@@ -2951,20 +3223,150 @@ export default function HrPayrollCenter() {
               </div>
 
               <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900 text-white text-sm font-bold">
-                <span>NET TAKE-HOME PAYABLE</span>
+                <span>SALARY TO GIVE</span>
                 <span className="font-mono text-base">
                   {fmtCurrency(printingPayslip.net_payable)}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-8 pt-6 text-center text-[11px] text-slate-500">
-                <div className="border-t border-slate-300 pt-1">Employer / Manager Signature</div>
-                <div className="border-t border-slate-300 pt-1">Employee Signature</div>
+                <div className="border-t border-slate-300 pt-1">Manager Sign</div>
+                <div className="border-t border-slate-300 pt-1">Employee Sign</div>
               </div>
             </div>
           </div>
         </div>
       )}
+      {/* MODAL: EMPLOYEE HISTORY */}
+      {historyEmployee && (() => {
+        const emp = historyData?.employee || historyEmployee;
+        const summary = historyData?.summary || {};
+        const asList = (v) => (Array.isArray(v) ? v : []);
+        const attendance = asList(historyData?.attendance);
+        const empAdvances = asList(historyData?.advances);
+        const empPayroll = asList(historyData?.payroll);
+        const empCommissions = Array.isArray(historyData?.commissions) ? historyData.commissions : historyData?.commissions?.current_month ? [historyData.commissions.current_month] : [];
+        let timeline = asList(historyData?.timeline);
+        if (timeline.length === 0 && historyData) {
+          timeline = [
+            ...attendance.map((r) => ({ date: r.date, type: "Attendance", title: `Attendance — ${String(r.status || "").replace(/_/g, " ")}`, amount: r.fine_amount ? -Number(r.fine_amount) : null, note: r.notes })),
+            ...empAdvances.map((r) => ({ date: r.date, type: r.type === "repayment" ? "Money Returned" : r.type === "payroll_deduction" ? "Advance Cut From Salary" : "Advance Money Given", title: r.description || r.advance_number || "Advance money", amount: r.amount, note: paymentSourceLabel(r) })),
+            ...empPayroll.map((r) => ({ date: r.paid_at || r.date || (r.period_month ? `${r.period_month}-01` : ""), type: "Salary", title: `Salary ${r.period_month || ""} (${r.payment_status || r.status || ""})`, amount: r.net_payable ?? r.net_salary ?? r.amount, note: r.notes })),
+            ...empCommissions.map((r) => ({ date: r.date || r.period_month, type: "Sales Commission", title: "Sales commission", amount: r.commission_earned ?? r.amount ?? r.total_incentive, note: r.formula || r.description })),
+          ].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+        }
+        const humanize = (k) => HISTORY_SUMMARY_LABELS[k] || k.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        const moneyKey = /(salary|advance|commission|bonus|deduction|paid|payable|amount|balance|fine|earning|total_)/i;
+        const summaryEntries = Object.entries(summary).filter(([, v]) => v !== null && v !== undefined && typeof v !== "object");
+        return (
+        <div ref={historyModalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`History of ${emp.name || "employee"}`} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <style>{`@media print { body * { visibility: hidden !important; } .hr-history-print, .hr-history-print * { visibility: visible !important; } .hr-history-print { position: absolute !important; inset: 0 auto auto 0 !important; width: 100% !important; max-height: none !important; overflow: visible !important; background: #fff !important; color: #111 !important; } .hr-history-print .print\\:hidden { display: none !important; } }`}</style>
+          <div className="hr-history-print bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-3xl w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-2xl space-y-4 text-slate-900 dark:text-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-3">
+              <div>
+                <h3 className="text-base font-bold">History — {emp.name}</h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {emp.employee_code}{emp.designation ? ` · ${emp.designation}` : ""}{emp.department ? ` · ${emp.department}` : ""}
+                  {emp.joining_date ? ` · Joined ${String(emp.joining_date).slice(0, 10)}` : ""}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">Attendance, salary, advance money, money cut and commission — new first, old last.</p>
+              </div>
+              <div className="flex items-center gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={loadingHistory || Boolean(historyError)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <PrintIcon className="w-4 h-4" /> Print History
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryEmployee(null)}
+                  className="p-1 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label="Close history"
+                >
+                  <XMarkIcon className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {loadingHistory ? (
+              <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-300">Loading history... please wait</p>
+            ) : historyError ? (
+              <div className="py-6 text-center space-y-3">
+                <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">{historyError}</p>
+                <button type="button" onClick={() => handleOpenHistory(historyEmployee)} className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold cursor-pointer print:hidden">
+                  Try Again
+                </button>
+              </div>
+            ) : (
+              <>
+                {summaryEntries.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                    {summaryEntries.map(([key, value]) => (
+                      <div key={key} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
+                        <span className="block text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">{humanize(key)}</span>
+                        <span className="block font-mono font-bold text-sm mt-0.5">
+                          {typeof value === "number" || /^\d+(\.\d+)?$/.test(String(value))
+                            ? moneyKey.test(key) ? fmtCurrency(value) : Number(value).toLocaleString()
+                            : String(value)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Attendance days saved: {attendance.length}</span>
+                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Advance money entries: {empAdvances.length}</span>
+                  <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">Salary months: {empPayroll.length}</span>
+                  {empCommissions[0] ? (
+                    <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">
+                      Commission this month: {fmtCurrency(empCommissions[0].commission_earned ?? empCommissions[0].total_incentive ?? 0)}
+                      {empCommissions[0].invoices_count !== undefined ? ` (${empCommissions[0].invoices_count} bills, total sale ${fmtCurrency(empCommissions[0].net_sales)})` : ""}
+                    </span>
+                  ) : null}
+                  {summary.attendance_counts && Object.keys(summary.attendance_counts).length > 0 && (
+                    <span className="px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-700">
+                      Attendance: {Object.entries(summary.attendance_counts).map(([k, v]) => `${attendanceLabel(k)} ${v}`).join(" · ")}
+                    </span>
+                  )}
+                  <span className="px-2 py-1 rounded-full bg-amber-100 dark:bg-amber-950/50 text-amber-900 dark:text-amber-200">
+                    Advance still to return: {fmtCurrency(summary.advance_balance ?? summary.outstanding_advance ?? summary.total_outstanding_advances ?? emp.advance_balance ?? 0)}
+                  </span>
+                </div>
+
+                {timeline.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-slate-600 dark:text-slate-300">Nothing saved for this employee yet.</p>
+                ) : (
+                  <ol className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                    {timeline.map((item, i) => {
+                      const date = String(item.date || item.created_at || item.paid_at || "").slice(0, 10);
+                      const kind = item.type || item.category || item.kind || "Entry";
+                      const title = item.title || item.label || item.description || historyKindLabel(String(kind));
+                      const amount = item.amount ?? item.net_payable ?? item.value;
+                      const note = item.note || item.detail || item.details || item.payment_source_label || (item.account?.name ? item.account.name : "");
+                      return (
+                        <li key={item.id || `${date}-${kind}-${i}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 bg-white dark:bg-slate-800 text-xs">
+                          <span className="font-mono text-slate-500 dark:text-slate-400 w-24 shrink-0">{date || "—"}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700 font-bold text-[10px] uppercase">{historyKindLabel(String(kind))}</span>
+                          <span className="font-semibold flex-1 min-w-40">{title}{note && note !== title ? <span className="block font-normal text-slate-600 dark:text-slate-300">{note}</span> : null}</span>
+                          {amount !== null && amount !== undefined && amount !== "" && (
+                            <span className="font-mono font-bold">{Number(amount) < 0 ? "−" : ""}{fmtCurrency(Math.abs(Number(amount)))}</span>
+                          )}
+                          {item.status && <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400">{paidLabel(item.status) === "Paid" || item.status === "paid" ? "Paid" : attendanceLabel(item.status)}</span>}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        );
+      })()}
     </div>
   );
 }

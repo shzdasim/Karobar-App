@@ -2173,7 +2173,7 @@ export const SCREEN_GUIDES = {
     key: "/payments",
     category: "finance",
     title: {
-      en: "Payment Vouchers (Receipts & Disbursements)",
+      en: "Payment Vouchers (Receipts & Payments)",
       ur: "پیمنٹ واؤچرز (وصولی اور ادائیگی کے واؤچرز)",
     },
     section: {
@@ -2441,7 +2441,7 @@ export const SCREEN_GUIDES = {
     key: "/hr-payroll",
     category: "finance",
     title: {
-      en: "HR, Attendance, Monthly Payroll & Sales Commissions",
+      en: "Employees, Attendance, Salary, Advance Money & Sales Commission",
       ur: "ایچ آر (HR)، حاضری، ماہانہ تنخواہ اور سیلز کمیشن سینٹر",
     },
     section: {
@@ -2449,15 +2449,15 @@ export const SCREEN_GUIDES = {
       ur: "فنانس اور اسٹاف مینجمنٹ",
     },
     summary: {
-      en: "Complete staff management suite with 4 integrated modules: Employee Directory & Salary Advances, Daily Attendance Sheet, Monthly Payroll Generation & Salary Disbursement, and Automated Salesperson Commission Ledger.",
+      en: "Simple employee work in one place: employees, attendance, salary, advance money and sales commission.",
       ur: "عملے (Staff) کے انتظام کا مکمل سسٹم جس میں 4 حصے شامل ہیں: (1) ملازمین کا ریکارڈ اور ایڈوانس تنخواہ، (2) روزانہ حاضری (Attendance)، (3) ماہانہ تنخواہ کی تیاری اور ادائیگی (Payroll)، اور (4) سیلز مین کمیشن کا حساب۔",
     },
     features: {
       en: [
-        "Tab 1 — Staff Directory & Advances: register employees, link to system users, set base salary + allowances + commission rules, and issue Salary Advances/Loans.",
-        "Tab 2 — Daily Attendance: mark Present, Late, Half-Day, Absent, Paid Leave, or Holiday for all staff in one click.",
-        "Tab 3 — Monthly Payroll: auto-calculates pro-rated salary, deducts absent days and salary advances, includes earned sales commissions, and disburses net pay from Cash/Bank.",
-        "Tab 4 — Sales Commissions: tracks invoice-level salesperson commissions (% of Net Sales, % of Gross Profit, or Fixed per Invoice) and settles unpaid commissions.",
+        "Employees: add employees, fixed salary, extra money and how to give commission.",
+        "Attendance: mark Present, Late, Half Day, Absent, Paid Leave or Holiday.",
+        "Salary: make the month salary list, see money cut and commission, then pay salary from cash drawer or bank.",
+        "Sales Commission: see commission counted from total sale, profit on sale, or fixed money on every bill. Advance Money: give advance, save money returned, change or delete wrong entry.",
       ],
       ur: [
         "ٹیب 1 — اسٹاف ڈائریکٹری اور ایڈوانس: ملازمین کا نام، عہدہ، بنیادی تنخواہ، الاؤنس اور کمیشن کا اصول درج کریں اور اگر ملازم ایڈوانس (پیشگی رقم) لے تو وہ بھی ریکارڈ کریں۔",
@@ -2468,18 +2468,18 @@ export const SCREEN_GUIDES = {
     },
     steps: {
       en: [
-        "In 'Staff Directory', add your employees with their Basic Salary, Allowances, and Commission structure.",
-        "In 'Attendance', mark daily staff attendance (or use 'Mark All Present').",
-        "At month-end, open 'Monthly Payroll', click Generate Payroll for the month, review net payable salaries, and click Pay/Disburse.",
+        "In Employees, add employees with fixed salary, extra money and how to give commission.",
+        "In Attendance, mark attendance every day (or press Mark Everyone Present).",
+        "At month end, open Salary, press Make Salary List, check salary to give, then press Pay Salary.",
       ],
       ur: [
         "سب سے پہلے 'Directory' ٹیب میں ملازمین کا ریکارڈ اور تنخواہ درج کریں۔",
         "'Attendance' ٹیب میں روزانہ کی حاضری لگائیں۔",
-        "مہینے کے آخر میں 'Payroll' ٹیب کھول کر پورے مہینے کی تنخواہ جنریٹ کریں، ایڈوانس کٹوتی چیک کریں اور تنخواہ ادا (Disburse) کر کے سلپ پرنٹ کریں۔",
+        "مہینے کے آخر میں 'Payroll' ٹیب کھول کر پورے مہینے کی تنخواہ جنریٹ کریں، ایڈوانس کٹوتی چیک کریں اور تنخواہ ادا (Pay) کر کے سلپ پرنٹ کریں۔",
       ],
     },
     impacts: {
-      en: "Salary advances, payroll disbursements, and commission payouts automatically deduct from your chosen Cash/Bank account and post to Operating Expenses & General Ledger.",
+      en: "Advance money and salary money are cut from the cash drawer or bank you choose.",
       ur: "تنخواہ، ایڈوانس اور کمیشن کی ادائیگی خودکار طور پر کیش ڈراور یا بینک سے منہا ہوتی ہے اور دکان کے اخراجات و جنرل لیجر میں شامل ہو جاتی ہے۔",
     },
     shortcuts: [],
@@ -3051,7 +3051,7 @@ export const SCREEN_GUIDES = {
     relatedRoutes: [
       { path: "/users/create", en: "Add New User", ur: "نیا یوزر بنائیں" },
       { path: "/roles", en: "Roles & Permissions", ur: "رولز اور پرمیشنز" },
-      { path: "/hr-payroll", en: "HR & Payroll", ur: "ایچ آر اور پے رول" },
+      { path: "/hr-payroll", en: "Employees, Salary & Advance Money", ur: "ایچ آر اور پے رول" },
     ],
   },
 
@@ -3356,7 +3356,7 @@ export function resolveScreenGuide(pathname = "/dashboard", search = "", hash = 
     if (tab === "payroll") {
       return {
         ...base,
-        subContextBadge: { en: "Active Tab: Monthly Payroll", ur: "فعال ٹیب: ماہانہ پے رول (تنخواہ)" },
+        subContextBadge: { en: "Active Tab: Monthly Salary", ur: "فعال ٹیب: ماہانہ پے رول (تنخواہ)" },
       };
     }
     if (tab === "commissions") {

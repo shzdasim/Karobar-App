@@ -115,7 +115,7 @@ function resolveTxnReference(txn) {
     return { label: `EXP-#${id}`, party: "Shop Expense", url: "/expenses", category: null };
   }
   if (rt === "employee_advance" || rt.endsWith("EmployeeAdvance")) {
-    return { label: `ADV-#${id}`, party: "Staff Advance", url: "/hr-payroll?tab=advances", category: null };
+    return { label: `ADV-#${id}`, party: "Advance Money", url: "/hr-payroll?tab=advances", category: null };
   }
   if (rt === "account_transfer") {
     return { label: id ? `TRF-#${id}` : "Transfer", party: "Treasury Transfer", url: "/accounts", category: null };
@@ -494,7 +494,7 @@ function SessionLedger({
     { key: "cash_return", label: "Customer Refunds", val: summary?.cash_returns ?? pointStats.cash_return.sum, count: pointStats.cash_return.count },
     { key: "supplier_payment", label: "Supplier Payments", val: summary?.supplier_payments ?? pointStats.supplier_payment.sum, count: pointStats.supplier_payment.count },
     { key: "expense", label: "Expenses", val: summary?.expenses ?? pointStats.expense.sum, count: pointStats.expense.count },
-    { key: "staff_advance", label: "Staff Advances", val: summary?.staff_advances ?? pointStats.staff_advance.sum, count: pointStats.staff_advance.count },
+    { key: "staff_advance", label: "Advance Money Given", val: summary?.staff_advances ?? pointStats.staff_advance.sum, count: pointStats.staff_advance.count },
     { key: "cash_out", label: "Cash Removed", val: summary?.manual_cash_out ?? pointStats.cash_out.sum, count: pointStats.cash_out.count },
   ];
 
@@ -1845,7 +1845,7 @@ export default function CashDrawerPage() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-slate-600 dark:text-slate-300">
               <div className={`p-3 rounded-lg border ${isDark ? "border-slate-700 bg-slate-900/40" : "border-slate-200 bg-white"}`}>
                 <div className="font-bold text-emerald-600 dark:text-emerald-400 mb-1">1. Automatic Cash In / Out</div>
-                Whenever you save a <strong>Cash Sale Invoice</strong>, collect <strong>Customer Udhar in Cash</strong>, pay a <strong>Supplier in Cash</strong>, or record a <strong>Cash Expense / Staff Advance</strong> while a shift is open, it is automatically logged here.
+                Whenever you save a <strong>Cash Sale Invoice</strong>, collect <strong>Customer Udhar in Cash</strong>, pay a <strong>Supplier in Cash</strong>, or record a <strong>Cash Expense / Advance Money</strong> while a shift is open, it is automatically logged here.
               </div>
               <div className={`p-3 rounded-lg border ${isDark ? "border-slate-700 bg-slate-900/40" : "border-slate-200 bg-white"}`}>
                 <div className="font-bold text-blue-600 dark:text-blue-400 mb-1">2. Treasury Account Sync</div>

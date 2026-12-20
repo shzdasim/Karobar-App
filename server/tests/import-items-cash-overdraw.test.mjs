@@ -197,7 +197,7 @@ test('sibling guard unchanged: bank-account purchase still blocked on insufficie
     body: piPayload({ payment_method: 'bank_transfer', account_id: bankId }),
   });
   assert.equal(r.status, 422, JSON.stringify(r.json).slice(0, 300));
-  assert.match(r.json.message || '', /Insufficient balance/);
+  assert.match(r.json.message || '', /Not enough money/);
   assert.equal(Number(dbq('SELECT COUNT(*) FROM purchase_invoices;')), before);
   assert.equal(Number(dbq(`SELECT current_balance FROM accounts WHERE id = ${bankId};`)), 100);
 });
