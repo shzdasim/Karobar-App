@@ -145,6 +145,9 @@ let openSidebarInNewTab = false;
 let manualUpdateCheck = false;
 let updatePopupView = null;
 let updatePopupVisible = false;
+let updatePopupReady = false;
+let updatePopupCreating = null;
+let lastUpdateStatusPayload = null;
 let lastUpdateInfo = null;
 let pendingPatchManifest = null;
 let pendingFullInstaller = null;
@@ -1538,16 +1541,52 @@ function buildApplicationMenu() {
 // ---- Differential Auto-Updater (electron-updater) ----
 
 function sendUpdateStatus(payload) {
+  lastUpdateStatusPayload = payload;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('updater:status', payload);
   }
-  if (updatePopupView && !updatePopupView.webContents.isDestroyed()) {
+  if (updatePopupView && updatePopupReady && !updatePopupView.webContents.isDestroyed()) {
     updatePopupView.webContents.send('updater:status', payload);
   }
 }
 
+// Perf Batch 1: the updater popup renderer (~30-50 MB) used to be
+// created and awaited on every launch even though it stays invisible
+// unless an update exists. Create it lazily on first show; the latest
+// status payload is replayed once it has loaded.
+function ensureUpdatePopup() {
+  if (updatePopupView || updatePopupCreating) return updatePopupCreating;
+  if (!mainWindow || mainWindow.isDestroyed()) return null;
+  const paths = getRuntimePaths();
+  updatePopupCreating = (async () => {
+    const view = new WebContentsView({
+      webPreferences: {
+        preload: path.join(paths.updaterPopupDir, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    view.setBackgroundColor('#00000000');
+    view.setVisible(false);
+    updatePopupView = view;
+    mainWindow.contentView.addChildView(view);
+    await view.webContents.loadFile(path.join(paths.updaterPopupDir, 'index.html'));
+    updatePopupReady = true;
+    if (lastUpdateStatusPayload && !view.webContents.isDestroyed()) {
+      view.webContents.send('updater:status', lastUpdateStatusPayload);
+    }
+    layoutActiveTab();
+  })().catch((err) => {
+    console.warn('[updater] popup create failed:', err?.message || err);
+    updatePopupView = null;
+    updatePopupReady = false;
+  }).finally(() => { updatePopupCreating = null; });
+  return updatePopupCreating;
+}
+
 function showUpdatePopup(visible) {
   updatePopupVisible = Boolean(visible);
+  if (updatePopupVisible) ensureUpdatePopup();
   layoutActiveTab();
 }
 
@@ -1881,6 +1920,8 @@ async function openMainWindow(config) {
     activeTabId = null;
     updatePopupView = null;
     updatePopupVisible = false;
+    updatePopupReady = false;
+    updatePopupCreating = null;
     mainWindow = null;
   });
 
@@ -1888,17 +1929,8 @@ async function openMainWindow(config) {
   attachShortcuts(mainWindow.webContents);
   await mainWindow.loadFile(path.join(paths.shellDir, 'index.html'));
 
-  updatePopupView = new WebContentsView({
-    webPreferences: {
-      preload: path.join(paths.updaterPopupDir, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-  updatePopupView.setBackgroundColor('#00000000');
-  updatePopupView.setVisible(false);
-  mainWindow.contentView.addChildView(updatePopupView);
-  await updatePopupView.webContents.loadFile(path.join(paths.updaterPopupDir, 'index.html'));
+  // Updater popup renderer is created lazily by ensureUpdatePopup()
+  // only when an update actually needs showing (perf Batch 1).
 
   buildApplicationMenu();
   createTab('/');

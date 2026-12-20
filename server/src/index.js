@@ -30,6 +30,8 @@ app.use(cors({
     return callback(null, false);
   },
 }));
+// Perf Batch 1: gzip JSON/text/JS/CSS responses (built-in zlib).
+app.use(require('./compression').compression);
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // Forms that carry a file (brand logo, product image, imports) submit as
@@ -228,21 +230,47 @@ const hasBuild = fs.existsSync(manifestPath);
 
 // Build the SPA shell HTML from the Vite manifest (asset hashes stay correct
 // across rebuilds). Mirrors resources/views/index.blade.php's @vite output.
+// Perf Batch 1: cache the rendered shell keyed by manifest mtime+size
+// (was: sync read + parse of the ~140 KB manifest on EVERY SPA
+// navigation), and modulepreload the entry's static imports so vendor/
+// react download in parallel instead of a serial waterfall.
+let spaHtmlCache = { key: null, html: null };
 function spaHtml() {
+  let cacheKey = 'none';
+  try {
+    const st = fs.statSync(manifestPath);
+    cacheKey = `${st.mtimeMs}:${st.size}`;
+  } catch (_) { /* no build yet */ }
+  if (spaHtmlCache.key === cacheKey && spaHtmlCache.html) return spaHtmlCache.html;
   let cssFile = null;
   let jsFile = null;
+  let preloadFiles = [];
+  let entryCss = [];
   try {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     const cssEntry = manifest['resources/css/app.css'];
     const jsEntry = manifest['resources/js/app.jsx'];
     if (cssEntry) cssFile = cssEntry.file;
-    if (jsEntry) jsFile = jsEntry.file;
+    if (jsEntry) {
+      jsFile = jsEntry.file;
+      preloadFiles = (jsEntry.imports || [])
+        .map((k) => manifest[k] && manifest[k].file)
+        .filter(Boolean);
+      entryCss = jsEntry.css || [];
+    }
   } catch (e) {
     console.error('[spa] could not read manifest:', e.message);
   }
   const cssTag = cssFile ? `    <link rel="stylesheet" href="/build/${cssFile}">\n` : '';
+  const entryCssTags = entryCss
+    .filter((f) => f !== cssFile)
+    .map((f) => `    <link rel="stylesheet" href="/build/${f}">\n`)
+    .join('');
+  const preloadTags = preloadFiles
+    .map((f) => `    <link rel="modulepreload" href="/build/${f}">\n`)
+    .join('');
   const jsTag = jsFile ? `    <script type="module" src="/build/${jsFile}"></script>\n` : '';
-  return `<!DOCTYPE html>
+  const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="utf-8">
@@ -263,11 +291,13 @@ function spaHtml() {
       #app { min-height: 100dvh; display: flex; align-items: center; justify-content: center; }
       .boot-loading { color: #64748b; font-size: 15px; }
     </style>
-${cssTag}</head>
+${cssTag}${entryCssTags}${preloadTags}</head>
 <body>
     <div id="app"><div class="boot-loading">Loading Karobar App&hellip;</div></div>
 ${jsTag}</body>
 </html>`;
+  spaHtmlCache = { key: cacheKey, html };
+  return html;
 }
 
 // Vite assets live under public/build/assets

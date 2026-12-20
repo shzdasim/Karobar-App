@@ -11,8 +11,7 @@
 //
 // The watcher is env-gated through bookerFirebase: when no service-account
 // key is configured it simply does not start, and the server boots normally.
-const { FieldValue } = require('firebase-admin/firestore');
-const { ensureDb } = require('./bookerFirebase');
+const { ensureDb, getFieldValue } = require('./bookerFirebase');
 const { processClaim, audit } = require('./bookerPairing');
 const bookerMailboxApi = require('./bookerMailboxApi');
 
@@ -28,7 +27,7 @@ async function handleClaim(docSnap) {
   // a document that was already handled).
   const fresh = await doc.get();
   if (!fresh.exists || fresh.data().status !== 'pending') return;
-  await doc.update({ status: 'processing', processed_at: FieldValue.serverTimestamp() });
+  await doc.update({ status: 'processing', processed_at: getFieldValue().serverTimestamp() });
   let result;
   try {
     result = await processClaim({
@@ -55,7 +54,7 @@ async function handleClaim(docSnap) {
       business_name: result.business_name,
       scope: result.scope,
       scope_does_not_include: result.scope_does_not_include,
-      paired_at: FieldValue.serverTimestamp(),
+      paired_at: getFieldValue().serverTimestamp(),
     });
     console.log(`[booker] claim paired: device ${data.device_id} → booker ${result.booker.name} (pairing ${result.pairing_id})`);
   } else {

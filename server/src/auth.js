@@ -260,11 +260,33 @@ function touchTerminalSeen(terminal, ip) {
 // req.tokenRow + req.terminal (null unless a valid terminal credential
 // header was presented), and runs the rest of the request inside the
 // actor context so money choke points can stamp user + terminal.
+// Auth-once (perf Batch 1): ~30 routers mount at bare /api and each runs
+// router.use(authMiddleware) even when nothing inside matches, so one
+// request authenticated up to ~26 times (105 SQL queries for settings).
+// The first successful resolution is remembered on the request (keyed by
+// a hash of the exact bearer + terminal credential presented); later
+// fall-through routers reuse it instead of re-querying. Same request,
+// same credentials, same user/terminal — nothing is cached across
+// requests, so revocation/expiry semantics are unchanged.
+const AUTH_RESOLVED = Symbol('karobar.authResolved');
+function authCacheKey(bearer, terminalHeader) {
+  return crypto.createHash('sha256')
+    .update(bearer).update('\0').update(String(terminalHeader || ''))
+    .digest('hex');
+}
+
 async function authMiddleware(req, res, next) {
   try {
     const header = req.headers.authorization || '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!bearer) return res.status(401).json({ message: 'Unauthenticated.' });
+    const cacheKey = authCacheKey(bearer, req.headers[TERMINAL_CREDENTIAL_HEADER]);
+    if (req.user && req[AUTH_RESOLVED] === cacheKey) {
+      return runWithActor(
+        { userId: req.user.id, terminalId: req.terminal ? req.terminal.id : null },
+        () => next()
+      );
+    }
     const row = await findTokenRow(bearer);
     if (!row) return res.status(401).json({ message: 'Unauthenticated.' });
     // Booker device tokens are not web credentials: they work only under
@@ -297,6 +319,7 @@ async function authMiddleware(req, res, next) {
     // why), money does not move.
     req.terminalRefused = terminal && terminal.refused ? terminal : null;
     touchTerminalSeen(req.terminal, req.ip);
+    req[AUTH_RESOLVED] = cacheKey;
     runWithActor(
       { userId: user.id, terminalId: req.terminal ? req.terminal.id : null },
       () => next()

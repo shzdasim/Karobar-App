@@ -26,9 +26,25 @@
 // be a circular import).
 const fs = require('fs');
 const path = require('path');
-const { initializeApp, deleteApp, cert } = require('firebase-admin/app');
-const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { pool } = require('../db');
+
+// Perf Batch 1: firebase-admin is ~half of backend module-load time and
+// was required at boot even when Firebase is disabled. Load it lazily on
+// first actual use (credentials configured / probe / teardown of a live
+// app). Shops without Firebase never pay for it.
+let firebaseAdmin = null;
+function loadFirebaseAdmin() {
+  if (!firebaseAdmin) {
+    firebaseAdmin = {
+      ...require('firebase-admin/app'),
+      ...require('firebase-admin/firestore'),
+    };
+  }
+  return firebaseAdmin;
+}
+function getFieldValue() {
+  return loadFirebaseAdmin().FieldValue;
+}
 
 const APP_NAME = 'booker';
 const UI_KEY_FILENAME = 'booker-firebase-service-account.json';
@@ -253,7 +269,7 @@ function resolveCredentials() {
 async function teardown() {
   if (app) {
     try {
-      await deleteApp(app);
+      await loadFirebaseAdmin().deleteApp(app);
     } catch (_) {
       // Already gone or mid-teardown — the fresh init below decides.
     }
@@ -298,6 +314,7 @@ async function doInit() {
   }
   try {
     await teardown();
+    const { initializeApp, cert, getFirestore } = loadFirebaseAdmin();
     app = initializeApp({ credential: cert(creds.serviceAccount) }, APP_NAME);
     db = getFirestore(app);
     active = { source: creds.source, projectId: creds.projectId, clientEmail: creds.clientEmail };
@@ -554,7 +571,7 @@ async function probeConnection(liveDb = null) {
   try {
     const ref = live.collection(TEST_DOC_COLLECTION).doc(TEST_DOC_ID);
     await ref.set({
-      tested_at: FieldValue.serverTimestamp(),
+      tested_at: getFieldValue().serverTimestamp(),
       project_id: getActiveProjectId(),
       source: getActiveSource(),
     });
@@ -582,6 +599,7 @@ async function testConnection() {
 }
 
 module.exports = {
+  getFieldValue,
   init,
   reconnect,
   ensureDb,
