@@ -52,6 +52,19 @@ function watcherBridge() {
   return bridge && typeof bridge.getStatus === "function" ? bridge : null;
 }
 
+// A patch update delivers electron/shell (this bridge) but NOT
+// electron/main.cjs, so an older installed shell exposes the bridge
+// with no 'watcher:*' handlers behind it. Electron then rejects with
+// "No handler registered for 'watcher:install'". That is a shell too
+// old for the watcher service — say so plainly and disable the
+// buttons instead of showing the raw IPC error.
+function isMissingWatcherHandler(err) {
+  return /No handler registered for 'watcher:/.test(String(err?.message || err || ""));
+}
+
+const WATCHER_SHELL_TOO_OLD =
+  "Desktop shell update needed: this Karobar was updated by patch, which cannot add the watcher service. Install the full City Pharmacy desktop installer, reopen Karobar, then install the watcher here. Until then, leave Karobar open (minimise is fine).";
+
 function normalizeWatcherStatus(raw) {
   if (!raw || typeof raw !== "object") return null;
   const state = String(raw.state || raw.status || "").toLowerCase();
@@ -84,7 +97,9 @@ function WatcherServicePanel({ attached }) {
   const [statusError, setStatusError] = useState(null);
   const [busy, setBusy] = useState(null); // install|start|stop|restart|logs
   const [logs, setLogs] = useState(null); // null = not loaded yet
+  const [shellTooOld, setShellTooOld] = useState(false);
   const bridge = watcherBridge();
+  const bridgeUsable = Boolean(bridge) && !shellTooOld;
 
   const refresh = useCallback(async () => {
     const b = watcherBridge();
@@ -92,8 +107,15 @@ function WatcherServicePanel({ attached }) {
     try {
       setStatus(normalizeWatcherStatus(await b.getStatus()));
       setStatusError(null);
+      setShellTooOld(false);
     } catch (err) {
-      setStatusError(err?.message || "Could not read the watcher service status.");
+      if (isMissingWatcherHandler(err)) {
+        setShellTooOld(true);
+        setStatus(null);
+        setStatusError(null);
+      } else {
+        setStatusError(err?.message || "Could not read the watcher service status.");
+      }
     }
   }, []);
 
@@ -128,7 +150,12 @@ function WatcherServicePanel({ attached }) {
         }[action]);
       }
     } catch (err) {
-      toast.error(err?.message || `Watcher service ${action} failed.`);
+      if (isMissingWatcherHandler(err)) {
+        setShellTooOld(true);
+        toast.error(WATCHER_SHELL_TOO_OLD);
+      } else {
+        toast.error(err?.message || `Watcher service ${action} failed.`);
+      }
     } finally {
       setBusy(null);
       refresh();
@@ -148,7 +175,12 @@ function WatcherServicePanel({ attached }) {
     try {
       setLogs(normalizeWatcherLogs(await getLogs.call(b)));
     } catch (err) {
-      toast.error(err?.message || "Could not read the watcher service logs.");
+      if (isMissingWatcherHandler(err)) {
+        setShellTooOld(true);
+        toast.error(WATCHER_SHELL_TOO_OLD);
+      } else {
+        toast.error(err?.message || "Could not read the watcher service logs.");
+      }
     } finally {
       setBusy(null);
     }
@@ -156,7 +188,7 @@ function WatcherServicePanel({ attached }) {
 
   const installed = status?.installed;
   const running = status?.running;
-  const statusLine = !bridge
+  const statusLine = !bridgeUsable
     ? "Desktop shell update needed / fallback mode"
     : statusError
       ? `Status unavailable — ${statusError}`
@@ -174,7 +206,7 @@ function WatcherServicePanel({ attached }) {
     <button
       type="button"
       className="products-action shrink-0"
-      disabled={!bridge || Boolean(busy) || disabled}
+      disabled={!bridgeUsable || Boolean(busy) || disabled}
       onClick={() => runAction(action)}
     >
       <span>{busy === action ? "Working…" : label}</span>
@@ -211,12 +243,11 @@ function WatcherServicePanel({ attached }) {
           ? "attached to the watcher service — closing Karobar will not pause OTP or orders."
           : "fallback mode — Karobar itself is doing the watching, so closing Karobar pauses OTP and orders until the service is installed and running."}
       </p>
-      {!bridge && (
+      {!bridgeUsable && (
         <p className="font-semibold text-amber-700 dark:text-amber-300" role="alert">
-          Desktop shell update needed / fallback mode: this Karobar build
-          cannot install or control the watcher service yet. Update the
-          desktop app, then install it here. Until then, leave Karobar
-          open (minimise is fine).
+          {shellTooOld
+            ? WATCHER_SHELL_TOO_OLD
+            : "Desktop shell update needed / fallback mode: this Karobar build cannot install or control the watcher service yet. Update the desktop app, then install it here. Until then, leave Karobar open (minimise is fine)."}
         </p>
       )}
       {status?.error && (
@@ -232,7 +263,7 @@ function WatcherServicePanel({ attached }) {
         <button
           type="button"
           className="products-action shrink-0"
-          disabled={!bridge || Boolean(busy)}
+          disabled={!bridgeUsable || Boolean(busy)}
           onClick={refresh}
         >
           <span>Refresh status</span>
@@ -240,7 +271,7 @@ function WatcherServicePanel({ attached }) {
         <button
           type="button"
           className="products-action shrink-0"
-          disabled={!bridge || Boolean(busy)}
+          disabled={!bridgeUsable || Boolean(busy)}
           onClick={loadLogs}
         >
           <span>{busy === "logs" ? "Loading logs…" : logs ? "Refresh logs" : "Show logs"}</span>

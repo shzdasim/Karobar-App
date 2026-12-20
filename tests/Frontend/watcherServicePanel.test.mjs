@@ -30,8 +30,11 @@ test("IPC bridge guarded: absent = desktop shell update needed / fallback mode",
   assert.match(card, /window\.karobarWatcher/);
   assert.match(card, /typeof bridge\.getStatus === "function"/);
   assert.match(card, /Desktop shell update needed \/ fallback mode/);
-  // Buttons disabled without the bridge — never dummy controls.
-  assert.match(card, /disabled=\{!bridge \|\| Boolean\(busy\) \|\| disabled\}/);
+  // Buttons disabled without a usable bridge — never dummy controls.
+  // bridgeUsable also covers the patched-preload/old-shell case where
+  // the bridge exists but main has no 'watcher:*' handler.
+  assert.match(card, /disabled=\{!bridgeUsable \|\| Boolean\(busy\) \|\| disabled\}/);
+  assert.match(card, /No handler registered for 'watcher:/);
 });
 
 test("Install/Start/Stop/Restart + logs tail viewer wired to the bridge", () => {
