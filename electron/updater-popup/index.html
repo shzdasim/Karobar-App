@@ -180,12 +180,16 @@
       if (state.status === 'available') {
         const sizeLabel = state.size ? ` (${fmtMb(state.size)})` : '';
         title.textContent = `Update v${state.version} Available${sizeLabel}`;
-        sub.textContent = 'Lightweight app patch — only updated code is downloaded. Your database stays untouched.';
+        sub.textContent = state.kind === 'full'
+          ? 'Full update — Karobar will download the installer here, then close and install it. Your database stays untouched.'
+          : 'Lightweight app patch — only updated code is downloaded. Your database stays untouched.';
         btnPrimary.textContent = 'Download & Install';
       } else if (state.status === 'downloading') {
         dot.classList.add('downloading');
         title.textContent = `Downloading v${state.version || ''}…`;
-        sub.textContent = 'Downloading update package in background…';
+        sub.textContent = state.kind === 'full'
+          ? 'Downloading the full installer in Karobar… you can keep working.'
+          : 'Downloading update package in background…';
         progressWrap.classList.remove('hidden');
         const pct = Math.max(0, Math.min(100, Math.round(state.percent || 0)));
         progressFill.style.width = `${pct}%`;
@@ -197,9 +201,11 @@
       } else if (state.status === 'downloaded') {
         dot.classList.add('ready');
         title.textContent = `Update v${state.version} Ready`;
-        sub.textContent = 'Download complete. Restart Karobar App now to apply the update.';
+        sub.textContent = state.kind === 'full'
+          ? 'Installer downloaded and verified. Karobar will close and the installer will open.'
+          : 'Download complete. Restart Karobar App now to apply the update.';
         btnPrimary.className = 'btn btn-success';
-        btnPrimary.textContent = 'Restart & Install';
+        btnPrimary.textContent = state.kind === 'full' ? 'Install Now' : 'Restart & Install';
       } else if (state.status === 'error') {
         dot.classList.add('error');
         title.textContent = 'Update Failed';

@@ -19,6 +19,7 @@ const http = require('http');
 const { fork, execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
+const fullInstallerUpdater = require('./fullInstallerUpdater.cjs');
 const { resolveKeepAlive, nextBackendRestart } = require('./keepAlive.cjs');
 const {
   SERVICE_NAME,
@@ -146,6 +147,8 @@ let updatePopupView = null;
 let updatePopupVisible = false;
 let lastUpdateInfo = null;
 let pendingPatchManifest = null;
+let pendingFullInstaller = null;
+let downloadedFullInstallerPath = null;
 let patchReadyToRelaunch = false;
 
 let setupState = {
@@ -1502,6 +1505,54 @@ function showUpdatePopup(visible) {
 }
 
 function startUpdateDownload() {
+  if (pendingFullInstaller) {
+    const installer = pendingFullInstaller;
+    sendUpdateStatus({
+      status: 'downloading',
+      kind: 'full',
+      version: installer.version,
+      percent: 0,
+      transferred: 0,
+      total: installer.size || 0,
+    });
+    showUpdatePopup(true);
+    (async () => {
+      if (!installer.sha256) {
+        installer.sha256 = await fullInstallerUpdater.discoverInstallerSha256(
+          patchUpdater.BUILD_CHANNEL,
+          installer.fileName
+        );
+      }
+      const destDir = path.join(app.getPath('userData'), 'updates');
+      return fullInstallerUpdater.downloadFullInstaller(installer, destDir, (prog) => {
+        sendUpdateStatus({
+          status: 'downloading',
+          kind: 'full',
+          version: installer.version,
+          percent: prog.percent || 0,
+          transferred: prog.transferred || 0,
+          total: prog.total || installer.size || 0,
+        });
+      });
+    })()
+      .then((res) => {
+        downloadedFullInstallerPath = res.filePath;
+        sendUpdateStatus({ status: 'downloaded', kind: 'full', version: installer.version });
+        showUpdatePopup(true);
+      })
+      .catch((err) => {
+        const raw = String(err?.message || err || 'Installer download failed');
+        sendUpdateStatus({
+          status: 'error',
+          kind: 'full',
+          version: installer.version,
+          message: raw.split('\n')[0].slice(0, 220),
+        });
+        showUpdatePopup(true);
+      });
+    return;
+  }
+
   if (pendingPatchManifest) {
     const manifest = pendingPatchManifest;
     sendUpdateStatus({
@@ -1532,6 +1583,13 @@ function startUpdateDownload() {
         sendUpdateStatus({ status: 'error', message: raw.split('\n')[0].slice(0, 220) });
         showUpdatePopup(true);
       });
+    return;
+  }
+
+  if (patchUpdater.BUILD_CHANNEL && patchUpdater.BUILD_CHANNEL.fullAutoUpdate === false) {
+    // Retry after a failed check on the City channel: check again
+    // in-app; never fall through to the public electron-updater.
+    triggerUpdateCheck(true);
     return;
   }
 
@@ -1635,8 +1693,31 @@ async function triggerUpdateCheck(manual = false) {
       showUpdatePopup(true);
       return;
     }
+    if (patchRes.updateAvailable && patchRes.requiresFullShell) {
+      // Full installer required: download it inside the app (progress,
+      // resume, verify, launch, close) — never send the user to GitHub.
+      const installer = fullInstallerUpdater.resolveFullInstaller(
+        patchRes.manifest,
+        patchUpdater.BUILD_CHANNEL
+      );
+      if (installer) {
+        pendingPatchManifest = null;
+        pendingFullInstaller = installer;
+        lastUpdateInfo = { version: installer.version };
+        manualUpdateCheck = false;
+        sendUpdateStatus({
+          status: 'available',
+          kind: 'full',
+          version: installer.version,
+          size: installer.size || 0,
+        });
+        showUpdatePopup(true);
+        return;
+      }
+    }
     if (!patchRes.updateAvailable) {
       pendingPatchManifest = null;
+      pendingFullInstaller = null;
       sendUpdateStatus({ status: 'idle' });
       showUpdatePopup(false);
       if (manual && mainWindow) {
@@ -1658,20 +1739,23 @@ async function triggerUpdateCheck(manual = false) {
   // electron-updater, which resolves the public electron-latest release
   // and would replace this install with the public nodejs build. Patch
   // updates above already use this channel's own manifest; a full-shell
-  // update is a manual download from this channel's release page.
+  // update is downloaded in-app by fullInstallerUpdater above.
   if (patchUpdater.BUILD_CHANNEL && patchUpdater.BUILD_CHANNEL.fullAutoUpdate === false) {
+    // City channel: never electron-updater (public build) and never a
+    // manual GitHub download. Reaching here means the patch check
+    // itself failed, so say that plainly and offer Retry in-app.
     pendingPatchManifest = null;
-    sendUpdateStatus({ status: 'idle' });
-    showUpdatePopup(false);
-    if (manual && mainWindow) {
+    pendingFullInstaller = null;
+    if (manual) {
       manualUpdateCheck = false;
-      dialog.showMessageBox(mainWindow, {
-        type: 'info',
-        title: 'City Pharmacy Channel',
-        message:
-          'No patch update can be applied automatically. Full City Pharmacy desktop installers are published on the city-pharmacy-desktop-latest release page.',
-        detail: patchUpdater.BUILD_CHANNEL.manualDownloadUrl || '',
+      sendUpdateStatus({
+        status: 'error',
+        message: 'Could not check for updates. Check the internet connection and tap Retry.',
       });
+      showUpdatePopup(true);
+    } else {
+      sendUpdateStatus({ status: 'idle' });
+      showUpdatePopup(false);
     }
     return;
   }
@@ -2178,6 +2262,28 @@ ipcMain.handle('updater:action', (_e, action) => {
   if (action === 'download') {
     startUpdateDownload();
   } else if (action === 'install') {
+    if (downloadedFullInstallerPath) {
+      const installerPath = downloadedFullInstallerPath;
+      fullInstallerUpdater
+        .launchInstaller(installerPath)
+        .then(() => {
+          // Installer is running; close Karobar so it can replace the
+          // app files. The watcher service (if installed) is stopped
+          // and restarted by the installer itself.
+          stopBackend();
+          setTimeout(() => app.exit(0), 400).unref?.();
+        })
+        .catch((err) => {
+          sendUpdateStatus({
+            status: 'error',
+            kind: 'full',
+            version: pendingFullInstaller?.version || '',
+            message: `Could not start the installer: ${String(err?.message || err).slice(0, 160)} Tap Retry.`,
+          });
+          showUpdatePopup(true);
+        });
+      return;
+    }
     stopBackend();
     if (patchReadyToRelaunch) {
       app.relaunch();
