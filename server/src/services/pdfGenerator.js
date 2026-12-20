@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const { todayStr } = require('../helpers');
 const { filterZeroTotalsRows } = require('./printTotals');
+const { SOFTWARE_FOOTER, formatDiscPct, hasArabic } = require('./invoicePrintExtras');
 
 // Accent colours mirror SHARE_ACCENTS in routes/printPreviews.js.
 const DESIGN_ACCENTS = {
@@ -109,6 +110,29 @@ function buildSharePdfBuffer(meta, ctx) {
       doc.on('data', (c) => chunks.push(c));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
+
+      // Urdu (Arabic-script) text: Helvetica has no Urdu glyphs and
+      // rendered the shop note as mojibake (Malik's screenshot,
+      // 2026-12-20). Tahoma ships in public/fonts (packaged) and
+      // fontkit shapes it correctly.
+      let urduFont = null;
+      for (const dir of [
+        path.join(__dirname, '..', '..', '..', 'public', 'fonts'),
+        path.join(process.cwd(), 'public', 'fonts'),
+      ]) {
+        try {
+          doc.registerFont('Tahoma-Bold', path.join(dir, 'Tahoma-Bold.ttf'));
+          urduFont = 'Tahoma-Bold';
+          break;
+        } catch { /* try next location */ }
+      }
+      const fontFor = (text) => (urduFont && hasArabic(text) ? urduFont : 'Helvetica-Bold');
+      // Footer note fallback: if Urdu cannot render (font missing),
+      // print the English note instead of garbled text.
+      const readableNote = (note) => {
+        if (!note || urduFont || !hasArabic(note)) return note;
+        return setting.note_en && !hasArabic(setting.note_en) ? setting.note_en : '';
+      };
 
       const pageW = doc.page.width - margin * 2;
       const fontOptScale = opts ? ({ small: 0.92, medium: 1, large: 1.12 }[opts.fontSize] || 1) : 1;
@@ -278,9 +302,9 @@ function buildSharePdfBuffer(meta, ctx) {
       const drawTable = ({ headers, rows, aligns, widths, footer }) => {
         const totalW = widths.reduce((a, b) => a + b, 0);
         const cols = widths.map((w) => (w / totalW) * pageW);
-        const cellPad = isCompact ? 2.5 : 4;
+        const cellPad = isThermal ? 2 : (isCompact ? 2.5 : 4);
         const drawRow = (cells, { bold = false, header = false } = {}) => {
-          doc.font('Helvetica-Bold').fontSize(base - 0.5);
+          doc.font('Helvetica-Bold').fontSize(isThermal ? base - 1 : base - 0.5);
           const heights = cells.map((c, i) => doc.heightOfString(String(c ?? ''), { width: cols[i] - cellPad * 2 }));
           const h = Math.max(...heights, base) + cellPad * 2;
           ensureSpace(h + 2);
@@ -288,6 +312,7 @@ function buildSharePdfBuffer(meta, ctx) {
           if (header) doc.rect(margin, y, pageW, h).fill(accent);
           let x = margin;
           cells.forEach((c, i) => {
+            doc.font(fontFor(c)).fontSize(isThermal ? base - 1 : base - 0.5);
             doc.fillColor(header ? '#ffffff' : '#000000')
               .text(String(c ?? ''), x + cellPad, y + cellPad, {
                 width: cols[i] - cellPad * 2,
@@ -318,26 +343,28 @@ function buildSharePdfBuffer(meta, ctx) {
         const isPurchase = printDoc.itemsKind === 'purchase';
         let headers; let widths; let aligns; let rows;
         if (isPurchase && isThermal) {
-          // Malik's thermal purchase spec (2026-12-11): ONLY product
-          // name, quantity (pack), pack price, subtotal.
-          headers = ['#', 'Item', 'Pack Qty', 'Pack Price', 'Subtotal'];
+          // Malik's thermal purchase spec (2026-12-11, Disc % added
+          // 2026-12-20): product name, quantity (pack), pack price,
+          // discount %, subtotal.
+          headers = ['#', 'Item', 'Pack Qty', 'Pack Price', 'Disc %', 'Subtotal'];
           // Item column widened for the dim-fix font (9.5pt bold):
           // product names wrapped word-per-line at the old width.
-          widths = [0.35, 3.15, 1.0, 1.65, 1.85];
-          aligns = ['left', 'left', 'right', 'right', 'right'];
+          widths = [0.3, 2.05, 0.95, 1.3, 1.2, 1.55];
+          aligns = ['left', 'left', 'right', 'right', 'right', 'right'];
           rows = items.map((it, i) => [
             String(i + 1),
             `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}`,
             String(it.packQty ?? it.qty ?? ''),
             cellMoney(it.packPrice ?? it.price),
+            formatDiscPct(it),
             cellMoney(it.sub),
           ]);
         } else if (isPurchase) {
           // A4 purchase: full info — pack + unit quantities/prices,
           // batch/expiry/code/discount on the detail line.
-          headers = ['#', 'Item', 'Pack Qty', 'Pack Size', 'Unit Qty', 'Pack Price', 'Amount'];
-          widths = [0.35, 3.0, 0.95, 1.0, 1.0, 1.25, 1.35]; // dim-fix font: headers must not wrap
-          aligns = ['left', 'left', 'right', 'right', 'right', 'right', 'right'];
+          headers = ['#', 'Item', 'Pack Qty', 'Pack Size', 'Unit Qty', 'Pack Price', 'Disc %', 'Amount'];
+          widths = [0.35, 2.7, 0.9, 0.95, 0.95, 1.2, 0.85, 1.3]; // dim-fix font: headers must not wrap
+          aligns = ['left', 'left', 'right', 'right', 'right', 'right', 'right', 'right'];
           if (showBarcodeValue) { headers.push('Barcode'); widths.push(1.5); aligns.push('right'); }
           rows = items.map((it, i) => {
             const detail = [];
@@ -345,7 +372,6 @@ function buildSharePdfBuffer(meta, ctx) {
             if (showExpiry && it.expiry) detail.push(`Exp: ${it.expiry}`);
             if (showCode && it.code) detail.push(`Code: ${it.code}`);
             if (it.unitPrice) detail.push(`Unit price: ${money(sym, it.unitPrice)}`);
-            if (it.discPct) detail.push(`Disc: ${it.discPct}%`);
             const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
             const row = [
               String(i + 1), name,
@@ -353,6 +379,7 @@ function buildSharePdfBuffer(meta, ctx) {
               it.packSize ? String(it.packSize) : '',
               String(it.unitQty ?? ''),
               cellMoney(it.packPrice ?? it.price),
+              formatDiscPct(it),
               cellMoney(it.sub),
             ];
             if (showBarcodeValue) row.push(it.barcode || it.code || '');
@@ -360,12 +387,12 @@ function buildSharePdfBuffer(meta, ctx) {
           });
         } else {
           headers = ['#', 'Item'];
-          widths = isThermal ? [0.4, 3.1] : [0.5, 4.6];
+          widths = isThermal ? [0.3, 2.05] : [0.5, 4.3];
           aligns = ['left', 'left'];
           if (showCode && !isBarcode && !isThermal) { headers.push('Code'); widths.push(1.2); aligns.push('left'); }
-          headers.push('Qty', 'Price', 'Amount');
-          widths.push(...(isThermal ? [1.0, 1.6, 1.9] : [0.8, 1.3, 1.4]));
-          aligns.push('right', 'right', 'right');
+          headers.push('Qty', 'Price', 'Disc %', 'Amount');
+          widths.push(...(isThermal ? [0.75, 1.3, 1.2, 1.55] : [0.8, 1.25, 0.9, 1.35]));
+          aligns.push('right', 'right', 'right', 'right');
           if (showBarcodeValue && !isThermal) { headers.push('Barcode'); widths.push(1.6); aligns.push('right'); }
           rows = items.map((it, i) => {
             const detail = [];
@@ -377,7 +404,7 @@ function buildSharePdfBuffer(meta, ctx) {
             const name = `${it.name || ''}${it.bonus ? ` (+${it.bonus} bonus)` : ''}${detail.length ? `\n${detail.join(' | ')}` : ''}`;
             const row = [String(i + 1), name];
             if (showCode && !isBarcode && !isThermal) row.push(it.code || '');
-            row.push(String(it.qty ?? ''), cellMoney(it.price), cellMoney(it.sub));
+            row.push(String(it.qty ?? ''), cellMoney(it.price), formatDiscPct(it), cellMoney(it.sub));
             if (showBarcodeValue && !isThermal) row.push(it.barcode || it.code || '');
             return row;
           });
@@ -423,18 +450,18 @@ function buildSharePdfBuffer(meta, ctx) {
       // ---------- Footer ----------
       doc.x = margin;
       if (printDoc.remarks && showRemarks) {
-        doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
+        doc.font(fontFor(printDoc.remarks)).fontSize(small + 0.5).fillColor('#000000')
           .text(`Remarks: ${printDoc.remarks}`, margin, doc.y, { width: pageW });
       }
       if (printDoc.closing) {
         doc.moveDown(0.2);
-        doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
+        doc.font(fontFor(printDoc.closing)).fontSize(small + 0.5).fillColor('#000000')
           .text(String(printDoc.closing), margin, doc.y, { width: pageW, align: 'center' });
       }
-      const footerNote = (opts && opts.footerNote) || setting.note;
+      const footerNote = readableNote((opts && opts.footerNote) || setting.note);
       if (footerNote) {
         doc.moveDown(0.2);
-        doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
+        doc.font(fontFor(footerNote)).fontSize(small + 0.5).fillColor('#000000')
           .text(String(footerNote), margin, doc.y, { width: pageW, align: 'center' });
       }
       if (printDoc.staffName) {
@@ -442,6 +469,16 @@ function buildSharePdfBuffer(meta, ctx) {
         doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
           .text(`${printDoc.staffLabel || 'Cashier'}: ${printDoc.staffName}`, margin, doc.y, { width: pageW });
       }
+
+      // Permanent software credit (Malik, 2026-12-20): bottom of
+      // every invoice, not a template option.
+      ensureSpace(base + 16);
+      doc.moveDown(0.4);
+      doc.strokeColor('#000000').lineWidth(0.8)
+        .moveTo(margin, doc.y).lineTo(margin + pageW, doc.y).stroke();
+      doc.moveDown(0.25);
+      doc.font('Helvetica-Bold').fontSize(small + 0.5).fillColor('#000000')
+        .text(SOFTWARE_FOOTER, margin, doc.y, { width: pageW, align: 'center' });
 
       // FBR fiscal block (mirrors printPreviews.js): only when FBR has
       // issued a number. QR is exactly 1 inch = 72pt square and encodes

@@ -93,6 +93,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => purchasePrintScope(req.p
         qty: it.unit_quantity ?? it.quantity ?? 0,
         bonus: it.unit_bonus || 0,
         price: it.unit_purchase_price ?? 0,
+        discPct: Number(it.item_discount_percentage || 0),
         sub: it.sub_total ?? 0,
         batch: it.batch || '',
         expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',

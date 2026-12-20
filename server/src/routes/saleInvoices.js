@@ -399,6 +399,7 @@ router.get('/:id/print', requireSignedOrBearer((req) => salePrintScope(req.param
         qty: it.quantity,
         bonus: it.bonus || 0,
         price: it.price,
+        discPct: Number(it.item_discount_percentage || 0),
         sub: it.sub_total,
         batch: it.batch_number || '',
         expiry: it.expiry ? String(it.expiry).slice(0, 10) : '',
@@ -1729,8 +1730,25 @@ router.post('/', requirePerm('sale-invoice.create', 'barcode-pos.create'), async
       data._clinical = await clinicalChecks.validateClinicalChecks(conn, {
         data, user: req.user, via: 'create',
       });
+      // Deal free lines may duplicate a paid allocation only on a
+      // customer-app order invoice (see stock.js): either the desk
+      // form's validated customer_order_id, or convert-to-invoice,
+      // which identifies its order by passing the order's own
+      // idempotency_key as the sale idempotency_key (accepted/
+      // packing, not yet invoiced). No other sale gets the exception.
+      let allowFreeDuplicateLine = !!data.customer_order_id;
+      if (!allowFreeDuplicateLine && data.idempotency_key) {
+        const [convRows] = await conn.query(
+          `SELECT id FROM order_requests
+            WHERE idempotency_key = ? AND channel = 'customer_app'
+              AND sale_invoice_id IS NULL
+              AND status IN ('accepted', 'packing') LIMIT 1`,
+          [data.idempotency_key]).catch(() => [[]]);
+        allowFreeDuplicateLine = convRows.length > 0;
+      }
       await validateSaleAvailability(conn, calc.items, null, {
         user: req.user, expiredOverride: req.body?.expired_override === true, canOverrideExpired,
+        allowFreeDuplicateLine,
       });
       // Resolve missing expiry from matching batch for legacy `batch` payloads
       for (const it of calc.items) {
@@ -2312,8 +2330,15 @@ router.put('/:id', requirePerm('sale-invoice.update'), async (req, res, next) =>
           returnTotal: ret.total, userId: req.user.id,
         });
       }
+      // Same gate on edit: only an invoice actually linked to a
+      // customer-app order may keep/add a deal free duplicate line.
+      const [custOrderRows] = await conn.query(
+        `SELECT id FROM order_requests
+          WHERE sale_invoice_id = ? AND channel = 'customer_app' LIMIT 1`,
+        [id]).catch(() => [[]]);
       await validateSaleAvailability(conn, calc.items, originalItems, {
         user: req.user, expiredOverride: body.expired_override === true, canOverrideExpired,
+        allowFreeDuplicateLine: custOrderRows.length > 0,
       });
       const costs = await productCosts(conn, calc.items);
       // Revert old stock, then delete old items.

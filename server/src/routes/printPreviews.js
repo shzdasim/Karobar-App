@@ -45,6 +45,7 @@ const {
 } = require('../services/printTemplates');
 const QRCode = require('qrcode');
 const { filterZeroTotalsRows } = require('../services/printTotals');
+const { SOFTWARE_FOOTER, formatDiscPct } = require('../services/invoicePrintExtras');
 
 // Unsaved Calibration Studio values arrive as query overrides (native
 // parity: test prints use the form, not the DB). Whitelisted fields only.
@@ -528,8 +529,8 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
       ? `<div class="print-band" style="background:${ink};color:#fff;margin:${paper === 'thermal' ? `0 0 ${spacingPx}px` : (design === 'detailed' || design === 'bold') ? `-12px -12px ${spacingPx}px` : `0 0 ${spacingPx}px`};padding:12px 10px;text-align:${alignment};" data-tpl-header="1">${headerInner}</div>`
       : `<div data-tpl-header="1" style="text-align:${alignment};padding-bottom:8px;border-bottom:${dividerCss};margin-bottom:${spacingPx}px;">${headerInner}</div>`;
 
-  // Thermal table parity with native: ALWAYS 4 columns
-  // (Item/Qty/Price/Amount). Detailed/barcode/custom are palette +
+  // Thermal table: Item/Qty/Price/Disc %/Amount (Malik, 2026-12-20:
+  // per-item discount % on every template, thermal included). Detailed/barcode/custom are palette +
   // options; code/barcode/batch detail nests under the item name —
   // extra columns were the widest layout and clipped first. A4 keeps
   // #/Code/Barcode columns. 58mm paper (48mm printable) stacks: name
@@ -553,12 +554,13 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     const sub = detail.length ? `<br><small style="font-weight:700;overflow-wrap:anywhere;">${detail.join(' | ')}</small>` : '';
     const nameCell = `<td style="overflow-wrap:anywhere;word-break:break-word;">${esc(it.name)}${it.bonus ? ` <small>(+${it.bonus} bonus)</small>` : ''}${sub}</td>`;
     if (narrowThermal) {
-      return `<tr>${nameCell.slice(0, -5)}<br><small style="font-weight:700;">${it.qty} x ${money(it.price)}</small></td>
+      return `<tr>${nameCell.slice(0, -5)}<br><small style="font-weight:700;">${it.qty} x ${money(it.price)} &bull; Disc ${formatDiscPct(it)}</small></td>
       <td style="text-align:right;white-space:nowrap;vertical-align:top;">${cellMoney(it.sub)}</td></tr>`;
     }
     if (isThermalPaper) {
       return `<tr>${nameCell}
       <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${cellMoney(it.price)}</td>
+      <td style="text-align:right;white-space:nowrap;">${formatDiscPct(it)}</td>
       <td style="text-align:right;white-space:nowrap;">${cellMoney(it.sub)}</td></tr>`;
     }
     const barcodeCell = showBarcodeValue
@@ -567,6 +569,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
     return `<tr>
       <td>${i + 1}</td>${nameCell}${codeCell}
       <td style="text-align:right;white-space:nowrap;">${it.qty}</td><td style="text-align:right;white-space:nowrap;">${money(it.price)}</td>
+      <td style="text-align:right;white-space:nowrap;">${formatDiscPct(it)}</td>
       <td style="text-align:right;white-space:nowrap;">${money(it.sub)}</td>${barcodeCell}</tr>`;
   }).join('');
 
@@ -698,7 +701,7 @@ function renderInvoiceHtml({ doc, setting, template, paper, colorMode = false, i
   const customFooter = opts && opts.footerNote
     ? `<p style="text-align:center;font-size:12px;font-weight:800;">${esc(opts.footerNote)}</p>` : '';
   const footerSettingNote = !customFooter && setting.note
-    ? `<p style="text-align:center;font-size:12px;font-weight:700;">${esc(setting.note)}</p>` : '';
+    ? `<p dir="auto" style="text-align:center;font-size:12px;font-weight:700;line-height:1.9;">${esc(setting.note)}</p>` : '';
   const staff = showStaff && doc.staffName
     ? `<p style="font-size:12px;font-weight:600;">${esc(doc.staffLabel || 'Cashier')}: ${esc(doc.staffName)}</p>` : '';
   const thankYou = opts && opts.showThankYou
@@ -753,8 +756,8 @@ ${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;"
   const itemsHtml = `<table class="tpl-items">${narrowThermal
   ? '<colgroup><col style="width:72%"><col style="width:28%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Amount</th></tr></thead>'
   : isThermalPaper
-    ? '<colgroup><col style="width:44%"><col style="width:11%"><col style="width:21%"><col style="width:24%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr></thead>'
-    : `<thead><tr><th>#</th><th>Item</th>${showCode && !isBarcode ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th>${showBarcodeValue ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>`;
+    ? '<colgroup><col style="width:34%"><col style="width:9%"><col style="width:18%"><col style="width:16%"><col style="width:23%"></colgroup><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Disc %</th><th style="text-align:right">Amount</th></tr></thead>'
+    : `<colgroup><col style="width:4%"><col style="width:${showCode && !isBarcode ? 34 : 44}%">${showCode && !isBarcode ? '<col style="width:12%">' : ''}<col style="width:8%"><col style="width:14%"><col style="width:10%"><col style="width:14%">${showBarcodeValue ? '<col style="width:14%">' : ''}</colgroup><thead><tr><th>#</th><th>Item</th>${showCode && !isBarcode ? '<th>Code</th>' : ''}<th style="text-align:right">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Disc %</th><th style="text-align:right">Amount</th>${showBarcodeValue ? '<th style="text-align:right">Barcode</th>' : ''}</tr></thead>`}<tbody>${itemRows}</tbody></table>`;
   const sectionFragments = {
     header,
     customer: customerHtml + statusHtml,
@@ -853,13 +856,14 @@ ${!isMinimal && doc.partyAddress ? `<div style="font-size:12px;font-weight:600;"
 <style>${pageStyle}
 h1{font-size:19px;margin:0}.muted{color:#000;font-size:13px;font-weight:700}
 table{width:100%;border-collapse:collapse;margin-top:8px;table-layout:fixed}th,td{overflow-wrap:anywhere}th,td{border-bottom:1px solid #000;padding:${paper === 'thermal' ? '4px 2px' : '6px 4px'};font-size:${tableFont};text-align:left}
-th{background:${ink};color:#fff}
+th{background:${ink};color:#fff;white-space:nowrap}
 ${designCss}
 @media print{.noprint{display:none}}</style></head><body>
 ${bannerHtml}
 <main data-print-template="${esc(design)}" data-paper="${esc(paper)}" style="position:relative;">
 ${watermarkHtml}
 ${sectionsHtml}
+<div data-software-footer="1" style="text-align:center;margin-top:10px;padding-top:6px;border-top:1.5px solid #000;font-size:${paper === 'thermal' ? '10px' : '11px'};font-weight:800;overflow-wrap:anywhere;">${esc(SOFTWARE_FOOTER)}</div>
 ${fbrHtml}
 ${feedLinesHtml}
 </main>

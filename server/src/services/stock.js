@@ -100,7 +100,7 @@ const unitsOf = (row) => (Number(row.quantity) || 0) + Math.max(0, Number(row.bo
 // Validate requested sale quantities against on-hand stock, honouring the
 // original items of an invoice being updated (their stock is "restored").
 async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
-  const { user, expiredOverride = false, canOverrideExpired } = opts;
+  const { user, expiredOverride = false, canOverrideExpired, allowFreeDuplicateLine = false } = opts;
   const originals = originalItems || [];
   const ids = [...new Set([...items, ...originals].map((r) => Number(r.product_id)).filter(Boolean))].sort((a, b) => a - b);
   const [products] = ids.length
@@ -160,7 +160,10 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
     const allocationKey = (batchNo !== '' && batchNo !== '__unbatched__') ? `batch:${batchNo}` : 'unbatched';
     // Customer-app deal free lines (2026-12-18) ride as their own
     // 0-price line for a product the customer also paid for, from the
-    // same batch/unbatched stock. That ONE free duplicate is allowed:
+    // same batch/unbatched stock. That ONE free duplicate is allowed
+    // ONLY for a customer-app order invoice (allowFreeDuplicateLine,
+    // set by saleInvoices create/update for a linked customer order);
+    // every other sale keeps the strict one-line-per-allocation rule:
     // requested/unbatchedRequested accumulate across rows, so the
     // availability maths above stays exact. Two paid lines (or two
     // free lines) on one allocation still reject as before.
@@ -168,7 +171,7 @@ async function validateSaleAvailability(conn, items, originalItems, opts = {}) {
     if (!seenAllocations.has(pid)) seenAllocations.set(pid, new Map());
     const seenForProduct = seenAllocations.get(pid);
     const prior = seenForProduct.get(allocationKey);
-    if (prior && !(rowIsFree && !prior.free)) {
+    if (prior && !(allowFreeDuplicateLine && rowIsFree && !prior.free)) {
       if (allocationKey === 'unbatched') {
         vfail({ [`items.${index}.quantity`]: [`Unassigned stock for ${product.name} can only be added once per invoice.`] });
       }
