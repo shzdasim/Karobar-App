@@ -18,6 +18,7 @@ const http = require('http');
 const { fork } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const patchUpdater = require('./patchUpdater.cjs');
+const { nextBackendRestart } = require('./keepAlive.cjs');
 const {
   createPrinterChoiceStore,
   resolvePrinterRouting,
@@ -79,6 +80,11 @@ let setupWindow = null;
 let counterTerminalWindow = null;
 let serverChild = null;
 let activePort = null;
+// Backend crash auto-restart state.
+let backendConfig = null;
+let backendStopping = false;
+let backendRestartAttempt = 0;
+let backendRestartTimer = null;
 
 // ---- Tab State ----
 let tabs = []; // [{ id, title, url, loading, view }]
@@ -268,18 +274,64 @@ async function startBackend(config) {
   });
   serverChild.stdout?.on('data', (d) => console.log('[server]', d.toString().trim()));
   serverChild.stderr?.on('data', (d) => console.error('[server:err]', d.toString().trim()));
+  backendConfig = config;
+  backendStopping = false;
+  let backendReady = false;
+  let rejectBackendReady = null;
+  const backendExitPromise = new Promise((_, reject) => {
+    rejectBackendReady = reject;
+  });
   serverChild.on('exit', (code) => {
     console.log('[server] exited with code', code);
     serverChild = null;
     activePort = null;
+    if (!backendReady && rejectBackendReady) {
+      rejectBackendReady(new Error(
+        `Backend exited during startup (code ${code}).`));
+    }
+    // Crash auto-restart: a dead backend means no billing until
+    // someone notices and reopens the app. Restart with backoff +
+    // circuit breaker, then reload tabs onto the new port. A clean
+    // stopBackend() (quit/update) never restarts.
+    if (backendStopping || code === 0) return;
+    const policy = nextBackendRestart(backendRestartAttempt);
+    if (!policy.restart) {
+      reportFatalError('Karobar App Backend Stopped',
+        new Error('The Karobar backend crashed repeatedly and could not '
+          + 'be restarted automatically. Please reopen Karobar App.'));
+      return;
+    }
+    backendRestartAttempt += 1;
+    console.warn(`[server] crash restart ${backendRestartAttempt} `
+      + `in ${policy.delayMs}ms`);
+    backendRestartTimer = setTimeout(async () => {
+      try {
+        const port = await startBackend(backendConfig);
+        backendRestartAttempt = 0;
+        for (const tab of tabs) {
+          if (!tab.view.webContents.isDestroyed()) {
+            tab.view.webContents.loadURL(`http://127.0.0.1:${port}/`);
+          }
+        }
+      } catch (err) {
+        console.error('[server] crash restart failed:', err?.message || err);
+      }
+    }, policy.delayMs);
+    backendRestartTimer.unref?.();
   });
 
-  await waitForServer(port);
+  await Promise.race([waitForServer(port), backendExitPromise]);
+  backendReady = true;
   activePort = port;
   return port;
 }
 
 function stopBackend() {
+  backendStopping = true;
+  if (backendRestartTimer) {
+    clearTimeout(backendRestartTimer);
+    backendRestartTimer = null;
+  }
   if (serverChild && !serverChild.killed) {
     try {
       serverChild.kill('SIGTERM');
@@ -524,6 +576,11 @@ function createTab(urlPathOrFull = '/') {
     broadcastTabs();
   });
 
+  wc.on('render-process-gone', (_e, details) => {
+    // Renderer crash must not strand the desk on a dead tab.
+    console.warn('[tab] renderer gone:', details?.reason);
+    if (details?.reason !== 'clean-exit' && !wc.isDestroyed()) wc.reload();
+  });
   attachShortcuts(wc);
   // Backstop: an unguarded unload path (OS quit, role-quit) where the
   // renderer's beforeunload prevented leaving because a form is dirty.
@@ -943,6 +1000,29 @@ async function triggerUpdateCheck(manual = false) {
     }
   } catch (err) {
     console.warn('[patch-updater] falling back to full autoUpdater:', err?.message || err);
+  }
+
+  // Channel isolation: builds with electron/build-channel.json
+  // fullAutoUpdate=false must never fall through to electron-updater,
+  // which resolves the public electron-latest release and would
+  // replace this install with the public build. Patch updates above
+  // already use this channel's own manifest; a full-shell update is
+  // a manual download from this channel's release page.
+  if (patchUpdater.BUILD_CHANNEL && patchUpdater.BUILD_CHANNEL.fullAutoUpdate === false) {
+    pendingPatchManifest = null;
+    sendUpdateStatus({ status: 'idle' });
+    showUpdatePopup(false);
+    if (manual && mainWindow) {
+      manualUpdateCheck = false;
+      dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        title: 'Update Channel',
+        message:
+          'No patch update can be applied automatically. Full desktop installers for this channel are published on its release page.',
+        detail: patchUpdater.BUILD_CHANNEL.manualDownloadUrl || '',
+      });
+    }
+    return;
   }
 
   pendingPatchManifest = null;
@@ -1426,7 +1506,9 @@ ipcMain.handle('updater:action', (_e, action) => {
       app.relaunch();
       app.exit(0);
     } else {
-      autoUpdater.quitAndInstall();
+      // Force-run after install: an update must never leave the
+      // shop PC without Karobar running.
+      autoUpdater.quitAndInstall(false, true);
     }
   } else if (action === 'dismiss') {
     showUpdatePopup(false);

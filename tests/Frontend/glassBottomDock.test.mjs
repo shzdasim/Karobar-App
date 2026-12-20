@@ -20,11 +20,14 @@ test('dock pill: main sections, active expands with label, More menu for rest', 
   for (const name of ['Dashboard', 'POS', 'Products', 'Invoices', 'WhatsApp', 'Customers', 'Reports', 'Settings']) {
     assert.ok(dock.includes(`name: "${name}"`), `main item ${name}`);
   }
+  // More groups come from the shared navigation definition.
+  const nav = read('resources/js/utils/navigation.js');
   for (const group of ['Sales', 'Purchases', 'Inventory', 'Customers & Pharmacy', 'Field & Bookers', 'Finance & Ledgers', 'HR', 'Reports', 'System']) {
-    assert.ok(dock.includes(`name: "${group}"`), `more group ${group}`);
+    assert.ok(nav.includes(`name: "${group}"`), `more group ${group}`);
   }
+  assert.match(dock, /NAV_SECTIONS\.map/);
   for (const name of ['Batches & Expiry', 'Bookers', 'Purchase Invoices', 'Sale Returns', 'Wholesale Invoices', 'Suppliers', 'Cash & Bank', 'Users & Roles', 'Backups & Data']) {
-    assert.ok(dock.includes(`name: "${name}"`), `more item ${name}`);
+    assert.ok(nav.includes(`name: "${name}"`), `more item ${name}`);
   }
   assert.match(dock, /aria-haspopup="menu"/);
   assert.match(dock, /aria-expanded=\{moreOpen\}/);

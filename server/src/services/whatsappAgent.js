@@ -538,7 +538,12 @@ function storeOutboundDocumentPdf({ filename, documentBase64, documentBuffer = n
 
 // Best-effort outbound record. The whatsapp_messages table only exists after
 // the Phase 1 migration; on an unmigrated DB this must never break sending.
-async function recordOutboundMessage({ phone, remoteJid, body, messageType, providerMessageId, status, error, media = null }) {
+// Sensitive sends (OTP codes): the real body goes to WhatsApp only —
+// the DB record stores this placeholder, never the code.
+const SENSITIVE_BODY_PLACEHOLDER = '[OTP code hidden]';
+
+async function recordOutboundMessage({ phone, remoteJid, body, messageType, providerMessageId, status, error, media = null, sensitive = false }) {
+  const storedBody = sensitive ? SENSITIVE_BODY_PLACEHOLDER : body;
   try {
     // A successful send to a number with no conversation yet (manually
     // entered in the picker / Share modal) must create the contact, or
@@ -562,7 +567,7 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
         phone || '',
         'outbound',
         messageType || 'text',
-        body ? String(body).slice(0, 65535) : null,
+        storedBody ? String(storedBody).slice(0, 65535) : null,
         media?.mediaPath || null,
         media?.mediaMime || null,
         media?.mediaSize ?? null,
@@ -588,7 +593,7 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
           phone || '',
           'outbound',
           messageType || 'text',
-          body ? String(body).slice(0, 65535) : null,
+          storedBody ? String(storedBody).slice(0, 65535) : null,
           Math.floor(Date.now() / 1000),
           status,
           error ? String(error).slice(0, 500) : null,
@@ -603,7 +608,11 @@ async function recordOutboundMessage({ phone, remoteJid, body, messageType, prov
   }
 }
 
-async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null, documentBuffer = null, jid = null }) {
+// sensitive: true for OTP codes — the message is delivered as-is but
+// every stored record body is '[OTP code hidden]' (local agent AND
+// Cloud fallback paths). No wa.me link is ever returned for any send:
+// it cannot carry the PDF and only invites a false "sent" UX.
+async function sendWhatsAppMessage({ phone, message, filename = null, documentBase64 = null, documentBuffer = null, jid = null, sensitive = false }) {
   const normalized = normalizePhone(phone);
   if (!normalized) {
     throw Object.assign(new Error('Valid phone number is required.'), { status: 422 });
@@ -655,6 +664,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
         // constructed `<phone>@s.whatsapp.net` default.
         remoteJid: res.data?.recipient || sendJid || null,
         body: message,
+        sensitive,
         messageType,
         providerMessageId,
         status: 'sent',
@@ -675,6 +685,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
       phone: normalized,
       remoteJid: sendJid || null,
       body: message,
+      sensitive,
       messageType,
       providerMessageId: null,
       status: 'failed',
@@ -710,6 +721,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
       const recordedId = await recordOutboundMessage({
         phone: normalized,
         body: message,
+        sensitive,
         messageType: 'text',
         providerMessageId,
         status: 'sent',
@@ -721,6 +733,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
     const recordedId = await recordOutboundMessage({
       phone: normalized,
       body: message,
+      sensitive,
       messageType: 'text',
       providerMessageId: null,
       status: 'failed',
@@ -738,6 +751,7 @@ async function sendWhatsAppMessage({ phone, message, filename = null, documentBa
   const recordedId = await recordOutboundMessage({
     phone: normalized,
     body: message,
+    sensitive,
     messageType,
     providerMessageId: null,
     status: 'failed',
@@ -989,6 +1003,7 @@ module.exports = {
   setWhatsappEnabled,
   computeSupervisorDelay,
   recordOutboundMessage,
+  SENSITIVE_BODY_PLACEHOLDER,
   ensurePdfFilename,
   storeOutboundDocumentPdf,
 };

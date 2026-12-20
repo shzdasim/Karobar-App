@@ -64,6 +64,38 @@ let app = null;
 let db = null;
 let initError = null;
 let active = null; // { source: 'ui' | 'env', projectId, clientEmail }
+let initPromise = null; // concurrent ensureDb() shares ONE init (see init)
+// Real contact health (2026-12-19: UNAUTHENTICATED while the UI said
+// the watcher was running and messages silently died). Listener
+// registration proves nothing; only an authenticated Firestore
+// round-trip does.
+let lastSuccessfulContactAt = null;
+let lastAuthError = null;
+let lastAuthErrorAt = null;
+
+function isUnauthenticatedError(e) {
+  return e?.code === 16 || e?.code === '16'
+    || /UNAUTHENTICATED|invalid authentication credentials/i.test(String(e?.message || e || ''));
+}
+function markFirebaseSuccess() {
+  lastSuccessfulContactAt = new Date().toISOString();
+  lastAuthError = null; lastAuthErrorAt = null;
+}
+function markFirebaseFailure(e) {
+  if (isUnauthenticatedError(e)) {
+    lastAuthError = String(e?.message || e);
+    lastAuthErrorAt = new Date().toISOString();
+  }
+}
+function getFirebaseHealth() {
+  return {
+    state: lastAuthError ? 'auth_failed' : (lastSuccessfulContactAt ? 'healthy' : 'unknown'),
+    last_successful_contact_at: lastSuccessfulContactAt,
+    last_auth_error: lastAuthError,
+    last_auth_error_at: lastAuthErrorAt,
+  };
+}
+
 
 // ---- Validation (never include key material in an error message) --------
 
@@ -222,6 +254,21 @@ async function teardown() {
 async function init() {
   // Already up: nothing to do.
   if (db && app) return db;
+  // ROOT CAUSE 2026-12-18 (watcher never running after restart):
+  // boot can start multiple Firebase consumers concurrently; both
+  // called ensureDb()->init(). Two racing inits: first
+  // initializeApp('booker') wins, second throws "app already
+  // exists", its catch teardown() deleted the winner's app and
+  // nulled db — the other watcher then failed not-configured.
+  // Config save worked only because that route starts watchers
+  // sequentially. Share one init promise.
+  if (initPromise) return initPromise;
+  initPromise = doInit().finally(() => { initPromise = null; });
+  return initPromise;
+}
+
+async function doInit() {
+  if (db && app) return db;
   initError = null;
   let creds;
   try {
@@ -254,6 +301,7 @@ async function init() {
 // Rebuild the Admin SDK from the current credential source (called after a
 // save/disconnect). The caller stops the watcher first and restarts it after.
 async function reconnect() {
+  if (initPromise) await initPromise.catch(() => {});
   await teardown();
   initError = null;
   return init();
@@ -426,15 +474,15 @@ async function disconnectUiConfig() {
   return getStatus();
 }
 
-// Write + read a heartbeat document in this project's Firestore. The Admin
-// SDK bypasses security rules, so this proves the key, the project, and
-// network reachability — not the phone-facing rules (those are the shop's
-// console step, in the Bookers-page guide).
-async function testConnection() {
-  const live = await ensureDb();
+// Authenticated heartbeat: write + read. This is the ONLY proof the
+// saved key is currently accepted by Google (init/listener setup are
+// local-only). Used by Test connection and watcher supervision.
+async function probeConnection(liveDb = null) {
+  const live = liveDb || await ensureDb();
   if (!live) {
-    const error = initError || 'Firebase mailbox is not configured.';
-    return { ok: false, project_id: getActiveProjectId(), error };
+    const err = new Error(initError || 'Firebase mailbox is not configured.');
+    err.code = 'FIREBASE_NOT_CONFIGURED';
+    throw err;
   }
   try {
     const ref = live.collection(TEST_DOC_COLLECTION).doc(TEST_DOC_ID);
@@ -445,11 +493,22 @@ async function testConnection() {
     });
     const snap = await ref.get();
     if (!snap.exists) throw new Error('Heartbeat write succeeded but the document could not be read back.');
-    const testedAt = new Date().toISOString();
-    await recordTestResult({ ok: true });
-    return { ok: true, project_id: getActiveProjectId(), tested_at: testedAt };
+    markFirebaseSuccess();
+    return { ok: true, project_id: getActiveProjectId(), tested_at: lastSuccessfulContactAt };
   } catch (e) {
-    const error = 'Connection test failed: ' + e.message;
+    markFirebaseFailure(e);
+    throw e;
+  }
+}
+
+async function testConnection() {
+  try {
+    const result = await probeConnection();
+    await recordTestResult({ ok: true });
+    return result;
+  } catch (e) {
+    const error = e.code === 'FIREBASE_NOT_CONFIGURED'
+      ? e.message : 'Connection test failed: ' + e.message;
     await recordTestResult({ ok: false, error });
     return { ok: false, project_id: getActiveProjectId(), error };
   }
@@ -470,6 +529,11 @@ module.exports = {
   saveUiConfig,
   disconnectUiConfig,
   testConnection,
+  probeConnection,
+  isUnauthenticatedError,
+  markFirebaseSuccess,
+  markFirebaseFailure,
+  getFirebaseHealth,
   parseServiceAccount,
   parseWebConfig,
   uiKeyPath,

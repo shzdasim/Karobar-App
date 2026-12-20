@@ -438,9 +438,10 @@ test('drawer close variance aligns Cash in Hand; zakat snapshot totals', async (
   assert.equal(pay.status, 201, JSON.stringify(pay.json).slice(0, 300));
   assert.equal(Number(pay.json.data.remaining ?? pay.json.data.balance_due ?? pay.json.data.outstanding), 2000,
     JSON.stringify(pay.json.data).slice(0, 300));
-  // Zakat payments are a record against the snapshot; they do not move
-  // the drawer (the cash leaves via a normal expense/payment when paid).
-  assert.equal(cash(), 100800);
+  // A cash zakat payment withdraws Cash in Hand in the same
+  // transaction (bank/bank_deducted/other name their account; advance
+  // moves nothing). Drawer is closed here, so only the account moves.
+  assert.equal(cash(), 100117.5);
 });
 
 test('channel modes: retail-only blocks wholesale and vice versa', async () => {

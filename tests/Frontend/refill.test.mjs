@@ -40,6 +40,6 @@ test('settings + route + sidebar wiring', () => {
   assert.ok(setting.includes('fd.append("refill_enabled"'));
   const routes = read('resources/js/routes/index.jsx');
   assert.ok(routes.includes('path="/refills"'));
-  const sidebar = read('resources/js/components/sidebar-templates/ClassicSidebar.jsx');
+  const sidebar = read('resources/js/utils/navigation.js');
   assert.ok(sidebar.includes('Refill Reminders'));
 });

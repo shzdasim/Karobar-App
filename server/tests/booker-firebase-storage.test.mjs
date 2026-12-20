@@ -69,3 +69,48 @@ test('save writes key file under storage dir; disconnect removes it', async () =
   await bookerFirebase.disconnectUiConfig();
   assert.ok(!fs.existsSync(bookerFirebase.uiKeyPath()), 'key file removed');
 });
+
+test('concurrent ensureDb shares one init (boot watcher race regression)', async () => {
+  // Cold state like packaged-app boot: key file on disk, no Admin
+  // app yet, two Firebase consumers ensureDb() concurrently; before
+  // the initPromise guard the second init threw 'app already
+  // exists' and teardown killed the winner's app/db.
+  await bookerFirebase.disconnectUiConfig().catch(() => {});
+  const keyPath = bookerFirebase.uiKeyPath();
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+  fs.writeFileSync(keyPath, JSON.stringify(
+    fakeServiceAccount('shop-project-123')), { mode: 0o600 });
+  const [a, b] = await Promise.all([
+    bookerFirebase.ensureDb(), bookerFirebase.ensureDb(),
+  ]);
+  assert.ok(a && b && a === b, 'both consumers get the same live db');
+  assert.equal(bookerFirebase.getInitError(), null);
+  assert.ok(bookerFirebase.getDb(), 'db survives concurrent ensure');
+  await bookerFirebase.disconnectUiConfig();
+});
+
+test('probe/health: authenticated round-trip marks healthy, auth failure sticks', async () => {
+  const fakeDb = {
+    collection: () => ({
+      doc: () => ({
+        set: async () => {},
+        get: async () => ({ exists: true }),
+      }),
+    }),
+  };
+  const result = await bookerFirebase.probeConnection(fakeDb);
+  assert.equal(result.ok, true);
+  assert.equal(bookerFirebase.getFirebaseHealth().state, 'healthy');
+  assert.ok(bookerFirebase.getFirebaseHealth().last_successful_contact_at);
+
+  const authErr = Object.assign(
+    new Error('UNAUTHENTICATED: invalid authentication credentials'), { code: 16 });
+  assert.equal(bookerFirebase.isUnauthenticatedError(authErr), true);
+  assert.equal(bookerFirebase.isUnauthenticatedError(new Error('network down')), false);
+  bookerFirebase.markFirebaseFailure(authErr);
+  assert.equal(bookerFirebase.getFirebaseHealth().state, 'auth_failed');
+  assert.match(bookerFirebase.getFirebaseHealth().last_auth_error, /UNAUTHENTICATED/);
+  bookerFirebase.markFirebaseSuccess();
+  assert.equal(bookerFirebase.getFirebaseHealth().state, 'healthy');
+  assert.equal(bookerFirebase.getFirebaseHealth().last_auth_error, null);
+});

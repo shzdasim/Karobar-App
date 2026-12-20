@@ -39,11 +39,13 @@ import {
   ServerIcon,
   PlusIcon,
   ArrowPathIcon as ResetIcon,
+  UserPlusIcon,
+  HomeIcon as HomeOutlineIcon,
 } from "@heroicons/react/24/outline";
 import { MapPinIcon as MapPinSolidIcon } from "@heroicons/react/24/solid";
 import { MapPinIcon as MapPinOutlineIcon } from "@heroicons/react/24/outline";
 import { usePermissions } from "@/api/usePermissions";
-import { isNavItemActive, resolveNavPath } from "@/utils/navigation.js";
+import { NAV_SECTIONS, isNavItemActive, resolveNavPath } from "@/utils/navigation.js";
 import { useSaleSystem } from "@/context/SaleSystemContext.jsx";
 import { useAuth } from "@/context/AuthContext.jsx";
 import { preloadRoute } from "@/routes/index.jsx";
@@ -58,6 +60,38 @@ import {
 } from "@/utils/glassDockCustomization.js";
 
 const icon = (Icon) => <Icon className="glass-dock-icon" aria-hidden="true" />;
+
+// Icon names from utils/navigation.js -> components.
+const NAV_ICONS = {
+  home: HomeOutlineIcon,
+  cart: ShoppingCartIcon,
+  qr: QrCodeIcon,
+  docCurrency: DocumentTextIcon,
+  bolt: BoltIcon,
+  returnLeft: ArrowUturnLeftIcon,
+  returnDown: ArrowUturnDownIcon,
+  cube: CubeIcon,
+  squares: Squares2X2Icon,
+  swap: ArrowsRightLeftIcon,
+  truck: TruckIcon,
+  clipboardList: ClipboardDocumentListIcon,
+  clipboardCheck: ClipboardDocumentListIcon,
+  users: UsersIcon,
+  userPlus: UserPlusIcon,
+  refresh: ArrowPathIcon,
+  chat: ChatBubbleLeftRightIcon,
+  storefront: BuildingStorefrontIcon,
+  tag: TagIcon,
+  banknotes: BanknotesIcon,
+  library: BuildingLibraryIcon,
+  currency: CurrencyDollarIcon,
+  shield: ShieldCheckIcon,
+  userGroup: UserGroupIcon,
+  chart: ChartBarIcon,
+  calculator: BanknotesIcon,
+  cog: Cog6ToothIcon,
+  server: ServerIcon,
+};
 
 // Pill items — the counter's main sections (demo order: home first).
 export const DOCK_MAIN_ITEMS = [
@@ -109,93 +143,17 @@ export const DOCK_MAIN_ITEMS = [
   { name: "Settings", path: "/settings", icon: icon(Cog6ToothIcon), permAny: ["settings.view", "setting.view"] },
 ];
 
-// Everything else, grouped like the Prototype 1 sidebar sections
-// (Malik approved 2026-12-17). Items already in the default pill
-// (Dashboard, POS, Products, Sale Invoices, WhatsApp, Customers,
-// Reports, Settings) are excluded here; if the user drags one out
-// it reappears under "Main sections" in More.
-export const DOCK_MORE_GROUPS = [
-  {
-    name: "Sales",
-    items: [
-      { name: "Wholesale Invoices", path: "/sale-invoices?tab=wholesale", icon: icon(BuildingStorefrontIcon), perm: "sale-invoice.view", requiresWholesale: true, activeTabs: ["wholesale"], match: ["/wholesale-invoices", "/sale-invoices/create/wholesale", "/sale-invoices/create-wholesale"] },
-      { name: "Live Billing", path: "/live-billing", icon: icon(ClipboardDocumentListIcon), permAny: ["live-billing.view", "sale-invoice.view"] },
-      { name: "Sale Returns", path: "/sale-returns", icon: icon(ArrowUturnLeftIcon), permAny: ["sale-return.view", "sale-return.create"] },
-    ],
-  },
-  {
-    name: "Purchases",
-    items: [
-      { name: "Purchase Invoices", path: "/purchase-invoices", icon: icon(TruckIcon), permAny: ["purchase-invoice.view", "purchase-invoice.create"] },
-      { name: "Purchase Orders", path: "/purchasing?tab=purchase-orders", icon: icon(ClipboardDocumentListIcon), perm: "purchase-order.view", activeTabs: ["purchase-orders"], match: ["/purchase-orders"], exactExclude: ["/purchase-orders/forecast"] },
-      { name: "Smart Order Forecast", path: "/purchase-orders/forecast", icon: icon(ChartBarIcon), perm: "purchase-order.view" },
-      { name: "User Demands", path: "/purchasing?tab=user-demands", icon: icon(ClipboardDocumentListIcon), perm: "user-demands.view", activeTabs: [null, "user-demands"], match: ["/user-demands"] },
-      { name: "Purchase Returns", path: "/purchase-returns", icon: icon(ArrowUturnDownIcon), permAny: ["purchase-return.view", "purchase-return.create"] },
-    ],
-  },
-  {
-    name: "Inventory",
-    items: [
-      { name: "Batches & Expiry", path: "/batches", icon: icon(BoltIcon), permAny: ["product.view", "product.update", "batch-expiry.view"], badge: "expiry", match: ["/batches", "/batch-expiry", "/product-batches"] },
-      { name: "Suppliers", path: "/catalog-masters?tab=suppliers", icon: icon(TruckIcon), perm: "supplier.view", activeTabs: ["suppliers"], match: ["/suppliers"] },
-      { name: "Brands & Categories", path: "/catalog-masters", icon: icon(Squares2X2Icon), permAny: ["category.view", "brand.view"], activeTabs: [null, "categories", "brands"], match: ["/catalog-masters", "/categories", "/brands"] },
-      { name: "Barcode Labels", path: "/barcode-labels", icon: icon(QrCodeIcon), permAny: ["barcode.view", "barcode.print"] },
-      { name: "Stock Adjustments", path: "/stock-operations?tab=stock-adjustments", icon: icon(ArrowsRightLeftIcon), perm: "stock-adjustment.view", activeTabs: [null, "stock-adjustments"], match: ["/stock-adjustments"] },
-      { name: "Stocktake Sessions", path: "/stock-operations?tab=stocktake-sessions", icon: icon(ClipboardDocumentListIcon), perm: "stocktake.view", activeTabs: ["stocktake-sessions"], match: ["/stocktake-sessions"] },
-      { name: "Quarantine & Disposal", path: "/stock-operations?tab=stock-disposals", icon: icon(ShieldCheckIcon), perm: "stock-disposal.view", activeTabs: ["stock-disposals"], match: ["/stock-disposals"] },
-      { name: "Home / Personal Use", path: "/home-use", icon: icon(HomeIcon), permAny: ["home-issue.view", "home-issue.create", "home-issue.manage"] },
-    ],
-  },
-  {
-    name: "Customers & Pharmacy",
-    items: [
-      { name: "Doctors", path: "/parties?tab=doctors", icon: icon(UsersIcon), perm: "doctor.view", activeTabs: ["doctors"], match: ["/doctors"] },
-      { name: "Refill Reminders", path: "/refills", icon: icon(ArrowPathIcon), permAny: ["refill.view", "refill.manage", "customer.view"] },
-    ],
-  },
-  {
-    name: "Field & Bookers",
-    items: [
-      { name: "Bookers", path: "/bookers", icon: icon(BuildingStorefrontIcon), permAny: ["booker.view", "booker.orders.view", "booker.orders.manage", "booker.routes.view", "field_force.view", "field_force.tracking.view", "booker.manage"], match: ["/bookers", "/field-force"] },
-      { name: "Trade Schemes", path: "/trade-schemes", icon: icon(TagIcon), perm: "trade-scheme.view" },
-    ],
-  },
-  {
-    name: "Finance & Ledgers",
-    items: [
-      { name: "Customer Ledger", path: "/customer-ledger", icon: icon(BanknotesIcon), permAny: ["customer-ledger.view", "customer.view"] },
-      { name: "Supplier Ledger", path: "/supplier-ledger", icon: icon(BanknotesIcon), permAny: ["supplier-ledger.view", "supplier.view"] },
-      { name: "Cash & Bank", path: "/finance?tab=accounts", icon: icon(BuildingLibraryIcon), perm: "account.view", activeTabs: ["accounts"], match: ["/accounts"] },
-      { name: "Cash Drawer", path: "/finance?tab=cash-drawer", icon: icon(BanknotesIcon), perm: "cash-drawer.view", activeTabs: ["cash-drawer"], match: ["/cash-drawer"] },
-      { name: "Payments", path: "/finance?tab=payments", icon: icon(CurrencyDollarIcon), perm: "payment.view", activeTabs: [null, "payments"], match: ["/payments"] },
-      { name: "Expenses", path: "/finance?tab=expenses", icon: icon(ClipboardDocumentListIcon), perm: "expense.view", activeTabs: ["expenses"], match: ["/expenses"] },
-      { name: "Party Credits", path: "/party-credits", icon: icon(CurrencyDollarIcon), permAny: ["party-credit.view", "customer.view"] },
-      { name: "Insurance / TPA", path: "/insurance", icon: icon(ShieldCheckIcon), permAny: ["insurance.view", "insurance.manage", "customer.view"] },
-      { name: "Accounting", path: "/finance?tab=accounting", icon: icon(BuildingLibraryIcon), permAny: ["account.view", "report.net-profit.view"], activeTabs: ["accounting"], match: ["/accounting"] },
-    ],
-  },
-  {
-    name: "HR",
-    items: [
-      { name: "HR, Payroll & Commissions", path: "/hr-payroll", icon: icon(UserGroupIcon), permAny: ["hr.view", "payroll.view", "employee.view"] },
-    ],
-  },
-  {
-    name: "Reports",
-    items: [
-      { name: "Financial & Tax", path: "/reports/financial", icon: icon(BanknotesIcon), permAny: ["report.net-profit.view", "report.sale-detail.view", "account.view", "report.outstanding-aging.view"] },
-      { name: "Sales, Purchases & Returns", path: "/reports/sales-purchases", icon: icon(DocumentTextIcon), permAny: ["report.sale-detail.view", "report.purchase-detail.view", "report.purchase-summary.view", "report.sale-returns.view", "report.purchase-returns.view", "report.cost-of-sale.view", "report.cost-of-sale-detail.view"] },
-      { name: "Inventory & Stock", path: "/reports/inventory", icon: icon(CubeIcon), permAny: ["report.current-stock.view", "report.reorder.view", "report.product-comprehensive.view", "report.near-expiry-product.view", "report.stock-adjustment.view", "report.narcotics.view"] },
-    ],
-  },
-  {
-    name: "System",
-    items: [
-      { name: "Users & Roles", path: "/access-control", icon: icon(KeyIcon), permAny: ["user.view", "role.view"], match: ["/access-control", "/users", "/roles"] },
-      { name: "Backups & Data", path: "/data-management", icon: icon(ServerIcon), permAny: ["backup.view", "data-management.view"], match: ["/data-management", "/backups"] },
-    ],
-  },
-];
+// Everything else, grouped EXACTLY like the sidebar sections
+// (utils/navigation.js is the one menu definition). Items already in
+// the default pill are excluded here; if the user drags one out it
+// reappears under "Main sections" in More.
+const DOCK_MAIN_PATHS = new Set(DOCK_MAIN_ITEMS.map((i) => i.path));
+export const DOCK_MORE_GROUPS = NAV_SECTIONS.map((section) => ({
+  name: section.name,
+  items: section.items
+    .filter((item) => !DOCK_MAIN_PATHS.has(item.path))
+    .map((item) => ({ ...item, icon: icon(NAV_ICONS[item.icon] || CubeIcon) })),
+})).filter((g) => g.items.length > 0);
 
 // Tab-aware (Prototype 1 split entries): on a hub pathname the ?tab=
 // decides, so e.g. Cash & Bank and Payments don't both light up.
@@ -363,11 +321,14 @@ export default function GlassBottomDock() {
     [removedDefaults, moreGroups]
   );
   const moreActive = allMoreGroups.some((g) => g.items.some((i) => dockItemMatches(i, pathname, search)));
-  const expiryInMore = allMoreGroups.some((g) => g.items.some((i) => i.badge === "expiry"));
-  const moreBadge = expiryCount > 0 && expiryInMore ? expiryCount : 0;
-
   const badgeFor = (item) =>
-    item.badge === "whatsapp" ? whatsappCount : item.badge === "expiry" ? expiryCount : 0;
+    item.badge === "whatsapp" ? whatsappCount
+      : item.badge === "expiry" ? expiryCount
+        : 0;
+  const moreBadge = allMoreGroups.reduce(
+    (sum, g) => sum + g.items.reduce((n, i) => n + badgeFor(i), 0),
+    0
+  );
 
   /* ---------------- customization actions ---------------- */
 
@@ -717,7 +678,7 @@ export default function GlassBottomDock() {
                       <span className="glass-dock-grip" data-drag-handle aria-hidden="true">⠿</span>
                       <span className="glass-dock-item-icon">
                         {item.icon}
-                        <Badge count={badge} label="expiry alerts" />
+                        <Badge count={badge} label={item.badge === "whatsapp" ? "unread" : "expiry alerts"} />
                       </span>
                       <span>{item.name}</span>
                     </Link>
@@ -761,7 +722,7 @@ export default function GlassBottomDock() {
           className={`glass-dock-item${moreActive || moreOpen ? " is-active" : ""}${drag?.active && drag.source === "dock" && drag.over === "more" ? " is-drop-target" : ""}`}
           aria-haspopup="menu"
           aria-expanded={moreOpen}
-          aria-label={moreBadge ? `More sections, ${moreBadge} expiry alerts` : "More sections"}
+          aria-label={moreBadge ? `More sections, ${moreBadge} alerts` : "More sections"}
           data-label="More"
           data-dock-drop="more"
           onClick={() => setMoreOpen((v) => !v)}
@@ -769,7 +730,7 @@ export default function GlassBottomDock() {
         >
           <span className="glass-dock-item-icon">
             <EllipsisHorizontalIcon className="glass-dock-icon" aria-hidden="true" />
-            <Badge count={moreBadge} label="expiry alerts" />
+            <Badge count={moreBadge} label="alerts" />
           </span>
           <span className="glass-dock-item-label" aria-hidden="true">More</span>
         </button>

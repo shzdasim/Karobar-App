@@ -183,7 +183,7 @@ export default function HomeUsePage() {
             </button>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="index-table w-full">
               <thead><tr className="border-b border-gray-200 dark:border-slate-700">
                 <th className={thClass}>Number</th><th className={thClass}>Date</th>
                 <th className={thClass}>Category</th><th className={thClass}>Person</th>
@@ -255,7 +255,7 @@ export default function HomeUsePage() {
           ].map(([title, rows, label]) => (
             <div key={title} className={cardClass}>
               <h3 className="mb-2 text-sm font-black text-gray-900 dark:text-slate-100">{title}</h3>
-              <table className="w-full">
+              <table className="index-table w-full">
                 <tbody>
                   {rows.map((r, i) => (
                     <tr key={i} className="border-b border-gray-100 dark:border-slate-800">
@@ -289,7 +289,7 @@ export default function HomeUsePage() {
                 <PlusIcon className="w-4 h-4" /> Add Category
               </button>
             </div>
-            <table className="w-full">
+            <table className="index-table w-full">
               <thead><tr className="border-b border-gray-200 dark:border-slate-700">
                 <th className={thClass}>Name</th><th className={thClass}>Accounting</th>
                 <th className={thClass}>Issues</th><th className={thClass}>Active</th><th className={thClass} />
@@ -393,7 +393,7 @@ export default function HomeUsePage() {
                   Convert to Home Use
                 </button>
               </div>
-              <table className="w-full">
+              <table className="index-table w-full">
                 <tbody>
                   {entry.invoices.map((inv) => (
                     <tr key={inv.id} className="border-b border-gray-100 dark:border-slate-800">
