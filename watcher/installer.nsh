@@ -29,23 +29,51 @@
 ; LocalSystem service, and it must be told to Malik, not hidden.
 
 ; Stop the service if it exists and wait until it is fully stopped.
-; No-op (exit 0) when the service is not registered (fresh install).
+; Exit codes (the ONLY contract with the macros below):
+;   0 = service absent, already stopped, or now stopped - safe.
+;   2 = service exists but Windows denied the stop (not elevated).
+;   3 = service still not stopped after 60s, or unexpected error.
+; Every path exits EXPLICITLY. Regression (2026-12-20, Malik shop
+; PC, fresh 3.1.50 setup after restart, watcher never installed):
+; the old one-liner ended in `if ($null -ne $s) { ... }` with no
+; exit statement. With the service absent, Get-Service fails
+; (silently), $? stays False, the empty if does not reset it, and
+; powershell.exe exits 1 - so setup aborted claiming it could not
+; stop a service that did not exist. Never rely on $? here.
+; The loop (not WaitForStatus) also covers StartPending right after
+; a reboot (delayed auto-start): Stop-Service throws while the
+; service is still starting, so retry until Stopped or deadline.
+; 60s > WinSW <stoptimeout> 30sec in the XML template.
 ; $$ is NSIS escaping for a literal $ in the PowerShell command.
 ; Usage MUST be backtick-quoted (ExecWait `${CITY_WATCHER_STOP_CMD}`):
 ; the command contains single quotes ('Stopped'), so single-quoting
 ; the expansion breaks makensis (run #48: ExecWait got 14 params).
-!define CITY_WATCHER_STOP_CMD `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$s = Get-Service -Name CityPharmacyWatcher -ErrorAction SilentlyContinue; if ($$null -ne $$s) { $$s.Refresh(); if ($$s.Status -ne 'Stopped') { Stop-Service -Name CityPharmacyWatcher -Force -ErrorAction Stop; $$s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(45)) } }"`
+!define CITY_WATCHER_STOP_CMD `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "try { $$deadline = (Get-Date).AddSeconds(60); while ($$true) { $$s = Get-Service -Name CityPharmacyWatcher -ErrorAction SilentlyContinue; if ($$null -eq $$s) { exit 0 }; $$s.Refresh(); if ($$s.Status -eq 'Stopped') { exit 0 }; if ((Get-Date) -gt $$deadline) { exit 3 }; try { Stop-Service -Name CityPharmacyWatcher -Force -ErrorAction Stop } catch { if ($$_.Exception.Message -match 'Cannot open|Access is denied|denied') { exit 2 } }; Start-Sleep -Seconds 2 } } catch { exit 3 }"`
+
+; Shared stop-or-abort for install and uninstall. ${VERB} is
+; "setup" or "uninstall" for the plain-English message. Only a
+; genuinely unstoppable running service (or a denied stop) aborts;
+; absent/stopped (exit 0) never reaches a MessageBox.
+!macro CityWatcherStopOrAbort VERB
+  DetailPrint "Stopping City Pharmacy Watcher service (if running)..."
+  ExecWait `${CITY_WATCHER_STOP_CMD}` $0
+  ${If} $0 == 2
+    MessageBox MB_OK|MB_ICONSTOP "Windows would not let ${VERB} stop the City Pharmacy Watcher service, because ${VERB} is not running as administrator.$\r$\n$\r$\nNothing has been changed. Right-click the setup file, choose 'Run as administrator', accept the Windows prompt, and try again." /SD IDOK
+    Abort
+  ${ElseIf} $0 != 0
+    MessageBox MB_OK|MB_ICONSTOP "The City Pharmacy Watcher service is still running and could not be stopped, so ${VERB} cannot safely replace the app files.$\r$\n$\r$\nNothing has been changed. Wait a minute and run ${VERB} again. If it keeps failing, restart the PC and run ${VERB} before opening Karobar." /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
 
 !macro customInit
   ; Before uninstallOldVersion and before any file is extracted:
   ; release the lock the running watcher holds on the app exe and on
-  ; resources\watcher\CityPharmacyWatcher.exe.
-  DetailPrint "Stopping City Pharmacy Watcher service (if running)..."
-  ExecWait `${CITY_WATCHER_STOP_CMD}` $0
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "The City Pharmacy Watcher service could not be stopped, so setup cannot safely replace the app files.$\r$\n$\r$\nNothing has been changed. Wait a minute and run setup again. If it keeps failing, restart the PC and run setup before opening Karobar." /SD IDOK
-    Abort
-  ${EndIf}
+  ; resources\watcher\CityPharmacyWatcher.exe. The installer itself
+  ; is RequestExecutionLevel admin (perMachine), so UAC elevation
+  ; has already happened before .onInit; exit 2 here means the
+  ; elevation was somehow not granted.
+  !insertmacro CityWatcherStopOrAbort "setup"
 !macroend
 
 !macro customInstall
@@ -71,12 +99,13 @@
 
 !macro customUnInit
   ; Stop before the app-running check and before any file removal,
-  ; on both true uninstall and update (old uninstaller).
-  ExecWait `${CITY_WATCHER_STOP_CMD}` $0
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "The City Pharmacy Watcher service could not be stopped, so uninstall cannot safely continue.$\r$\n$\r$\nNothing has been removed. Wait a minute and try again, or restart the PC and uninstall before opening Karobar." /SD IDOK
-    Abort
-  ${EndIf}
+  ; on both true uninstall and update (old uninstaller). The
+  ; uninstaller starts unelevated (RequestExecutionLevel user) but
+  ; electron-builder's initMultiUser elevates before customUnInit
+  ; for per-machine installs; if that elevation was declined, the
+  ; stop exits 2 and the message says to run as administrator.
+  ; Absent/stopped service exits 0 and never blocks uninstall.
+  !insertmacro CityWatcherStopOrAbort "uninstall"
 !macroend
 
 !macro customUnInstall
